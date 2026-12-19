@@ -17522,7 +17522,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
           contract: chatSubscribeV164,
         },
-        // @1.65: 1.64's schema; a person's steer with other settings ends the running turn at its next step gap.
+        // @1.65: a person's steer with other settings ends the running turn at its next step gap, or folds in where the turn switches them (`activeTurn.midTurnSettings`).
         [CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR]: {
           contract: chatSubscribeV165,
         },

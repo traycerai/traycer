@@ -62,6 +62,20 @@ describe("decideSteerSettings", () => {
     });
   });
 
+  it("folds in an effort change the turn's harness switches to inside the turn, but still restarts on a model change it does not", () => {
+    const turn: ChatActiveTurn = {
+      ...TURN,
+      midTurnSettings: { model: false, reasoningEffort: true },
+    };
+
+    expect(
+      decideSteerSettings(turn, { ...SETTINGS, reasoningEffort: "high" }),
+    ).toEqual({ kind: "fold_in" });
+    expect(
+      decideSteerSettings(turn, { ...SETTINGS, model: "gpt-5" }),
+    ).toMatchObject({ kind: "interrupt_restart", changed: ["model"] });
+  });
+
   it("reports a harness swap as an agent switch, not a model change", () => {
     const result = decideSteerSettings(TURN, {
       ...SETTINGS,

@@ -952,6 +952,7 @@ export function useChatComposerSubmit(
         ) {
           const originTurn = getActiveTurnForSteer();
           const decision = decideSteerSettings(originTurn, settings);
+          // A switch the running turn takes (`fold_in`) ends nothing: no ask.
           if (decision.kind === "interrupt_restart") {
             const question = steerConflictQuestion({
               queueEdit: queueEditTargetId !== null,

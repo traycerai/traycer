@@ -868,9 +868,9 @@ export function useChatQueueActions(
         return;
       }
       const decision = decideSteerSettings(state.activeTurn, nextStepSettings);
-      if (decision.kind === "silent_inject") {
-        // No turn-start-baked setting changed: fold into the running turn at the
-        // next safe point. Pass the settings explicitly so the host's mode
+      if (decision.kind !== "interrupt_restart") {
+        // No turn-start-baked setting changed, or only ones the running turn
+        // switches to: fold into the running turn at the next safe point. Pass the settings explicitly so the host's mode
         // decision can't race a lagging restamp of this item.
         //
         // They match WHAT THE COMPOSER WOULD SEND, not necessarily the running

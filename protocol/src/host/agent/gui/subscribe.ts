@@ -1965,11 +1965,25 @@ export const chatActiveTurnSchemaPreReasonix = lazySchema(() =>
   }),
 );
 
-// Live shape, bound only to the unreleased `1.7` line: re-widens `harnessId` to
-// the full enum so a Reasonix turn is expressible on the wire it ships with.
-export const chatActiveTurnSchema = lazySchema(() =>
+// Frozen `chat.subscribe@1.7`-`1.64` shape: re-widens `harnessId` to the full
+// enum so a Reasonix turn is expressible on the wire it ships with.
+const chatActiveTurnSchemaPreMidTurnSettings = lazySchema(() =>
   chatActiveTurnSchemaPreReasonix.extend({
     harnessId: guiHarnessIdSchema,
+  }),
+);
+
+// Live shape, from `chat.subscribe@1.65`
+// (`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`).
+export const chatActiveTurnSchema = lazySchema(() =>
+  chatActiveTurnSchemaPreMidTurnSettings.extend({
+    // The settings the turn's harness switches to inside the running turn: a
+    // person's steer that changes only these folds into the turn with the new
+    // value instead of ending it, so the renderer asks nothing. Absent (a host
+    // below 1.65) means none.
+    midTurnSettings: z
+      .object({ model: z.boolean(), reasoningEffort: z.boolean() })
+      .optional(),
   }),
 );
 export type ChatActiveTurn = z.infer<typeof chatActiveTurnSchema>;
@@ -3082,7 +3096,7 @@ const chatSnapshotSchemaV17 = lazySchema(() =>
     // Authoritative in-progress state (see `chatRunStatusSchema`). The GUI's
     // in-progress indicators read this, not `activeTurn`.
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     pendingApprovals: z.array(chatApprovalStateSchemaPreAuto),
     pendingInterviews: z.array(chatPendingInterviewStateSchema),
     // Local-only worktree binding projected from host SQLite at subscribe
@@ -3259,7 +3273,7 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV113ToV117 = lazySchema(
       // - including the request→activeTurn window where `activeTurn` is still
       // null.
       runStatus: chatRunStatusSchema,
-      activeTurn: chatActiveTurnSchema.nullable(),
+      activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
       // Background-items deltas ride this same broadcast (added/settled/
       // stopped). Optional for the same capability-sentinel reason as the
       // snapshot field; an older host omits it and the renderer keeps its last
@@ -6382,7 +6396,7 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV17ToV19 = lazySchema(() =>
     ...textFrameFields,
     ...chatReferenceFields,
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     backgroundItems: z.array(backgroundItemSchemaPreFallbackWait).optional(),
     turnInProgress: z.boolean().optional(),
   }),
@@ -6498,7 +6512,7 @@ const chatWindowedSnapshotSchemaV18 = lazySchema(() =>
     access: chatAccessSchema,
     queue: chatQueueStateSchemaPreShellHostPreAuto,
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     pendingApprovals: z.array(chatApprovalStateSchemaPreAuto),
     pendingInterviews: z.array(chatPendingInterviewStateSchema),
     worktreeBinding: worktreeBindingSchema.nullable(),
@@ -6598,7 +6612,7 @@ const chatWindowedSnapshotSchemaV110 = lazySchema(() =>
     access: chatAccessSchema,
     queue: chatQueueStateSchemaPreShellHostPreAuto,
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     pendingApprovals: z.array(chatApprovalStateSchemaPreAuto),
     pendingInterviews: z.array(chatPendingInterviewStateSchema),
     worktreeBinding: worktreeBindingSchema.nullable(),
@@ -6788,7 +6802,7 @@ const openChatWindowedSnapshotSchemaPreNotApplied = lazySchema(() =>
     access: chatAccessSchema,
     queue: openChatQueueStateSchemaPreNotificationDigest,
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     pendingApprovals: z.array(chatApprovalStateSchema),
     pendingInterviews: z.array(chatPendingInterviewStateSchema),
     worktreeBinding: worktreeBindingSchema.nullable(),
@@ -7852,7 +7866,7 @@ const chatWindowedSnapshotSchemaV19 = lazySchema(() =>
     access: chatAccessSchema,
     queue: chatQueueStateSchemaPreShellHostPreAuto,
     runStatus: chatRunStatusSchema,
-    activeTurn: chatActiveTurnSchema.nullable(),
+    activeTurn: chatActiveTurnSchemaPreMidTurnSettings.nullable(),
     pendingApprovals: z.array(chatApprovalStateSchemaPreAuto),
     pendingInterviews: z.array(chatPendingInterviewStateSchema),
     worktreeBinding: worktreeBindingSchema.nullable(),
@@ -9324,6 +9338,10 @@ const accessPublicationFieldsRequiredV163 = {
  * kind. Absent on an uncommitted-kind chat, an older host, or a line below
  * 1.64; `chatHistoryChanged` restates it on every transition.
  */
+/** `1.65`: the active turn with the settings it switches mid-turn. */
+const activeTurnFieldsV165 = {
+  activeTurn: lazySchema(() => chatActiveTurnSchema.nullable()),
+} as const;
 const historyFieldsV164 = {
   history: lazySchema(() =>
     chatRevisionedHistoryFactSchema.optional().catch(undefined),
@@ -9444,6 +9462,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccessPublication.extend({
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...activeTurnFieldsV165,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9486,9 +9505,10 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV155 = lazySchema(() =>
   ),
 );
 const chatSubscribeTurnStateChangedServerFrameSchemaLive = lazySchema(() =>
-  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(
-    retirementHoldFieldsV155,
-  ),
+  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend({
+    ...retirementHoldFieldsV155,
+    ...activeTurnFieldsV165,
+  }),
 );
 const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -10859,10 +10879,41 @@ export const chatSubscribeV164 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 
+const openChatSubscribeWindowedServerFrameSchemaV165 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+  ]),
+);
+
 /**
- * 1.65 is 1.64's schema; a host serving it ends the running turn at its next
- * step gap for a person's steer whose settings differ from the turn's
- * (`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`).
+ * 1.65: a host serving it ends the running turn at its next step gap for a
+ * person's steer whose settings differ from the turn's, except settings the
+ * turn's harness switches to mid-turn, which fold in with the message; the
+ * active turn names those (`midTurnSettings`)
+ * (`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`). Otherwise 1.64's schema.
  */
 export const chatSubscribeV165 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -10871,7 +10922,7 @@ export const chatSubscribeV165 = defineStreamRpcContract({
     minor: CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   } as const,
   openRequestSchema: chatSubscribeV164.openRequestSchema,
-  serverFrameSchema: chatSubscribeV164.serverFrameSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV165,
   clientFrameSchema: chatSubscribeV164.clientFrameSchema,
 });
 // The closed live common frames: the 1.54 action set and the request frames.

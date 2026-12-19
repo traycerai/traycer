@@ -130,6 +130,34 @@ describe("useChatComposerSubmit on a host that ends the turn for other settings"
     expect(input.settings).toMatchObject({ model: "claude-opus" });
   });
 
+  it("sends after the next safe point without asking when only an effort the turn switches to differs", () => {
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const { result } = mountSubmit({
+      activeTurn: {
+        ...MATCHING_TURN,
+        reasoningEffort: "low",
+        midTurnSettings: { model: false, reasoningEffort: true },
+      },
+      onSubmitMessage,
+      modelSlug: "claude-sonnet",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: null,
+      settingsEndTurn: true,
+    });
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(result.current.steerConflict.open).toBe(false);
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    const input = onSubmitMessage.mock.calls[0]?.[0];
+    expect(input.deliveryPolicy).toBe("after_safe_point");
+    expect(input.settings).toMatchObject({ reasoningEffort: "medium" });
+  });
+
   it("still asks on a host that runs it after the turn, whatever the preference", () => {
     useSettingsStore.setState({ askBeforeEndingTurn: false });
     const onSubmitMessage = vi.fn(acceptSubmit);

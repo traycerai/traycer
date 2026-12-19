@@ -135,7 +135,7 @@ const CLAUDE_PARITY_MINOR = 20;
 // and `range`, `1.61` a host-written card's skill change, `1.62` a trigger
 // proposal, `1.63` per-subscriber chat role, access verdict and publication,
 // `1.64` the revisioned chat history fact, and `1.65` a steer with other
-// settings ending the turn, with no schema of its own. Every earlier
+// settings ending the turn, and the active turn's `midTurnSettings`. Every earlier
 // threshold still reads `>=` against the live line.
 const LIVE_MINOR = 65;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
