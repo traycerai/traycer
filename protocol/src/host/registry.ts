@@ -1306,6 +1306,7 @@ import {
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
+  hostNotificationsTaskIndicatorChatsV10,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
   hostNotificationsListUpgradeV21ToV22,
@@ -13480,6 +13481,19 @@ const HOST_RPC_NOTIFICATION_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
+  "host.notifications.taskIndicatorChats": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsTaskIndicatorChatsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
 } as const;
 
 /**
@@ -16032,6 +16046,19 @@ type HostRpcNotificationMethodMap = {
         readonly 2: {
           readonly contract: typeof hostNotificationsIndicatorStateV12;
           readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV11ToV12;
+        };
+      };
+      readonly downgradePathsFromLatest: Record<never, never>;
+    };
+  };
+  readonly "host.notifications.taskIndicatorChats": {
+    readonly degrade: { readonly kind: "unsupported" };
+    readonly 1: {
+      readonly latestMinor: 0;
+      readonly versions: {
+        readonly 0: {
+          readonly contract: typeof hostNotificationsTaskIndicatorChatsV10;
+          readonly upgradeFromPreviousVersion: null;
         };
       };
       readonly downgradePathsFromLatest: Record<never, never>;
