@@ -948,93 +948,77 @@ describe("screencast input transport", () => {
     },
   );
 
-  it.each([
-    {
-      path: "explicit move",
-      surface: "unscaled",
-      rect: [0, 0, 800, 600],
-      x: 200,
-      downY: 1,
-      outsideY: -39,
-    },
-    {
-      path: "lift-only motion",
-      surface: "unscaled",
-      rect: [0, 0, 800, 600],
-      x: 200,
-      downY: 1,
-      outsideY: -39,
-    },
-    {
-      path: "explicit move",
-      surface: "letterboxed at 2x scale",
-      rect: [0, 0, 1600, 1400],
-      x: 400,
-      downY: 102,
-      outsideY: 22,
-    },
-    {
-      path: "lift-only motion",
-      surface: "letterboxed at 2x scale",
-      rect: [0, 0, 1600, 1400],
-      x: 400,
-      downY: 102,
-      outsideY: 22,
-    },
-  ] as const)(
-    "cancels a native $path clamped to one frame pixel at the $surface top edge",
-    ({ path, rect, x, downY, outsideY }) => {
-      const mounted = mountController({
-        readHostIsMac: () => null,
-        readNativeTouch: () => true,
-      });
-      const channels = channelRecorder();
-      let boundsReads = 0;
-      mounted.video.getBoundingClientRect = () => {
-        boundsReads += 1;
-        return new DOMRect(...rect);
-      };
-      paintVideo(mounted, 4);
-      mounted.controller.setInputTransport(channels.transport);
-      armViaGesture(mounted, 1);
+  // The 800×600 logical viewport has a 100px top inset at 2x and
+  // a 25px inset at half size. The captured finger leaves the picture.
+  for (const path of ["explicit move", "lift-only motion"]) {
+    it.each([
+      ["5 DIP vertical", 2, [400, 110, 400, 22], "cancel"],
+      ["8 DIP vertical", 2, [400, 116, 400, 22], "cancel"],
+      ["20 DIP vertical", 2, [400, 140, 400, 22], "end"],
+      ["5 DIP horizontal", 2, [10, 200, -78, 200], "cancel"],
+      ["8 DIP horizontal", 2, [16, 200, -78, 200], "cancel"],
+      ["9 DIP horizontal", 2, [18, 200, -78, 200], "end"],
+      ["8 viewer pixels", 0.5, [100, 33, 100, -20], "cancel"],
+      ["9 viewer pixels", 0.5, [100, 34, 100, -20], "end"],
+    ] as const)(
+      `checks clamped %s at %sx for native ${path}`,
+      (_travel, scale, [startX, startY, outsideX, outsideY], outcome) => {
+        const mounted = mountController({
+          readHostIsMac: () => null,
+          readNativeTouch: () => true,
+        });
+        const channels = channelRecorder();
+        let boundsReads = 0;
+        mounted.video.getBoundingClientRect = () => {
+          boundsReads += 1;
+          return new DOMRect(0, 0, 800 * scale, 700 * scale);
+        };
+        paintVideo(mounted, 4);
+        mounted.controller.setInputTransport(channels.transport);
+        armViaGesture(mounted, 1);
 
-      touchAt(mounted.overlay, "pointerDown", {
-        clientX: x,
-        clientY: downY,
-        buttons: 1,
-      });
-      const readsBeforeTravel = boundsReads;
-      if (path === "explicit move") {
-        touchAt(mounted.overlay, "pointerMove", {
-          clientX: x,
-          clientY: outsideY,
+        touchAt(mounted.overlay, "pointerDown", {
+          clientX: startX,
+          clientY: startY,
           buttons: 1,
         });
-        expect(boundsReads - readsBeforeTravel).toBe(1);
-        touchAt(mounted.overlay, "pointerUp", {
-          clientX: x,
-          clientY: outsideY,
-          buttons: 0,
-        });
-      } else {
-        touchAt(mounted.overlay, "pointerUp", {
-          clientX: x,
-          clientY: outsideY,
-          buttons: 0,
-        });
-        expect(boundsReads - readsBeforeTravel).toBe(1);
-      }
+        const readsBeforeTravel = boundsReads;
+        if (path === "explicit move") {
+          touchAt(mounted.overlay, "pointerMove", {
+            clientX: outsideX,
+            clientY: outsideY,
+            buttons: 1,
+          });
+          expect(boundsReads - readsBeforeTravel).toBe(1);
+          touchAt(mounted.overlay, "pointerUp", {
+            clientX: outsideX,
+            clientY: outsideY,
+            buttons: 0,
+          });
+        } else {
+          touchAt(mounted.overlay, "pointerUp", {
+            clientX: outsideX,
+            clientY: outsideY,
+            buttons: 0,
+          });
+          expect(boundsReads - readsBeforeTravel).toBe(1);
+        }
 
-      expect(
-        kinds(mounted.sent.filter((frame) => frame.kind === "pointer")),
-      ).toEqual([
-        "pointer:touchStart",
-        ...(path === "explicit move" ? ["pointer:touchMove"] : []),
-        "pointer:touchCancel",
-      ]);
-      expect(channels.sends).toEqual([]);
-    },
-  );
+        expect(
+          kinds(mounted.sent.filter((frame) => frame.kind === "pointer")),
+        ).toEqual(
+          outcome === "cancel"
+            ? [
+                "pointer:touchStart",
+                ...(path === "explicit move" ? ["pointer:touchMove"] : []),
+                "pointer:touchCancel",
+              ]
+            : ["pointer:touchStart", "pointer:touchMove", "pointer:touchEnd"],
+        );
+        expect(channels.sends).toEqual([]);
+      },
+    );
+  }
 
   it("sends meaningful motion inward from the top edge as a move and end", () => {
     const mounted = mountController({

@@ -206,6 +206,8 @@ interface ScreencastPointerFrameRequest {
 
 export interface MappedPointerFrame {
   readonly frame: ScreencastPointerInput;
+  /** Host viewport in DIP for native touch, independent of capture density. */
+  readonly logical: ScreencastFrameSize;
   /** Contain-fit dimensions in viewer CSS pixels, from the same layout read. */
   readonly painted: ScreencastFrameSize;
 }
@@ -214,7 +216,7 @@ export function buildScreencastPointerFrame(
   request: ScreencastPointerFrameRequest,
 ): MappedPointerFrame | null {
   const token = request.correlationToken;
-  if (token === null) return null;
+  if (token === null || request.frameSize === null) return null;
   const normalized = normalizedPointerPosition({
     clientX: request.event.clientX,
     clientY: request.event.clientY,
@@ -225,6 +227,7 @@ export function buildScreencastPointerFrame(
   if (normalized === null) return null;
   const onVideo = request.captureMode === "video";
   return {
+    logical: request.frameSize,
     painted: normalized.painted,
     frame: pointerFrame(request, {
       castSequence: onVideo ? null : token,

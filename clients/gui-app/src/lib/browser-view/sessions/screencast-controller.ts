@@ -6424,21 +6424,24 @@ export function createScreencastController(options: {
     return mapped === null
       ? null
       : {
-          painted: mapped.painted,
+          ...mapped,
           frame: { ...mapped.frame, touchId, clientTimeMs: event.timeStamp },
         };
   };
 
-  // Compare the actual clamped aims in viewer pixels. Allow for rounding
-  // when two normalized coordinates differ by exactly the slop threshold.
+  // A clamped move must clear slop on the same axis in both viewer CSS
+  // pixels and host DIP. The smaller span sets the stricter threshold.
+  // Allow for rounding at exactly eight pixels after normalization.
   const movedBeyondSlop = (
     start: ScreencastPointerInput,
-    { frame, painted }: MappedPointerFrame,
+    { frame, painted, logical }: MappedPointerFrame,
   ): boolean =>
     Math.abs(frame.normalizedX - start.normalizedX) >
-      TOUCH_SCROLL_SLOP_PX / painted.width + Number.EPSILON ||
+      TOUCH_SCROLL_SLOP_PX / Math.min(painted.width, logical.width) +
+        Number.EPSILON ||
     Math.abs(frame.normalizedY - start.normalizedY) >
-      TOUCH_SCROLL_SLOP_PX / painted.height + Number.EPSILON;
+      TOUCH_SCROLL_SLOP_PX / Math.min(painted.height, logical.height) +
+        Number.EPSILON;
 
   /**
    * While a phone keyboard covers part of the tile, a single-finger native
