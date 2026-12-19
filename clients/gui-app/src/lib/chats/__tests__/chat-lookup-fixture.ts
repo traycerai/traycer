@@ -151,8 +151,13 @@ export function allAbsent(ids: readonly string[]): LookupReply {
 
 /** A task session under `unarchived` coverage whose list has loaded, for the viewer. */
 export function openLookupSession(): OpenedStoreForTest {
+  return openLookupSessionFor("epic-lookups");
+}
+
+/** {@link openLookupSession} for the task `epicId`. */
+export function openLookupSessionFor(epicId: string): OpenedStoreForTest {
   const session = openStoreForTest({
-    epicId: "epic-lookups",
+    epicId,
     userId: LOOKUP_VIEWER,
     factories: {
       streamClientFactory: () => ({

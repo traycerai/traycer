@@ -68,6 +68,14 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  useChatLookupVerdict,
+  useReadChatsById,
+} from "@/hooks/chats/use-read-chats-by-id";
+import {
+  chatLookupVerdict,
+  type ChatLookupVerdict,
+} from "@/lib/chats/ensure-chats-held";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -139,6 +147,7 @@ interface AgentFocusRequestKey {
 type PendingFocusRequest = Extract<AgentFocusRequest, { kind: "pending" }>;
 
 const NONE: AgentFocusRequest = { kind: "none" };
+const NO_READ_IDS: readonly string[] = [];
 const ASKING: PendingFocusRequest = { kind: "pending", asking: true };
 /**
  * Asking, for an open that files an expectation whose serving peer has stated
@@ -440,12 +449,30 @@ function answeredPlacementIn(
   return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
 
+function answeredPlacementFacts(placement: AnsweredPlacement): {
+  readonly existingInstanceId: string | null;
+  readonly answeredHeldByOtherOwner: boolean;
+} {
+  return {
+    existingInstanceId: placement.includes(":")
+      ? placement.slice(placement.indexOf(":") + 1)
+      : null,
+    answeredHeldByOtherOwner:
+      placement === "held-by-other-owner" || placement.startsWith("unproven:"),
+  };
+}
+
 /** Every fact outside the answer a focus request's verdict is decided on. */
 interface FocusVerdictFacts {
   readonly support: boolean | null;
   /** The peer asked to look the agent up is Traycer cloud. */
   readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
+  /**
+   * What a read by id of the answered chat found while `listed` is
+   * `pending`; `null` otherwise.
+   */
+  readonly chatRead: ChatLookupVerdict | null;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
@@ -511,11 +538,17 @@ function decideFocusVerdict(input: {
   if (agent.publicId === null) {
     return { kind: "refused", notice: AGENT_MATCH_UNAVAILABLE_NOTICE };
   }
-  if (
-    agent.identity.taskId !== epicId ||
-    agent.publicId.toLowerCase() !== publicId.toLowerCase()
-  ) {
+  if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
+  }
+  // Asks until the read by id answers; a read that failed or found no chat
+  // leaves the match `pending`, which is not checked.
+  if (
+    facts.listed === "pending" &&
+    facts.chatRead !== "failed" &&
+    facts.chatRead !== "notChat"
+  ) {
+    return ASKING;
   }
   return decideFocusOpen({
     agent,
@@ -523,12 +556,7 @@ function decideFocusVerdict(input: {
     epicId,
     viewerUserId: input.viewerUserId,
     listed: facts.listed,
-    existingInstanceId: facts.answeredPlacement.includes(":")
-      ? facts.answeredPlacement.slice(facts.answeredPlacement.indexOf(":") + 1)
-      : null,
-    answeredHeldByOtherOwner:
-      facts.answeredPlacement === "held-by-other-owner" ||
-      facts.answeredPlacement.startsWith("unproven:"),
+    ...answeredPlacementFacts(facts.answeredPlacement),
     heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
     servingUnserved: facts.servingUnserved,
@@ -788,12 +816,26 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
     : { kind: "refused", notice };
 }
 
+function answersFocusRequest(
+  agent: ReferencedAgent,
+  epicId: string,
+  publicId: string,
+): boolean {
+  return (
+    agent.publicId !== null &&
+    agent.identity.taskId === epicId &&
+    agent.publicId.toLowerCase() === publicId.toLowerCase()
+  );
+}
+
 /**
  * Asks about a focus request that names an agent by its public id
  * (`focusAgentPublicId`), which a chip click in another task sends instead of
  * the agent's address. This task asks `agent.resolveReference` itself, through
  * its own session's host, and opens what it is told by the same rules as a
  * click here (`decideAgentOpen`); the answer must name an agent of this task.
+ * While the task lists only unarchived chats, an answered chat it has no row
+ * of is read by id, and the request asks until that read answers.
  *
  * Asked once per request (`focusedAt`), never refetched: a request is answered
  * once, and an answer that moved under an open tile would re-key its session.
@@ -846,6 +888,18 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     [agent, sessionHostId],
   );
   const listed = useStore(handle.store, listedIn);
+  // While the task lists only unarchived chats, an answered chat it has no
+  // row of may be archived: it is read by id, and the request asks until that
+  // read answers.
+  const readChatId = listed === "pending" ? answeredChatId : null;
+  useReadChatsById(
+    handle.store,
+    useMemo(
+      () => (readChatId === null ? NO_READ_IDS : [readChatId]),
+      [readChatId],
+    ),
+  );
+  const chatRead = useChatLookupVerdict(handle.store, readChatId);
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
   // The route opens the answer into this request's tab with a plain intent
@@ -903,6 +957,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed,
+        chatRead,
         answeredPlacement,
         heldExpectation,
         servingSettled,
@@ -921,6 +976,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       support,
       lookupPeerIsPool,
       listed,
+      chatRead,
       answeredPlacement,
       heldExpectation,
       servingSettled,
@@ -984,6 +1040,10 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
+        chatRead:
+          currentListed === "pending" && answeredChatId !== null
+            ? chatLookupVerdict(handle.store, answeredChatId)
+            : null,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null

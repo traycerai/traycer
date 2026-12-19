@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
@@ -22,7 +23,9 @@ export interface TaskChatGiveUp {
  * Runs `act` once `taskId` has a live session, `chatId` is in its store and
  * its view tab has landed, at once when all three already hold. Waiting for
  * the landing keeps an open from beating the bot tabs a first landing seeds,
- * so it focuses the bot's tab there instead of adding a second one.
+ * so it focuses the bot's tab there instead of adding a second one. While the
+ * task lists only unarchived chats, a chat its answered list does not hold is
+ * read by id within the same wait.
  *
  * The wait belongs to the activation that asked for it: the first view tab
  * of the task to become active and the first session the task gets. It is
@@ -44,6 +47,7 @@ export function whenTaskChatReady(
   let unwatchHandle: (() => void) | null = null;
   let unwatchRegistry: (() => void) | null = null;
   let unwatchCanvas: (() => void) | null = null;
+  let readById = false;
   const stop = (): void => {
     clearTimeout(timer);
     unwatchHandle?.();
@@ -85,8 +89,22 @@ export function whenTaskChatReady(
       return;
     }
     if (boundTabId === null || boundHandle === null) return;
-    const chats = boundHandle.store.getState().chats.byId;
-    if (!Object.hasOwn(chats, chatId) || !tabLanded(boundTabId)) return;
+    const state = boundHandle.store.getState();
+    const chats = state.chats.byId;
+    if (!Object.hasOwn(chats, chatId)) {
+      // A list of unarchived chats never brings an archived one: once it has
+      // answered without the chat, the chat is read by id, once per wait.
+      if (
+        !readById &&
+        state.chatListCoverage !== "whole" &&
+        state.chatRecordListAuthoritative
+      ) {
+        readById = true;
+        ensureChatsHeld(boundHandle.store, [chatId]);
+      }
+      return;
+    }
+    if (!tabLanded(boundTabId)) return;
     const handle = boundHandle;
     stop();
     act(handle, chats[chatId]);

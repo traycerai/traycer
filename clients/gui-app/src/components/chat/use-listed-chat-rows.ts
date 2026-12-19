@@ -194,20 +194,25 @@ export function listedChipStillNamedAt(input: {
   readonly chatId: string;
   readonly ownerUserId: string | null;
 }): boolean {
-  const { state } = input;
-  const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    chats: listedChatRows(
-      state.chatRecordRefs.byKey,
-      state.chats.byId,
-      records,
-    ),
+    chats: listedChatRowsIn(input.state),
   });
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
     resolution.chat.ownerUserId === input.ownerUserId
+  );
+}
+
+/** {@link listedChatRows} of the task as its store stands now. */
+export function listedChatRowsIn(
+  state: OpenEpicState,
+): ReadonlyArray<ListedChatRow> {
+  return listedChatRows(
+    state.chatRecordRefs.byKey,
+    state.chats.byId,
+    chatTreeRecordsOf(state),
   );
 }
 

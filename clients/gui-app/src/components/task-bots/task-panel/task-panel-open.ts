@@ -65,7 +65,9 @@ import {
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
+import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
+import { whenTaskChatReady } from "./when-task-chat-ready";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -324,9 +326,11 @@ export function openAgentChat(
  * beside its bot, in the task's side pane. On a phone where two tiles fit,
  * a press inside a tile of this task, on screen (`mobileTarget`, the other
  * tile), opens it in that other tile, so the tile pressed in keeps its place.
- * It never changes how another chat is shown. Opens nothing while the task is
- * not open, for a chat it does not hold, for one whose kind is not settled
- * yet, or for a bot moving to another computer; says which it did.
+ * It never changes how another chat is shown. A chat the task does not hold
+ * while it lists only unarchived chats is read by id, and opened once held
+ * ({@link whenTaskChatRead}). Opens nothing while the task is not open, for a
+ * chat it does not hold otherwise, for one whose kind is not settled yet, or
+ * for a bot moving to another computer; says which it did.
  */
 export function openTaskChat(
   taskId: string,
@@ -337,7 +341,11 @@ export function openTaskChat(
   if (handle === null) return false;
   const state = handle.store.getState();
   const chat = chatRow(state.chats.byId, chatId);
-  if (chat === null) return false;
+  if (chat === null) {
+    return whenTaskChatRead(taskId, chatId, () => {
+      openTaskChat(taskId, chatId, mobileTarget);
+    });
+  }
   const role = settledTaskChatRole(
     classifiableChat(chat),
     taskChatCensus(state),
@@ -359,6 +367,32 @@ export function openTaskChat(
     sessionHostId: handle.hostId,
   });
   openChatTile(taskId, node, mobileTarget);
+  return true;
+}
+
+const CHAT_TOOK_TOO_LONG = "Couldn't open the chat: it took too long to load.";
+
+/**
+ * Runs `open` once the open task holds `chatId`, within the task's wait for
+ * a chat ({@link whenTaskChatReady}), which reads it by id. Only while the
+ * task lists only its unarchived chats and has not said it has no chat of the
+ * id or failed to read it: otherwise nothing runs, and `false` says so.
+ */
+export function whenTaskChatRead(
+  taskId: string,
+  chatId: string,
+  open: () => void,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null || handle.store.getState().chatListCoverage === "whole") {
+    return false;
+  }
+  const verdict = chatLookupVerdict(handle.store, chatId);
+  if (verdict !== "unknown" && verdict !== "held") return false;
+  whenTaskChatReady(taskId, chatId, open, {
+    message: CHAT_TOOK_TOO_LONG,
+    retry: open,
+  });
   return true;
 }
 

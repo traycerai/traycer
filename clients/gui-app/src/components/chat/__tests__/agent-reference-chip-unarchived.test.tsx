@@ -1,0 +1,344 @@
+/**
+ * A click on an agent reference chip whose chat the open task does not hold,
+ * while the task lists only its unarchived chats: the chat may be archived, so
+ * the click reads it by id beside its re-check and decides once, through the
+ * real chip, the real reader of chats by id and the real tile navigation.
+ */
+import {
+  AT_THE_LINE,
+  CHAT_A_ID,
+  PUBLIC_A,
+  addressOf,
+  answerReference,
+  chatInstancesOnCanvas,
+  chipOfChatA,
+  getQueryClient,
+  mocks,
+  navigation,
+  renderMarkdown,
+  servingChatSubscribe,
+  toastError,
+} from "./agent-reference-chip-harness";
+import { act, fireEvent, waitFor } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
+import {
+  HOST_ID,
+  OPEN_TASK_ID,
+  referencedAgent,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  attachChatLookupTransport,
+  chatLookupVerdict,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_NOT_LISTED_NOTICE,
+} from "@/lib/chats/address-open-notices";
+import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  allAbsent,
+  createLookupHost,
+  LOOKUP_VIEWER,
+  lookupFailure,
+  lookupRow,
+  openLookupSessionFor,
+  signInLookupViewer,
+  type LookupHost,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+let session: OpenedStoreForTest;
+let host: LookupHost;
+let detach: () => void;
+let invalidations: MockInstance<QueryClient["invalidateQueries"]>;
+
+/** The row a read of the chip's chat answers: archived, of the viewer's, at the host the chip names. */
+function archivedRow(overrides: Parameters<typeof lookupRow>[1]) {
+  return lookupRow(CHAT_A_ID, {
+    ownerUserId: LOOKUP_VIEWER,
+    originHostId: HOST_ID,
+    publicId: PUBLIC_A,
+    title: "Fix the build",
+    archived: true,
+    archivedAt: 5,
+    ...overrides,
+  });
+}
+
+function serve(reply: LookupReply): void {
+  host.answer = () => reply;
+}
+
+function serveRow(overrides: Parameters<typeof lookupRow>[1]): void {
+  serve({
+    kind: "rows",
+    chats: [archivedRow(overrides)],
+    absent: [],
+    notChat: [],
+  });
+}
+
+/** Draws the chip the host's answer names, and clicks it. */
+async function clickChip(): Promise<{ readonly unmount: () => void }> {
+  answerReference(
+    referencedAgent({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT_A_ID,
+      ownerUserId: LOOKUP_VIEWER,
+      publicId: PUBLIC_A,
+    }),
+    {},
+  );
+  const view = renderMarkdown(session, `Ask ${PUBLIC_A} now.`);
+  fireEvent.click(await chipOfChatA());
+  return view;
+}
+
+beforeEach(() => {
+  signInLookupViewer(LOOKUP_VIEWER);
+  session = openLookupSessionFor(OPEN_TASK_ID);
+  session.store.setState({
+    hostTransportStatus: "open",
+    chatRecordListAuthoritative: true,
+  });
+  handleHostIds.set(session, HOST_ID);
+  host = createLookupHost(13, LOOKUP_VIEWER);
+  detach = attachChatLookupTransport(session.store, host.transport);
+  act(() => {
+    __getOpenEpicRegistryForTests().acquire(OPEN_TASK_ID, () => session);
+  });
+  invalidations = vi.spyOn(getQueryClient(), "invalidateQueries");
+});
+
+afterEach(() => {
+  invalidations.mockRestore();
+  __getOpenEpicRegistryForTests().disposeAll();
+  detach();
+  session.dispose();
+  host.queryClient.clear();
+});
+
+describe("a click on a chip of a chat the task does not hold, while it lists only unarchived chats", () => {
+  it("opens an archived chat on one click, reading it by id and asking for no chat list", async () => {
+    serveRow({});
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
+    });
+    expect(host.requests).toEqual([[CHAT_A_ID]]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { publicId: PUBLIC_A },
+    });
+    expect(invalidations).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["under another owner", { ownerUserId: "someone-else" }],
+    ["on another host", { originHostId: "host-elsewhere" }],
+  ] as const)(
+    "opens nothing and says no agent matches when the read row is %s",
+    async (_name, overrides) => {
+      serveRow(overrides);
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(
+          AGENT_MATCH_UNAVAILABLE_NOTICE,
+        );
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "a read the host refuses",
+      (): LookupReply => {
+        throw lookupFailure("FORBIDDEN");
+      },
+    ],
+    [
+      "an id that names no chat",
+      (): LookupReply => ({
+        kind: "rows",
+        chats: [],
+        absent: [],
+        notChat: [CHAT_A_ID],
+      }),
+    ],
+  ] as const)(
+    "opens nothing and says the match is unavailable, not that the chat is not listed, after %s",
+    async (_name, answer) => {
+      host.answer = answer;
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(
+          AGENT_MATCH_UNAVAILABLE_NOTICE,
+        );
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(invalidations).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says the chat is not listed, asking for no chat list, once the host answers it has no chat of the id", async () => {
+    host.answer = allAbsent;
+    servingChatSubscribe(AT_THE_LINE - 1, HOST_ID);
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_NOT_LISTED_NOTICE,
+      );
+    });
+    expect(invalidations).not.toHaveBeenCalled();
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+
+  it("opens an agent whose row names another public id as the answer states it, so the host checks it", async () => {
+    serveRow({ publicId: "agt-another" });
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { ownerUserId: LOOKUP_VIEWER, publicId: PUBLIC_A },
+    });
+    expect(host.requests).toEqual([[CHAT_A_ID]]);
+    expect(invalidations).not.toHaveBeenCalled();
+  });
+
+  it("places nothing, and keeps no expectation, when the chat leaves the task's rows between the decision and the placement", async () => {
+    serveRow({});
+    navigation.beforeOpen = () => {
+      session.store.setState({
+        chats: { allIds: [], byId: {} },
+        chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
+      });
+    };
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("places nothing, and keeps no expectation, when the task's access is lost between the decision and the placement", async () => {
+    serveRow({});
+    navigation.beforeOpen = () => {
+      session.store.setState({ accessLost: true });
+    };
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when the chip is gone before the read answers", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    const view = await clickChip();
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_A_ID]]);
+    });
+
+    view.unmount();
+    gate.resolve({
+      kind: "rows",
+      chats: [archivedRow({})],
+      absent: [],
+      notChat: [],
+    });
+    await waitFor(() => {
+      expect(chatLookupVerdict(session.store, CHAT_A_ID)).toBe("held");
+    });
+
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("places nothing from a row that lands on a task handle another has replaced", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    await clickChip();
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_A_ID]]);
+    });
+    const replacement = openLookupSessionFor(OPEN_TASK_ID);
+    act(() => {
+      __getOpenEpicRegistryForTests().disposeAll();
+      __getOpenEpicRegistryForTests().acquire(OPEN_TASK_ID, () => replacement);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+      );
+    });
+
+    gate.resolve({
+      kind: "rows",
+      chats: [archivedRow({})],
+      absent: [],
+      notChat: [],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    replacement.dispose();
+  });
+
+  it("asks for the chat list and says it is not listed when the task lists every chat", async () => {
+    session.store.setState({
+      chatListCoverage: "whole",
+      chatRecordListAuthoritative: true,
+    });
+    servingChatSubscribe(AT_THE_LINE - 1, HOST_ID);
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_NOT_LISTED_NOTICE,
+      );
+    });
+    expect(invalidations).toHaveBeenCalled();
+    expect(host.requests).toEqual([]);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+});

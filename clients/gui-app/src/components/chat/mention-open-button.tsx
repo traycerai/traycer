@@ -13,7 +13,10 @@ import type { ListedChatRow } from "@/components/chat/agent-reference-resolution
 import type { MentionTarget } from "@/components/chat/mention-target";
 import { useTaskReference } from "@/components/chat/use-task-reference";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
-import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
+import {
+  listedChatRowsIn,
+  useListedChatRows,
+} from "@/components/chat/use-listed-chat-rows";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isLiveBrowserInventory } from "@/components/epic-canvas/sidebar/use-browser-list-model";
 import {
@@ -25,6 +28,7 @@ import {
   openListedTaskChat,
   openTaskArtifact,
   openTaskChat,
+  whenTaskChatRead,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -34,7 +38,11 @@ import {
   modifiersFromMouseEvent,
   tileIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  MobileTileOpenTargetContext,
+  type MobileTileOpenTarget,
+} from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-background";
 import {
@@ -382,8 +390,11 @@ function TaskChip(
 
 /**
  * A chat of the open task, found among the chats its list names under every
- * owner once the list has answered. A chat it names under no owner is gone,
- * and one it names under several could be either; neither opens.
+ * owner once the list has answered. A chat it names under several owners
+ * could be either, and does not open. One it names under no owner is gone
+ * while the list holds every chat; while it holds only unarchived chats, it
+ * is gone only once the task says it has no chat of the id, and otherwise is
+ * read by id and opened as the list then names it.
  */
 function ChatChip(
   props: ChipProps & {
@@ -399,39 +410,96 @@ function ChatChip(
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     if (!listAnswered) return CHAT_NOT_READY;
-    const matches = rows.filter((row) => row.record.id === chatId);
-    if (matches.length === 0) return CHAT_GONE;
-    if (matches.length > 1) return CHAT_AMBIGUOUS;
-    const row: ListedChatRow = matches[0];
-    if (row.pendingMove) return CHAT_NOT_READY;
-    // The person's own chat is the projection's, which knows a bot from a
-    // thread; another person's is opened as the list names it.
-    const own =
-      row.projectionOwnerUserId !== undefined &&
-      row.projectionOwnerUserId === row.ownerUserId;
-    const opened = (): boolean =>
-      own
-        ? openTaskChat(taskId, chatId, mobileTarget)
-        : openListedTaskChat(
-            taskId,
-            {
-              chatId,
-              name: row.record.name,
-              ownerHostId: row.record.hostId,
-              ownerUserId: row.ownerUserId,
-            },
-            mobileTarget,
-          );
-    return {
-      kind: "open",
-      run: () => {
-        if (opened()) return "opened";
-        toast.error(CHAT_NOT_READY.notice);
-        return "refused";
-      },
-    };
+    return (
+      listedChatOpening(taskId, chatId, rows, mobileTarget) ??
+      unlistedChatOpening(taskId, chatId, mobileTarget)
+    );
   };
   return <ChipButton {...rest} resolve={resolve} />;
+}
+
+/** How a chat mention opens from the rows its task lists; `null` for none under its id. */
+function listedChatOpening(
+  taskId: string,
+  chatId: string,
+  rows: ReadonlyArray<ListedChatRow>,
+  mobileTarget: MobileTileOpenTarget | null,
+): MentionOpening | null {
+  const matches = rows.filter((row) => row.record.id === chatId);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) return CHAT_AMBIGUOUS;
+  const row: ListedChatRow = matches[0];
+  if (row.pendingMove) return CHAT_NOT_READY;
+  // The person's own chat is the projection's, which knows a bot from a
+  // thread; another person's is opened as the list names it.
+  const own =
+    row.projectionOwnerUserId !== undefined &&
+    row.projectionOwnerUserId === row.ownerUserId;
+  const opened = (): boolean =>
+    own
+      ? openTaskChat(taskId, chatId, mobileTarget)
+      : openListedTaskChat(
+          taskId,
+          {
+            chatId,
+            name: row.record.name,
+            ownerHostId: row.record.hostId,
+            ownerUserId: row.ownerUserId,
+          },
+          mobileTarget,
+        );
+  return {
+    kind: "open",
+    run: () => {
+      if (opened()) return "opened";
+      toast.error(CHAT_NOT_READY.notice);
+      return "refused";
+    },
+  };
+}
+
+/**
+ * A chat mention its task lists under no owner: gone while the list holds
+ * every chat, or once the task says it has no chat of the id. A read by id
+ * that failed or found no chat opens nothing. Otherwise the click reads it by
+ * id, and opens it as the list names it once the task holds it.
+ */
+function unlistedChatOpening(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): MentionOpening {
+  const store = getOpenEpicRegistry().peek(taskId)?.store ?? null;
+  if (store === null || store.getState().chatListCoverage === "whole")
+    return CHAT_GONE;
+  switch (chatLookupVerdict(store, chatId)) {
+    case "gone":
+      return CHAT_GONE;
+    case "notChat":
+    case "failed":
+      return CHAT_NOT_READY;
+    case "held":
+    case "unknown":
+      break;
+  }
+  return {
+    kind: "open",
+    run: (event) => {
+      const resumed = whenTaskChatRead(taskId, chatId, () => {
+        const opening = listedChatOpening(
+          taskId,
+          chatId,
+          listedChatRowsIn(store.getState()),
+          mobileTarget,
+        );
+        if (opening?.kind === "open") opening.run(event);
+        else toast.error((opening ?? CHAT_NOT_READY).notice);
+      });
+      if (resumed) return "opened";
+      toast.error(CHAT_NOT_READY.notice);
+      return "refused";
+    },
+  };
 }
 
 function ArtifactChip(
