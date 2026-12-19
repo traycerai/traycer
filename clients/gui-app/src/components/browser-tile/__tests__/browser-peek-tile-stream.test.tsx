@@ -2971,7 +2971,9 @@ describe("BrowserPeekTile", () => {
       name: "Browser screencast controls",
     });
     const area = viewportArea(surface);
-    const scroll = surface.closest(".overflow-auto");
+    const scroll = surface.closest(
+      "[data-browser-viewport-scroll], .overflow-auto",
+    );
     if (!scroll) throw new Error("expected a viewport scroller");
     await act(() => vi.advanceTimersByTimeAsync(350));
     expect(framesOfKind(stream, "viewport")).toMatchObject([

@@ -1357,20 +1357,30 @@ export function useScreencastSession(
   }, [controller]);
 
   // Listened to armed or not: a wheel over the tile scrolls the tab, and from
-  // a tile without control it asks for control first (`handleWheel`). Still
-  // re-attached on every arm change, in case the overlay mounted after the
-  // effect last ran.
+  // a tile without control it asks for control first (`handleWheel`). Non-passive
+  // touch listeners consume touches on the enabled surface on the main thread so
+  // a delayed previous `touchend` ACK (`TouchActionFilter::ResetTouchAction`)
+  // cannot leak `GestureScrollBegin` / `GesturePinchBegin` and synthesize
+  // `pointercancel`. Still re-attached on arm and lifecycle changes, in case the
+  // overlay mounted after the effect last ran.
   useEffect(() => {
     const button = overlayButtonRef.current;
     if (button === null) return;
     const onWheel = (event: WheelEvent): void => {
       controller.handleWheel(event, button);
     };
+    const onTouch = (event: TouchEvent): void => {
+      if (!button.disabled && event.cancelable) event.preventDefault();
+    };
     button.addEventListener("wheel", onWheel, { passive: false });
+    button.addEventListener("touchstart", onTouch, { passive: false });
+    button.addEventListener("touchmove", onTouch, { passive: false });
     return () => {
       button.removeEventListener("wheel", onWheel);
+      button.removeEventListener("touchstart", onTouch);
+      button.removeEventListener("touchmove", onTouch);
     };
-  }, [armedEpoch, controller]);
+  }, [armedEpoch, controller, planeView.lifecycle]);
 
   // Identical bytes do not trigger a new load. Confirm the fresh sequence
   // after React has revealed the JPEG and the controller has its geometry.
