@@ -603,7 +603,10 @@ async function renderTaskWithSecondTask(
   await waitFor(() => expect(orderSession()).toBeDefined());
 }
 
+const originalClient = state.client;
+
 function resetFixture(): void {
+  state.client = originalClient;
   openTabByTask.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -760,6 +763,8 @@ describe("organization bot-order provider saves", () => {
   it("unlocks after a pool refusal and one identical served read", async () => {
     state.routeToPool.current = true;
     await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    vi.spyOn(toast, "warning");
+    vi.spyOn(toast, "error");
     const refreshCount = botOrderRefreshes().length;
     fireEvent.click(screen.getByRole("button", { name: "save order" }));
     await waitFor(() => expect(state.commands).toHaveLength(1));
@@ -785,6 +790,11 @@ describe("organization bot-order provider saves", () => {
       SERVED_ENTRIES.join(","),
     );
     expect(botOrderRefreshes()).toHaveLength(refreshCount + 1);
+    expect(toast.warning).toHaveBeenCalledWith(
+      "An organization edit couldn't be saved.",
+      { description: "Task organization access denied" },
+    );
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("applies the one pool read after a delayed older order frame", async () => {
@@ -887,7 +897,7 @@ describe("organization bot-order provider saves", () => {
     const refreshQuery = botOrderRefreshQuery();
     if (refreshQuery === undefined)
       throw new Error("expected the bot-order refresh query");
-    const previousUpdatedAt = refreshQuery.state.dataUpdatedAt;
+    const previousUpdateCount = refreshQuery.state.dataUpdateCount;
     resolveNextBotOrderRefresh(
       view(
         [order(NEW_ENTRIES, "4"), orderFor(TASK_B_ID, TASK_B_ENTRIES, "1")],
@@ -896,8 +906,8 @@ describe("organization bot-order provider saves", () => {
     );
     await waitFor(() => {
       expect(refreshQuery.state.fetchStatus).toBe("idle");
-      expect(refreshQuery.state.dataUpdatedAt).toBeGreaterThan(
-        previousUpdatedAt,
+      expect(refreshQuery.state.dataUpdateCount).toBeGreaterThan(
+        previousUpdateCount,
       );
     });
     expect(screen.getByTestId("order-task-b").textContent).toBe(
@@ -998,6 +1008,70 @@ describe("organization bot-order provider saves", () => {
       expect(screen.getByTestId("edit").textContent).toBe(
         `3:${SERVED_ENTRIES.join(",")}`,
       ),
+    );
+  });
+
+  it("replays the last stream orders with the tasks they answered, past a frame without orders", async () => {
+    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    fireEvent.click(screen.getByRole("button", { name: "save order" }));
+    await waitFor(() => expect(state.commands).toHaveLength(1));
+    const call = lastCommand();
+    const command = call.params as OrganizationCommand;
+    const orders = orderSession();
+    const ordinary = ordinarySession();
+    if (orders === undefined || ordinary === undefined)
+      throw new Error("expected organization streams");
+    act(() =>
+      call.resolve({
+        commandId: command.commandId,
+        disposition: "durably-accepted",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("held").textContent).toBe("none"),
+    );
+    const waiting: Pick<OrganizationView, "pending"> = {
+      pending: [
+        {
+          commandIds: [command.commandId],
+          scope: `botOrder:${TASK_ID}`,
+          status: "queued",
+        },
+      ],
+    };
+    deliver(orders, view([order(NEW_ENTRIES, "3")], waiting));
+    await waitFor(() =>
+      expect(screen.getByTestId("edit").textContent).toBe("disabled"),
+    );
+    const failed = taskLabel("Failure frame received");
+    deliver(
+      ordinary,
+      view(undefined, {
+        failures: [failureFor(command.commandId, BOT_ORDER_CONFLICT_MESSAGE)],
+        labels: [failed],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("labels").textContent).toBe(failed.name),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(
+      SERVED_ENTRIES.join(","),
+    );
+
+    // A late frame still showing the failed save is taken without the task,
+    // and the frame after it carries no orders at all.
+    deliver(orders, view([order(NEW_ENTRIES, "3")], waiting));
+    deliver(orders, view(undefined, {}));
+    // The provider takes another client: its order request replays the last
+    // stream answer that carried orders.
+    state.client = { ...originalClient };
+    const replayed = taskLabel("Replay ran");
+    deliver(ordinary, view(undefined, { labels: [replayed] }));
+    await waitFor(() =>
+      expect(screen.getByTestId("labels").textContent).toBe(replayed.name),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(
+      SERVED_ENTRIES.join(","),
     );
   });
 

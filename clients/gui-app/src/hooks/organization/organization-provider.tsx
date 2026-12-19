@@ -58,7 +58,11 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  isHostTransportFailure,
+  isSilentHostError,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 import {
   BOT_ORDER_CONFLICT_MESSAGE,
   botOrderAnswer,
@@ -452,13 +456,18 @@ export function OrganizationProvider({
     options: {
       mutationKey: organizationKeys.command(),
       onError: (error, variables) => {
-        // A Bots-order save the pool refused as a conflict is told as the
-        // host tells the same conflict, which it records as a failure.
+        // A Bots-order save the pool refused is told as the host tells the
+        // same outcome, which it records as a failure: a conflict as one, any
+        // other refusal with its own words. A request that never got an
+        // answer, or was given up, is told as any other.
         if (
           variables.command.action.kind === "botOrder" &&
-          error.message.includes(BOT_ORDER_CONFLICT_MESSAGE)
+          !isSilentHostError(error) &&
+          !isHostTransportFailure(error)
         ) {
-          toastOrganizationFailure("conflict", BOT_ORDER_CONFLICT_MESSAGE);
+          if (error.message.includes(BOT_ORDER_CONFLICT_MESSAGE))
+            toastOrganizationFailure("conflict", BOT_ORDER_CONFLICT_MESSAGE);
+          else toastOrganizationFailure("invalid", error.message);
           return;
         }
         toastFromHostError(error, "Couldn't save organization changes.");
@@ -964,7 +973,10 @@ function OrganizationBotOrderSubscription(props: {
       // the latest answer.
       const answer = take(view);
       answers.streamed(source, answer.orders);
-      lastStreamedTaskIds.current = answer.taskIds;
+      // Paired with the orders `answers` keeps, which only an answer that
+      // carries orders replaces.
+      if (answer.orders !== undefined)
+        lastStreamedTaskIds.current = answer.taskIds;
       acceptBotOrders(answer.orders, answer.taskIds);
     },
   );

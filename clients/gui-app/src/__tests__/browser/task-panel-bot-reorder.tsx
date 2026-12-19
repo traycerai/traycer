@@ -119,7 +119,7 @@ declare global {
   }
 }
 
-const NOW = Date.now();
+const NOW = 1_700_000_000_000;
 useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Bots order test");
 
 function taskChat(
@@ -503,6 +503,7 @@ function buildProbe(
       heldSave = null;
       setTwoLists(false);
       setBots(() => OWN_BOTS);
+      seedSession();
       setEditsContext(true);
       setUnrelated(() => 0);
       measuringListRenders = false;
