@@ -639,7 +639,8 @@ export class BrowserDebugSession {
    * in one turn without hand-back overtaking an awaited press.
    *
    * If the resolved child session detaches while hover moves, `around`, or the
-   * CDP send are in flight, resets pointer state and retries once.
+   * CDP send are in flight, invalidates that session's cached pointer state and
+   * retries once.
    */
   private async dispatchAimedPointer(
     route: ResolvedTargetRoute,
@@ -667,11 +668,20 @@ export class BrowserDebugSession {
         if (attempt > 0) {
           throw new Error("Target frame session detached before dispatch.");
         }
-        this.pointerFrames.reset();
+        this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
         continue;
       }
       if (plan.hoverMoves.length > 0) {
+        let staleDuringHover = false;
         for (const move of plan.hoverMoves) {
+          ensureSendable();
+          if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+            staleDuringHover = true;
+            break;
+          }
+          if (move.session !== null && !move.session.isLive()) {
+            continue;
+          }
           // Hover only: a frame that went away in between has no hover to end.
           await this.webContents.debugger
             .sendCommand(
@@ -682,11 +692,16 @@ export class BrowserDebugSession {
             .catch(() => undefined);
         }
         ensureSendable();
-        if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+        if (
+          staleDuringHover ||
+          (plan.inputSession !== null && !plan.inputSession.isLive())
+        ) {
           if (attempt > 0) {
             throw new Error("Target frame session detached before dispatch.");
           }
-          this.pointerFrames.reset();
+          if (plan.inputSession !== null) {
+            this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
+          }
           continue;
         }
       }
@@ -733,7 +748,9 @@ export class BrowserDebugSession {
           (error instanceof StalePointerSessionError ||
             plan.inputSession?.isLive() === false)
         ) {
-          this.pointerFrames.reset();
+          if (plan.inputSession !== null) {
+            this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
+          }
           continue;
         }
         throw error;

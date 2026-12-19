@@ -18,8 +18,10 @@ import { recordValue, stringValue } from "../guards";
  *
  * A fresh press resolves at its point and keeps subsequent moves, chorded
  * button presses, and releases on that press's frame until the last held
- * button releases. Off-page release sentinels (`x < 0 && y < 0`, e.g.
- * `(-1, -1)`) pass unchanged to the live owning session so they are never
+ * button releases. If a chorded second-button press cannot read a still-live
+ * owner's box, only that second press is refused while keeping the existing
+ * held button's owner intact. Off-page release sentinels (`x < 0 && y < 0`,
+ * e.g. `(-1, -1)`) pass unchanged to the live owning session so they are never
  * remapped inside a scrolled frame, and a failed box read on a still-live
  * owner releases at `(-1, -1)` on that owner rather than dropping to the root.
  * If the owning frame's session ends mid-press (removal, navigation, or
@@ -72,6 +74,7 @@ export interface PointerFramesPort {
 /** Where one input, or one hover move before it, is sent. */
 export interface PointerFrameSend {
   readonly sessionId: string | undefined;
+  readonly session: PointerFrameSession | null;
   readonly x: number;
   readonly y: number;
 }
@@ -101,6 +104,14 @@ interface FrameHop {
 interface Point {
   readonly x: number;
   readonly y: number;
+}
+
+interface ViewportMetrics {
+  readonly pageX: number;
+  readonly pageY: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly scale: number;
 }
 
 /** Deeper than any page nests frames; a cycle cannot hold the input. */
@@ -155,7 +166,29 @@ export class BrowserPointerFrames {
     }
   }
 
-  /** Forgets hover and press state: the next input starts fresh. */
+  /**
+   * Drops cached hover or press state only for `sessionId` (and any dead hops),
+   * preserving an unrelated live frame's active press ownership.
+   */
+  invalidateSession(sessionId: string): void {
+    const hoverCut = this.hover.findIndex(
+      (hop) => hop.session.sessionId === sessionId || !hop.session.isLive(),
+    );
+    if (hoverCut >= 0) {
+      this.hover = this.hover.slice(0, hoverCut);
+    }
+    if (
+      this.pressed !== null &&
+      this.pressed.some(
+        (hop) => hop.session.sessionId === sessionId || !hop.session.isLive(),
+      )
+    ) {
+      this.pressed = null;
+      this.heldButtons.clear();
+    }
+  }
+
+  /** Forgets hover and press state when the guest attachment itself resets. */
   reset(): void {
     this.hover = [];
     this.pressed = null;
@@ -166,14 +199,14 @@ export class BrowserPointerFrames {
     point: Point,
     buttonKey: string | null,
   ): Promise<PointerFramePlan> {
-    // Chorded press of a second button while another button already owns a live
-    // press keeps that owner so releasing the chorded button does not drop it.
-    if (
+    // Chorded press while another button already owns a live press keeps that
+    // owner so releasing or failing the second press never drops the first.
+    const hasOtherHeldButton =
       this.pressed !== null &&
       this.heldButtons.size > 0 &&
       buttonKey !== null &&
-      !this.heldButtons.has(buttonKey)
-    ) {
+      (!this.heldButtons.has(buttonKey) || this.heldButtons.size > 1);
+    if (hasOtherHeldButton && this.pressed !== null) {
       const owner = this.pressed;
       const followed = await this.follow(owner, point);
       if (followed !== null) {
@@ -181,6 +214,11 @@ export class BrowserPointerFrames {
           this.heldButtons.add(buttonKey);
           this.hover = owner;
         });
+      }
+      if (isChainLive(owner)) {
+        throw new Error(
+          "Could not read the owning frame's bounds for chorded press.",
+        );
       }
     }
     const resolved = await this.resolve(point);
@@ -206,7 +244,7 @@ export class BrowserPointerFrames {
         // press ownership intact so the eventual release still hits the owner.
         return {
           hoverMoves: [],
-          input: { sessionId: undefined, ...point },
+          input: rootSend(point),
           inputSession: null,
           commit: () => undefined,
         };
@@ -247,7 +285,7 @@ export class BrowserPointerFrames {
     if (owner !== null && owner.length === 0) {
       return {
         hoverMoves: [],
-        input: { sessionId: undefined, ...point },
+        input: rootSend(point),
         inputSession: null,
         commit: commitOwnerRelease,
       };
@@ -261,7 +299,7 @@ export class BrowserPointerFrames {
       if (isOffPageSentinel(point)) {
         return {
           hoverMoves: [],
-          input: { sessionId: ownerSession.sessionId, ...point },
+          input: sessionSend(ownerSession, point),
           inputSession: ownerSession,
           commit: commitOwnerRelease,
         };
@@ -275,7 +313,7 @@ export class BrowserPointerFrames {
       if (isChainLive(owner)) {
         return {
           hoverMoves: [],
-          input: { sessionId: ownerSession.sessionId, ...OFF_PAGE_RELEASE },
+          input: sessionSend(ownerSession, OFF_PAGE_RELEASE),
           inputSession: ownerSession,
           commit: commitOwnerRelease,
         };
@@ -286,7 +324,7 @@ export class BrowserPointerFrames {
     // the root rather than into a replacement frame that never saw the press.
     return {
       hoverMoves: [],
-      input: { sessionId: undefined, ...point },
+      input: rootSend(point),
       inputSession: null,
       commit: () => {
         this.pressed = null;
@@ -301,7 +339,7 @@ export class BrowserPointerFrames {
     readonly points: readonly PointerFrameSend[];
   }> {
     const hops: FrameHop[] = [];
-    const points: PointerFrameSend[] = [{ sessionId: undefined, ...point }];
+    const points: PointerFrameSend[] = [rootSend(point)];
     let sessionId: string | undefined;
     let at = point;
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
@@ -310,9 +348,31 @@ export class BrowserPointerFrames {
       hops.push(step.hop);
       sessionId = step.hop.session.sessionId;
       at = step.local;
-      points.push({ sessionId, ...at });
+      points.push(sessionSend(step.hop.session, at));
     }
     return { hops, points };
+  }
+
+  private async readViewportMetrics(
+    sessionId: string | undefined,
+  ): Promise<ViewportMetrics | null> {
+    let metrics: Record<string, unknown> | null;
+    try {
+      metrics = recordValue(
+        await this.port.send("Page.getLayoutMetrics", {}, sessionId),
+      );
+    } catch {
+      return null;
+    }
+    const viewport = recordValue(metrics?.["cssVisualViewport"]);
+    return {
+      pageX: finiteOr(viewport?.["pageX"], 0),
+      pageY: finiteOr(viewport?.["pageY"], 0),
+      offsetX: finiteOr(viewport?.["offsetX"], 0),
+      offsetY: finiteOr(viewport?.["offsetY"], 0),
+      // The pinch scale. Page zoom is already in both readings' CSS pixels.
+      scale: finiteOr(viewport?.["scale"], 1) || 1,
+    };
   }
 
   /**
@@ -324,19 +384,8 @@ export class BrowserPointerFrames {
     sessionId: string | undefined,
     point: Point,
   ): Promise<{ readonly hop: FrameHop; readonly local: Point } | null> {
-    let metrics: Record<string, unknown> | null;
-    try {
-      metrics = recordValue(
-        await this.port.send("Page.getLayoutMetrics", {}, sessionId),
-      );
-    } catch {
-      return null;
-    }
-    const viewport = recordValue(metrics?.["cssVisualViewport"]);
-    const pageX = finiteOr(viewport?.["pageX"], 0);
-    const pageY = finiteOr(viewport?.["pageY"], 0);
-    // The pinch scale. Page zoom is already in both readings' CSS pixels.
-    const scale = finiteOr(viewport?.["scale"], 1) || 1;
+    const viewport = await this.readViewportMetrics(sessionId);
+    if (viewport === null) return null;
     let hit: Record<string, unknown> | null;
     try {
       // The hit test reads document coordinates; the input reads the viewport's.
@@ -344,8 +393,8 @@ export class BrowserPointerFrames {
         await this.port.send(
           "DOM.getNodeForLocation",
           {
-            x: Math.round(pageX + point.x / scale),
-            y: Math.round(pageY + point.y / scale),
+            x: Math.round(viewport.pageX + point.x / viewport.scale),
+            y: Math.round(viewport.pageY + point.y / viewport.scale),
             includeUserAgentShadowDOM: true,
             ignorePointerEventsNone: false,
           },
@@ -376,7 +425,13 @@ export class BrowserPointerFrames {
     // Only a frame element names the frame it holds.
     const frameId = stringValue(node?.["frameId"]);
     if (frameId === null) return null;
-    const local = await this.contentPoint(sessionId, ownerNodeId, point, true);
+    const layoutPoint = toLayoutViewport(point, viewport);
+    const local = await this.contentPoint(
+      sessionId,
+      ownerNodeId,
+      layoutPoint,
+      true,
+    );
     if (local === null) return null;
     const session = await this.port.frameSession(
       frameId,
@@ -388,14 +443,15 @@ export class BrowserPointerFrames {
   }
 
   /**
-   * `point` in the coordinates of the frame `ownerNodeId` holds, read from
-   * that element's boxes as they are now; null when the element is gone or,
-   * with `inside`, when the point is not on its content box.
+   * `layoutPoint` (in `sessionId`'s layout viewport) mapped into the
+   * coordinates of the frame `ownerNodeId` holds, read from that element's
+   * boxes as they are now; null when the element is gone or, with `inside`,
+   * when the point is not on its content box.
    */
   private async contentPoint(
     sessionId: string | undefined,
     ownerNodeId: number,
-    point: Point,
+    layoutPoint: Point,
     inside: boolean,
   ): Promise<Point | null> {
     let model: Record<string, unknown> | null;
@@ -429,7 +485,10 @@ export class BrowserPointerFrames {
     const down = { x: content[6] - content[0], y: content[7] - content[1] };
     const determinant = across.x * down.y - across.y * down.x;
     if (determinant === 0) return null;
-    const offset = { x: point.x - content[0], y: point.y - content[1] };
+    const offset = {
+      x: layoutPoint.x - content[0],
+      y: layoutPoint.y - content[1],
+    };
     // The point as fractions along the content box's two edges: its place
     // on the box whatever transform draws it.
     const u = (offset.x * down.y - offset.y * down.x) / determinant;
@@ -467,19 +526,22 @@ export class BrowserPointerFrames {
     hops: readonly FrameHop[],
     point: Point,
   ): Promise<readonly PointerFrameSend[]> {
-    const points: PointerFrameSend[] = [{ sessionId: undefined, ...point }];
+    const points: PointerFrameSend[] = [rootSend(point)];
     let at = point;
     for (const hop of hops) {
       if (!hop.session.isLive()) break;
+      const viewport = await this.readViewportMetrics(hop.parentSessionId);
+      if (viewport === null) break;
+      const layoutPoint = toLayoutViewport(at, viewport);
       const local = await this.contentPoint(
         hop.parentSessionId,
         hop.ownerNodeId,
-        at,
+        layoutPoint,
         false,
       );
       if (local === null) break;
       at = local;
-      points.push({ sessionId: hop.session.sessionId, ...at });
+      points.push(sessionSend(hop.session, at));
     }
     return points;
   }
@@ -514,6 +576,29 @@ export class BrowserPointerFrames {
     if (shared < hops.length) moves.push(points[shared]);
     return moves;
   }
+}
+
+function toLayoutViewport(point: Point, viewport: ViewportMetrics): Point {
+  return {
+    x: viewport.offsetX + point.x / viewport.scale,
+    y: viewport.offsetY + point.y / viewport.scale,
+  };
+}
+
+function rootSend(point: Point): PointerFrameSend {
+  return { sessionId: undefined, session: null, x: point.x, y: point.y };
+}
+
+function sessionSend(
+  session: PointerFrameSession,
+  point: Point,
+): PointerFrameSend {
+  return {
+    sessionId: session.sessionId,
+    session,
+    x: point.x,
+    y: point.y,
+  };
 }
 
 function isChainLive(hops: readonly FrameHop[]): boolean {

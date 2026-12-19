@@ -1830,8 +1830,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
 
     // Point (210, 270) at visual scale 1.5:
     // DOM.getNodeForLocation receives (20 + 210/1.5, 100 + 270/1.5) = (160, 280),
-    // which maps to view (140, 180) inside borderBox view [20..360] x [100..300].
-    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so local is (190, 170).
+    // which maps to layout view (140, 180) inside borderBox view [20..360] x [100..300].
+    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so child-local is (120, 80).
     const wheel = await harness.session.dispatchAround(
       ROOT_TARGET,
       pointerCommand("mouseWheel", 210, 270, {
@@ -1846,6 +1846,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
       () => null,
     );
     expect(wheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    const firstScaledSession = harness.sessionByFrameId.get("oopif-scaled");
+    expect(firstScaledSession).toBeTruthy();
 
     const hitTestCalls = harness.webContents.debugger.commands.filter(
       (cmd) =>
@@ -1873,6 +1875,13 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     expect(retriedWheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
 
     const dispatched = harness.dispatchedMouseCommands();
+    expect(dispatched[0]?.sessionId).toBe(firstScaledSession);
+    expect(Math.round(Number(dispatched[0]?.params["x"]) * 1000) / 1000).toBe(
+      120,
+    );
+    expect(Math.round(Number(dispatched[0]?.params["y"]) * 1000) / 1000).toBe(
+      80,
+    );
     expect(dispatched[0]?.params["deltaX"]).toBe(15);
     expect(dispatched[0]?.params["deltaY"]).toBe(120);
     // Final retried fallback on root has single-scaled deltas (20, 160).
@@ -1880,6 +1889,332 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     expect(last?.sessionId).toBeUndefined();
     expect(last?.params["deltaX"]).toBe(20);
     expect(last?.params["deltaY"]).toBe(160);
+
+    releaseLease();
+  });
+
+  it("refuses a chorded second-button press when the live owner's box read fails without dropping the first button's ownership", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Left down inside OOPIF A.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    // Transient box-read failure on live owner A when right button presses over root:
+    // must refuse ONLY the right press and keep left owned by A.
+    harness.setFailBoxModel(true);
+    const secondPress = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 140, 70, {
+        button: "right",
+        buttons: 3,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(secondPress.ok).toBe(false);
+
+    // Restore box reads; releasing right (never accepted) + left must still deliver to A, never root.
+    harness.setFailBoxModel(false);
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 140, 70, {
+        button: "right",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 140, 70, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        button: cmd.params["button"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "left",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "right",
+        x: 100,
+        y: -130,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "left",
+        x: 100,
+        y: -130,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("preserves an active press owner in frame A when an unrelated wheel over frame B retries after B detaches", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-a",
+            borderBox: { left: 40, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 21,
+            frameId: "oopif-b",
+            borderBox: { left: 400, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "oopif-b",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Left down in frame A.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 100, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const sessionA = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionA).toBeTruthy();
+
+    // Prime frame B's session with a wheel, then fail+detach frame B on the next wheel so it retries.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 500, 250, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: 0,
+        deltaY: 60,
+      }),
+    );
+    const sessionB = harness.sessionByFrameId.get("oopif-b");
+    expect(sessionB).toBeTruthy();
+
+    harness.failNextDispatchAndDetach("oopif-b");
+    const retriedWheel = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 500, 250, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: 0,
+        deltaY: 60,
+      }),
+    );
+    expect(retriedWheel.ok).toBe(true);
+
+    // Drag move and left release outside frame A must STILL go to live owner A!
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 20, 50, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 20, 50, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+
+    const tail = harness.dispatchedMouseCommands().slice(-2);
+    expect(
+      tail.map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: sessionA, type: "mouseMoved", x: -20, y: -150 },
+      { sessionId: sessionA, type: "mouseReleased", x: -20, y: -150 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("aborts remaining hover moves in a sibling-crossing batch when refused during the first leave move", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-a",
+            borderBox: { left: 40, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 21,
+            frameId: "oopif-b",
+            borderBox: { left: 400, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "oopif-b",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Hover into sibling A first.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 100, 250),
+    );
+    const sessionA = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionA).toBeTruthy();
+    const beforeCount = harness.dispatchedMouseCommands().length;
+
+    // Crossing from sibling A into sibling B queues two hover moves:
+    // [0] leave A on sessionA, [1] common-parent move on root at (500, 250), then main move on sessionB.
+    // Refuse during [0] so [1] and main move are never sent.
+    let refusal: string | null = null;
+    harness.setOnNextHoverMove(async () => {
+      await Promise.resolve();
+      refusal = "refused mid-hover-batch";
+    });
+
+    const crossed = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 500, 250),
+      harness.session.inputResetCount(),
+      (send) => send(1),
+      () => refusal,
+    );
+    expect(crossed).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "refused mid-hover-batch",
+        code: null,
+      },
+    });
+
+    expect(
+      harness
+        .dispatchedMouseCommands()
+        .slice(beforeCount)
+        .map((cmd) => ({
+          sessionId: cmd.sessionId,
+          type: cmd.params["type"],
+          x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+          y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+        })),
+    ).toEqual([{ sessionId: sessionA, type: "mouseMoved", x: 460, y: 50 }]);
 
     releaseLease();
   });
