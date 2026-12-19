@@ -27,9 +27,14 @@ const ANDROID_HANDLE_HIT_PX = 44;
 const ANDROID_HANDLE_DROP_PX = 20;
 
 export interface AndroidHandlePlacement {
-  /** The 44px hit target's offset inside the painted frame, in CSS px. */
-  readonly box: { readonly left: number; readonly top: number };
-  /** The 20px teardrop's offset inside the 44px hit target, in CSS px. */
+  /** The hit target's box inside the painted frame, in CSS px. */
+  readonly box: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /** The 20px teardrop's offset relative to `box`, in CSS px. */
   readonly drop: { readonly left: number; readonly top: number };
   /** Which upper corner of the teardrop points at the caret. */
   readonly pointSide: "left" | "right";
@@ -64,6 +69,24 @@ export function boxAt(
     width: `${String((100 * region.width) / frameSize.width)}%`,
     height: `${String((100 * region.height) / frameSize.height)}%`,
   };
+}
+
+/**
+ * Whether `region` intersects the visible frame `[0, width] × [0, height]`.
+ * Touching a frame edge counts as visible so edge-aligned carets keep their
+ * handles; an endpoint scrolled wholly past any edge is omitted rather than
+ * pinned onto the tile.
+ */
+export function regionInFrame(
+  region: FrameRegion,
+  frameSize: ScreencastFrameSize,
+): boolean {
+  return (
+    region.x + region.width >= 0 &&
+    region.x <= frameSize.width &&
+    region.y + region.height >= 0 &&
+    region.y <= frameSize.height
+  );
 }
 
 /**
@@ -153,21 +176,186 @@ export function floatPlacement(input: {
   };
 }
 
+interface RawAndroidHandle {
+  readonly boxLeft: number;
+  readonly boxTop: number;
+  readonly boxWidth: number;
+  readonly boxHeight: number;
+  readonly dropX: number;
+  readonly dropY: number;
+  readonly pointSide: "left" | "right";
+}
+
+interface ScaledFrame {
+  readonly scale: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function rawAndroidHandle(
+  which: "start" | "end",
+  rect: FrameRegion,
+  frame: ScaledFrame,
+): RawAndroidHandle {
+  const start = which === "start";
+  const anchorX = (start ? rect.x : rect.x + rect.width) * frame.scale;
+  const anchorY = (rect.y + rect.height) * frame.scale;
+  const boxWidth = Math.min(ANDROID_HANDLE_HIT_PX, frame.width);
+  const boxHeight = Math.min(ANDROID_HANDLE_HIT_PX, frame.height);
+  const boxLeft = clamp(
+    start ? anchorX - boxWidth : anchorX,
+    0,
+    Math.max(0, frame.width - boxWidth),
+  );
+  const boxTop = clamp(anchorY, 0, Math.max(0, frame.height - boxHeight));
+  const pointsRight = start
+    ? anchorX >= ANDROID_HANDLE_DROP_PX
+    : anchorX + ANDROID_HANDLE_DROP_PX > frame.width;
+  const dropX = clamp(
+    pointsRight ? anchorX - ANDROID_HANDLE_DROP_PX : anchorX,
+    0,
+    Math.max(0, frame.width - ANDROID_HANDLE_DROP_PX),
+  );
+  const dropY = clamp(
+    anchorY,
+    0,
+    Math.max(0, frame.height - ANDROID_HANDLE_DROP_PX),
+  );
+  return {
+    boxLeft,
+    boxTop,
+    boxWidth,
+    boxHeight,
+    dropX,
+    dropY,
+    pointSide: pointsRight ? "right" : "left",
+  };
+}
+
+function toAndroidPlacement(raw: RawAndroidHandle): AndroidHandlePlacement {
+  return {
+    box: {
+      left: raw.boxLeft,
+      top: raw.boxTop,
+      width: raw.boxWidth,
+      height: raw.boxHeight,
+    },
+    drop: {
+      left: raw.dropX - raw.boxLeft,
+      top: raw.dropY - raw.boxTop,
+    },
+    pointSide: raw.pointSide,
+  };
+}
+
+function trimX(
+  item: RawAndroidHandle,
+  newLeft: number,
+  newRight: number,
+): RawAndroidHandle {
+  return {
+    ...item,
+    boxLeft: newLeft,
+    boxWidth: Math.max(0, newRight - newLeft),
+  };
+}
+
+function trimY(
+  item: RawAndroidHandle,
+  newTop: number,
+  newBottom: number,
+): RawAndroidHandle {
+  return {
+    ...item,
+    boxTop: newTop,
+    boxHeight: Math.max(0, newBottom - newTop),
+  };
+}
+
 /**
- * Places an Android teardrop handle inside the painted frame so the 44px hit
- * target and 20px teardrop stay inside `[0, frameW] × [0, frameH]` under
- * `overflow-hidden`. Near an edge where the teardrop cannot hang on its usual
- * side of the caret, it flips to the opposite side so it stays beside the caret
- * and inside the hit target. Returns `null` when the layer has not been
- * measured yet.
+ * Partitions two overlapping handle hit boxes at the midpoint between their
+ * visible teardrop centers along the dominant separation axis so neither
+ * handle's transparent hit padding can cover the other's knob.
  */
-export function androidHandlePlacement(input: {
-  readonly which: "start" | "end";
-  readonly rect: FrameRegion;
+function separateHandlePair(
+  start: RawAndroidHandle,
+  end: RawAndroidHandle,
+): readonly [RawAndroidHandle, RawAndroidHandle] {
+  const overlapsX =
+    Math.max(start.boxLeft, end.boxLeft) <
+    Math.min(start.boxLeft + start.boxWidth, end.boxLeft + end.boxWidth);
+  const overlapsY =
+    Math.max(start.boxTop, end.boxTop) <
+    Math.min(start.boxTop + start.boxHeight, end.boxTop + end.boxHeight);
+  if (!overlapsX || !overlapsY) return [start, end];
+
+  const half = ANDROID_HANDLE_DROP_PX / 2;
+  const startCx = start.dropX + half;
+  const startCy = start.dropY + half;
+  const endCx = end.dropX + half;
+  const endCy = end.dropY + half;
+
+  if (Math.abs(startCx - endCx) >= Math.abs(startCy - endCy)) {
+    const splitX = (startCx + endCx) / 2;
+    if (startCx <= endCx) {
+      return [
+        trimX(
+          start,
+          start.boxLeft,
+          Math.min(start.boxLeft + start.boxWidth, splitX),
+        ),
+        trimX(end, Math.max(end.boxLeft, splitX), end.boxLeft + end.boxWidth),
+      ];
+    }
+    return [
+      trimX(
+        start,
+        Math.max(start.boxLeft, splitX),
+        start.boxLeft + start.boxWidth,
+      ),
+      trimX(end, end.boxLeft, Math.min(end.boxLeft + end.boxWidth, splitX)),
+    ];
+  }
+
+  const splitY = (startCy + endCy) / 2;
+  if (startCy <= endCy) {
+    return [
+      trimY(
+        start,
+        start.boxTop,
+        Math.min(start.boxTop + start.boxHeight, splitY),
+      ),
+      trimY(end, Math.max(end.boxTop, splitY), end.boxTop + end.boxHeight),
+    ];
+  }
+  return [
+    trimY(
+      start,
+      Math.max(start.boxTop, splitY),
+      start.boxTop + start.boxHeight,
+    ),
+    trimY(end, end.boxTop, Math.min(end.boxTop + end.boxHeight, splitY)),
+  ];
+}
+
+/**
+ * Places visible Android teardrop handles inside the painted frame so each hit
+ * target and 20px teardrop stay inside `[0, frameW] × [0, frameH]` under
+ * `overflow-hidden`, and partitions overlapping hit targets at the midpoint
+ * between the two visible teardrops so pressing either knob hits its own
+ * handle. Offscreen endpoints are omitted (`null`). Returns `null` when the
+ * layer has not been measured yet.
+ */
+export function androidHandlePlacements(input: {
+  readonly start: FrameRegion | null;
+  readonly end: FrameRegion | null;
   readonly frameSize: ScreencastFrameSize;
   readonly layer: LayerSize | null;
-}): AndroidHandlePlacement | null {
-  const { which, rect, frameSize, layer } = input;
+}): {
+  readonly start: AndroidHandlePlacement | null;
+  readonly end: AndroidHandlePlacement | null;
+} | null {
+  const { start, end, frameSize, layer } = input;
   if (
     layer === null ||
     layer.width <= 0 ||
@@ -181,33 +369,23 @@ export function androidHandlePlacement(input: {
     layer.width / frameSize.width,
     layer.height / frameSize.height,
   );
-  const frameW = frameSize.width * scale;
-  const frameH = frameSize.height * scale;
-  const start = which === "start";
-  const anchorX = (start ? rect.x : rect.x + rect.width) * scale;
-  const anchorY = (rect.y + rect.height) * scale;
-  const boxLeft = clamp(
-    start ? anchorX - ANDROID_HANDLE_HIT_PX : anchorX,
-    0,
-    Math.max(0, frameW - ANDROID_HANDLE_HIT_PX),
-  );
-  const boxTop = clamp(anchorY, 0, Math.max(0, frameH - ANDROID_HANDLE_HIT_PX));
-  const pointsRight = start
-    ? anchorX >= ANDROID_HANDLE_DROP_PX
-    : anchorX + ANDROID_HANDLE_DROP_PX > frameW;
-  const dropX = clamp(
-    pointsRight ? anchorX - ANDROID_HANDLE_DROP_PX : anchorX,
-    0,
-    Math.max(0, frameW - ANDROID_HANDLE_DROP_PX),
-  );
-  const dropY = clamp(anchorY, 0, Math.max(0, frameH - ANDROID_HANDLE_DROP_PX));
-  const maxOffset = ANDROID_HANDLE_HIT_PX - ANDROID_HANDLE_DROP_PX;
+  const frame: ScaledFrame = {
+    scale,
+    width: frameSize.width * scale,
+    height: frameSize.height * scale,
+  };
+  const rawStart =
+    start !== null ? rawAndroidHandle("start", start, frame) : null;
+  const rawEnd = end !== null ? rawAndroidHandle("end", end, frame) : null;
+  if (rawStart !== null && rawEnd !== null) {
+    const [sepStart, sepEnd] = separateHandlePair(rawStart, rawEnd);
+    return {
+      start: toAndroidPlacement(sepStart),
+      end: toAndroidPlacement(sepEnd),
+    };
+  }
   return {
-    box: { left: boxLeft, top: boxTop },
-    drop: {
-      left: clamp(dropX - boxLeft, 0, maxOffset),
-      top: clamp(dropY - boxTop, 0, maxOffset),
-    },
-    pointSide: pointsRight ? "right" : "left",
+    start: rawStart !== null ? toAndroidPlacement(rawStart) : null,
+    end: rawEnd !== null ? toAndroidPlacement(rawEnd) : null,
   };
 }

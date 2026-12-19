@@ -326,6 +326,123 @@ describe("BrowserTouchLayer handles", () => {
     });
   });
 
+  it("partitions overlapping Android handle hit boxes on short edge selections so each knob center stays inside its own handle", () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(390);
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(600);
+    onTestFinished(() => {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+    });
+    const frame: ScreencastFrameSize = { width: 520, height: 800 };
+
+    for (const pair of [
+      {
+        start: { x: 492, y: 200, width: 2, height: 20 },
+        end: { x: 518, y: 200, width: 2, height: 20 },
+      },
+      {
+        start: { x: 0, y: 200, width: 2, height: 20 },
+        end: { x: 10, y: 200, width: 2, height: 20 },
+      },
+    ] as const) {
+      cleanup();
+      const { container } = mountWith(
+        selected({ start: pair.start, end: pair.end, editable: false }),
+        {
+          platform: "android",
+          frameSize: frame,
+          interactive: true,
+          fieldCaret: null,
+        },
+      );
+      const startHandle = handle(container, "start");
+      const endHandle = handle(container, "end");
+      const startDrop = startHandle.firstElementChild;
+      const endDrop = endHandle.firstElementChild;
+      if (
+        !(startDrop instanceof HTMLElement) ||
+        !(endDrop instanceof HTMLElement)
+      ) {
+        throw new Error("expected handle teardrops");
+      }
+
+      const startLeft = Number.parseFloat(startHandle.style.left);
+      const startWidth = Number.parseFloat(startHandle.style.width);
+      const endLeft = Number.parseFloat(endHandle.style.left);
+      const endWidth = Number.parseFloat(endHandle.style.width);
+      const startKnobCx =
+        startLeft + Number.parseFloat(startDrop.style.left) + 10;
+      const endKnobCx = endLeft + Number.parseFloat(endDrop.style.left) + 10;
+
+      expect(startWidth).toBeGreaterThan(0);
+      expect(endWidth).toBeGreaterThan(0);
+      expect(startLeft + startWidth).toBeLessThanOrEqual(endLeft);
+      expect(startKnobCx).toBeGreaterThanOrEqual(startLeft);
+      expect(startKnobCx).toBeLessThanOrEqual(startLeft + startWidth);
+      expect(endKnobCx).toBeGreaterThanOrEqual(endLeft);
+      expect(endKnobCx).toBeLessThanOrEqual(endLeft + endWidth);
+    }
+  });
+
+  it.each(["android", "ios"] as const)(
+    "omits %s selection handles whose carets scrolled completely offscreen",
+    (platform) => {
+      const widthSpy = vi
+        .spyOn(HTMLElement.prototype, "clientWidth", "get")
+        .mockReturnValue(390);
+      const heightSpy = vi
+        .spyOn(HTMLElement.prototype, "clientHeight", "get")
+        .mockReturnValue(600);
+      onTestFinished(() => {
+        widthSpy.mockRestore();
+        heightSpy.mockRestore();
+      });
+      const frame: ScreencastFrameSize = { width: 520, height: 800 };
+      const { rerender, container } = mountWith(
+        selected({
+          start: { x: 40, y: -100, width: 2, height: 20 },
+          end: { x: 518, y: 200, width: 2, height: 20 },
+          editable: false,
+        }),
+        { platform, frameSize: frame, interactive: true, fieldCaret: null },
+      );
+
+      expect(
+        container.querySelector('[data-selection-handle="start"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-selection-handle="end"]'),
+      ).not.toBeNull();
+
+      rerender(
+        selected({
+          start: { x: 0, y: 200, width: 2, height: 20 },
+          end: { x: 200, y: 850, width: 2, height: 20 },
+          editable: false,
+        }),
+      );
+      expect(
+        container.querySelector('[data-selection-handle="start"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-selection-handle="end"]'),
+      ).toBeNull();
+
+      rerender(
+        selected({
+          start: { x: -40, y: 200, width: 2, height: 20 },
+          end: { x: 560, y: 200, width: 2, height: 20 },
+          editable: false,
+        }),
+      );
+      expect(container.querySelector("[data-selection-handle]")).toBeNull();
+    },
+  );
+
   it("keeps the vertical fallback anchor inside a short tile on iOS so a menu does not overflow vertically", () => {
     const placement = floatPlacement({
       anchor: { x: 500, y: 0, width: 20, height: 100 },

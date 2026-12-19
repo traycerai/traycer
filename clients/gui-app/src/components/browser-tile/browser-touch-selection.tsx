@@ -37,11 +37,13 @@ import {
   type TouchUiPlatform,
 } from "./browser-touch-labels";
 import {
-  androidHandlePlacement,
+  androidHandlePlacements,
   boxAt,
   floatPlacement,
   placeAt,
+  regionInFrame,
   visibleRegion,
+  type AndroidHandlePlacement,
   type FloatPlacement,
   type LayerSize,
 } from "./browser-touch-placement";
@@ -135,19 +137,15 @@ export function BrowserTouchLayer(props: {
       data-touch-ui={platform}
     >
       <div className="absolute inset-0 m-auto" style={containBox(frameSize)}>
-        {selection === null
-          ? null
-          : (["start", "end"] as const).map((which) => (
-              <SelectionHandle
-                key={which}
-                which={which}
-                rect={selection[which]}
-                frameSize={frameSize}
-                layer={size}
-                platform={platform}
-                held={held}
-              />
-            ))}
+        {selection === null ? null : (
+          <SelectionHandles
+            selection={selection}
+            frameSize={frameSize}
+            layer={size}
+            platform={platform}
+            held={held}
+          />
+        )}
         {bar === null || size === null ? null : (
           <SelectionBar
             placement={floatPlacement({
@@ -478,6 +476,59 @@ function keepFocus(event: ReactMouseEvent): void {
 }
 
 /**
+ * Renders the selection's visible handles, omitting any endpoint scrolled
+ * completely offscreen and partitioning overlapping Android edge hit boxes.
+ */
+function SelectionHandles(props: {
+  readonly selection: ScreencastTouchSelection;
+  readonly frameSize: ScreencastFrameSize;
+  readonly layer: LayerSize | null;
+  readonly platform: TouchUiPlatform;
+  readonly held: HeldHandle;
+}): ReactElement {
+  const { selection, frameSize, layer, platform, held } = props;
+  const startRect = regionInFrame(selection.start, frameSize)
+    ? selection.start
+    : null;
+  const endRect = regionInFrame(selection.end, frameSize)
+    ? selection.end
+    : null;
+  const placed =
+    platform === "android"
+      ? androidHandlePlacements({
+          start: startRect,
+          end: endRect,
+          frameSize,
+          layer,
+        })
+      : null;
+  return (
+    <>
+      {startRect === null ? null : (
+        <SelectionHandle
+          which="start"
+          rect={startRect}
+          frameSize={frameSize}
+          androidPlaced={placed?.start ?? null}
+          platform={platform}
+          held={held}
+        />
+      )}
+      {endRect === null ? null : (
+        <SelectionHandle
+          which="end"
+          rect={endRect}
+          frameSize={frameSize}
+          androidPlaced={placed?.end ?? null}
+          platform={platform}
+          held={held}
+        />
+      )}
+    </>
+  );
+}
+
+/**
  * One end's handle. Android draws a teardrop hanging from the caret's foot,
  * pointing into the selection; iOS a lollipop along the caret, its knob above
  * the start and below the end, with a finger's reach on the knob's side
@@ -488,11 +539,11 @@ function SelectionHandle(props: {
   readonly which: ScreencastSelectionHandle;
   readonly rect: FrameRegion;
   readonly frameSize: ScreencastFrameSize;
-  readonly layer: LayerSize | null;
+  readonly androidPlaced: AndroidHandlePlacement | null;
   readonly platform: TouchUiPlatform;
   readonly held: HeldHandle;
 }): ReactElement {
-  const { rect, frameSize, layer, which, held } = props;
+  const { rect, frameSize, androidPlaced, which, held } = props;
   const start = which === "start";
   useEffect(() => held.release, [held.release]);
   const point = (
@@ -553,25 +604,32 @@ function SelectionHandle(props: {
       </div>
     );
   }
-  const placed = androidHandlePlacement({ which, rect, frameSize, layer });
-  if (placed !== null) {
+  if (androidPlaced !== null) {
     return (
       <div
         aria-hidden
         data-selection-handle={which}
         data-text-entry-popup=""
-        className="pointer-events-auto absolute size-11 touch-none"
-        style={{ left: placed.box.left, top: placed.box.top }}
+        className="pointer-events-auto absolute touch-none"
+        style={{
+          left: androidPlaced.box.left,
+          top: androidPlaced.box.top,
+          width: androidPlaced.box.width,
+          height: androidPlaced.box.height,
+        }}
         {...handlers}
       >
         <div
           className={cn(
-            "absolute size-5 rounded-full bg-primary",
-            placed.pointSide === "right"
+            "pointer-events-none absolute size-5 rounded-full bg-primary",
+            androidPlaced.pointSide === "right"
               ? "rounded-tr-none"
               : "rounded-tl-none",
           )}
-          style={{ left: placed.drop.left, top: placed.drop.top }}
+          style={{
+            left: androidPlaced.drop.left,
+            top: androidPlaced.drop.top,
+          }}
         />
       </div>
     );

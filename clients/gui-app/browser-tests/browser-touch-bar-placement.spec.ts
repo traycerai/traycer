@@ -305,6 +305,108 @@ test("Android's handles at left, right and bottom frame edges stay inside the ti
   }
 });
 
+test("Android's short selections at right and left edges send each visible knob press to its own handle", async ({
+  page,
+}) => {
+  for (const pair of [
+    {
+      name: "short right-edge",
+      start: { x: 492, y: 200, width: 2, height: 20 },
+      end: { x: 518, y: 200, width: 2, height: 20 },
+    },
+    {
+      name: "short left-edge",
+      start: { x: 0, y: 200, width: 2, height: 20 },
+      end: { x: 10, y: 200, width: 2, height: 20 },
+    },
+  ] as const) {
+    await show(page, selectionScene("android", pair.start, pair.end));
+    const layer = await placed(page, page.getByRole("toolbar"));
+
+    for (const which of ["start", "end"] as const) {
+      const handle = page.locator(`[data-selection-handle="${which}"]`);
+      const drop = handle.locator("> div");
+      const handleBox = await boxOf(handle);
+      const dropBox = await boxOf(drop);
+      expectInside(handleBox, layer, `${pair.name} ${which} handle`);
+      expectInside(dropBox, layer, `${pair.name} ${which} drop`);
+
+      const cx = dropBox.x + dropBox.width / 2;
+      const cy = dropBox.y + dropBox.height / 2;
+      await page.mouse.move(cx, cy);
+      await page.mouse.down();
+      await page.mouse.up();
+      const begins = await page.evaluate(
+        () => window.__touchBarHandleBegins ?? [],
+      );
+      const last = begins.at(-1);
+      expect(last?.which, `${pair.name} ${which} knob hit`).toBe(which);
+      expect(Math.abs((last?.clientX ?? -999) - cx)).toBeLessThanOrEqual(1);
+      expect(Math.abs((last?.clientY ?? -999) - cy)).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+test("Android omits offscreen endpoints during scroll while keeping an on-screen edge handle hittable", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "android",
+      { x: 40, y: -100, width: 2, height: 20 },
+      { x: 518, y: 200, width: 2, height: 20 },
+    ),
+  );
+  const layer = await placed(page, page.getByRole("toolbar"));
+  await expect(page.locator('[data-selection-handle="start"]')).toHaveCount(0);
+  const endHandle = page.locator('[data-selection-handle="end"]');
+  const endDrop = endHandle.locator("> div");
+  const endDropBox = await boxOf(endDrop);
+  expectInside(await boxOf(endHandle), layer, "on-screen right end handle");
+  expectInside(endDropBox, layer, "on-screen right end drop");
+  await page.mouse.move(
+    endDropBox.x + endDropBox.width / 2,
+    endDropBox.y + endDropBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const endBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(endBegins.at(-1)?.which).toBe("end");
+
+  await show(
+    page,
+    selectionScene(
+      "android",
+      { x: 0, y: 200, width: 2, height: 20 },
+      { x: 200, y: 900, width: 2, height: 20 },
+    ),
+  );
+  const secondLayer = await placed(page, page.getByRole("toolbar"));
+  await expect(page.locator('[data-selection-handle="end"]')).toHaveCount(0);
+  const startHandle = page.locator('[data-selection-handle="start"]');
+  const startDrop = startHandle.locator("> div");
+  const startDropBox = await boxOf(startDrop);
+  expectInside(
+    await boxOf(startHandle),
+    secondLayer,
+    "on-screen left start handle",
+  );
+  expectInside(startDropBox, secondLayer, "on-screen left start drop");
+  await page.mouse.move(
+    startDropBox.x + startDropBox.width / 2,
+    startDropBox.y + startDropBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const startBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(startBegins.at(-1)?.which).toBe("start");
+});
+
 for (const platform of ["android", "ios"] as const) {
   test(`${platform}'s bar for a tall, narrow selection at the left or right edge keeps every action inside the tile`, async ({
     page,
