@@ -29,7 +29,10 @@ import type {
   SandboxArtifactReply,
   SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
-import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import {
+  epicReadArtifactObjectRequestSchema,
+  type EpicReadArtifactObjectResponse,
+} from "@traycer/protocol/host/epic/artifact-objects";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import {
@@ -39,6 +42,9 @@ import {
 } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import { createJoiningReadArtifactObject } from "@/lib/host/test-support/joining-read-artifact-object";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -111,16 +117,15 @@ function dispatchSignalOf(options: unknown): object | null {
 }
 
 /**
- * What a host client does with an address request: it is refused at send when
- * its dispatch guard says so, as the real client does, and otherwise recorded
- * and answered from `urlAnswer` or `urlResponse`.
+ * What a host client does once an address request is dispatched: it is refused
+ * when the request's own dispatch guard says so, as the real client does, and
+ * otherwise recorded and answered from `urlAnswer` or `urlResponse`.
  */
-function answerAddressRequest(
+function sendAddressRequest(
   client: unknown,
   params: unknown,
   options: unknown,
 ): Promise<EpicReadArtifactObjectResponse> {
-  mocks.mintCalls.push(params);
   if (!hostDispatchIsCurrent(dispatchSignalOf(options)))
     return Promise.reject(
       new HostRequestAbortedError({
@@ -137,13 +142,23 @@ function answerAddressRequest(
     : mocks.urlAnswer();
 }
 
+/** An address request made on a client that sends each one by itself. */
+function callAddressRequest(
+  client: unknown,
+  params: unknown,
+  options: unknown,
+): Promise<EpicReadArtifactObjectResponse> {
+  mocks.mintCalls.push(params);
+  return sendAddressRequest(client, params, options);
+}
+
 /** The host-id client, which can only be asked for an address. */
 function urlClientStandIn(hostId: string): object {
   const client = { hostId };
   Object.defineProperty(client, "requestWithOptions", {
     enumerable: false,
     value: (_method: string, params: unknown, options: unknown) =>
-      answerAddressRequest(client, params, options),
+      callAddressRequest(client, params, options),
   });
   return client;
 }
@@ -1762,24 +1777,49 @@ describe("<FileArtifactViewer /> media in a browser", () => {
   });
 });
 
-function switchableGuard(initial: {
-  maySend: boolean;
-  waits: boolean;
-  holds: boolean;
-}) {
-  const state = { ...initial };
-  // The requester a guarded request goes through, which is none of the
-  // host-id clients the viewer would otherwise ask.
+/**
+ * A guarded requester: the fake client with every address request routed as
+ * `route` says. `client` is the requester itself, so a request records which
+ * one it was made on.
+ */
+function addressClientOver(
+  route: (
+    client: HostClient<HostRpcRegistry>,
+    params: unknown,
+    options: unknown,
+  ) => Promise<EpicReadArtifactObjectResponse>,
+): HostClient<HostRpcRegistry> {
   const { hostClient } = createFakeEpicIndexQuestions(new QueryClient());
   const client = new Proxy(hostClient, {
     get: (target, property, receiver) => {
       const value: unknown = Reflect.get(target, property, receiver);
       return property === "requestWithOptions"
         ? (_method: string, params: unknown, options: unknown) =>
-            answerAddressRequest(client, params, options)
+            route(client, params, options)
         : value;
     },
   });
+  return client;
+}
+
+/** A requester through a real request coordinator, which joins identical queued reads. */
+function joiningClient(): HostClient<HostRpcRegistry> {
+  const joining = createJoiningReadArtifactObject();
+  return addressClientOver((client, params, options) => {
+    mocks.mintCalls.push(params);
+    return joining(
+      epicReadArtifactObjectRequestSchema.parse(params),
+      undefined,
+      () => sendAddressRequest(client, params, options),
+    );
+  });
+}
+
+function guardOver(
+  client: HostClient<HostRpcRegistry>,
+  initial: { maySend: boolean; waits: boolean; holds: boolean },
+) {
+  const state = { ...initial };
   const guard: ArtifactObjectGuard = {
     scope: "guard-scope",
     client,
@@ -1788,6 +1828,16 @@ function switchableGuard(initial: {
     holds: () => state.holds,
   };
   return { guard, state };
+}
+
+function switchableGuard(initial: {
+  maySend: boolean;
+  waits: boolean;
+  holds: boolean;
+}) {
+  // The requester a guarded request goes through, which is none of the
+  // host-id clients the viewer would otherwise ask.
+  return guardOver(addressClientOver(callAddressRequest), initial);
 }
 
 function renderGuarded(
@@ -2340,6 +2390,180 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     guarded.state.maySend = true;
     view.refresh();
 
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(2);
+  });
+
+  describe("two viewers whose address requests the host joins", () => {
+    /** Two published remote files' viewers, each under a guard of its own, on one coordinated requester. */
+    function mountPair() {
+      const downloadUrl = nativeDownloadShell();
+      const client = joiningClient();
+      const a = guardOver(client, { maySend: true, waits: false, holds: true });
+      const b = guardOver(client, { maySend: true, waits: false, holds: true });
+      const blocker = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? blocker.promise
+          : Promise.resolve({
+              kind: "url",
+              url: SIGNED,
+              expiresAt: Date.now() + 60_000,
+            });
+      const spansA = servingSpan(DOWNLOAD_BYTES);
+      const spansB = servingSpan(DOWNLOAD_BYTES);
+      const object = objectOf(
+        DOWNLOAD_BYTES,
+        "a".repeat(64),
+        "application/octet-stream",
+      );
+      const viewerWith = (
+        guard: ArtifactObjectGuard,
+        readSpan: ArtifactReadSpan,
+      ) => (
+        <FileArtifactViewer
+          epicId="epic-1"
+          hostId="host-1"
+          name="data.bin"
+          object={object}
+          readSpan={readSpan}
+          guard={guard}
+          toolbarControls={null}
+        />
+      );
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          {viewerWith(a.guard, spansA.readSpan)}
+          {viewerWith(b.guard, spansB.readSpan)}
+        </QueryClientProvider>,
+      );
+      const presses = screen.getAllByRole("button", { name: "Download" });
+      expect(presses).toHaveLength(2);
+      const [pressA, pressB] = presses;
+      // An identical address request is active, so the presses queue behind
+      // it as one job of their own.
+      const active = client.requestWithOptions(
+        "epic.readArtifactObject",
+        {
+          epicId: "epic-1",
+          sha256: "a".repeat(64),
+          want: { kind: "url" },
+        },
+        {
+          signal: undefined,
+          dispatchSignal: new AbortController().signal,
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+        },
+      );
+      return {
+        a,
+        b,
+        pressA,
+        pressB,
+        downloadUrl,
+        spansA,
+        spansB,
+        release: () =>
+          blocker.resolve({
+            kind: "bytes",
+            bytesBase64: "",
+            offset: 0,
+            totalBytes: 0,
+            mediaType: "application/octet-stream",
+          }),
+        active,
+      };
+    }
+
+    it("asks again for the press whose own answer still allows it when the joined one's refuses", async () => {
+      const pair = mountPair();
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(pair.pressA);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+      fireEvent.click(pair.pressB);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(3));
+
+      pair.a.state.maySend = false;
+      pair.release();
+      await pair.active;
+
+      await waitFor(() => expect(pair.downloadUrl).toHaveBeenCalledTimes(1));
+      expect(pair.downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      // B was asked for twice: once joined to A's job, which A's answer
+      // withdrew, and once of its own.
+      expect(mocks.mintCalls).toHaveLength(4);
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+      );
+      expect(pair.spansB.requests).toEqual([]);
+      expect(mocks.urlRequests).toHaveLength(2);
+    });
+
+    it("asks nothing more for a press whose own answer refuses too", async () => {
+      const pair = mountPair();
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(pair.pressA);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+      fireEvent.click(pair.pressB);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(3));
+
+      pair.a.state.maySend = false;
+      pair.b.state.maySend = false;
+      pair.release();
+      await pair.active;
+
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(2),
+      );
+      expect(pair.downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.urlRequests).toHaveLength(1);
+      expect(mocks.mintCalls).toHaveLength(3);
+    });
+  });
+
+  it("shows loading, not a failure, for a stream reply discarded while the answer is awaited, then plays once it names the object", async () => {
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const answer: EpicReadArtifactObjectResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const held = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () =>
+      mocks.urlRequests.length === 1 ? held.promise : Promise.resolve(answer);
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    guarded.state.waits = true;
+    view.refresh();
+    held.resolve(answer);
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(await screen.findByText("Loading media…")).toBeTruthy();
+    expect(
+      screen.queryByText("This file can't be played here. Save it to open it."),
+    ).toBeNull();
+    expect(view.container.querySelector("video")).toBeNull();
+    guarded.state.maySend = true;
+    guarded.state.waits = false;
+    view.refresh();
     await waitFor(() =>
       expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
         SIGNED,

@@ -30,7 +30,10 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import type {
+  EpicReadArtifactObjectRequest,
+  EpicReadArtifactObjectResponse,
+} from "@traycer/protocol/host/epic/artifact-objects";
 import type {
   EpicIndexContent,
   EpicIndexPinnedRow,
@@ -109,6 +112,14 @@ const SUPERSEDED: EpicReadArtifactObjectResponse = {
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 const tokens = new WeakMap<object, number>();
 let lastToken = 0;
+/**
+ * The readers handed out under each scope. Readers of one scope read for the
+ * same requester, authority and artifact, and their viewers share what is
+ * read (a query keyed by the scope runs one viewer's read for all of them),
+ * so a reader reads while any reader of its scope is handed out: closing one
+ * viewer withdraws no read another viewer of the artifact still waits on.
+ */
+const handedOutReaders = new Map<string, Set<object>>();
 
 /** A number naming `value` for as long as it lives. */
 function tokenOf(value: object): number {
@@ -211,17 +222,29 @@ function createIndexContentReader(input: {
   readonly artifactId: string;
 }): {
   readonly reader: IndexContentReader;
-  /** Whether this reader is the one handed out: only that one reads. */
+  /**
+   * Whether this reader is handed out: it reads only while it, or another
+   * reader of its scope, is.
+   */
   readonly setHandedOut: (handedOut: boolean) => void;
 } {
   const { session, client, binding, artifactId } = input;
+  const scope = JSON.stringify([
+    tokenOf(session),
+    tokenOf(client),
+    binding.hostId,
+    binding.userId,
+    binding.epoch,
+    artifactId,
+  ]);
+  const self = {};
   let handedOut = true;
   // What bytes already read are served under: they stay servable through a
   // reconnect and while the pin waits or retains them.
   const authorityHolds = (sha256: string): boolean => {
     const ready = readHostReadiness(client);
     return (
-      handedOut &&
+      (handedOut || handedOutReaders.has(scope)) &&
       ready.hostId === binding.hostId &&
       ready.requestContextUserId === binding.userId &&
       getEpicSessionController().readArtifactIndexSession(session.epicId) ===
@@ -242,54 +265,65 @@ function createIndexContentReader(input: {
   const waits = (sha256: string): boolean =>
     readArtifactPin(session, artifactId, "content").state === "pending" &&
     authorityHolds(sha256);
+  /**
+   * A span read, sent only on the pin's own answer naming the object.
+   * `rejoins` is how many more times it is asked again after the host
+   * withdrew it, unsent, before its own answer was consulted: the host may
+   * hold it together with an identical read of another artifact with the
+   * same bytes, sent only if that artifact's answer allows it.
+   */
+  const readOnce = async (
+    method: "epic.readArtifactObject",
+    params: EpicReadArtifactObjectRequest,
+    signal: AbortSignal,
+    rejoins: number,
+  ): Promise<EpicReadArtifactObjectResponse> => {
+    const { sha256 } = params;
+    const holds = (): boolean => authorityHolds(sha256);
+    if (
+      !holds() ||
+      !(await liveAnswerNames(session, artifactId, sha256, signal))
+    )
+      return SUPERSEDED;
+    const dispatch = { asked: false, withdrawn: false };
+    try {
+      const response = await client.requestWithOptions(method, params, {
+        signal,
+        dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
+          dispatch.asked = true;
+          dispatch.withdrawn = !maySend(sha256);
+          return !dispatch.withdrawn && readHostReadiness(client).canExecute;
+        }),
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+      });
+      return holds() ? response : SUPERSEDED;
+    } catch (error) {
+      if (!holds()) return SUPERSEDED;
+      if (
+        !(error instanceof HostRequestAbortedError) ||
+        error.mayHaveDispatched ||
+        signal.aborted
+      )
+        throw error;
+      // Withdrawn by the pin's answer before it was sent, while the pin
+      // still names the object: it waits for the pin's next answer again.
+      if (dispatch.withdrawn) return readOnce(method, params, signal, rejoins);
+      if (!dispatch.asked && rejoins > 0)
+        return readOnce(method, params, signal, rejoins - 1);
+      throw error;
+    }
+  };
   const readSpan = createHostObjectReader({
     epicId: session.epicId,
-    request: async function read(method, params, signal) {
-      const { sha256 } = params;
-      const holds = (): boolean => authorityHolds(sha256);
-      if (
-        !holds() ||
-        !(await liveAnswerNames(session, artifactId, sha256, signal))
-      )
-        return SUPERSEDED;
-      const dispatch: { withdrawn: boolean } = { withdrawn: false };
-      try {
-        const response = await client.requestWithOptions(method, params, {
-          signal,
-          dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
-            dispatch.withdrawn = !maySend(sha256);
-            return !dispatch.withdrawn && readHostReadiness(client).canExecute;
-          }),
-          responseTimeoutMs: null,
-          requiredHostMethodVersion: null,
-          idempotencyKey: null,
-        });
-        return holds() ? response : SUPERSEDED;
-      } catch (error) {
-        if (!holds()) return SUPERSEDED;
-        // Withdrawn by the pin's answer before it was sent, while the pin
-        // still names the object: it waits for the pin's next answer again.
-        if (
-          dispatch.withdrawn &&
-          error instanceof HostRequestAbortedError &&
-          !error.mayHaveDispatched &&
-          !signal.aborted
-        )
-          return read(method, params, signal);
-        throw error;
-      }
-    },
+    // Asked again at most once after another reader's answer withdrew it, so
+    // a host that keeps withdrawing it unasked fails the read.
+    request: (method, params, signal) => readOnce(method, params, signal, 1),
   });
   return {
     reader: {
-      scope: JSON.stringify([
-        tokenOf(session),
-        tokenOf(client),
-        binding.hostId,
-        binding.userId,
-        binding.epoch,
-        artifactId,
-      ]),
+      scope,
       hostId: binding.hostId,
       client,
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
@@ -299,6 +333,11 @@ function createIndexContentReader(input: {
     },
     setHandedOut: (next) => {
       handedOut = next;
+      const readers = handedOutReaders.get(scope) ?? new Set<object>();
+      if (next) readers.add(self);
+      else readers.delete(self);
+      if (readers.size === 0) handedOutReaders.delete(scope);
+      else handedOutReaders.set(scope, readers);
     },
   };
 }
@@ -326,7 +365,8 @@ function useIndexContentReader(artifactId: string): IndexContentReader | null {
           }),
     [session, client, hostId, userId, epoch, artifactId],
   );
-  // Only the reader handed out last reads; an unmounted one reads nothing.
+  // A replaced or unmounted reader reads only for another viewer still
+  // holding a reader of its scope.
   useLayoutEffect(() => {
     if (made === null) return undefined;
     made.setHandedOut(true);

@@ -25,6 +25,10 @@ import {
   type EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createJoiningReadArtifactObject,
+  type JoiningReadArtifactObject,
+} from "@/lib/host/test-support/joining-read-artifact-object";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
@@ -221,6 +225,10 @@ const dispatchHold: {
   gate: Promise<void> | null;
   readonly sending: Array<Promise<unknown>>;
 } = { gate: null, sending: [] };
+/** While set, byte reads go through a real request coordinator, which joins identical queued reads. */
+const joining: {
+  route: JoiningReadArtifactObject | null;
+} = { route: null };
 /** Objects whose read is checked at dispatch, after its gate, as a queued request is. */
 const queuedDispatch = new Set<string>();
 /** Settles when a queued read of the object is withdrawn at dispatch. */
@@ -329,7 +337,9 @@ function sessionRequester(
             mediaType: "application/octet-stream",
           };
         };
-        return answer();
+        return joining.route === null
+          ? answer()
+          : joining.route(request, undefined, answer);
       };
     },
   });
@@ -481,6 +491,32 @@ function mountTile(node: EpicArtifactRef): {
   );
   const view = render(tree(node));
   return { show: (next) => view.rerender(tree(next)) };
+}
+
+/** Tiles of one task side by side; `close` takes one away by its instance. */
+function mountTiles(nodes: readonly EpicArtifactRef[]): {
+  readonly close: (instanceId: string) => void;
+} {
+  const tree = (open: readonly EpicArtifactRef[]) => (
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <TabHostContext.Provider value="host-tile">
+          {open.map((node) => (
+            <ObjectArtifactTile
+              key={node.instanceId}
+              node={node}
+              epicId={EPIC_ID}
+            />
+          ))}
+        </TabHostContext.Provider>
+      </WhenSessionOpen>
+    </rig.Wrapper>
+  );
+  const view = render(tree(nodes));
+  return {
+    close: (instanceId) =>
+      view.rerender(tree(nodes.filter((n) => n.instanceId !== instanceId))),
+  };
 }
 
 /** A tile open in a task's view tab, which is what gives its page's links a tree to open in. */
@@ -652,6 +688,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     refused.clear();
     gates.clear();
     queuedDispatch.clear();
+    joining.route = null;
     dispatchHold.gate = null;
     dispatchHold.sending.length = 0;
     withdrawals.clear();
@@ -798,6 +835,76 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     expect(await held.result).toEqual({ unavailable: "failed" });
     expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+  });
+
+  it("sends a read again for the artifact whose answer still names the object when the host withdrew the identical read of another artifact it had joined", async () => {
+    const headOf = (id: string, sha: string, revision: number) =>
+      pageEntry(confirmedHead({ "index.html": sha }, revision), {
+        id,
+        folderName: id,
+      });
+    rig.lane.upsert([headOf("x", PAGE_SHA, 1), headOf("y", PAGE_SHA, 1)]);
+    mountTiles([
+      { ...NODE, id: "x", instanceId: "instance-x" },
+      { ...NODE, id: "y", instanceId: "instance-y" },
+    ]);
+    const sourceOf = (artifactId: string): ArtifactSource => {
+      const found = mocks.sandboxProps
+        .filter(
+          ({ source }) =>
+            source.kind === "artifact" && source.artifactId === artifactId,
+        )
+        .at(-1)?.source;
+      if (found?.kind !== "artifact")
+        throw new Error(`no source for ${artifactId}`);
+      return found;
+    };
+    await waitFor(() => {
+      sourceOf("x");
+      sourceOf("y");
+    });
+    const x = sourceOf("x");
+    const y = sourceOf("y");
+    joining.route = createJoiningReadArtifactObject();
+    queuedDispatch.add(PAGE_SHA);
+    const readOf = {
+      epicId: EPIC_ID,
+      sha256: PAGE_SHA,
+      want: { kind: "range" as const, offset: 0, length: 8 },
+    };
+    // An identical read is active, so X's read queues behind it as a job of
+    // its own and Y's identical read joins that job.
+    const active = holdReadsOf(PAGE_SHA);
+    const client = mocks.sessionClient;
+    if (client === null) throw new Error("no session client");
+    const busy = client.requestWithOptions("epic.readArtifactObject", readOf, {
+      signal: undefined,
+      dispatchSignal: new AbortController().signal,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      idempotencyKey: null,
+    });
+    await active.received;
+    const pageReads = () => sessionReads.filter((r) => r.sha256 === PAGE_SHA);
+    const readX = read(x, PAGE_SHA);
+    await waitFor(() => {
+      expect(pageReads()).toHaveLength(2);
+    });
+    const readY = read(y, PAGE_SHA);
+    await waitFor(() => {
+      expect(pageReads()).toHaveLength(3);
+    });
+
+    // X's answer moves on while Y's read waits in X's queued job.
+    rig.lane.upsert([headOf("x", SHA_B, 2)]);
+    active.open();
+    await busy;
+
+    expect(deliveredBytes(await readY)).toEqual(FIRST_PAGE_BYTES);
+    expect(await readX).toEqual({ unavailable: "failed" });
+    // Y's read was asked for twice: once joined to X's job, which X's answer
+    // withdrew, and once of its own.
+    expect(pageReads()).toHaveLength(4);
   });
 
   it("delivers a late read of an object the new head still names", async () => {
@@ -1539,6 +1646,27 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
       expect(mocks.tabHostReads.length).toBeGreaterThan(0);
       expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+    });
+
+    it("still shows the preview when the tile whose reader read it is closed, because another tile of the artifact waits on the same read", async () => {
+      mocks.fileVersionsPage = {
+        versions: [stored],
+        nextCursor: null,
+        currentVersionNumber: 1,
+      };
+      rig.lane.upsert([notesEntry(textObject())]);
+      const held = holdReadsOf(FILE_SHA);
+      const tiles = mountTiles([
+        { ...FILE_NODE, instanceId: "first", fileVersion: stored },
+        { ...FILE_NODE, instanceId: "second", fileVersion: stored },
+      ]);
+      await held.received;
+
+      tiles.close("first");
+      held.open();
+
+      expect(await screen.findByText(/hello file/)).toBeTruthy();
+      expect(screen.queryByText("Couldn't load this file.")).toBeNull();
     });
 
     it("keeps the Latest it showed through the gap when the version history then names another version as current, and decides again from history once the pin answers", async () => {

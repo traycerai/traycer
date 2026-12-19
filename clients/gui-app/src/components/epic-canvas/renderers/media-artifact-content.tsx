@@ -293,7 +293,9 @@ function CloudMediaContent(props: {
   return (
     <MediaStatus
       loading={
-        (query.isPending &&
+        // A reply that arrived while the answer is awaited was discarded;
+        // the address is asked for again once the answer names the object.
+        ((query.isPending || access === "wait") &&
           status !== "local-only" &&
           status !== "failed" &&
           // An object whose upload state its computer cannot know may never

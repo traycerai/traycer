@@ -7,6 +7,7 @@ import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
@@ -402,6 +403,9 @@ function useCloudDownload(input: {
   };
 }
 
+/** An address request withdrawn before it was sent. */
+const UNSENT: unique symbol = Symbol("unsent");
+
 /**
  * A signed address for one press, asked for afresh: a short-lived URL is
  * never taken from a cache or from another press's request. `null` when the
@@ -412,6 +416,22 @@ async function mintAddress(
   object: { readonly epicId: string; readonly sha256: string },
   mayAsk: () => boolean,
 ): Promise<string | null> {
+  const minted = await requestAddress(client, object, mayAsk);
+  if (minted !== UNSENT) return minted;
+  // The host may hold this request together with another viewer's identical
+  // one, sent only if that viewer's answer allows it, and withdraw both. A
+  // press its own answer still allows asks once more; only once, so a host
+  // that keeps withdrawing it leaves the press to read the bytes.
+  if (!mayAsk()) return null;
+  const again = await requestAddress(client, object, mayAsk);
+  return again === UNSENT ? null : again;
+}
+
+async function requestAddress(
+  client: HostClient<HostRpcRegistry>,
+  object: { readonly epicId: string; readonly sha256: string },
+  mayAsk: () => boolean,
+): Promise<string | null | typeof UNSENT> {
   try {
     const answer = await client.requestWithOptions(
       "epic.readArtifactObject",
@@ -425,8 +445,10 @@ async function mintAddress(
       },
     );
     return answer.kind === "url" ? answer.url : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof HostRequestAbortedError && !error.mayHaveDispatched
+      ? UNSENT
+      : null;
   }
 }
 
