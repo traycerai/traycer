@@ -378,14 +378,16 @@ export class PhoneDraftJournal {
     }
     if (!stale) return row;
     if (authored) return freshDraft(row, fresh);
-    return this.caret(row, saved);
+    return this.caret(row, saved, live === fresh);
   }
   private caret(
     row: PreferenceFieldRecord,
     saved: PreferenceFieldRecord | null,
+    replacement: boolean,
   ): PreferenceFieldRecord | null {
     if (saved === null || differentDocument(row, saved)) return null;
-    return freshDraft({ ...saved, selection: row.selection ?? null }, null);
+    const moved = { ...saved, selection: row.selection ?? null };
+    return replacement ? moved : freshDraft(moved, null);
   }
   private recoverHeld(): boolean {
     const needed = this.options.local.getItem(this.activeKey) !== null;
@@ -449,13 +451,17 @@ export class PhoneDraftJournal {
       lifetime: this.lifetime,
       changes,
     };
+    this.deferred.push(batch);
+  }
+  // A refused append has no durable ID yet. A sibling may have retired
+  // the previous replacement while this writer was waiting for Retry.
+  private assignReplacements(changes: Change[]): void {
     for (const change of changes) {
       if (change.field !== DRAFTS) continue;
       const id = checkedId(change.value, change.key);
       if (id === null) continue;
       change.fresh = this.replacement(id);
     }
-    this.deferred.push(batch);
   }
   flush(): void {
     for (const batch of this.deferred.splice(0)) {
@@ -466,6 +472,7 @@ export class PhoneDraftJournal {
         try {
           if (!durable) {
             this.drain();
+            this.assignReplacements(batch.changes);
             this.options.local.setItem(this.activeKey, JSON.stringify(batch));
             durable = true;
           }
