@@ -212,6 +212,23 @@ ever sent in the chat; `anchorMessageId` is `null` when the chat was not started
 from a message. A 1.3 peer's rows upgrade with both keys absent, which a caller
 reads as not known: written, and possibly anchored.
 
+### Logged change: a steer with other settings ends the turn
+
+`chat.subscribe` 1.65 is 1.64's schema plus one optional key on the active
+turn (snapshot and `turnStateChanged`): `midTurnSettings`
+(`{ model, reasoningEffort }`), the settings the turn's harness switches to
+inside a running turn. The host strips it for every line below 1.65. From
+1.65, an `after_safe_point` send whose settings (model, reasoning effort,
+service tier, profile or harness) differ from the running turn's ends that turn
+at its next step gap instead of running next, and runs as the follow-up under
+its own settings; a send that differs only in settings `midTurnSettings` names
+instead folds into the running turn and switches it (if the provider refuses
+the switch, the turn ends at its next step gap as above). A send that switches
+folders still runs next. The host decides from the sending subscriber's line
+(`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`): a client below 1.65 may have
+told the person the message runs after the current turn, so for it such a send
+still runs next.
+
 ## Frozen epic-schema guard
 
 `epic-schema-surface-compat.test.ts` resolves the latest epic schema through the

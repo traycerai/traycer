@@ -965,6 +965,17 @@ export interface OpenEpicState {
     snapshotChatIds: readonly string[] | null,
   ) => void;
   /**
+   * Applies a whole `epic.listChatRecords` SNAPSHOT answer in two store
+   * writes: the publication revision
+   * ({@link OpenEpicState.recordChatPublicationRedirectRevision}) and the
+   * rows' main-thread planes ({@link OpenEpicState.applyChatRecords}) before
+   * the rows go to the worker, then the evictions and the chat references
+   * ({@link OpenEpicState.applyChatRecordEvictions},
+   * {@link OpenEpicState.applyChatRecordRefs}) after. Each applies exactly as
+   * it does alone; every subscriber just runs twice instead of six times.
+   */
+  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
+  /**
    * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
    * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
    *
@@ -1750,6 +1761,103 @@ function projectedNodeTitle(
     return state.chats.byId[nodeId].title;
   }
   return null;
+}
+
+/** One `epic.listChatRecords` SNAPSHOT answer, as the store applies it. */
+export interface ChatRecordSnapshotWrite {
+  readonly revision: string | null;
+  readonly supported: boolean | null;
+  readonly answerSequence: number;
+  readonly snapshotChatIds: readonly string[];
+  readonly rows: readonly (CompatibleChatRecordSummary &
+    ChatRecordEvictionRow &
+    ChatRecordRefRow)[];
+  readonly issuedAtSeq: number | null;
+  readonly refsIssuedAtSeq: number | null;
+  readonly publicIdStated: boolean;
+  readonly askedForViewer: string;
+}
+
+/** `null` when the answer changes nothing the store holds. */
+function publicationRedirectPatch(
+  current: OpenEpicState,
+  answer: {
+    readonly revision: string | null;
+    readonly supported: boolean | null;
+    readonly answerSequence: number;
+  },
+  snapshotChatIds: readonly string[] | null,
+): Partial<OpenEpicState> | null {
+  const { revision, supported, answerSequence } = answer;
+  if (
+    current.chatPublicationRedirectRevision === revision &&
+    current.chatPublicationRedirectRevisionSupported === supported &&
+    current.chatRecordListAnswerSequence === answerSequence &&
+    snapshotChatIds === null
+  )
+    return null;
+  return {
+    ...(current.chatPublicationRedirectRevision === revision
+      ? {}
+      : { chatPublicationRedirectRevision: revision }),
+    ...(current.chatPublicationRedirectRevisionSupported === supported
+      ? {}
+      : { chatPublicationRedirectRevisionSupported: supported }),
+    chatRecordListAnswerSequence: answerSequence,
+    ...(snapshotChatIds === null
+      ? {}
+      : {
+          // A provisional row is display, not a chat this session
+          // answered for, so it never widens the coverage.
+          chatPublicationTargetCoverage: [
+            ...new Set([
+              ...current.chats.allIds.filter(
+                (id) =>
+                  !Object.hasOwn(
+                    current.recordStandIns.provisionalChatSourceHosts,
+                    id,
+                  ),
+              ),
+              ...snapshotChatIds,
+            ]),
+          ],
+        }),
+  };
+}
+
+function chatRecordEvictionsPatch(
+  current: OpenEpicState,
+  rows: readonly ChatRecordEvictionRow[],
+  watermarks: ChatRecordEvictionWatermarks,
+): Partial<OpenEpicState> {
+  const next = evictedChatIdsOfSnapshot(
+    current.evictedChatIds,
+    rows,
+    watermarks,
+  );
+  return next === current.evictedChatIds ? {} : { evictedChatIds: next };
+}
+
+function chatRecordRefsPatch(
+  current: OpenEpicState,
+  rows: readonly ChatRecordRefRow[],
+  stated: {
+    readonly issuedAtSeq: number | null;
+    readonly publicIdStated: boolean;
+    readonly askedForViewer: string;
+  },
+): Partial<OpenEpicState> {
+  const { issuedAtSeq, publicIdStated, askedForViewer } = stated;
+  // The same spelling of the viewer the list request is keyed by.
+  const viewer = useAuthStore.getState().contextMetadata?.userId ?? "";
+  if (askedForViewer !== viewer) return {};
+  const next = chatRecordRefsFromSnapshot(
+    current.chatRecordRefs,
+    rows,
+    issuedAtSeq,
+    publicIdStated,
+  );
+  return next === current.chatRecordRefs ? {} : { chatRecordRefs: next };
 }
 
 /**
@@ -5982,6 +6090,48 @@ export function createOpenEpicStore(
           if (droppedEvicted) syncAdmittedEvictedChatIds();
           return key;
         };
+        const writeStatePatch = (patch: Partial<OpenEpicState>): void => {
+          if (Object.keys(patch).length > 0) set(patch);
+        };
+        const admittedMainThreadRowsPatch = (
+          current: OpenEpicState,
+          admitted: readonly {
+            readonly row: ChatRecordHeadBearingRow &
+              ChatRecordStarterRow &
+              ChatRecordInitialPermissionModeRow;
+            readonly key: string;
+            readonly replacedCopy: boolean;
+          }[],
+        ): Partial<OpenEpicState> => {
+          if (admitted.length === 0) return {};
+          let heldHeads = current.chatRecordHeads;
+          let heldStarters = current.chatRecordStarters;
+          let heldModes = current.chatRecordInitialPermissionModes;
+          for (const entry of admitted) {
+            if (!entry.replacedCopy) continue;
+            heldHeads = dropChatRecordEntry(heldHeads, entry.key);
+            heldStarters = dropChatRecordEntry(heldStarters, entry.key);
+            heldModes = dropChatRecordEntry(heldModes, entry.key);
+          }
+          const rows = admitted.map((entry) => entry.row);
+          const heads = applyChatRecordHeadRows(heldHeads, rows);
+          const starters = applyChatRecordStarterRows(heldStarters, rows);
+          const modes = applyChatRecordInitialPermissionModeRows(
+            heldModes,
+            rows,
+          );
+          return {
+            ...(heads === current.chatRecordHeads
+              ? {}
+              : { chatRecordHeads: heads }),
+            ...(starters === current.chatRecordStarters
+              ? {}
+              : { chatRecordStarters: starters }),
+            ...(modes === current.chatRecordInitialPermissionModes
+              ? {}
+              : { chatRecordInitialPermissionModes: modes }),
+          };
+        };
         const applyAdmittedMainThreadRows = (
           admitted: readonly {
             readonly row: ChatRecordHeadBearingRow &
@@ -5991,30 +6141,17 @@ export function createOpenEpicStore(
             readonly replacedCopy: boolean;
           }[],
         ): void => {
-          if (admitted.length === 0) return;
-          let heldHeads = get().chatRecordHeads;
-          let heldStarters = get().chatRecordStarters;
-          let heldModes = get().chatRecordInitialPermissionModes;
-          for (const entry of admitted) {
-            if (!entry.replacedCopy) continue;
-            heldHeads = dropChatRecordEntry(heldHeads, entry.key);
-            heldStarters = dropChatRecordEntry(heldStarters, entry.key);
-            heldModes = dropChatRecordEntry(heldModes, entry.key);
-          }
-          const rows = admitted.map((entry) => entry.row);
-          const heads = applyChatRecordHeadRows(heldHeads, rows);
-          if (heads !== get().chatRecordHeads) set({ chatRecordHeads: heads });
-          const starters = applyChatRecordStarterRows(heldStarters, rows);
-          if (starters !== get().chatRecordStarters) {
-            set({ chatRecordStarters: starters });
-          }
-          const modes = applyChatRecordInitialPermissionModeRows(
-            heldModes,
-            rows,
-          );
-          if (modes !== get().chatRecordInitialPermissionModes) {
-            set({ chatRecordInitialPermissionModes: modes });
-          }
+          writeStatePatch(admittedMainThreadRowsPatch(get(), admitted));
+        };
+        const sendChatRecords = (
+          records: readonly CompatibleChatRecordSummary[],
+          issuedAtSeq: number | null,
+        ): void => {
+          chatCreationInputSeq += 1;
+          runtime.command({
+            kind: "apply-chat-records",
+            payload: { records, issuedAtSeq },
+          });
         };
         return {
           epicId,
@@ -6412,20 +6549,12 @@ export function createOpenEpicStore(
               .map((record) => admitMainThreadRecordRow(record))
               .filter((entry) => entry !== null);
             applyAdmittedMainThreadRows(admitted);
-            chatCreationInputSeq += 1;
-            runtime.command({
-              kind: "apply-chat-records",
-              payload: { records, issuedAtSeq },
-            });
+            sendChatRecords(records, issuedAtSeq);
           },
           applyChatRecordEvictions: (rows) => {
-            const held = get().evictedChatIds;
-            const next = evictedChatIdsOfSnapshot(
-              held,
-              rows,
-              evictionWatermarks,
+            writeStatePatch(
+              chatRecordEvictionsPatch(get(), rows, evictionWatermarks),
             );
-            if (next !== held) set({ evictedChatIds: next });
           },
           applyChatRecordRefs: (
             rows,
@@ -6433,18 +6562,41 @@ export function createOpenEpicStore(
             publicIdStated,
             askedForViewer,
           ) => {
-            // The same spelling of the viewer the list request is keyed by.
-            const viewer =
-              useAuthStore.getState().contextMetadata?.userId ?? "";
-            if (askedForViewer !== viewer) return;
-            const held = get().chatRecordRefs;
-            const next = chatRecordRefsFromSnapshot(
-              held,
-              rows,
-              issuedAtSeq,
-              publicIdStated,
+            writeStatePatch(
+              chatRecordRefsPatch(get(), rows, {
+                issuedAtSeq,
+                publicIdStated,
+                askedForViewer,
+              }),
             );
-            if (next !== held) set({ chatRecordRefs: next });
+          },
+          applyChatRecordSnapshot: (snapshot) => {
+            const current = get();
+            const admitted = snapshot.rows
+              .map((record) => admitMainThreadRecordRow(record))
+              .filter((entry) => entry !== null);
+            writeStatePatch({
+              ...publicationRedirectPatch(
+                current,
+                snapshot,
+                snapshot.snapshotChatIds,
+              ),
+              ...admittedMainThreadRowsPatch(current, admitted),
+            });
+            sendChatRecords(snapshot.rows, snapshot.issuedAtSeq);
+            const applied = get();
+            writeStatePatch({
+              ...chatRecordEvictionsPatch(
+                applied,
+                snapshot.rows,
+                evictionWatermarks,
+              ),
+              ...chatRecordRefsPatch(applied, snapshot.rows, {
+                issuedAtSeq: snapshot.refsIssuedAtSeq,
+                publicIdStated: snapshot.publicIdStated,
+                askedForViewer: snapshot.askedForViewer,
+              }),
+            });
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -6478,41 +6630,12 @@ export function createOpenEpicStore(
             answerSequence,
             snapshotChatIds,
           ) => {
-            const current = get();
-            if (
-              current.chatPublicationRedirectRevision === revision &&
-              current.chatPublicationRedirectRevisionSupported === supported &&
-              current.chatRecordListAnswerSequence === answerSequence &&
-              snapshotChatIds === null
-            )
-              return;
-            set({
-              ...(current.chatPublicationRedirectRevision === revision
-                ? {}
-                : { chatPublicationRedirectRevision: revision }),
-              ...(current.chatPublicationRedirectRevisionSupported === supported
-                ? {}
-                : { chatPublicationRedirectRevisionSupported: supported }),
-              chatRecordListAnswerSequence: answerSequence,
-              ...(snapshotChatIds === null
-                ? {}
-                : {
-                    // A provisional row is display, not a chat this session
-                    // answered for, so it never widens the coverage.
-                    chatPublicationTargetCoverage: [
-                      ...new Set([
-                        ...current.chats.allIds.filter(
-                          (id) =>
-                            !Object.hasOwn(
-                              current.recordStandIns.provisionalChatSourceHosts,
-                              id,
-                            ),
-                        ),
-                        ...snapshotChatIds,
-                      ]),
-                    ],
-                  }),
-            });
+            const patch = publicationRedirectPatch(
+              get(),
+              { revision, supported, answerSequence },
+              snapshotChatIds,
+            );
+            if (patch !== null) set(patch);
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;

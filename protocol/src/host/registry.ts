@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -63,6 +64,7 @@ import {
   chatSubscribeV162,
   chatSubscribeV163,
   chatSubscribeV164,
+  chatSubscribeV165,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17283,7 +17285,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17564,6 +17566,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
         [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
           contract: chatSubscribeV164,
+        },
+        // @1.65: a person's steer with other settings ends the running turn at its next step gap, or folds in where the turn switches them (`activeTurn.midTurnSettings`).
+        [CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR]: {
+          contract: chatSubscribeV165,
         },
       },
     },
