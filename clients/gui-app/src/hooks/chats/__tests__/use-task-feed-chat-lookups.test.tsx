@@ -3,7 +3,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import {
+  useTaskLookups,
+  useTaskSurfaceLookups,
+} from "@/hooks/chats/use-task-chat-lookups";
 import { liveAgentIdsSnapshot } from "@/lib/epic-selectors";
 import {
   EpicSessionContext,
@@ -73,7 +76,13 @@ function cloudWrapper({ children }: { readonly children: ReactNode }) {
 }
 
 function mountLookups() {
-  return renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+  return renderHook(
+    () => {
+      useTaskSurfaceLookups(TAB_ID);
+      useTaskLookups(session.store);
+    },
+    { wrapper },
+  );
 }
 
 /** Answers each id with an archived row of the viewer's. */
@@ -332,7 +341,7 @@ describe("the chats a task's feeds name", () => {
       .openEpicTabWithId("tab-second", EPIC_ID, "Task");
 
     mountLookups();
-    renderHook(() => useTaskChatLookups("tab-second"), { wrapper });
+    renderHook(() => useTaskLookups(session.store), { wrapper });
 
     await waitFor(() => {
       expect(heldIds()).toEqual(["x"]);
@@ -393,7 +402,7 @@ describe("a notification whose payload this build cannot read", () => {
       });
     });
 
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper: cloudWrapper });
+    renderHook(() => useTaskLookups(session.store), { wrapper: cloudWrapper });
 
     await waitFor(() => {
       expect(heldIds()).toEqual(["chat-x"]);

@@ -5,7 +5,7 @@ import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/e
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import { useTaskSurfaceLookups } from "@/hooks/chats/use-task-chat-lookups";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
@@ -94,8 +94,8 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   return (
     <>
       {/* Beside the list and for the same reason: an archived chat a
-          background tab shows is read too. */}
-      <TaskChatLookupEffects tabId={props.tabId} />
+          background tab's tiles show is read too. */}
+      <TaskSurfaceLookupEffects tabId={props.tabId} />
       {props.active ? (
         <EpicRouteActiveEffects {...props} poolChats={poolChats} />
       ) : null}
@@ -104,8 +104,8 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
 }
 
 /** Its own component, so the rows it watches re-render nothing else. */
-function TaskChatLookupEffects(props: { readonly tabId: string }) {
-  useTaskChatLookups(props.tabId);
+function TaskSurfaceLookupEffects(props: { readonly tabId: string }) {
+  useTaskSurfaceLookups(props.tabId);
   return null;
 }
 

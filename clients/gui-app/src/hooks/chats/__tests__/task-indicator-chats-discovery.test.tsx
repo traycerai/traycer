@@ -25,7 +25,7 @@ import {
 } from "@/hooks/epic/use-task-hosts-query";
 import { useTaskIndicatorChatsDiscovery } from "@/hooks/chats/use-task-indicator-chats-discovery";
 import { useTaskDiscoveryDemand } from "@/lib/chats/activity-discovery-demand";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import { useTaskLookups } from "@/hooks/chats/use-task-chat-lookups";
 import { LOOKUP_VIEWER } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   clearNotificationIndicatorCaches,
@@ -139,7 +139,7 @@ function wrapper({ children }: { readonly children: ReactNode }) {
 /** One tab's readers of the task: the strip's registration and the lookups. */
 function useReaders(readers: Readers): void {
   useStripDiscoveryDemand(readers.tabs, readers.ownOrigins);
-  useTaskChatLookups(DISCOVERY_TAB_ID);
+  useTaskLookups(arranged.session.store);
 }
 
 function mountReaders(readers: Readers) {
@@ -320,7 +320,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("with the lookups mounted and no strip registered", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([ARCHIVED]));
-      renderHook(() => useTaskChatLookups(DISCOVERY_TAB_ID), { wrapper });
+      renderHook(() => useTaskLookups(arranged.session.store), { wrapper });
       await settled();
 
       expect(allAsks()).toEqual([]);
@@ -379,7 +379,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       holdChats(arranged.session, [ownedChat("newly-held", HOST_A, {})]);
     });
     mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
-    renderHook(() => useTaskChatLookups(DISCOVERY_TAB_ID), { wrapper });
+    renderHook(() => useTaskLookups(arranged.session.store), { wrapper });
     await settled();
 
     expect(asks(HOST_A)).toBe(1);

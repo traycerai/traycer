@@ -54,32 +54,44 @@ const WHOLE_LIST_FACTS: { readonly coverage: "whole" } = Object.freeze({
 });
 
 /**
- * Reads by id the chats a tab of the task shows or classifies and the task
- * does not hold: every chat tile and both agents of a conversation tile, on
- * open, on restore and as tiles are added; the chats the task's activity,
- * needs-you and notification feeds name, so an archived agent that is
- * working or waits on the person joins the lists built from held chats once
- * read, and the archived agent between a waiting prompt's chat and its bot
- * or thread; the parent a held chat's role waits on; and the chats the
- * hosts a strip listing the task's live agents asks say light an indicator,
- * so an archived agent that failed or waits on the person can show there
- * (`useTaskIndicatorChatsDiscovery`). Mounted with the task's tab surface,
- * and not while the task is parked, since a read opens the task on its host.
- * A surface the retention pool unmounts stops these reads while the task's
- * session stays warm and its strip row still shows.
+ * Reads by id the chats a tab's canvas shows and the task does not hold: every
+ * chat tile and both agents of a conversation tile, on open, on restore and as
+ * tiles are added; and, until the task's list first answers, the parent a held
+ * chat's role waits on, since only a mounted surface's list is on its way then.
+ * Mounted with the tab's surface, which also sends the reads a surface asks
+ * for itself.
  */
-export function useTaskChatLookups(tabId: string): void {
+export function useTaskSurfaceLookups(tabId: string): void {
   const store = useOpenEpicHandle().store;
   const sender = useChatLookupSender(store);
   const tileIds = useStableIds(tileChatIds(useEpicCanvas(tabId)));
+  const parentAsks = useUnresolvedParentAsks(store, false);
+  useAskOnLookupFacts(store, sender, tileIds, ensureChatsHeld);
+  useAskOnLookupFacts(store, sender, parentAsks, ensureChatParentsHeld);
+}
+
+/**
+ * Reads by id the chats the task's lists need and the task does not hold:
+ * the chats the task's activity, needs-you and notification feeds name, so an
+ * archived agent that is working or waits on the person joins the lists built
+ * from held chats once read, and the archived agent between a waiting prompt's
+ * chat and its bot or thread; the parent a held chat's role waits on; and the
+ * chats the hosts a strip listing the task's live agents asks say light an
+ * indicator, so an archived agent that failed or waits on the person can show
+ * there (`useTaskIndicatorChatsDiscovery`). Run once per task by
+ * `TaskLookupOwners`, for as long as a surface of the task is mounted or a
+ * strip lists its live agents, and only once the task's list has answered;
+ * never for a parked task, since a read opens the task on its host.
+ */
+export function useTaskLookups(store: StoreApi<OpenEpicState>): void {
+  const sender = useChatLookupSender(store);
   const feedIds = useStableIds(useTaskFeedChatIds(store));
   const promptAncestors = useStableList(
     useTaskPromptAncestors(store),
     samePromptAncestor,
   );
-  const parentAsks = useUnresolvedParentAsks(store);
+  const parentAsks = useUnresolvedParentAsks(store, true);
   const litIds = useTaskIndicatorChatsDiscovery(store);
-  useAskOnLookupFacts(store, sender, tileIds, ensureChatsHeld);
   useAskOnLookupFacts(store, sender, feedIds, ensureChatsHeld);
   useAskOnLookupFacts(store, sender, litIds, ensureChatsHeld);
   useAskOnLookupFacts(store, sender, promptAncestors, ensureChatAncestorsHeld);
@@ -195,16 +207,24 @@ function tileChatIds(canvas: EpicCanvasState): readonly string[] {
 
 /**
  * Each held chat whose role waits on a parent the task does not hold, with
- * that parent, as the task panel classifies them.
+ * that parent, as the task panel classifies them, while whether the task's
+ * list has answered is `answered`; none while every chat is listed. Asked
+ * before that answer by a mounted surface, whose list is on its way, and after
+ * it by the task's owner, which no list answer reaches otherwise once the
+ * surface is gone.
  */
 function useUnresolvedParentAsks(
   store: StoreApi<OpenEpicState>,
+  answered: boolean,
 ): readonly ParentAsk[] {
+  const asking = (state: OpenEpicState): boolean =>
+    state.chatListCoverage !== "whole" &&
+    state.chatRecordListAuthoritative === answered;
   const chats = useStore(store, (state) =>
-    state.chatListCoverage === "whole" ? null : state.chats,
+    asking(state) ? state.chats : null,
   );
   const census = useStore(store, (state) =>
-    state.chatListCoverage === "whole" ? null : taskChatCensus(state),
+    asking(state) ? taskChatCensus(state) : null,
   );
   const asks = useMemo(() => {
     if (chats === null || census === null) return NO_PARENT_ASKS;
