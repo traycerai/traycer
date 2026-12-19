@@ -75,12 +75,13 @@ function hostRemoval(
   }
   const { summary } = sandbox;
   return summary !== null &&
-    sandboxCardActions(
-      sandbox.state,
-      sandbox.frozen,
-      summary.kind,
-      sandbox.teamOwned,
-    ).includes("destroy")
+    sandboxCardActions({
+      state: sandbox.state,
+      frozen: sandbox.frozen,
+      kind: summary.kind,
+      teamOwned: sandbox.teamOwned,
+      ownerChangeHeld: summary.ownerChangeHeld === true,
+    }).includes("destroy")
     ? summary
     : null;
 }

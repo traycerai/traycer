@@ -83,6 +83,7 @@ import type {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  runSandboxOwnershipViaHttp,
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -168,6 +169,9 @@ const patchSandboxViaHttpMock = vi.hoisted(() =>
 const keepSandboxViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof keepSandboxViaHttp>(async () => NETWORK_ERROR),
 );
+const runSandboxOwnershipViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof runSandboxOwnershipViaHttp>(async () => NETWORK_ERROR),
+);
 /** The Automations read and open the two new handlers make, observed. */
 const getSandboxAutomationViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof getSandboxAutomationViaHttp>(async () => ({
@@ -217,6 +221,7 @@ vi.mock(
     destroySandboxViaHttp: destroySandboxViaHttpMock,
     patchSandboxViaHttp: patchSandboxViaHttpMock,
     keepSandboxViaHttp: keepSandboxViaHttpMock,
+    runSandboxOwnershipViaHttp: runSandboxOwnershipViaHttpMock,
     runSandboxVerbViaHttp: runSandboxVerbViaHttpMock,
     cancelSandboxWakeViaHttp: cancelSandboxWakeViaHttpMock,
     getSandboxAutomationViaHttp: getSandboxAutomationViaHttpMock,
@@ -993,6 +998,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.destroySandbox,
           RunnerHostInvoke.patchSandbox,
           RunnerHostInvoke.keepSandbox,
+          RunnerHostInvoke.runSandboxOwnership,
           RunnerHostInvoke.runSandboxVerb,
           RunnerHostInvoke.cancelSandboxWake,
           RunnerHostInvoke.getSandboxAutomation,
@@ -2088,6 +2094,14 @@ describe("RunnerIpcBridge", () => {
       idleMinutes: null,
       destroyAfterRestingMinutes: null,
     };
+    const ownershipPreviewStep = {
+      kind: "preview",
+      sandboxId: "sbx_1",
+      request: {
+        direction: "take-back",
+        observedSharingGeneration: 3,
+      },
+    };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
@@ -2116,6 +2130,11 @@ describe("RunnerIpcBridge", () => {
       ],
       [RunnerHostInvoke.keepSandbox, keepSandboxViaHttpMock, ["sbx_1"]],
       [
+        RunnerHostInvoke.runSandboxOwnership,
+        runSandboxOwnershipViaHttpMock,
+        [ownershipPreviewStep],
+      ],
+      [
         RunnerHostInvoke.runSandboxVerb,
         runSandboxVerbViaHttpMock,
         ["sbx_1", "resume", null, 60_000],
@@ -2142,6 +2161,64 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    bridge.dispose();
+  });
+
+  it("hands an owner change step to the control plane as parsed, and faults on a malformed one before any request", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.runSandboxOwnership,
+    );
+    if (handler === undefined) throw new Error("the handler is missing");
+    runSandboxOwnershipViaHttpMock.mockClear();
+
+    const confirm = {
+      kind: "confirm",
+      sandboxId: "sbx_1",
+      request: {
+        direction: "give",
+        observedSharingGeneration: 3,
+        give: {
+          targetEnvironmentId: "env-team",
+          disclosureVersion: 4,
+          disclosureHash: "a".repeat(64),
+        },
+      },
+    };
+    await handler(bareEvent(), "bearer-1", confirm);
+    expect(runSandboxOwnershipViaHttpMock).toHaveBeenCalledExactlyOnceWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      confirm,
+    );
+
+    runSandboxOwnershipViaHttpMock.mockClear();
+    for (const malformed of [
+      { ...confirm, kind: "cancel" },
+      { ...confirm, request: { ...confirm.request, give: undefined } },
+      { kind: confirm.kind, request: confirm.request },
+      { ...confirm, request: { ...confirm.request, hostId: "host-1" } },
+      null,
+    ])
+      await expect(
+        handler(bareEvent(), "bearer-1", malformed),
+      ).resolves.toHaveProperty("runnerHostFault");
+    await expect(handler(bareEvent(), 7, confirm)).resolves.toHaveProperty(
+      "runnerHostFault",
+    );
+    expect(runSandboxOwnershipViaHttpMock).not.toHaveBeenCalled();
     bridge.dispose();
   });
 

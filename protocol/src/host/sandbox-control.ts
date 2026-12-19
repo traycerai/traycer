@@ -374,7 +374,33 @@ export interface SandboxSummary {
    * the server or host is too old to say.
    */
   readonly setupBuild?: boolean;
+  /**
+   * Whether the server can change this row's owner now: Give on a person's
+   * sandbox, Take back on a team's. Absent means unavailable, and so does an
+   * offer this build cannot read. It says nothing about the person: who may
+   * act stays the computer's rule, and authn enforces it.
+   */
+  readonly ownerChange?: SandboxOwnerChangeOffer;
+  /**
+   * `true` while the server holds this row for a Give or a Take back: it reads
+   * `stopped` and offers nothing, and the server refuses its lifecycle verbs
+   * until the change settles. Absent otherwise, and for a value this build
+   * cannot read.
+   */
+  readonly ownerChangeHeld?: true;
 }
+
+export interface SandboxOwnerChangeOffer {
+  readonly offer: SandboxOwnerChangeDirection;
+}
+
+export const SANDBOX_OWNER_CHANGE_DIRECTIONS = ["give", "take-back"] as const;
+export type SandboxOwnerChangeDirection =
+  (typeof SANDBOX_OWNER_CHANGE_DIRECTIONS)[number];
+
+const sandboxOwnerChangeOfferSchema = lazySchema(() =>
+  z.object({ offer: z.enum(SANDBOX_OWNER_CHANGE_DIRECTIONS) }),
+);
 
 /**
  * Why a transition happened, as the control plane records it. Read as text:
@@ -635,6 +661,8 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // An unreadable value must not fail the row, and with it the whole
     // sandbox list; the row then reads as one the server does not say.
     setupBuild: z.boolean().optional().catch(undefined),
+    ownerChange: sandboxOwnerChangeOfferSchema.optional().catch(undefined),
+    ownerChangeHeld: z.literal(true).optional().catch(undefined),
   }),
 );
 
@@ -1271,6 +1299,107 @@ export const SANDBOX_REFUSAL_CODE_RENAME_UNAVAILABLE = "rename_unavailable";
  * bot host: a kept sandbox or a team machine (Tracy Bots T141).
  */
 export const SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS = "team_host_exists";
+
+// -----------------------------------------------------------------------------
+// Owner change (Give and Take back)
+// -----------------------------------------------------------------------------
+
+/**
+ * The owner cannot change now: the row is not offered, the person lacks the
+ * right, or a service does not support it. Shown as the computer's
+ * unavailable state.
+ */
+export const SANDBOX_REFUSAL_CODE_OWNER_CHANGE_UNAVAILABLE =
+  "owner_change_unavailable";
+/** The sharing generation the person saw is no longer the host's. */
+export const SANDBOX_REFUSAL_CODE_STALE_GENERATION = "stale_generation";
+
+/**
+ * `POST /api/sandboxes/:id/ownership/preview`: whether the change could start
+ * now, with no write. A person who does not reach the row gets
+ * `404 sandbox_not_found`, as for every member verb.
+ */
+export type SandboxOwnershipPreviewRequest =
+  | {
+      readonly direction: "give";
+      readonly observedSharingGeneration: number;
+      readonly targetEnvironmentId: string;
+    }
+  | {
+      readonly direction: "take-back";
+      readonly observedSharingGeneration: number;
+    };
+
+/**
+ * `POST /api/sandboxes/:id/ownership`. The server keys it by the row, so the
+ * same body sent again follows a change that answered `pending`.
+ */
+export type SandboxOwnershipConfirmRequest =
+  | {
+      readonly direction: "give";
+      readonly observedSharingGeneration: number;
+      /** The disclosure the person accepted. */
+      readonly give: {
+        readonly targetEnvironmentId: string;
+        readonly disclosureVersion: number;
+        readonly disclosureHash: string;
+      };
+    }
+  | {
+      readonly direction: "take-back";
+      readonly observedSharingGeneration: number;
+    };
+
+const ownershipRequestFields = {
+  observedSharingGeneration: z.number().int().nonnegative(),
+};
+
+/** What a desktop main process accepts from its renderer for a preview. */
+export const sandboxOwnershipPreviewRequestSchema: z.ZodType<SandboxOwnershipPreviewRequest> =
+  lazySchema(() =>
+    z.discriminatedUnion("direction", [
+      z.strictObject({
+        ...ownershipRequestFields,
+        direction: z.literal("give"),
+        targetEnvironmentId: z.string().min(1),
+      }),
+      z.strictObject({
+        ...ownershipRequestFields,
+        direction: z.literal("take-back"),
+      }),
+    ]),
+  );
+
+/** What a desktop main process accepts from its renderer for a confirm. */
+export const sandboxOwnershipConfirmRequestSchema: z.ZodType<SandboxOwnershipConfirmRequest> =
+  lazySchema(() =>
+    z.discriminatedUnion("direction", [
+      z.strictObject({
+        ...ownershipRequestFields,
+        direction: z.literal("give"),
+        give: z.strictObject({
+          targetEnvironmentId: z.string().min(1),
+          disclosureVersion: z.number().int().positive(),
+          disclosureHash: z.string().regex(/^[0-9a-f]{64}$/u),
+        }),
+      }),
+      z.strictObject({
+        ...ownershipRequestFields,
+        direction: z.literal("take-back"),
+      }),
+    ]),
+  );
+
+export interface SandboxOwnershipConfirmAnswer {
+  readonly ownerChange: { readonly outcome: "done" | "pending" };
+}
+
+export const sandboxOwnershipConfirmAnswerSchema: z.ZodType<SandboxOwnershipConfirmAnswer> =
+  lazySchema(() =>
+    z.object({
+      ownerChange: z.object({ outcome: z.enum(["done", "pending"]) }),
+    }),
+  );
 
 // -----------------------------------------------------------------------------
 // Lifecycle verbs

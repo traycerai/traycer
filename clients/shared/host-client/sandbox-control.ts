@@ -22,6 +22,9 @@ import {
   sandboxCostSchema,
   sandboxLifecycleVerbResponseSchema,
   sandboxListResponseSchema,
+  sandboxOwnershipConfirmAnswerSchema,
+  sandboxOwnershipConfirmRequestSchema,
+  sandboxOwnershipPreviewRequestSchema,
   sandboxRefusalBodySchema,
   isSandboxImageVerificationFailure,
   sandboxUpdatePolicyResponseSchema,
@@ -36,6 +39,8 @@ import {
   type SandboxCreateRequest,
   type SandboxLifecycleVerb,
   type SandboxListResponse,
+  type SandboxOwnershipConfirmRequest,
+  type SandboxOwnershipPreviewRequest,
   type SandboxPatchRequest,
   type SandboxSummary,
   type SandboxVerbGesture,
@@ -1066,6 +1071,106 @@ export async function keepSandboxViaHttp(
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   return { kind: "ok", settled: raw.status !== 202 };
+}
+
+/**
+ * One call of a sandbox's owner change, on the sandbox's own row: the
+ * preview, or the confirm, which is sent again with the same body to follow a
+ * change that answered `pending`.
+ */
+export type SandboxOwnershipStep =
+  | {
+      readonly kind: "preview";
+      readonly sandboxId: string;
+      readonly request: SandboxOwnershipPreviewRequest;
+    }
+  | {
+      readonly kind: "confirm";
+      readonly sandboxId: string;
+      readonly request: SandboxOwnershipConfirmRequest;
+    };
+
+/**
+ * `available` answers a preview; `done` and `pending` a confirm. `unreadable`
+ * is an answer that arrived and that this build cannot read: a non-2xx with no
+ * typed refusal, or a 2xx body of another shape. `network-error` is then only
+ * a request that never completed, or a sandbox id refused before any request.
+ */
+export type SandboxOwnershipFetchResult =
+  | {
+      readonly kind: "ok";
+      readonly outcome: "available" | "done" | "pending";
+    }
+  | { readonly kind: "unreadable" }
+  | SandboxControlFailure;
+
+const UNREADABLE_OWNERSHIP_ANSWER: SandboxOwnershipFetchResult = {
+  kind: "unreadable",
+};
+
+/** A step from another process (the desktop renderer); throws on any other shape. */
+export function parseSandboxOwnershipStep(raw: unknown): SandboxOwnershipStep {
+  const field = (name: string): unknown =>
+    typeof raw === "object" && raw !== null ? Reflect.get(raw, name) : null;
+  const kind = field("kind");
+  const sandboxId = field("sandboxId");
+  if (typeof sandboxId !== "string")
+    throw new Error("not a sandbox owner change step");
+  if (kind === "preview")
+    return {
+      kind,
+      sandboxId,
+      request: sandboxOwnershipPreviewRequestSchema.parse(field("request")),
+    };
+  if (kind === "confirm")
+    return {
+      kind,
+      sandboxId,
+      request: sandboxOwnershipConfirmRequestSchema.parse(field("request")),
+    };
+  throw new Error("not a sandbox owner change step");
+}
+
+/**
+ * `POST /api/sandboxes/:id/ownership/preview` (no write) or
+ * `POST /api/sandboxes/:id/ownership`. A confirm stops the sandbox before its
+ * owner changes, so it has a lifecycle verb's budget.
+ */
+export async function runSandboxOwnershipViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  step: SandboxOwnershipStep,
+): Promise<SandboxOwnershipFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(step.sandboxId)) return INVALID_SANDBOX_ID;
+  const preview = step.kind === "preview";
+  const raw = await call(
+    sandboxesUrl(
+      serverBaseUrl,
+      `/${step.sandboxId}/ownership${preview ? "/preview" : ""}`,
+    ),
+    {
+      method: "POST",
+      body: JSON.stringify(step.request),
+      timeoutMs: preview
+        ? SANDBOX_CONTROL_FETCH_TIMEOUT_MS
+        : SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) {
+    const failure = failureOf(raw.status, raw.body);
+    return failure.kind === "network-error"
+      ? UNREADABLE_OWNERSHIP_ANSWER
+      : failure;
+  }
+  if (preview) return { kind: "ok", outcome: "available" };
+  const answer = sandboxOwnershipConfirmAnswerSchema.safeParse(raw.body);
+  return answer.success
+    ? { kind: "ok", outcome: answer.data.ownerChange.outcome }
+    : UNREADABLE_OWNERSHIP_ANSWER;
 }
 
 /**

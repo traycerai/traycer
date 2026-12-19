@@ -535,6 +535,34 @@ describe("HostDangerZone", () => {
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
   });
 
+  it("offers no Destroy for a sandbox the server holds for an owner change", () => {
+    const sandbox = sandboxSummaryFixture({
+      hostId: "host-sbx",
+      displayName: "Build box",
+      state: "stopped",
+      ownerChangeHeld: true,
+    });
+    render(
+      <HostDangerZone
+        scope={hostScopeFixture({
+          host: hostScopeOptionFixture({
+            hostId: sandbox.hostId,
+            isLocalMachine: false,
+            sandbox: {
+              state: sandbox.state,
+              frozen: false,
+              summary: sandbox,
+              ownerKind: "user",
+              teamOwned: false,
+            },
+          }),
+          status: "unreachable",
+        })}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Destroy" })).toBeNull();
+  });
+
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {
     // Pinned because the copy is a claim about behaviour the client does not
     // decide. `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and

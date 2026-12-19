@@ -15,6 +15,13 @@ import type {
   TeamComputersResult,
 } from "@traycer-clients/shared/host-client/team-computers";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import type {
+  SandboxListFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -99,6 +106,9 @@ const auth = {
   listTeamComputers,
   releaseTeamComputer,
 } satisfies Pick<AuthService, "listTeamComputers" | "releaseTeamComputer">;
+const listSandboxes = vi.fn<() => Promise<SandboxListFetchResult>>();
+const runSandboxOwnership =
+  vi.fn<(step: SandboxOwnershipStep) => Promise<SandboxOwnershipFetchResult>>();
 const directory = { refresh: vi.fn(() => Promise.resolve()) };
 
 function computer(overrides: Partial<TeamComputer>): TeamComputer {
@@ -189,6 +199,23 @@ function mountSection(
   vi.spyOn(harness.auth, "releaseTeamComputer").mockImplementation(
     auth.releaseTeamComputer,
   );
+  vi.spyOn(harness.auth, "listSandboxes").mockImplementation(listSandboxes);
+  vi.spyOn(harness.auth, "runSandboxOwnership").mockImplementation(
+    runSandboxOwnership,
+  );
+  // The press's sign-in is the account the store holds, so `setSignedInUser`
+  // ends it as a sign-in elsewhere does.
+  vi.spyOn(harness.auth, "chosenSignIn").mockImplementation(() => ({
+    identityGeneration: 0,
+    accountGeneration: 0,
+    sessionFamily: null,
+    userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+  }));
+  vi.spyOn(harness.auth, "signInCurrent").mockImplementation(
+    (chosen) =>
+      chosen.userId ===
+      (useAuthStore.getState().contextMetadata?.userId ?? null),
+  );
   hostBinding.value = { auth: harness.auth, directory };
   const runnerHost = dashboardRunnerHost();
   const view = render(
@@ -244,6 +271,9 @@ beforeEach(() => {
   askedHostIds.length = 0;
   listTeamComputers.mockReset();
   releaseTeamComputer.mockReset();
+  listSandboxes.mockReset();
+  runSandboxOwnership.mockReset();
+  listSandboxes.mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
   noteHostMembershipChanged.mockReset();
   directory.refresh.mockClear();
   listTeamComputers.mockImplementation((environmentId) =>
@@ -709,5 +739,384 @@ describe("TeamComputersSection", () => {
     await waitFor(() =>
       expect(listTeamComputers).toHaveBeenCalledWith(OTHER_ENVIRONMENT_ID),
     );
+  });
+});
+
+describe("TeamComputersSection: a team's sandboxes", () => {
+  const SANDBOX_HOST_ID = "host-team-sandbox";
+  const SANDBOX_GENERATION = 31;
+  /** The sandbox's own id, which the server's routes take: not its host's. */
+  const SANDBOX_ID = "sbx_team_1";
+  const NOT_CLAIMED =
+    "Could not claim this computer. Refresh the list to check what changed.";
+
+  function teamSandbox(): TeamComputer {
+    return computer({
+      hostId: SANDBOX_HOST_ID,
+      hostName: "Build box",
+      hostKind: "sandbox",
+      sharingGeneration: SANDBOX_GENERATION,
+    });
+  }
+
+  function listsSandbox(offer: "take-back" | null): void {
+    // A personal computer beside it gives the list a row to wait for.
+    listTeamComputers.mockResolvedValue({
+      kind: "ok",
+      hosts: [computer({}), teamSandbox()],
+    });
+    listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST_ID,
+            ...(offer === null ? {} : { ownerChange: { offer } }),
+          }),
+        ],
+      },
+    });
+  }
+
+  it("lets an Admin take back a sandbox the list offers, with the row's generation", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockResolvedValue({ kind: "ok", outcome: "done" });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(runSandboxOwnership).not.toHaveBeenCalled();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(runSandboxOwnership.mock.calls.map(([step]) => step)).toEqual([
+      {
+        kind: "preview",
+        sandboxId: SANDBOX_ID,
+        request: {
+          direction: "take-back",
+          observedSharingGeneration: SANDBOX_GENERATION,
+        },
+      },
+      {
+        kind: "confirm",
+        sandboxId: SANDBOX_ID,
+        request: {
+          direction: "take-back",
+          observedSharingGeneration: SANDBOX_GENERATION,
+        },
+      },
+    ]);
+    expect(releaseTeamComputer).not.toHaveBeenCalled();
+  });
+
+  it("shows no row for a sandbox the server holds for an owner change", async () => {
+    listTeamComputers.mockResolvedValue({
+      kind: "ok",
+      hosts: [computer({}), teamSandbox()],
+    });
+    listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST_ID,
+            state: "stopped",
+            ownerChangeHeld: true,
+          }),
+        ],
+      },
+    });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+
+    await screen.findByText("Studio");
+    await waitFor(() => expect(listSandboxes).toHaveBeenCalled());
+    expect(screen.queryByText("Build box")).toBeNull();
+  });
+
+  it("does not show a Viewer a sandbox row", async () => {
+    listsSandbox("take-back");
+    mountSection(ENVIRONMENT_ID, "viewer", `handle-${ENVIRONMENT_ID}`);
+
+    await screen.findByText("Studio");
+    expect(screen.queryByText("Build box")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Claim this computer" }),
+    ).toBeNull();
+  });
+
+  it("shows no row where the list does not offer a take back, such as a suspended sandbox", async () => {
+    listsSandbox(null);
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+
+    await screen.findByText("Studio");
+    await waitFor(() => expect(listSandboxes).toHaveBeenCalled());
+    expect(screen.queryByText("Build box")).toBeNull();
+  });
+
+  it("keeps the dialog and finishes its change when the list drops the offer while the confirm is pending", async () => {
+    listsSandbox("take-back");
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    runSandboxOwnership.mockImplementation((step) =>
+      step.kind === "preview"
+        ? Promise.resolve({ kind: "ok", outcome: "available" })
+        : confirm.promise,
+    );
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "admin",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const user = userEvent.setup();
+
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() =>
+      expect(runSandboxOwnership.mock.calls.map(([step]) => step.kind)).toEqual(
+        ["preview", "confirm"],
+      ),
+    );
+
+    // The server is moving the row: its list no longer offers the take back.
+    const reads = listSandboxes.mock.calls.length;
+    listsSandbox(null);
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        queryKey: sandboxQueryKeys.listAll(),
+      });
+    });
+    expect(listSandboxes.mock.calls.length).toBeGreaterThan(reads);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+
+    await act(async () => {
+      confirm.resolve({ kind: "ok", outcome: "done" });
+      await confirm.promise;
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      runSandboxOwnership.mock.calls.map(([step]) => step.sandboxId),
+    ).toEqual([SANDBOX_ID, SANDBOX_ID]);
+  });
+
+  it("says nothing changed when the server refuses with owner_change_unavailable", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockResolvedValue({
+      kind: "refused",
+      status: 409,
+      code: "owner_change_unavailable",
+      reason: null,
+      shortfallMc: null,
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      message: null,
+    });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+
+    expect(await within(dialog).findByText(NOT_CLAIMED)).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
+  it("toasts a take back's refusal answered after its dialog closes", async () => {
+    listsSandbox("take-back");
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    runSandboxOwnership.mockImplementation((step) =>
+      step.kind === "preview"
+        ? Promise.resolve({ kind: "ok", outcome: "available" })
+        : confirm.promise,
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() =>
+      expect(runSandboxOwnership.mock.calls.map(([step]) => step.kind)).toEqual(
+        ["preview", "confirm"],
+      ),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toasts.error).not.toHaveBeenCalled();
+
+    await act(async () => {
+      confirm.resolve({
+        kind: "refused",
+        status: 409,
+        code: "owner_change_unavailable",
+        reason: null,
+        shortfallMc: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+      await confirm.promise;
+    });
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(NOT_CLAIMED));
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  async function claimSandbox(user: UserEvent): Promise<HTMLElement> {
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    return dialog;
+  }
+
+  const SIGN_IN_ENDED = "The sign-in ended before the save was sent";
+
+  it("sends no further confirm and toasts no ended-save line once another user signs in", async () => {
+    listsSandbox("take-back");
+    let confirms = 0;
+    runSandboxOwnership.mockImplementation((step) => {
+      if (step.kind === "preview")
+        return Promise.resolve({ kind: "ok", outcome: "available" });
+      confirms += 1;
+      return Promise.resolve({ kind: "ok", outcome: "pending" });
+    });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    vi.useFakeTimers({ toFake: ["setTimeout"], shouldAdvanceTime: true });
+    try {
+      await claimSandbox(user);
+      await waitFor(() => expect(confirms).toBe(1));
+
+      act(() => setSignedInUser(OTHER_USER));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 2_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(confirms).toBe(1);
+    expect(
+      toasts.error.mock.calls.filter(([text]) =>
+        String(text).includes(SIGN_IN_ENDED),
+      ),
+    ).toEqual([]);
+  });
+
+  it("says the claim's own words, never the ended-save line, where the account's dialog is still open when its sign-in ends", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockImplementation((step) =>
+      Promise.resolve({
+        kind: "ok",
+        outcome: step.kind === "preview" ? "available" : "pending",
+      }),
+    );
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "admin",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const user = userEvent.setup();
+    vi.useFakeTimers({ toFake: ["setTimeout"], shouldAdvanceTime: true });
+    let dialog: HTMLElement;
+    try {
+      dialog = await claimSandbox(user);
+      await waitFor(() => expect(runSandboxOwnership).toHaveBeenCalledTimes(2));
+      // The same account's sign-in ends: its page is open, so its notice shows.
+      vi.spyOn(harness.auth, "signInCurrent").mockReturnValue(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 2_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      await within(dialog).findByText("Couldn't claim this computer."),
+    ).toBeTruthy();
+    expect(screen.queryByText(SIGN_IN_ENDED)).toBeNull();
+    expect(runSandboxOwnership).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds every row's Claim while a take back runs after its dialog closed, and frees them when it is done", async () => {
+    listsSandbox("take-back");
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    runSandboxOwnership.mockImplementation((step) =>
+      step.kind === "preview"
+        ? Promise.resolve({ kind: "ok", outcome: "available" })
+        : confirm.promise,
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    await claimSandbox(user);
+    await waitFor(() => expect(runSandboxOwnership).toHaveBeenCalledTimes(2));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const claims = (): HTMLElement[] =>
+      screen.getAllByRole("button", { name: "Claim this computer" });
+    expect(claims()).toHaveLength(2);
+    for (const button of claims())
+      expect(button.hasAttribute("disabled")).toBe(true);
+
+    await act(async () => {
+      confirm.resolve({ kind: "ok", outcome: "done" });
+      await confirm.promise;
+    });
+    await waitFor(() => {
+      for (const button of claims())
+        expect(button.hasAttribute("disabled")).toBe(false);
+    });
+  });
+
+  it("ends a take back at a confirm it cannot read, after one confirm, saying it was not claimed", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockImplementation((step) =>
+      Promise.resolve(
+        step.kind === "preview"
+          ? { kind: "ok", outcome: "available" }
+          : { kind: "unreadable" },
+      ),
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    const dialog = await claimSandbox(user);
+
+    expect(await within(dialog).findByText(NOT_CLAIMED)).toBeTruthy();
+    expect(runSandboxOwnership.mock.calls.map(([step]) => step.kind)).toEqual([
+      "preview",
+      "confirm",
+    ]);
   });
 });

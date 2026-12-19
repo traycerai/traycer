@@ -140,6 +140,7 @@ function mountRail(
       status={status}
       binding={BINDING}
       owner={null}
+      sandbox={null}
       isLocalMachine={false}
       receipt={NO_RECEIPT}
       railFollowRef={railFollowRef}

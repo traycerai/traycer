@@ -1159,12 +1159,13 @@ function SandboxHeaderActionSet(props: {
     | null;
 }): ReactNode {
   const { summary, sandbox } = props;
-  const actions = sandboxCardActions(
-    sandbox.state,
-    sandbox.frozen,
-    summary.kind,
-    sandbox.teamOwned,
-  );
+  const actions = sandboxCardActions({
+    state: sandbox.state,
+    frozen: sandbox.frozen,
+    kind: summary.kind,
+    teamOwned: sandbox.teamOwned,
+    ownerChangeHeld: summary.ownerChangeHeld === true,
+  });
   const operation = sandboxOperationShown(
     useSandboxOperation(summary.id),
     (action) => actions.includes(action),

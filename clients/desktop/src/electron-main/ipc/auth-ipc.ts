@@ -85,7 +85,9 @@ import {
   keepSandboxViaHttp,
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
+  parseSandboxOwnershipStep,
   patchSandboxViaHttp,
+  runSandboxOwnershipViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -1046,6 +1048,19 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         sandboxId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.runSandboxOwnership,
+    async (_event, bearerToken: unknown, step: unknown) => {
+      assertString(bearerToken, "runSandboxOwnership.bearerToken");
+      return runSandboxOwnershipViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        parseSandboxOwnershipStep(step),
       );
     },
   );

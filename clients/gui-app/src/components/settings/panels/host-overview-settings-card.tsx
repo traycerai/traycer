@@ -20,6 +20,9 @@ import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-chang
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { useSandboxGiveShown } from "@/hooks/sandboxes/use-sandbox-owner-change-mutation";
+import { SandboxGiveDialog } from "@/components/settings/panels/sandbox-give-dialog";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -169,6 +172,8 @@ export function HostOverviewSettingsCard(props: {
   readonly status: EnvironmentStatusResponseV13 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
+  /** Null for a computer. */
+  readonly sandbox: HostScopeSandbox | null;
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
   readonly railFollowRef: RefObject<RailFollowOwner | null>;
@@ -267,6 +272,7 @@ export function HostOverviewSettingsCard(props: {
               hostName={props.hostName}
               status={props.status}
               owner={props.owner}
+              sandbox={props.sandbox}
               currentEnvironmentId={
                 props.binding?.environment.environmentId ?? null
               }
@@ -353,6 +359,7 @@ function useCardGive(card: {
   readonly status: EnvironmentStatusResponseV13 | null;
   readonly hostName: string;
   readonly owner: HostOwnerPrincipal | null;
+  readonly sandbox: HostScopeSandbox | null;
   readonly receipt: OwnershipReceipt;
 }): {
   readonly givingLine: string | null;
@@ -370,7 +377,8 @@ function useCardGive(card: {
   useEffect(() => {
     if (attemptId !== null) attemptSeen(attemptId, underWay);
   }, [attemptId, underWay, attemptSeen]);
-  const give = cardGive(status, named, followed);
+  const sandboxGive = useSandboxGiveShown(sandboxIdOf(card.sandbox));
+  const give = cardGive(status, named, followed, sandboxGive);
   const giving = give?.kind === "giving";
   return {
     givingLine: giving ? givingComputerLine(give.teamLabel) : null,
@@ -384,17 +392,26 @@ function useCardGive(card: {
  * The status says the give while it names one under way or stopped, by the
  * name the environment list has for its team. Otherwise the followed give
  * does, so a record cleared before its ending is known still reads as under
- * way. A status that names a Move shows no give.
+ * way, and a sandbox's give, which the server runs and no status names. A
+ * status that names a Move shows no give.
  */
 function cardGive(
   status: EnvironmentStatusResponseV13 | null,
   named: StartedGive | null,
   followed: CardGive | null,
+  sandbox: CardGive | null,
 ): CardGive | null {
   const shown = statusGive(status);
   if (shown !== null && named !== null)
     return { kind: shown.kind, teamLabel: named.teamLabel };
-  return status?.move?.target?.kind === "personal" ? null : followed;
+  return status?.move?.target?.kind === "personal"
+    ? null
+    : (followed ?? sandbox);
+}
+
+/** The server's id for the card's sandbox; null for a computer or before the list answers. */
+function sandboxIdOf(sandbox: HostScopeSandbox | null): string | null {
+  return sandbox?.summary?.id ?? null;
 }
 
 /** The give to a team's environment, as the environment list names it; null until it does. */
@@ -593,6 +610,7 @@ function EnvironmentSourceControl(
     readonly hostName: string;
     readonly status: EnvironmentStatusResponseV13;
     readonly owner: HostOwnerPrincipal | null;
+    readonly sandbox: HostScopeSandbox | null;
     readonly currentEnvironmentId: string | null;
     readonly receipt: OwnershipReceipt;
   },
@@ -601,6 +619,21 @@ function EnvironmentSourceControl(
     props.hostId,
     "environment.move.plan",
   );
+  if (props.sandbox !== null) {
+    // A sandbox changes owner only through the server, which stops it and
+    // changes who pays for it: the host's Move can do neither.
+    const summary = props.sandbox.summary;
+    return props.owner?.kind === "user" &&
+      summary?.ownerChange?.offer === "give" ? (
+      <SandboxTeamSourceControl {...props} sandboxId={summary.id} />
+    ) : (
+      <EnvironmentSourceSelect
+        {...props}
+        teams={[]}
+        onChooseTeam={() => undefined}
+      />
+    );
+  }
   const mayTransfer = props.owner?.kind === "user" && planVersion?.major === 2;
   return mayTransfer ? (
     <TeamEnvironmentSourceControl {...props} />
@@ -610,6 +643,66 @@ function EnvironmentSourceControl(
       teams={[]}
       onChooseTeam={() => undefined}
     />
+  );
+}
+
+/** The teams a person may give a computer or a sandbox to: Admin or Editor. */
+function useGiveTargetTeams(): {
+  readonly teams: readonly EnvironmentDescriptorV11[];
+  readonly failed: ReactNode;
+} {
+  const environments = useEnvironmentListQuery(true);
+  const teams = (environments.data?.environments ?? []).filter(
+    (environment) =>
+      environment.ownerKind === "organization" &&
+      mayChangeConfiguration(configurationRoleOf(environment)),
+  );
+  return {
+    teams,
+    failed: environments.isError ? (
+      <TeamReadFailed
+        message="Couldn't load teams."
+        onRetry={() => void environments.refetch()}
+      />
+    ) : null,
+  };
+}
+
+function SandboxTeamSourceControl(
+  props: EnvironmentSourceSelectProps & {
+    readonly hostId: string;
+    readonly sandboxId: string;
+    readonly hostName: string;
+    readonly currentEnvironmentId: string | null;
+    readonly receipt: OwnershipReceipt;
+  },
+): ReactNode {
+  const { teams, failed } = useGiveTargetTeams();
+  const [chosen, setChosen] = useState<EnvironmentDescriptorV11 | null>(null);
+  return (
+    <>
+      {failed}
+      <EnvironmentSourceSelect
+        {...props}
+        teams={teams}
+        onChooseTeam={setChosen}
+      />
+      {chosen === null ? null : (
+        <SandboxGiveDialog
+          key={chosen.environmentId}
+          hostId={props.hostId}
+          sandboxId={props.sandboxId}
+          hostName={props.hostName}
+          currentEnvironmentId={props.currentEnvironmentId}
+          team={chosen}
+          onClose={() => setChosen(null)}
+          onGiven={(team) => {
+            props.receipt.show(startedGive(props.hostName, team).line);
+            setChosen(null);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -623,12 +716,7 @@ function TeamEnvironmentSourceControl(
     readonly receipt: OwnershipReceipt;
   },
 ): ReactNode {
-  const environments = useEnvironmentListQuery(true);
-  const teams = (environments.data?.environments ?? []).filter(
-    (environment) =>
-      environment.ownerKind === "organization" &&
-      mayChangeConfiguration(configurationRoleOf(environment)),
-  );
+  const { teams, failed } = useGiveTargetTeams();
   const [chosen, setChosen] = useState<EnvironmentDescriptorV11 | null>(null);
   const { askAgain, askedAgain, giveMet } = props.receipt;
   const selected =
@@ -640,12 +728,7 @@ function TeamEnvironmentSourceControl(
   };
   return (
     <>
-      {environments.isError ? (
-        <TeamReadFailed
-          message="Couldn't load teams."
-          onRetry={() => void environments.refetch()}
-        />
-      ) : null}
+      {failed}
       <EnvironmentSourceSelect
         {...props}
         teams={teams}
@@ -934,6 +1017,7 @@ export function HostOverviewSettingsCardSlot(props: {
   readonly hostName: string;
   readonly usable: boolean;
   readonly owner: HostOwnerPrincipal | null;
+  readonly sandbox: HostScopeSandbox | null;
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
   /** The card shows again after a time it could not: the host is back. */
@@ -998,6 +1082,7 @@ export function HostOverviewSettingsCardSlot(props: {
       status={status.data}
       binding={binding.kind === "binding" ? (binding.query.data ?? null) : null}
       owner={props.owner}
+      sandbox={props.sandbox}
       isLocalMachine={props.isLocalMachine}
       receipt={props.receipt}
       railFollowRef={railFollowRef}

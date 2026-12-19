@@ -368,6 +368,42 @@ describe("<SandboxRowActions />", () => {
     expect(betaDestroy.textContent).toBe("Destroy");
   });
 
+  it("shows a stopped row Start and a menu, and none for a row the server holds for an owner change", () => {
+    const props = {
+      configuration: { kind: "personal" } as const,
+      credits: { kind: "personal" } as const,
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    };
+    const stopped = sandboxSummaryFixture({
+      id: "sbx-free",
+      hostId: "host-free",
+      displayName: "Free box",
+      state: "stopped",
+    });
+    const held = sandboxSummaryFixture({
+      id: "sbx-held",
+      hostId: "host-held",
+      displayName: "Held box",
+      state: "stopped",
+      ownerChangeHeld: true,
+    });
+    renderRow(
+      <>
+        <SandboxRowActions summary={stopped} {...props} />
+        <SandboxRowActions summary={held} {...props} />
+      </>,
+    );
+    // Only the free row offers Start and its menu, which holds Destroy.
+    expect(screen.getAllByTestId("sandbox-row-start")).toHaveLength(1);
+    expect(screen.getAllByTestId("sandbox-row-menu")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "More actions for Free box" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Held box/ })).toBeNull();
+  });
+
   it("drops the landing composer's staged New sandbox when a row opens its own sandbox there", async () => {
     useStagedSandboxStore.getState().stage(SURFACE, {
       kind: "new",

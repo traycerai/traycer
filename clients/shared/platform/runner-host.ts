@@ -71,6 +71,8 @@ import type {
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
 } from "../host-client/sandbox-control";
@@ -690,6 +692,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  /**
+   * A sandbox's owner change (`/api/sandboxes/ownership`): its preview or its
+   * confirm. Run where `keepSandbox` runs. Never throws.
+   */
+  runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,

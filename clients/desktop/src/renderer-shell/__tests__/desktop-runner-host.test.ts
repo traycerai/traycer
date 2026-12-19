@@ -231,6 +231,10 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    runSandboxOwnership: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
     runSandboxVerb: async () => ({
       kind: "network-error" as const,
       detail: "test",

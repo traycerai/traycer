@@ -126,6 +126,10 @@ export function sandboxCapacityFailureMessage(
     : null;
 }
 
+/** A control-plane request that did not come back with an answer this build reads. */
+export const SANDBOX_CONTROL_UNREACHED =
+  "Couldn't reach Traycer. Try again in a moment.";
+
 /**
  * The user-facing sentence for a control-plane failure. Every known code gets
  * this build's copy; an unknown one says the server refused, never the raw
@@ -136,7 +140,7 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
     return "Sign in again to try that.";
   }
   if (failure.kind === "network-error") {
-    return "Couldn't reach Traycer. Try again in a moment.";
+    return SANDBOX_CONTROL_UNREACHED;
   }
   switch (failure.code) {
     case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:

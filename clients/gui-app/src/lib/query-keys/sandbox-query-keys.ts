@@ -204,6 +204,12 @@ export const sandboxMutationKeys = {
     ["auth", "sandbox", "patch", sandboxId] as const,
   // Per sandbox, like destroy.
   keep: (sandboxId: string) => ["auth", "sandbox", "keep", sandboxId] as const,
+  // Per sandbox, like keep.
+  ownerChange: (sandboxId: string) =>
+    ["auth", "sandbox", "owner-change", sandboxId] as const,
+  // PREFIX over every sandbox's owner change: a team's computers hold their
+  // claims while any runs, as they do for a computer's.
+  ownerChangeAll: () => ["auth", "sandbox", "owner-change"] as const,
   // Per HOST: the tab open that wakes it knows the host, not the sandbox id.
   wake: (hostId: string) => ["auth", "sandbox", "wake", hostId] as const,
   // Per account, like create: the first open creates the row and can take

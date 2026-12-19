@@ -4,6 +4,9 @@ import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
 
+export const HOST_OWNERSHIP_NOT_CONFIRMED =
+  "Could not confirm this computer's ownership. Refresh its Overview.";
+
 export function useHostOwnership(hostId: string | null, enabled: boolean) {
   const binding = useHostBinding();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
@@ -23,10 +26,7 @@ export function useHostOwnership(hostId: string | null, enabled: boolean) {
             "The signed-in account changed. Refresh this computer's Overview.",
           );
         const result = await auth.readHostOwnership(hostId, era);
-        if (result.kind !== "ok")
-          throw new Error(
-            "Could not confirm this computer's ownership. Refresh its Overview.",
-          );
+        if (result.kind !== "ok") throw new Error(HOST_OWNERSHIP_NOT_CONFIRMED);
         return result.host;
       },
     }),

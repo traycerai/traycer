@@ -58,6 +58,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   cancelSandboxWakeViaHttp,
+  runSandboxOwnershipViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -70,6 +71,8 @@ import {
   type SandboxListFetchResult,
   type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
+  type SandboxOwnershipFetchResult,
+  type SandboxOwnershipStep,
   type SandboxVerbFetchResult,
   type SandboxVersionPolicyFetchResult,
   type TraycerModelsFetchResult,
@@ -1051,6 +1054,18 @@ export class MockRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult> {
     return keepSandboxViaHttp(this.serverBaseUrl, bearerToken, null, sandboxId);
+  }
+
+  runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult> {
+    return runSandboxOwnershipViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      step,
+    );
   }
 
   runSandboxVerb(

@@ -79,6 +79,7 @@ function mountWatching(
         hostName="A computer"
         usable={isUsable}
         owner={null}
+        sandbox={null}
         isLocalMachine={false}
         receipt={NO_RECEIPT}
         onReturn={onReturn}
@@ -253,6 +254,7 @@ describe("<HostOverviewSettingsCardSlot />", () => {
           hostName="Host A"
           usable={false}
           owner={null}
+          sandbox={null}
           isLocalMachine={false}
           receipt={NO_RECEIPT}
           onReturn={() => undefined}

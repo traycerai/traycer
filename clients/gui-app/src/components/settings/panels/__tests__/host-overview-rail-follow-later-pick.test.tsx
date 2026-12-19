@@ -206,6 +206,7 @@ function mountOverview(
           hostName="Old laptop"
           usable
           owner={null}
+          sandbox={null}
           isLocalMachine={isLocalMachine}
           receipt={NO_RECEIPT}
           onReturn={() => undefined}

@@ -67,6 +67,10 @@ export function useTeamComputers(environmentId: string) {
 
 const CLAIM_METHOD = "teamComputer.claim";
 
+/** A claim that did not happen, for a reason the person cannot act on here. */
+export const CLAIM_NOT_DONE =
+  "Could not claim this computer. Refresh the list to check what changed.";
+
 /**
  * What a claim's failure says where it is shown: nothing once its press's
  * sign-in ended and its notice no longer shows, and the claim's own words
@@ -112,9 +116,7 @@ export function useTeamComputerClaim(
           throw new Error(
             "Sign in as a member of this team to claim this computer.",
           );
-        throw new Error(
-          "Could not claim this computer. Refresh the list to check what changed.",
-        );
+        throw new Error(CLAIM_NOT_DONE);
       }),
     onSuccess: onClaimed,
     onSettled: (_data, _error, hostId) => {

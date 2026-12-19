@@ -1166,6 +1166,9 @@ const NO_ROW_ACTIONS: SandboxRowActions = { primary: null, menu: [] };
 export function sandboxRowActions(
   input: SandboxRowActionInput,
 ): SandboxRowActions {
+  // Held for a Give or a Take back: the server refuses every verb until the
+  // change settles, so the row offers none.
+  if (input.summary.ownerChangeHeld === true) return NO_ROW_ACTIONS;
   const actions = matrixRowActions(input);
   if (!input.summary.burst || actions.primary !== "retry") return actions;
   return { primary: null, menu: actions.menu };

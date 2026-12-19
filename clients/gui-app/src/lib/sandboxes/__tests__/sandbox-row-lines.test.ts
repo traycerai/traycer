@@ -39,6 +39,7 @@ import {
   type SandboxPageConfiguration,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxCardOffer } from "@/lib/sandboxes/sandbox-status-row";
 
 const NOW = 1_791_100_000_000;
 
@@ -233,6 +234,39 @@ describe("sandboxRowActions (Flow 6 matrix)", () => {
         settingsFailed: row.settingsFailed,
       }),
     ).toEqual({ primary: row.primary, menu: row.menu });
+  });
+});
+
+describe("a sandbox the server holds for a Give or a Take back", () => {
+  const rowActions = (summary: Partial<SandboxSummary>) =>
+    sandboxRowActions({
+      summary: sandboxSummaryFixture(summary),
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    });
+
+  it("offers a stopped row Start without the hold", () => {
+    expect(rowActions({ state: "stopped" }).primary).toBe("start");
+  });
+
+  it("offers a held row no primary and no menu", () => {
+    expect(rowActions({ state: "stopped", ownerChangeHeld: true })).toEqual({
+      primary: null,
+      menu: [],
+    });
+  });
+
+  it("offers its card no rest, wake or destroy, and leaves Open as it is", () => {
+    expect(
+      sandboxCardOffer(sandboxSummaryFixture({ state: "stopped" }), false),
+    ).toMatchObject({ wake: "start", destroy: true });
+    expect(
+      sandboxCardOffer(
+        sandboxSummaryFixture({ state: "stopped", ownerChangeHeld: true }),
+        false,
+      ),
+    ).toEqual({ open: true, rest: null, wake: null, destroy: false });
   });
 });
 

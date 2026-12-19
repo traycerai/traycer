@@ -60,6 +60,8 @@ import type {
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxCancelWakeFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
   SandboxVerbFetchResult,
   SandboxVerbGesture,
   SandboxVersionPolicyFetchResult,
@@ -278,6 +280,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,
@@ -612,6 +618,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         sandboxId,
       ) as Promise<SandboxVerbFetchResult>,
+
+    runSandboxOwnership: (bearerToken, step) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.runSandboxOwnership,
+        bearerToken,
+        step,
+      ) as Promise<SandboxOwnershipFetchResult>,
 
     runSandboxVerb: (
       bearerToken,

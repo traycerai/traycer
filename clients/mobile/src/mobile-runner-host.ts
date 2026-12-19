@@ -207,6 +207,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   cancelSandboxWakeViaHttp,
+  runSandboxOwnershipViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -219,6 +220,8 @@ import {
   type SandboxListFetchResult,
   type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
+  type SandboxOwnershipFetchResult,
+  type SandboxOwnershipStep,
   type SandboxVerbFetchResult,
   type SandboxVersionPolicyFetchResult,
   type TraycerModelsFetchResult,
@@ -1656,6 +1659,18 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       await this.iapProxyToken(),
       sandboxId,
+    );
+  }
+
+  async runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult> {
+    return runSandboxOwnershipViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      step,
     );
   }
 
