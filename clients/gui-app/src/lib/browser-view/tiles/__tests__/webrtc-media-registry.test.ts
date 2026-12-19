@@ -626,6 +626,39 @@ describe("webrtc media registry", () => {
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
   });
 
+  it("answers false when a channel's send throws, and keeps the open channels ready", async () => {
+    const key = nextKey();
+    const harness = peerHarness();
+    const held = acquireBrowserMediaEntry({
+      key,
+      createPeer: harness.createPeer,
+    });
+    held.entry.acceptOffer({
+      negotiationId: 1,
+      sdp: "offer",
+      port: recordingPort(),
+      iceServers: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const handlers = harness.peers[0].handlers;
+    const lossy = fakeChannel("input-lossy");
+    const reliable = fakeChannel("input-reliable");
+    reliable.send = () => {
+      throw new TypeError("RTCDataChannel send queue is full");
+    };
+    handlers.onDataChannel(lossy);
+    handlers.onDataChannel(reliable);
+
+    expect(held.entry.sendInput("input-reliable", "{}")).toBe(false);
+
+    expect(held.entry.getSnapshot().inputReady).toBe(true);
+    expect(held.entry.sendInput("input-lossy", '{"kind":"ping"}')).toBe(true);
+    expect(lossy.sent).toEqual(['{"kind":"ping"}']);
+
+    held.release();
+    await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+  });
+
   it("flips inputReady false -> true when a channel opens after arriving closed", async () => {
     const key = nextKey();
     const harness = peerHarness();

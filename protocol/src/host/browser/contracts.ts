@@ -4765,3 +4765,23 @@ export const browserScreencastV28 = defineStreamRpcContract({
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });
+
+/**
+ * From 2.9 the host reads a native contact's frames off the video plane's
+ * `input-reliable` channel as it reads them off the stream: the copy that
+ * arrives first under its arm and sequence is taken, the other is stale. A
+ * viewer may then send each touch frame there too, beside its stream copy. A
+ * 2.8 host drops a touch frame that comes by a channel, and cancels the
+ * gesture of a move that arrives there first. The frames are 2.8's.
+ */
+export const BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR = 9;
+export const browserScreencastV29 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});

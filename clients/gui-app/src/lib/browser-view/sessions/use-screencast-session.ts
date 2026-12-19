@@ -598,6 +598,7 @@ export function useScreencastSession(
         appliedTouchRef.current &&
         isCoarsePointer() &&
         (streamRef.current?.supportsNativeTouch() ?? false),
+      readChannelTouch: () => streamRef.current?.servesChannelTouch() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       readTouchGestures: () =>

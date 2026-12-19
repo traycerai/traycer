@@ -1285,6 +1285,12 @@ export function createScreencastController(options: {
   readonly readHostJudgesStalePress: () => boolean;
   readonly readNativeTouch?: () => boolean;
   /**
+   * Whether the host reads a native contact's frames off `input-reliable` as
+   * it reads them off the mux. An older host drops them there, and cancels
+   * the gesture of a move that arrives there first.
+   */
+  readonly readChannelTouch: () => boolean;
+  /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
    *
@@ -1317,6 +1323,7 @@ export function createScreencastController(options: {
 }): ScreencastController {
   const {
     listeners,
+    readChannelTouch,
     readRequestCloseTab,
     readHostJudgesStalePress,
     readNativeTouch,
@@ -1787,8 +1794,12 @@ export function createScreencastController(options: {
     noteCopyLeaving(input, { armEpoch: activeArmEpoch, seq: inputSequence });
     inputSequence += 1;
     const transport = inputTransport;
+    // A still picture's touch frame takes the channel too: the host reads it
+    // there in the shape that keeps its stamp.
     const preferred =
-      transport === null || captureMode !== "video" ? null : channel;
+      transport === null || (captureMode !== "video" && !isTouchFrame(frame))
+        ? null
+        : channel;
     // A move sent on the lossy channel while a reliable frame is still
     // unconsumed can overtake it, and the host's one sequence would then
     // reject the tap, key or wheel as stale. Behind it, on the ordered
@@ -2287,7 +2298,7 @@ export function createScreencastController(options: {
       textField?.mode === "mirrored" &&
       isCoarsePointer())
       ? null
-      : inputTransportLabel(wireFrame(input));
+      : inputTransportLabel(wireFrame(input), readChannelTouch());
 
   const isMirroring = (): boolean =>
     isCoarsePointer() &&
@@ -8102,9 +8113,13 @@ function rafCoalescer<F>(
  * everything a page would mis-handle out of order or missing takes the
  * reliable one, a wheel included, which is a step from the one before it. Nav
  * frames ride `sendInput` too and are control - they stay on the mux.
+ * The host follows each finger by its sequence, so a native contact's frames
+ * are never dropped: they take the reliable channel, on a host that reads
+ * them there (`channelTouch`), and the mux otherwise.
  */
 function inputTransportLabel(
   frame: ScreencastInputFrame,
+  channelTouch: boolean,
 ): BrowserInputChannelLabel | null {
   // The host reads the channels in the 2.1 shape, which has no stamp. Input
   // typed on a JPEG keeps its stamp, so it goes on the mux even when the
@@ -8113,8 +8128,12 @@ function inputTransportLabel(
     return frame.castSequence === undefined ? "input-reliable" : null;
   }
   if (frame.kind !== "pointer") return null;
-  if (frame.type.startsWith("touch")) return null;
+  if (isTouchFrame(frame)) return channelTouch ? "input-reliable" : null;
   return frame.type === "move" ? "input-lossy" : "input-reliable";
+}
+
+function isTouchFrame(frame: ScreencastInputFrame): boolean {
+  return frame.kind === "pointer" && frame.type.startsWith("touch");
 }
 
 function focusScreencastAddressBar(tile: HTMLElement): void {

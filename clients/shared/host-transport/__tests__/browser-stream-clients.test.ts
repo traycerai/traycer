@@ -454,6 +454,45 @@ describe("BrowserScreencastStreamClient", () => {
     },
   );
 
+  it("reports channel touch only from screencast 2.9, and not before a version is negotiated", () => {
+    const makeStream = () => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      return { socket: sockets[0], stream };
+    };
+
+    const pending = makeStream();
+    pending.socket.fireOpen();
+    expect(pending.stream.servesChannelTouch()).toBe(false);
+    pending.stream.close();
+
+    for (const [minor, serves] of [
+      [8, false],
+      [9, true],
+    ] as const) {
+      const { socket, stream } = makeStream();
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      expect(stream.servesChannelTouch()).toBe(serves);
+      stream.close();
+    }
+  });
+
   it("projects resumeField only after screencast 2.6 negotiation", () => {
     const arm = {
       kind: "arm",
