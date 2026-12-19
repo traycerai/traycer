@@ -2361,7 +2361,8 @@ describe("@legendapp/list web patch", () => {
       expect(updateScrollLocks).toEqual([tailLock, middleLock]);
       expect(state.mvcpAnchorLock).toBe(middleLock);
 
-      const readerLock = { ...tailLock, id: "reader", position: 0 };
+      // The reader can reclaim the same row with a fresh lock.
+      const readerLock = { ...middleLock };
       state.mvcpAnchorLock = readerLock;
       scrollTo(ctx, { offset: 0, animated: false });
       expect(state.mvcpAnchorLock).toBe(readerLock);
