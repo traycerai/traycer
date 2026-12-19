@@ -33,6 +33,7 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
+  skillDisplaySourceOf,
   skillIsCustomized,
   skillSourceOf,
   type Author,
@@ -269,10 +270,8 @@ function copyMarks(
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
-  const displaySource: SkillSource | ListedSkillSource | null =
-    skill.builtIn !== null ? { kind: "built_in" } : skill.source;
   return {
-    source: displaySource,
+    source: skillDisplaySourceOf(skill),
     customized: skillIsCustomized(skill),
     derivedFrom:
       source === null || label === null

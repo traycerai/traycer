@@ -22,8 +22,8 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
+  skillDisplaySourceOf,
   skillName,
-  skillSourceOf,
   type SkillInUse,
   type SkillPlace,
   type WaitingChange,
@@ -44,7 +44,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
-import { CUSTOMIZED_MARK } from "./skill-dialog-words";
+import { CUSTOMIZED_MARK, customizedTooltipFor } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
@@ -613,11 +613,9 @@ function NeedsApprovalRow(props: {
   const kindLabel = waitingRowKindLabel(row.skill, row.changes);
   const competing = row.changes.length > 1;
   const reachPlaces = nonEmptyPlaces(row.places);
-  const skillSource = skillSourceOf(row.skill);
-  const customizedTooltip =
-    skillSource?.kind === "repo"
-      ? `Updates from ${skillSource.label} wait for approval.`
-      : CUSTOMIZED_MARK.tooltip;
+  const customizedTooltip = customizedTooltipFor(
+    skillDisplaySourceOf(row.skill),
+  );
   return (
     <div
       className={cn(

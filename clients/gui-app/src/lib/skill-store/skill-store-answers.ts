@@ -353,6 +353,14 @@ export function skillSourceOf(skill: ListedSkill): SkillSource | null {
     : null;
 }
 
+/** Source badge/tooltip metadata for display, including pinned repository imports. */
+export function skillDisplaySourceOf(
+  skill: ListedSkill,
+): SkillSource | ListedSkillSource | null {
+  if (skill.builtIn !== null) return { kind: "built_in" };
+  return skill.source;
+}
+
 /** Whether a sourced skill carries local edits distinct from its update source. */
 export function skillIsCustomized(skill: ListedSkill): boolean {
   if (skill.builtIn !== null) return skill.inUse !== null;

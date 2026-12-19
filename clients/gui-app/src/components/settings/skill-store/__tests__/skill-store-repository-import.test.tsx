@@ -1328,4 +1328,58 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       });
     });
   });
+
+  it("keeps a pinned customized import's From badge and Edited here tooltip in Needs approval and the competing review header", async () => {
+    const scribeProposal = waitingChange({
+      version: "scribe-v2",
+      name: "deploy-checks",
+      by: byBot("Scribe"),
+      reason: "Added canary step.",
+      at: minutesAgo(30),
+    });
+    const reviewerProposal = waitingChange({
+      version: "reviewer-v2",
+      name: "deploy-checks",
+      by: byBot("Reviewer"),
+      reason: "Added rollback step.",
+      at: minutesAgo(10),
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      importedSkill({
+        skillId: "imp-pinned-custom",
+        name: "deploy-checks",
+        version: "ours-v1",
+        mode: "frozen",
+        customized: true,
+        source: pinnedSkillSource("settled-v0"),
+        waiting: [scribeProposal, reviewerProposal],
+      }),
+    ];
+    const versions = ["settled-v0", "ours-v1", "scribe-v2", "reviewer-v2"];
+    for (const version of versions) {
+      shell.addVersion(
+        version,
+        { "SKILL.md": `${version} wording\n` },
+        { name: "deploy-checks" },
+      );
+    }
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const row = needsApprovalRowButton(strip, "deploy-checks", false);
+    expect(await tooltipOf(within(row).getByText("Customized"))).toBe(
+      "Edited here.",
+    );
+
+    await user.click(row);
+    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
+    expect(await tooltipOf(within(review).getByText("From acme/skills"))).toBe(
+      "Taken at commit 1234567. It will not update.",
+    );
+    expect(await tooltipOf(within(review).getByText("Customized"))).toBe(
+      "Edited here.",
+    );
+  });
 });

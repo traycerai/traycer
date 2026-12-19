@@ -36,6 +36,7 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
+  skillDisplaySourceOf,
   skillName,
   skillSourceOf,
   type ListedSkill,
@@ -202,7 +203,7 @@ function ReviewDialogHeader(props: {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const competing = props.waitingCount > 1;
-  const skillSource = skillSourceOf(props.skill);
+  const displaySource = skillDisplaySourceOf(props.skill);
   const customized = isCustomizedSourcedSkill(props.skill);
   const singleSource = competing ? null : sourceUpdateName(props.change);
   const showSourceChips = competing || (singleSource !== null && customized);
@@ -226,22 +227,22 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {skillSource !== null &&
+        {displaySource !== null &&
         (props.skill.source !== null || showSourceChips) ? (
           <TooltipWrapper
-            label={sourceMark(skillSource).tooltip}
+            label={sourceMark(displaySource).tooltip}
             side="bottom"
             sideOffset={undefined}
             align="center"
           >
             <Badge variant="muted" className="shrink-0">
-              {sourceMark(skillSource).label}
+              {sourceMark(displaySource).label}
             </Badge>
           </TooltipWrapper>
         ) : null}
         {showSourceChips && customized ? (
           <TooltipWrapper
-            label={customizedTooltipFor(skillSource)}
+            label={customizedTooltipFor(displaySource)}
             side="bottom"
             sideOffset={undefined}
             align="center"
