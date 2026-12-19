@@ -288,6 +288,14 @@ export const EMPTY_ROOMS_PROJECTION: EpicRoomsProjection = Object.freeze({
 export interface EpicControlProjection {
   readonly permissionRole: PermissionRole | null;
   /**
+   * The role the computer last confirmed for this person on this task, kept
+   * across a reconnect until the new answer replaces it. `null` before any
+   * answer, after an explicit loss and after the computer refuses the task's
+   * lane. What the person's own actions show; `permissionRole` is what this
+   * cycle has proved, and gates writes.
+   */
+  readonly confirmedPermissionRole: PermissionRole | null;
+  /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
    * act right now" checks read this.
@@ -449,6 +457,7 @@ export interface EpicControlProjection {
  */
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
+  confirmedPermissionRole: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",

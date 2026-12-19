@@ -284,6 +284,36 @@ describe("taskSearchResults", () => {
     ]);
   });
 
+  it("matches no thread nobody has written in, but a written one, one whose host states nothing, one started from a message, and a never-written bot", () => {
+    const search = setup(
+      [
+        bot("quiet-bot", { title: "Quiet helper", firstMessageAt: null }),
+        thread("never", "quiet-bot", {
+          title: "Quiet never review",
+          firstMessageAt: null,
+        }),
+        thread("written", "quiet-bot", {
+          title: "Quiet written review",
+          firstMessageAt: 5,
+        }),
+        thread("older-host", "quiet-bot", { title: "Quiet older review" }),
+        thread("anchored", "quiet-bot", {
+          title: "Quiet anchored review",
+          firstMessageAt: null,
+          anchorMessageId: "message-1",
+        }),
+      ],
+      [],
+      [],
+    );
+
+    expect(
+      search("quiet", titlesOnly(false))
+        .inBots.map(({ key }) => key)
+        .sort(),
+    ).toEqual(["anchored", "older-host", "quiet-bot", "written"]);
+  });
+
   it("includes archived titles only when requested and matches an empty thread title as New thread", () => {
     const search = setup(
       [

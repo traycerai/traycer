@@ -327,12 +327,8 @@ export function useEpicRouteSynchronization(
   // token rate.
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
-    records: autoOpenCandidates(
-      records,
-      false,
-      handle.store.getState(),
-      sessionHostId,
-    ),
+    hasLandingChat: () =>
+      landingHasChat(records, handle.store.getState(), sessionHostId),
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
@@ -1235,9 +1231,30 @@ function autoOpenCandidates(
   laneHostId: string | null,
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
+  return records.filter(landingCandidate(epicState, laneHostId));
+}
+
+/**
+ * Whether a landing's {@link autoOpenCandidates} hold a chat, read up to the
+ * first one rather than over every record.
+ */
+function landingHasChat(
+  records: ReadonlyArray<AutoOpenRecord>,
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): boolean {
+  const candidate = landingCandidate(epicState, laneHostId);
+  return records.some((record) => record.type === "chat" && candidate(record));
+}
+
+/** Whether a landing keeps a record among {@link autoOpenCandidates}. */
+function landingCandidate(
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): (record: AutoOpenRecord) => boolean {
   const chats = epicState.chats.byId;
   const census = taskChatCensus(epicState);
-  return records.filter((record) => {
+  return (record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
@@ -1247,7 +1264,7 @@ function autoOpenCandidates(
     }
     const role = settledTaskChatRole(classifiableChat(chat), census);
     return role !== null && role !== "thread" && role !== "agent";
-  });
+  };
 }
 
 /**
@@ -1664,12 +1681,12 @@ function boundHostOfRequest(
  * Whether every chat a landing may choose has been heard of: this device's
  * chat records, and the chats only the cloud lists, a collaborator's above
  * all. The cloud list is waited for only when the records hold no chat a
- * landing may open (`records` are its candidates): the viewer's own chat wins
- * whatever that list says.
+ * landing may open (`hasLandingChat`, read only once the rest leaves it to
+ * decide): the viewer's own chat wins whatever that list says.
  */
 function areLandingChatsAnswered(args: {
   readonly chatRecordListAuthoritative: boolean;
-  readonly records: ReadonlyArray<{ readonly type: string }>;
+  readonly hasLandingChat: () => boolean;
   readonly cloudChats: {
     readonly isEnabled: boolean;
     readonly isSuccess: boolean;
@@ -1679,14 +1696,15 @@ function areLandingChatsAnswered(args: {
 }): boolean {
   const {
     chatRecordListAuthoritative,
-    records,
+    hasLandingChat,
     cloudChats,
     poolLandingAnswered,
   } = args;
   if (!chatRecordListAuthoritative) return false;
   if (poolLandingAnswered !== undefined) return poolLandingAnswered;
-  if (records.some((record) => record.type === "chat")) return true;
-  return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
+  if (!cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError)
+    return true;
+  return hasLandingChat();
 }
 
 /** The resolver's chats input: `null` until the landing's chats are complete. */

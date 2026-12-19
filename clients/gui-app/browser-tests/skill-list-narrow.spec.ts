@@ -74,4 +74,183 @@ for (const width of WIDTHS_UNDER_28REM) {
       rowBox.x + rowBox.width,
     );
   });
+
+  test(`keeps Needs approval rows within ${String(width)}px with whole kind labels and clipped long bot names`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    const sectionMeasure = await measureOf(section);
+    expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+      sectionMeasure.clientWidth,
+    );
+
+    for (const kindLabel of ["New skill", "2 changes", "Update · Traycer"]) {
+      const kind = section.getByText(kindLabel, { exact: true });
+      await expect(kind).toBeVisible();
+      const kindMeasure = await measureOf(kind);
+      expect(kindMeasure.clientWidth).toBeGreaterThan(0);
+      expect(kindMeasure.scrollWidth).toBeLessThanOrEqual(
+        kindMeasure.clientWidth,
+      );
+    }
+
+    const competingRow = section.getByRole("button", {
+      name: /traycer-review/,
+    });
+    const bot = competingRow.getByText(LONG_BOT_NAME, { exact: true });
+    await expect(bot).toBeVisible();
+    const botMeasure = await measureOf(bot);
+    expect(botMeasure.textOverflow).toBe("ellipsis");
+    expect(botMeasure.scrollWidth).toBeGreaterThan(botMeasure.clientWidth);
+    const age = competingRow.getByText(/^\s*·\s*25m\s*$/);
+    await expect(age).toBeVisible();
+    const rowBox = await boxOf(competingRow);
+    const ageBox = await boxOf(age);
+    expect(ageBox.x + ageBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width,
+    );
+  });
+}
+
+test("wraps the Needs approval header cleanly at a 276px pane width without truncating the title or selection count", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-list-narrow")}?width=276`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  await expect(section).toBeVisible();
+
+  const sectionMeasure = await measureOf(section);
+  expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+    sectionMeasure.clientWidth,
+  );
+
+  const heading = section.getByText("Needs approval", { exact: true });
+  await expect(heading).toBeVisible();
+  const headingMeasure = await measureOf(heading);
+  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
+  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
+    headingMeasure.clientWidth,
+  );
+
+  await section.getByRole("checkbox", { name: "Select release-gate" }).click();
+  const selected = section.getByText("1 selected", { exact: true });
+  await expect(selected).toBeVisible();
+  const selectedMeasure = await measureOf(selected);
+  expect(selectedMeasure.clientWidth).toBeGreaterThan(0);
+  expect(selectedMeasure.scrollWidth).toBeLessThanOrEqual(
+    selectedMeasure.clientWidth,
+  );
+  const afterSelectMeasure = await measureOf(section);
+  expect(afterSelectMeasure.scrollWidth).toBeLessThanOrEqual(
+    afterSelectMeasure.clientWidth,
+  );
+});
+
+test("collapses Review with an agent to icon-only at 520px without truncating Needs approval or overflowing", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-list-narrow")}?width=520`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  await expect(section).toBeVisible();
+
+  const sectionMeasure = await measureOf(section);
+  expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+    sectionMeasure.clientWidth,
+  );
+
+  const heading = section.getByText("Needs approval", { exact: true });
+  await expect(heading).toBeVisible();
+  const headingMeasure = await measureOf(heading);
+  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
+  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
+    headingMeasure.clientWidth,
+  );
+
+  const agentButton = section.getByRole("button", {
+    name: "Review with an agent",
+  });
+  await expect(agentButton).toBeVisible();
+  const labelBox = await boxOf(agentButton.locator("span"));
+  expect(labelBox.width).toBeLessThanOrEqual(1);
+  expect(labelBox.height).toBeLessThanOrEqual(1);
+  const sectionBox = await boxOf(section);
+  const buttonBox = await boxOf(agentButton);
+  expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
+    sectionBox.x + sectionBox.width + 1,
+  );
+});
+
+const NEEDS_APPROVAL_DESCRIPTIONS = [
+  "Verify release notes and compliance checklist before tagging.",
+  "Team review rules with compliance gates.",
+  "Consistent code formatting guidance.",
+] as const;
+
+for (const width of [440, 640, 760, 900] as const) {
+  test(`keeps Traycer whole on both single-change Update · Traycer and 2 changes rows at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    for (const rowPattern of [/traycer-format/, /traycer-review/]) {
+      const row = section.getByRole("button", { name: rowPattern });
+      await expect(row).toBeVisible();
+      const author = row.getByText("Traycer", { exact: true });
+      await expect(author).toBeVisible();
+      const authorMeasure = await measureOf(author);
+      expect(authorMeasure.clientWidth).toBeGreaterThan(0);
+      expect(authorMeasure.scrollWidth).toBeLessThanOrEqual(
+        authorMeasure.clientWidth,
+      );
+    }
+  });
+}
+
+for (const width of [640, 760, 900] as const) {
+  test(`gives every Needs approval description readable width without overflow at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    const sectionMeasure = await measureOf(section);
+    expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+      sectionMeasure.clientWidth,
+    );
+    const sectionBox = await boxOf(section);
+
+    for (const rowPattern of [
+      /release-gate/,
+      /traycer-review/,
+      /traycer-format/,
+    ]) {
+      const row = section.getByRole("button", { name: rowPattern });
+      await expect(row).toBeVisible();
+      const rowMeasure = await measureOf(row);
+      expect(rowMeasure.scrollWidth).toBeLessThanOrEqual(
+        rowMeasure.clientWidth,
+      );
+      const rowBox = await boxOf(row);
+      expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
+        sectionBox.x + sectionBox.width + 1,
+      );
+    }
+
+    for (const description of NEEDS_APPROVAL_DESCRIPTIONS) {
+      const text = section.getByText(description, { exact: true });
+      await expect(text).toBeVisible();
+      const descMeasure = await measureOf(text);
+      expect(descMeasure.clientWidth).toBeGreaterThanOrEqual(60);
+      const descBox = await boxOf(text);
+      expect(descBox.x + descBox.width).toBeLessThanOrEqual(
+        sectionBox.x + sectionBox.width + 1,
+      );
+    }
+  });
 }

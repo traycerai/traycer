@@ -679,9 +679,12 @@ describe("what the picker's rows say is waiting", () => {
     });
   }
 
-  it("shows the active environment row the number of changes waiting, with its tooltip, and none on task or bot rows", async () => {
+  it("shows unique waiting skills on the active environment row, with its tooltip, and none on task or bot rows", async () => {
     const shell = new SkillStoreShell();
-    shell.skillsIn.set(ENVIRONMENT_ID, [waitingSkill("team-notes", 2, true)]);
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      waitingSkill("team-notes", 2, true),
+      waitingSkill("deploy", 1, true),
+    ]);
     const mounted = mountOnAcme(shell);
     const user = typingUser();
     await waitForEveryListRead(mounted);

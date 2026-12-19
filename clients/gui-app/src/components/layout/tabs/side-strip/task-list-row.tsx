@@ -24,8 +24,7 @@ import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
-import { CountPing } from "./count-ping";
-import { failedWords, needsYouWords } from "./ping-words";
+import { TaskCountPings } from "./count-ping";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
@@ -709,22 +708,13 @@ function TaskRowMarks(props: {
       data-testid="task-row-marks"
       className="flex shrink-0 items-center justify-end gap-1.5 text-ui-xs"
     >
-      {needsYouCount > 0 ? (
-        <CountPing
-          tone="needs-you"
-          count={needsYouCount}
-          words={needsYouWords(needsYouCount)}
-          testId="task-row-needs-you-ping"
-        />
-      ) : null}
-      {failed === null ? null : (
-        <CountPing
-          tone="failed"
-          count={failed.count}
-          words={failedWords(failed)}
-          testId="task-row-failed-ping"
-        />
-      )}
+      <TaskCountPings
+        needsYou={
+          needsYouCount > 0 ? { count: needsYouCount, counted: true } : null
+        }
+        failed={failed}
+        testIdPrefix="task-row"
+      />
     </span>
   );
 }

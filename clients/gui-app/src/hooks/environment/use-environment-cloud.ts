@@ -147,11 +147,27 @@ function readOnOperation<T>(
   method: keyof HostRpcRegistry & string,
   read: (cloud: EnvironmentCloud) => Promise<T>,
 ): Promise<T> {
+  return beginEnvironmentCloudRead(
+    cloud === null ? null : () => cloud,
+    method,
+    read,
+  );
+}
+
+/**
+ * Runs one cloud `read` of `method` on the sign-in current when it begins,
+ * failing with the `HostRpcError` the host gives for `method`.
+ */
+export function beginEnvironmentCloudRead<T>(
+  source: EnvironmentCloudSource | null,
+  method: keyof HostRpcRegistry & string,
+  read: (cloud: EnvironmentCloud) => Promise<T>,
+): Promise<T> {
   return withHostQueryErrorBoundary(method, async () => {
     cloudVerdictPreflight(method)();
-    if (cloud === null) throw hostClientUnavailableError(method);
+    if (source === null) throw hostClientUnavailableError(method);
     try {
-      return await read(cloud);
+      return await read(source());
     } catch (error) {
       throw environmentCloudHostError(method, error);
     }
@@ -456,15 +472,7 @@ export function useEnvironmentCloudOwnRead<
       // The context is handed on whole, so its `signal` is touched only by a
       // read that uses it.
       queryFn: (query) =>
-        withHostQueryErrorBoundary(method, async () => {
-          cloudVerdictPreflight(method)();
-          if (cloud === null) throw hostClientUnavailableError(method);
-          try {
-            return await read(cloud(), query);
-          } catch (error) {
-            throw environmentCloudHostError(method, error);
-          }
-        }),
+        beginEnvironmentCloudRead(cloud, method, (bound) => read(bound, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),

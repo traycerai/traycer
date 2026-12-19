@@ -115,6 +115,7 @@ interface OwnerSlice {
   readonly asked: boolean;
 }
 function sameOwnerSlice(left: OwnerSlice, right: OwnerSlice): boolean {
+  if (left === right) return true;
   if (
     left.asked !== right.asked ||
     left.isCloud !== right.isCloud ||
@@ -134,6 +135,75 @@ function sameOwnerSlice(left: OwnerSlice, right: OwnerSlice): boolean {
     }
   }
   return true;
+}
+interface HostRequests {
+  readonly chatIds: readonly string[];
+  readonly requests: readonly IndicatorRequest[];
+}
+// Every bot surface of a task (its panel, rail, strip summary, tab states and
+// workers) mounts a fleet over the same scopes and owner map, which
+// `taskChatScopes` and `taskChatEpicIds` already share. Each asked scope's
+// owner slice and requests are built once for that chat id list, owner map
+// and feed mode, rather than once per surface: a large task has thousands of
+// chats.
+const ownerSlices = new WeakMap<
+  readonly string[],
+  WeakMap<Readonly<Record<string, string>>, Map<boolean, OwnerSlice>>
+>();
+const requestsBySlice = new WeakMap<OwnerSlice, HostRequests>();
+function ownerSliceOf(
+  chatIds: readonly string[],
+  chatEpicIds: Readonly<Record<string, string>> | undefined,
+  isCloud: boolean,
+): OwnerSlice {
+  const ownerMap = chatEpicIds ?? noOwners;
+  let byOwners = ownerSlices.get(chatIds);
+  if (byOwners === undefined) {
+    byOwners = new WeakMap();
+    ownerSlices.set(chatIds, byOwners);
+  }
+  let byMode = byOwners.get(ownerMap);
+  if (byMode === undefined) {
+    byMode = new Map();
+    byOwners.set(ownerMap, byMode);
+  }
+  const held = byMode.get(isCloud);
+  if (held !== undefined) return held;
+  const owned: Array<readonly [string, string]> = [];
+  for (const chatId of chatIds) {
+    if (Object.hasOwn(ownerMap, chatId)) {
+      owned.push([chatId, ownerMap[chatId]]);
+    }
+  }
+  const slice: OwnerSlice = {
+    chatIds,
+    owners: Object.fromEntries(owned),
+    isCloud,
+    asked: true,
+  };
+  byMode.set(isCloud, slice);
+  return slice;
+}
+function hostRequestsOf(slice: OwnerSlice): HostRequests {
+  if (!slice.asked) {
+    return { chatIds: slice.chatIds, requests: noRequests };
+  }
+  const held = requestsBySlice.get(slice);
+  if (held !== undefined) return held;
+  const built: HostRequests = {
+    chatIds: slice.chatIds,
+    requests: indicatorRequests(
+      noIds,
+      slice.chatIds,
+      slice.owners,
+      slice.isCloud ? "local" : undefined,
+    ).map((params) => ({
+      method: "host.notifications.indicatorState" as const,
+      params,
+    })),
+  };
+  requestsBySlice.set(slice, built);
+  return built;
 }
 function parseReadinessSnapshot(snapshot: string): ReactiveHostReadiness[] {
   const value: unknown = JSON.parse(snapshot);
@@ -430,9 +500,9 @@ export function useFleetNotificationIndicators(input: {
         );
       }),
   );
-  // The only traversal of the owner map: one read per scoped chat, and only
-  // when the scopes, the map or the feed mode change. Nothing downstream
-  // holds the map itself, only these per-host slices.
+  // The only traversal of the owner map: one read per scoped chat, once per
+  // chat id list, map and feed mode across every fleet (`ownerSliceOf`).
+  // Nothing downstream holds the map itself, only these per-host slices.
   const requestInputs = useMemo(
     () =>
       input.scopes.map((scope) => {
@@ -448,43 +518,16 @@ export function useFleetNotificationIndicators(input: {
             },
           };
         }
-        const owned: Array<readonly [string, string]> = [];
-        for (const chatId of scope.chatIds) {
-          if (
-            input.chatEpicIds !== undefined &&
-            Object.hasOwn(input.chatEpicIds, chatId)
-          ) {
-            owned.push([chatId, input.chatEpicIds[chatId]]);
-          }
-        }
         return {
           hostId: scope.hostId,
-          input: {
-            chatIds: scope.chatIds,
-            owners: Object.fromEntries(owned),
-            isCloud: input.isCloud,
-            asked,
-          },
+          input: ownerSliceOf(scope.chatIds, input.chatEpicIds, input.isCloud),
         };
       }),
     [input.scopes, input.chatEpicIds, input.isCloud, input.unaskedHostIds],
   );
   const requestsByHost = usePerHostMemo(
     requestInputs,
-    (request) => ({
-      chatIds: request.chatIds,
-      requests: request.asked
-        ? indicatorRequests(
-            noIds,
-            request.chatIds,
-            request.owners,
-            request.isCloud ? "local" : undefined,
-          ).map((params) => ({
-            method: "host.notifications.indicatorState" as const,
-            params,
-          }))
-        : noRequests,
-    }),
+    hostRequestsOf,
     sameOwnerSlice,
     false,
   );

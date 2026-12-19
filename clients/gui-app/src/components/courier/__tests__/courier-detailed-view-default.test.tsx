@@ -47,8 +47,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * The view a chat of the open task opens in, from its committed role and
  * history fact. An unchosen bot opens as its conversation whatever its settled
  * history (`new`, `unfolded` or `folded`), and selects neither view while
- * history is `pending` or `unavailable`. The person's own choice wins over
- * `new`, `unfolded` and `folded`.
+ * history is `pending` (with no choice) or `unavailable`. The person's own choice wins over
+ * `new`, `unfolded` and `folded`, and a `pending` history keeps it too.
  */
 
 const EPIC_ID = "epic-detailed-default";
@@ -277,22 +277,47 @@ describe("the view a chat of the open task opens in", () => {
     ).toBe("courier|detailed|full");
   });
 
-  it.each([
-    ["pending", undefined],
-    ["unavailable", UNAVAILABLE],
-  ])(
-    "selects neither Focused nor Detailed when a bot's history is %s, even if a choice was saved",
-    (state, oldHistory) => {
-      const id = `unsettled-${state}`;
-      setCourierDetailedView(id, true);
-      expect(
-        viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|not-detailed|full");
-      expect(
-        viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "toggle"),
-      ).toBeNull();
-    },
-  );
+  it("selects neither Focused nor Detailed when a bot's history is unavailable, even if a choice was saved", () => {
+    setCourierDetailedView("unavailable-chosen", true);
+    const bot = chat("unavailable-chosen", {
+      chatKind: "bot",
+      oldHistory: UNAVAILABLE,
+    });
+
+    expect(viewOf("unavailable-chosen", [bot], "probe")).toBe(
+      "courier|not-detailed|full",
+    );
+    expect(viewOf("unavailable-chosen", [bot], "toggle")).toBeNull();
+  });
+
+  it("selects neither view and offers no switch when a bot's history is pending and none was chosen", () => {
+    const bot = chat("pending-unchosen", { chatKind: "bot" });
+
+    expect(viewOf("pending-unchosen", [bot], "probe")).toBe(
+      "courier|not-detailed|full",
+    );
+    expect(viewOf("pending-unchosen", [bot], "toggle")).toBeNull();
+  });
+
+  it("shows Detailed, with the switch, when a bot's history is pending and the person chose Detailed", () => {
+    setCourierDetailedView("pending-detailed", true);
+    const bot = chat("pending-detailed", { chatKind: "bot" });
+
+    expect(viewOf("pending-detailed", [bot], "probe")).toBe(
+      "courier|detailed|full",
+    );
+    expect(viewOf("pending-detailed", [bot], "toggle")).not.toBeNull();
+  });
+
+  it("shows the conversation, with the switch, when a bot's history is pending and the person chose Focused", () => {
+    setCourierDetailedView("pending-focused", false);
+    const bot = chat("pending-focused", { chatKind: "bot" });
+
+    expect(viewOf("pending-focused", [bot], "probe")).toBe(
+      "courier|not-detailed|conversation",
+    );
+    expect(viewOf("pending-focused", [bot], "toggle")).toBe("Detailed view");
+  });
 
   it("is Focused for a thread with settled history", () => {
     const bot = chat("parent-bot", {
@@ -316,7 +341,7 @@ describe("the view a chat of the open task opens in", () => {
     );
   });
 
-  it("keeps a pending forked bot on pending history and neither view, while resolving a fresh create to new", () => {
+  it("keeps a pending forked bot on pending history and the view the person chose, while resolving a fresh create to new", () => {
     useAuthStore.getState().setSignedIn(
       {
         userId: "user-1",
@@ -367,7 +392,7 @@ describe("the view a chat of the open task opens in", () => {
       </EpicSessionContext>,
     );
     expect(forkedViewRender.container.textContent).toBe(
-      "courier|not-detailed|full",
+      "courier|detailed|full",
     );
 
     const forkedToggleRender = render(
@@ -381,7 +406,7 @@ describe("the view a chat of the open task opens in", () => {
       forkedToggleRender.container.querySelector(
         '[data-testid="courier-detailed-view-toggle"]',
       ),
-    ).toBeNull();
+    ).not.toBeNull();
 
     const freshFactRender = render(
       <EpicSessionContext value={handle}>
