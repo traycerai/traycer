@@ -29,6 +29,8 @@ import {
   modeTooltipTriggerOf,
   modeValue,
   mountSkillsPage,
+  needsApprovalRowButton,
+  needsApprovalRowButtons,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
@@ -1051,7 +1053,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
 
     expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
@@ -1114,7 +1116,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
 
     expect(
@@ -1151,6 +1153,82 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         added: ["updated upstream line"],
       });
     });
+
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => {
+      expect(merge.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(merge);
+
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    });
+    expect(
+      useLandingDraftStore.getState().drafts.at(0)?.content,
+    ).toMatchObject({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "acme/skills updated deploy-checks, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("asks before a bulk accept replaces a customized repository skill's edits, naming the repository", async () => {
+    const update = waitingChange({
+      version: "upstream-v2",
+      name: "deploy-checks",
+      by: bySource("acme/skills"),
+      reason: "",
+      at: minutesAgo(15),
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      importedSkill({
+        skillId: "imp-custom",
+        name: "deploy-checks",
+        version: "ours-v1",
+        mode: "frozen",
+        customized: true,
+        source: branchSkillSource("settled-v0"),
+        waiting: [update],
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(
+      within(needsApprovalRowButton(strip, "deploy-checks", false)).getByText(
+        "Update · acme/skills",
+      ),
+    ).toBeTruthy();
+    await user.click(
+      within(strip).getByRole("checkbox", { name: "Select deploy-checks" }),
+    );
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Accept 1 selected change?",
+    });
+    expect(
+      within(confirm).getByText(
+        "Accepting replaces your team's edits with acme/skills's version.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(confirm).getByRole("button", { name: "Replace & accept" }),
+    ).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
   });
 
   it("collapses competing agent and upstream changes into one 2 changes row in Needs approval and switches between tabs in the review dialog", async () => {
@@ -1209,27 +1287,46 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       within(strip).getByTestId("skills-needs-approval-count").textContent,
     ).toBe("1 waiting");
     expect(within(strip).getByText("2 changes")).toBeTruthy();
-    expect(
-      within(strip).getAllByRole("button", { name: "deploy-checks" }),
-    ).toHaveLength(1);
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
 
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
     expect(within(review).getByText("2 changes waiting")).toBeTruthy();
     expect(
       within(review).getByText("Accepting one drops the other."),
     ).toBeTruthy();
+    expect(within(review).queryByText(/Either choice drops/)).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Next change" }),
     ).toBeNull();
 
     const tablist = within(review).getByRole("tablist", {
-      name: "Competing changes",
+      name: "Waiting proposals",
     });
-    const scribeTab = within(tablist).getByRole("tab", { name: /^Scribe/ });
     const sourceTab = within(tablist).getByRole("tab", {
-      name: /^acme\/skills/,
+      name: /acme\/skills/,
     });
+    const scribeTab = within(tablist).getByRole("tab", { name: /Scribe/ });
+    // The newest waiting change opens first.
+    expect(sourceTab.getAttribute("aria-selected")).toBe("true");
+    expect(scribeTab.getAttribute("aria-selected")).toBe("false");
+    expect(
+      within(review).getByRole("button", { name: "Decline both" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Merge with an agent" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Accept acme/skills's" }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our version"],
+        added: ["upstream release step"],
+      });
+    });
+
+    await user.click(scribeTab);
     expect(scribeTab.getAttribute("aria-selected")).toBe("true");
     expect(sourceTab.getAttribute("aria-selected")).toBe("false");
     expect(within(review).getByText("Added canary step.")).toBeTruthy();
@@ -1243,26 +1340,6 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       expect(diffLines()).toEqual({
         removed: ["our version"],
         added: ["agent canary step"],
-      });
-    });
-
-    await user.click(sourceTab);
-    expect(sourceTab.getAttribute("aria-selected")).toBe("true");
-    expect(scribeTab.getAttribute("aria-selected")).toBe("false");
-    expect(
-      within(review).getByRole("button", { name: "Decline both" }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", { name: "Merge with an agent" }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", { name: "Accept acme/skills's" }),
-    ).toBeTruthy();
-    expect(within(review).getByRole("group", { name: "Compare" })).toBeTruthy();
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["our version"],
-        added: ["upstream release step"],
       });
     });
   });

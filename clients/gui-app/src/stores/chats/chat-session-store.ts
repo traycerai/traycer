@@ -192,6 +192,7 @@ import {
   applyWindowedSnapshot,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
+  EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   hydratedRecords,
@@ -218,6 +219,7 @@ import {
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptHydrationGaps,
   turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
@@ -3258,6 +3260,11 @@ export function isChatRunInProgress(runStatus: ChatRunStatus): boolean {
  * out-order its declaration.
  */
 export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
+
+// Leave room in the recovery ledger for jumps, questions and the live tail.
+// A lost reply must not hold a settled viewport until the request timeout.
+const VIEWPORT_READ_CONCURRENCY = 2;
+const VIEWPORT_SETTLE_MS = 100;
 
 // A passive read gets one replacement if it is lost or a live write overtakes it.
 const MAX_PASSIVE_READ_ATTEMPTS = 2;
@@ -7108,6 +7115,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * viewability pass anyway.
      */
     let visibleTranscriptRange: OrdinalRange | null = null;
+    let suppressViewportReadAhead = false;
 
     /**
      * The summary re-stream this client is currently assembling.
@@ -7826,6 +7834,33 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     let hydrationRequestTimer: number | null = null;
+    let viewportSettleTimer: number | null = null;
+
+    const clearViewportSettle = (): void => {
+      if (viewportSettleTimer === null) return;
+      window.clearTimeout(viewportSettleTimer);
+      viewportSettleTimer = null;
+    };
+
+    const viewportReadsBusy = (): boolean => {
+      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return false;
+      let pending = 0;
+      let current = 0;
+      const now = performance.now();
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (now - mark.sentAt >= HYDRATION_REQUEST_TIMEOUT_MS) continue;
+        const entry = recovery.range(id);
+        if (entry === undefined) continue;
+        // Even an overtaken read occupies its slot until its reply arrives.
+        // Reserve space for a jump and a tail read during a burst of writes.
+        pending += 1;
+        if (pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2) return true;
+        if (entry.superseded === "all" || entry.superseded.size !== 0) continue;
+        current += 1;
+        if (current >= VIEWPORT_READ_CONCURRENCY) return true;
+      }
+      return false;
+    };
 
     /**
      * Release the slot an unanswered range request is holding.
@@ -7873,6 +7908,58 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
+    const planViewportRead = (
+      state: ChatSessionState,
+      required: readonly number[],
+    ): OrdinalRange | null => {
+      const transcript = state.transcriptWindow;
+      // A reply frees a slot immediately. Only the moving viewport can wait,
+      // never a required row or the live tail.
+      if (viewportSettleTimer !== null && !viewportReadsBusy())
+        clearViewportSettle();
+      const visible =
+        viewportSettleTimer === null ? visibleTranscriptRange : null;
+      const planned = planTranscriptHydration(transcript, visible, required);
+      // A bot row can disappear when its body arrives. Fill a short run
+      // starting at the visible gap so each newly exposed row doesn't need
+      // another round trip. Leave the live tail and required reads alone.
+      if (
+        !suppressViewportReadAhead &&
+        visible !== null &&
+        planned !== null &&
+        planned.toOrdinal === visible.toOrdinal &&
+        planned.toOrdinal < transcript.rowCount - EAGER_TAIL_ROW_COUNT &&
+        !required.includes(planned.fromOrdinal) &&
+        effectiveChatRole(state).kind === "bot"
+      ) {
+        const run = transcriptHydrationGaps(transcript, {
+          fromOrdinal: planned.fromOrdinal,
+          toOrdinal: Math.min(
+            planned.fromOrdinal + EAGER_TAIL_ROW_COUNT,
+            transcript.rowCount - EAGER_TAIL_ROW_COUNT,
+          ),
+        }).at(0);
+        if (
+          run?.fromOrdinal === planned.fromOrdinal &&
+          run.toOrdinal > planned.toOrdinal
+        )
+          return run;
+      }
+      return planned;
+    };
+
+    const noteStaleRange = (range: OpenChatRangeResponse): void => {
+      // A write beyond the viewport can stale the whole reply. Retry
+      // just the visible gap so edits further down can't starve it.
+      if (
+        visibleTranscriptRange !== null &&
+        range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
+        range.fromOrdinal + range.rowIds.length >
+          visibleTranscriptRange.toOrdinal
+      )
+        suppressViewportReadAhead = true;
+    };
+
     const nextHydrationRange = (
       state: ChatSessionState,
     ): OrdinalRange | null => {
@@ -7884,9 +7971,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         blocking.length > 0 && all.length > blocking.length
           ? planTranscriptHydration(transcript, null, blocking)
           : null;
-      const planned =
-        priority ??
-        planTranscriptHydration(transcript, visibleTranscriptRange, all);
+      const planned = priority ?? planViewportRead(state, all);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -7915,6 +8000,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const resetHydration = (interviewEpoch: number | null): void => {
+      clearViewportSettle();
+      suppressViewportReadAhead = false;
       clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
@@ -9659,6 +9746,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // negotiated by a later reconnect) but nothing here could mean anything
       // yet.
       if (unchanged || !windowedLine || disposed) return;
+      suppressViewportReadAhead = false;
       // Warm the LRU for what the reader is looking at BEFORE planning. An
       // already-hydrated visible span plans no fetch, so this report is the
       // only event that ever re-touches it - without it, returning to old
@@ -9668,12 +9756,21 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A `null` report reaches this too, and must: it warms nothing, but the
       // window RETAINS the range to protect the carry the reader is on, and a
       // retained one would go on exempting spans they have scrolled away from.
-      const window = get().transcriptWindow;
-      const touched = touchTranscriptRange(window, range);
-      if (touched !== window) set({ transcriptWindow: touched });
+      const transcript = get().transcriptWindow;
+      const touched = touchTranscriptRange(transcript, range);
+      if (touched !== transcript) set({ transcriptWindow: touched });
+      clearViewportSettle();
       // What `null` does only CLEAR is the standing obligation - there is
       // nothing to fetch for "no placed row visible".
       if (range === null) return;
+      // Sending each intermediate span can evict the declarations needed
+      // to use replies already on the wire. Replan from the latest report.
+      if (viewportReadsBusy()) {
+        viewportSettleTimer = window.setTimeout(() => {
+          viewportSettleTimer = null;
+          requestPlannedHydration();
+        }, VIEWPORT_SETTLE_MS);
+      }
       requestPlannedHydration();
     };
 
@@ -12689,6 +12786,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
           if (reason !== null) {
+            noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,

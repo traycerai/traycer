@@ -8,9 +8,9 @@ import type {
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
 import {
   standsInForAppFolder,
-  waitingOrder,
+  waitingRowOrder,
   type DeletedRow,
-  type WaitingLine,
+  type WaitingRow,
 } from "./skill-list-model";
 
 /**
@@ -135,65 +135,67 @@ export interface ReviewSteps {
   readonly next: ReviewSelection | null;
 }
 
+/** A review's place in Needs approval's skill-row order. */
+export interface ReviewPosition {
+  readonly skill: ListedSkill;
+  readonly oldestAt: number;
+}
+
+/** Builds a {@link ReviewPosition} from the skill's waiting changes, falling back to `fallbackAt` if already settled. */
+export function reviewPositionOf(
+  skill: ListedSkill,
+  fallbackAt: number,
+): ReviewPosition {
+  const oldestAt =
+    skill.waiting.length === 0
+      ? fallbackAt
+      : Math.min(...skill.waiting.map((change) => change.at));
+  return { skill, oldestAt };
+}
+
 /**
- * Where `review` stands among `lines`, found by Needs approval's order rather
- * than by looking it up, so a change that has just left the list still has
- * its place: the change after it is the one that takes that place. Null when
- * no other change waits.
+ * Where `review` stands among `rows`, found by Needs approval's skill-row order
+ * rather than by looking it up, so a skill that has just left the list still
+ * has its place: the skill after it takes that place. Null when no other skill
+ * waits.
  */
 export function reviewSteps(
-  review: Pick<WaitingLine, "skill" | "change">,
-  lines: readonly WaitingLine[],
+  review: ReviewPosition,
+  rows: readonly WaitingRow[],
 ): ReviewSteps | null {
-  // Needs approval renders one row per skill; competing changes on the same
-  // skill switch via tabs inside the dialog rather than the stepper.
-  const bySkill = new Map<string, WaitingLine>();
-  for (const line of lines) {
-    const existing = bySkill.get(line.skill.skillId);
-    if (existing === undefined || waitingOrder(line, existing) < 0) {
-      bySkill.set(line.skill.skillId, line);
-    }
-  }
-  let current: Pick<WaitingLine, "skill" | "change"> =
-    bySkill.get(review.skill.skillId) ?? review;
-  if (!bySkill.has(review.skill.skillId)) {
-    for (const change of review.skill.waiting) {
-      const candidate = { skill: review.skill, change };
-      if (waitingOrder(candidate, current) < 0) current = candidate;
-    }
-  }
-  const others = [...bySkill.values()].filter(
-    (line) => line.skill.skillId !== review.skill.skillId,
+  const current = rows.find(
+    (row) => row.skill.skillId === review.skill.skillId,
   );
-  const before = others
-    .filter((line) => waitingOrder(line, current) < 0)
-    .sort(waitingOrder);
-  const after = others
-    .filter((line) => waitingOrder(line, current) > 0)
-    .sort(waitingOrder);
+  const place =
+    current === undefined ? review : { ...review, oldestAt: current.oldestAt };
+  const others = rows.filter(
+    (row) => row.skill.skillId !== review.skill.skillId,
+  );
+  const before = others.filter((row) => waitingRowOrder(row, place) < 0);
+  const after = others.filter((row) => waitingRowOrder(row, place) > 0);
   if (before.length + after.length === 0) return null;
   return {
     position: before.length + 1,
     count: before.length + 1 + after.length,
-    previous: reviewOfLine(before.at(-1)),
-    next: reviewOfLine(after.at(0)),
+    previous: reviewOfRow(before.at(-1)),
+    next: reviewOfRow(after.at(0)),
   };
 }
 
 export function isListed(
-  review: Pick<WaitingLine, "skill" | "change">,
-  lines: readonly WaitingLine[],
+  review: Pick<ReviewPosition, "skill">,
+  rows: readonly WaitingRow[],
 ): boolean {
-  return lines.some((line) => waitingOrder(line, review) === 0);
+  return rows.some((row) => row.skill.skillId === review.skill.skillId);
 }
 
-function reviewOfLine(line: WaitingLine | undefined): ReviewSelection | null {
-  return line === undefined
+function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
+  return row === undefined
     ? null
     : {
         kind: "review",
-        skillId: line.skill.skillId,
-        version: line.change.version,
+        skillId: row.skill.skillId,
+        version: row.changes[0].version,
       };
 }
 

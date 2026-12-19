@@ -36,6 +36,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
+  needsApprovalRowOf,
   shippedSkillsHandlers,
   spriteIn,
   tooltipOf,
@@ -388,18 +389,27 @@ describe("a row's author cell", () => {
     expect(closed.querySelector(".lucide-bot")).not.toBeNull();
   });
 
-  it("keeps the bot mark, with no sprite, on the Needs approval line and the Deleted byline", async () => {
-    const bot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+  it("draws a known bot's sprite on Needs approval rows (falling back to the bot mark for A bot), and keeps the bot mark on the Deleted byline", async () => {
+    const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const closedBot = byBotChat("chat-closed", null, null);
     const shell = shellWith([
       listedSkill({
         skillId: "notes",
-        waiting: [waitingChange({ version: "w1", name: "notes", by: bot })],
+        waiting: [
+          waitingChange({ version: "w1", name: "notes", by: knownBot }),
+        ],
+      }),
+      listedSkill({
+        skillId: "hidden-notes",
+        waiting: [
+          waitingChange({ version: "w2", name: "hidden-notes", by: closedBot }),
+        ],
       }),
     ]);
     shell.deleted = [
       deletedSkill({
         skillId: "old-notes",
-        deleted: { version: "old-gone", by: bot, at: minutesAgo(60) },
+        deleted: { version: "old-gone", by: knownBot, at: minutesAgo(60) },
         restore: "old-v1",
       }),
     ];
@@ -412,9 +422,17 @@ describe("a row's author cell", () => {
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByText("Release bot")).toBeTruthy();
-    expect(strip.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(strip)).toEqual(NO_MARK);
+    const knownRow = needsApprovalRowOf(strip, "notes");
+    expect(within(knownRow).getByText("Release bot")).toBeTruthy();
+    expect(spriteIn(knownRow, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    expect(knownRow.querySelector(".lucide-bot")).toBeNull();
+
+    const closedRow = needsApprovalRowOf(strip, "hidden-notes");
+    expect(within(closedRow).getByText("A bot")).toBeTruthy();
+    expect(closedRow.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(closedRow)).toEqual(NO_MARK);
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     const deleted = await screen.findByLabelText("Deleted skills");

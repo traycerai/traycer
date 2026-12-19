@@ -219,7 +219,7 @@ function valueOf(card: HTMLElement, label: string): string | null {
 }
 
 beforeEach(() => {
-  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   setCourierDetailedView(SCOPE.chatId, false);
 });
