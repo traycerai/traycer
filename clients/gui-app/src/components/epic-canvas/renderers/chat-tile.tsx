@@ -2071,12 +2071,17 @@ function SandboxEndActionButtons(props: {
 }
 
 function evictedSendAccessDisposition(
-  effectiveVerdict: ChatAccessVerdict,
-  connectionVerdict: ChatAccessVerdict,
+  state: ChatSessionState,
 ): "allow" | "wait" | "refuse" {
+  const effectiveVerdict = effectiveChatAccessVerdict(state);
   const verdict =
-    effectiveVerdict.kind === "refused" ? effectiveVerdict : connectionVerdict;
-  if (verdict.kind === "allowed") return "allow";
+    effectiveVerdict.kind === "refused"
+      ? effectiveVerdict
+      : connectionChatAccessVerdict(state);
+  if (verdict.kind === "allowed")
+    return state.snapshotLoaded && state.connectionStatus === "open"
+      ? "allow"
+      : "wait";
   if (
     verdict.kind === "pending" ||
     verdict.kind === "unavailable" ||
@@ -3746,6 +3751,7 @@ function teardownSendRefusalReason(
  */
 type GatedChatSend = {
   readonly submit: ChatComposerSubmitInput;
+  readonly fromEviction: boolean;
   readonly dispatch: (input: ChatComposerSubmitInput) => boolean;
   readonly refusal: () => string | null;
   readonly folders: GatedSendFolders;
@@ -5671,8 +5677,14 @@ function useChatTileSessionViewModel(
       // clears its text only once "Send and switch" dispatches the send.
       return submitThroughRebindGate({
         submit: input,
+        fromEviction: onOriginSignIn !== null,
         dispatch: (message) => {
-          if (onOriginSignIn !== null && !onOriginSignIn()) return false;
+          if (
+            onOriginSignIn !== null &&
+            (!onOriginSignIn() ||
+              evictedSendAccessDisposition(handle.store.getState()) !== "allow")
+          )
+            return false;
           const accepted = dispatchUserSend(message);
           // Transfer custody and report at dispatch, before a consent promise
           // continuation or the next parked send can run.
@@ -5689,10 +5701,8 @@ function useChatTileSessionViewModel(
             ? NO_LIVE_SEND_REFUSAL
             : () => {
                 if (!onOriginSignIn()) return EVICTED_SEND_FAILED_MESSAGE;
-                const live = handle.store.getState();
                 const disposition = evictedSendAccessDisposition(
-                  effectiveChatAccessVerdict(live),
-                  connectionChatAccessVerdict(live),
+                  handle.store.getState(),
                 );
                 if (disposition === "allow") return null;
                 if (disposition === "refuse")
@@ -5712,6 +5722,15 @@ function useChatTileSessionViewModel(
     ],
   );
   const evictedSend = props.evictedSend ?? null;
+  const handBackEvictedSends = useCallback((): void => {
+    const armed = pendingSubmitRef.current;
+    if (armed?.ownerId === node.id && armed.input.send.fromEviction) {
+      pendingSubmitRef.current = null;
+      armed.input.settle(false);
+      setTeardownDialog(null);
+    }
+    evictedSend?.handBackParked();
+  }, [evictedSend, node.id]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
   const cloudChatClient = useOptionalHostClient();
@@ -5855,6 +5874,7 @@ function useChatTileSessionViewModel(
             return true;
           },
           refusal: NO_LIVE_SEND_REFUSAL,
+          fromEviction: false,
           folders: {
             kind: "queue-edit",
             queueItemId,
@@ -5894,32 +5914,34 @@ function useChatTileSessionViewModel(
       openingChat,
     ],
   );
+  // Settle an armed send on the stream event even if another grant arrives
+  // before React renders the refusal.
+  useEffect(() => {
+    if (evictedSend === null) return;
+    return handle.store.subscribe((live) => {
+      if (
+        pendingSubmitRef.current?.input.send.fromEviction === true &&
+        evictedSendAccessDisposition(live) === "refuse"
+      )
+        handBackEvictedSends();
+    });
+  }, [evictedSend, handBackEvictedSends, handle.store]);
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
   useEffect(() => {
     if (
       evictedSend === null ||
       !evictedSend.ready ||
       evictedSend.served ||
-      !state.snapshotLoaded ||
-      state.connectionStatus !== "open" ||
       handle.userId !== profile?.userId
     )
       return;
-    const disposition = evictedSendAccessDisposition(
-      accessVerdict,
-      connectionAccessVerdict,
-    );
-    if (disposition === "wait") return;
-    if (disposition === "refuse") {
-      for (;;) {
-        const refused = evictedSend.take().at(0);
-        if (refused === undefined) break;
-        evictedSend.settle(refused, false);
-      }
-      return;
-    }
-    if (!canAct) return;
     for (;;) {
+      const disposition = evictedSendAccessDisposition(handle.store.getState());
+      if (disposition === "refuse") {
+        evictedSend.handBackParked();
+        return;
+      }
+      if (disposition === "wait" || !canAct) return;
       const send = evictedSend.take().at(0);
       if (send === undefined) break;
       const accepted = submitLiveMessage(
@@ -5942,6 +5964,7 @@ function useChatTileSessionViewModel(
     connectionAccessVerdict,
     canAct,
     submitLiveMessage,
+    handle.store,
     handle.userId,
     profile?.userId,
     state.snapshotLoaded,
@@ -6159,6 +6182,7 @@ function useChatTileSessionViewModel(
         },
         dispatch: dispatchUserSend,
         refusal: nextStepSendRefusal,
+        fromEviction: false,
         folders: STAGED_SEND_FOLDERS,
       });
       return outcome.kind === "dispatched" && outcome.accepted;
@@ -6278,6 +6302,7 @@ function useChatTileSessionViewModel(
       },
       dispatch: dispatchUserSend,
       refusal: nextStepSendRefusal,
+      fromEviction: false,
       folders: STAGED_SEND_FOLDERS,
     });
     return outcome.kind === "dispatched" && outcome.accepted;
@@ -6880,6 +6905,39 @@ function useChatTileSessionViewModel(
     [state.pendingFallback, state.pendingReturn],
   );
 
+  function takeConsentedTeardownSubmit(): ArmedTeardownSubmit<ArmedChatSend> | null {
+    if (
+      pendingSubmitRef.current?.input.send.fromEviction === true &&
+      evictedSendAccessDisposition(handle.store.getState()) === "refuse"
+    ) {
+      handBackEvictedSends();
+      return null;
+    }
+    if (profile === null) {
+      toast("Sign in to send this message.");
+      return null;
+    }
+    // Labelled an agent's chat or closed by a verdict while the dialog sat
+    // open: it takes no person's message and says why.
+    const writeRefusal = personWriteRefusal();
+    if (writeRefusal !== null) {
+      toast(writeRefusal);
+      return null;
+    }
+    if (!canAct) {
+      toast("You don't have permission to send.");
+      return null;
+    }
+    // A blocking approval or a stopping turn can arrive while consent waits.
+    // Check before taking the armed send so a temporary refusal keeps it.
+    const armedRefusal = pendingSubmitRef.current?.input.send.refusal() ?? null;
+    if (armedRefusal !== null) {
+      toast(armedRefusal);
+      return null;
+    }
+    return takeArmedTeardownSubmit(pendingSubmitRef);
+  }
+
   const chatStateTitle = state.chat?.title ?? "";
   return {
     handle,
@@ -6975,34 +7033,7 @@ function useChatTileSessionViewModel(
       immediateDisabled: (!canAct && !inputClosed) || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
       onImmediate: () => {
-        if (profile === null) {
-          toast("Sign in to send this message.");
-          return;
-        }
-        // Labelled an agent's chat or closed by a verdict while the dialog sat
-        // open: it takes no person's message and says why.
-        const writeRefusal = personWriteRefusal();
-        if (writeRefusal !== null) {
-          toast(writeRefusal);
-          return;
-        }
-        if (!canAct) {
-          toast("You don't have permission to send.");
-          return;
-        }
-        // The armed path's OWN eligibility, re-read from live state: a
-        // blocking approval or a stopping turn can arrive while the dialog
-        // sits open, and the click-time check cannot see it. Peeked before
-        // taking the armed submit so a refusal keeps the dialog and its
-        // armed send (and the staged draft — consent was for a send that
-        // did not happen), matching the access refusals above.
-        const armedRefusal =
-          pendingSubmitRef.current?.input.send.refusal() ?? null;
-        if (armedRefusal !== null) {
-          toast(armedRefusal);
-          return;
-        }
-        const armed = takeArmedTeardownSubmit(pendingSubmitRef);
+        const armed = takeConsentedTeardownSubmit();
         if (armed === null) return;
         if (armed.ownerId !== node.id) {
           armed.input.settle(false);

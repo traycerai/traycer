@@ -15,6 +15,7 @@ import {
   installStartThreadLifecycle,
   type App,
   OTHER_HOST_ID,
+  OWNER_ID,
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
@@ -283,6 +284,44 @@ describe("the thread plus", () => {
     app.startFreshThread();
     const [second] = await app.draftTabsOpen(1);
     expect(second.ref.id).not.toBe(first.ref.id);
+  });
+
+  it("opens a fresh draft, not the closed one, when its tile closes while the uncached draft is looked up", async () => {
+    const app = await boot();
+    const { readChatDraft, useChatDrafts } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { closeTaskTile } =
+      await import("@/lib/bots-in-tasks/open-task-pane");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [first] = await app.draftTabsOpen(1);
+    const prior = await app.storedDraft(first.ref.id);
+    expect(prior).toBeDefined();
+    useChatDrafts.setState(new Map(), true);
+    const lookup = Promise.withResolvers<void>();
+    vi.mocked(readChatDraft).mockClear();
+    vi.mocked(readChatDraft).mockImplementationOnce(() =>
+      lookup.promise.then(() => prior),
+    );
+
+    app.startFreshThread();
+    expect(vi.mocked(readChatDraft)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(readChatDraft)).toHaveBeenCalledWith(
+      OWNER_ID,
+      first.ref.id,
+    );
+    closeTaskTile(TASK_ID, app.tabId, first.ref.instanceId);
+    expect(app.draftTabs()).toEqual([]);
+    lookup.resolve();
+
+    const [second] = await app.draftTabsOpen(1);
+    expect(second.ref.id).not.toBe(first.ref.id);
+    expect(second.ref.instanceId).not.toBe(first.ref.instanceId);
+    expect(await app.storedDraft(first.ref.id)).toBeUndefined();
+    expect(await app.storedDraft(second.ref.id)).toMatchObject({
+      thread: { botChatId: BOT_ID, anchorMessageId: null },
+    });
+    expect(app.draftTabs()).toHaveLength(1);
   });
 });
 

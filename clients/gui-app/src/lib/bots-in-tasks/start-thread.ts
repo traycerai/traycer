@@ -165,7 +165,21 @@ function openDraft(
   )
     .then((unused) => {
       if (unused === null) return createAndOpen();
-      if (stillOpen()) open(unused);
+      if (!stillOpen()) return;
+      const live =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          unused.instanceId
+        ];
+      if (
+        live?.type === "chat-draft" &&
+        live.instanceId === unused.instanceId &&
+        live.id === unused.id &&
+        live.hostId === unused.hostId
+      ) {
+        open(live);
+        return;
+      }
+      return createAndOpen();
     })
     .catch(() =>
       toast.error("Couldn't save the draft on this device. Try again."),
@@ -224,7 +238,12 @@ async function unusedDraftTab(input: {
     const draft =
       useChatDrafts.getState().get(ref.id) ??
       (await readChatDraft(input.userId, ref.id));
-    if (draft !== undefined && unusedDraftFor(draft, input)) return ref;
+    if (
+      draft !== undefined &&
+      draft.hostId === ref.hostId &&
+      unusedDraftFor(draft, input)
+    )
+      return ref;
   }
   return null;
 }

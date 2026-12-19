@@ -231,6 +231,7 @@ export function useInitialChatHandoffDriver(
       sendContent,
       sender,
       state,
+      readState: handle.store.getState,
       step,
     });
   }, [
@@ -418,6 +419,7 @@ interface ApplyInitialChatHandoffStepInput {
   /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
   readonly sender: QueuedWriteSender | null;
   readonly state: ChatSessionState;
+  readonly readState: () => ChatSessionState;
   readonly step: HandoffStep;
 }
 
@@ -518,12 +520,17 @@ function deliverFollowUps(
   items: readonly TaskFollowUp[],
   handoff: InitialChatHandoff,
 ): boolean {
-  const { draftAddress, state, sender } = input;
+  const { draftAddress, sender } = input;
   for (const [index, item] of items.entries()) {
     const unsent = items.slice(index);
-    if (!sendsAsQueueOwner(sender, owner))
+    const live = input.readState();
+    if (
+      !sendsAsQueueOwner(sender, owner) ||
+      live.connectionStatus !== "open" ||
+      connectionChatAccessVerdict(live).kind !== "allowed"
+    )
       return keepUnsentFollowUps(input, handoff, unsent);
-    const sent = state.sendSeededUserMessage({
+    const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
       clientActionId: item.clientActionId,
@@ -585,11 +592,17 @@ function applyInitialChatHandoffStep(
       // Its images are still being resolved. Holding is the whole point of the
       // `null`: the transition fires again when that settles.
       if (input.sendContent === null) return;
+      const live = input.readState();
+      if (
+        live.connectionStatus !== "open" ||
+        connectionChatAccessVerdict(live).kind !== "allowed"
+      )
+        return;
       const sender: UserMessageSender = { type: "user", userId: owner };
       // Reuse the handoff's pre-minted ids so this send reconciles the
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
-      const sent = input.state.sendSeededUserMessage({
+      const sent = live.sendSeededUserMessage({
         draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,

@@ -26,6 +26,7 @@ import {
   TEAM_ENVIRONMENT_LIST_RESPONSE,
   acceptMessage,
   answerHydrate,
+  armReconnectBetweenGrantingRenderAndEffects,
   clickSend,
   draftOf,
   hydrates,
@@ -36,6 +37,7 @@ import {
   openStreamInTurn,
   pendingRows,
   putInComposer,
+  reconnectBetweenRenderAndEffectsHappened,
   resetEvictedSendFixture,
   rowsWithText,
   sendFramesOf,
@@ -235,6 +237,53 @@ describe("a message sent to a chat the pool serves because its host dropped the 
         ),
       ).not.toBeNull();
     });
+    expect(toast.getToasts()).toHaveLength(0);
+  });
+
+  it("sends nothing when a reconnect lands between the render that saw access and its effect, and sends both once the new snapshot grants it", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(hydrates).toHaveLength(1);
+    });
+    putInComposer(SECOND_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(2);
+    });
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+
+    armReconnectBetweenGrantingRenderAndEffects();
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await settleLegendList();
+
+    expect(reconnectBetweenRenderAndEffectsHappened()).toBe(true);
+    expect(sendFramesOf(streams[1])).toEqual([]);
+    expect(pendingRows()).toHaveLength(2);
+
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(2);
+    });
+    await settleLegendList();
+    expect(
+      sendFramesOf(streams[1]).map((frame) => textInContent(frame.content)),
+    ).toEqual([FIRST_TEXT, SECOND_TEXT]);
+    expect(sendFramesOf(streams[0])).toEqual([]);
     expect(toast.getToasts()).toHaveLength(0);
   });
 

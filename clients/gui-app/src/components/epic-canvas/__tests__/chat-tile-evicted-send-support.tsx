@@ -59,6 +59,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -88,6 +89,7 @@ import {
   originSignInTestState,
   hostDirectoryTestState,
   hydrateBoundary,
+  layoutPhaseProbe,
 } from "./chat-tile-evicted-send-mock-state";
 
 export const EPIC_ID = "epic-evicted-send";
@@ -434,6 +436,37 @@ export function openStreamInTurn(
       stream.callbacks.onConnectionStatus("open", null, null, null);
     }
   });
+}
+
+/**
+ * Arms one reconnect of the host's session for the layout phase of the first
+ * commit that draws its snapshot as granting access: after that render and
+ * before its passive effects, where nothing else can run.
+ */
+export function armReconnectBetweenGrantingRenderAndEffects(): void {
+  layoutPhaseProbe.current = () => {
+    const stream = streams.at(1);
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (stream === undefined || handle === null) return;
+    const live = handle.store.getState();
+    if (
+      !live.snapshotLoaded ||
+      live.connectionStatus !== "open" ||
+      connectionChatAccessVerdict(live).kind !== "allowed"
+    )
+      return;
+    layoutPhaseProbe.current = null;
+    stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    stream.callbacks.onConnectionStatus("open", null, null, null);
+  };
+}
+
+export function reconnectBetweenRenderAndEffectsHappened(): boolean {
+  return layoutPhaseProbe.current === null;
 }
 
 export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
@@ -787,6 +820,7 @@ export function resetEvictedSendFixture(): void {
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
   resetEvictedTilePaneVisible();
+  layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
   hydrates.length = 0;

@@ -62,6 +62,8 @@ export interface EvictedChatSend {
   readonly take: () => readonly ParkedEvictedSend[];
   /** How a taken message went: one that was not accepted comes back. */
   readonly settle: (send: ParkedEvictedSend, accepted: boolean) => void;
+  /** Returns all unsent messages, including one taken for folder consent. */
+  readonly handBackParked: () => void;
   /** The host refused a message on its ack instead of the request. */
   readonly refuse: () => void;
 }
@@ -328,6 +330,13 @@ export function useEvictedChatSend(input: {
     [chatId, epicId, replaceParked, retireEndedOrigins],
   );
 
+  const handBackParked = useCallback((): void => {
+    const sends = parkedRef.current;
+    takenRef.current.clear();
+    replaceParked([]);
+    for (const failed of sends) failSend({ epicId, chatId }, failed);
+  }, [chatId, epicId, replaceParked]);
+
   // The hold ends once the witness alone no longer reads the chat at rest.
   // Re-checked when a hold starts too, since the witness may have caught up
   // before the host answered.
@@ -341,12 +350,6 @@ export function useEvictedChatSend(input: {
   // going away: the message goes back to the draft, which outlives both. Its
   // hold ends with the tile.
   useEffect(() => {
-    const handBackParked = (): void => {
-      const sends = parkedRef.current;
-      takenRef.current.clear();
-      replaceParked([]);
-      for (const failed of sends) failSend({ epicId, chatId }, failed);
-    };
     window.addEventListener("pagehide", handBackParked);
     return () => {
       window.removeEventListener("pagehide", handBackParked);
@@ -354,11 +357,21 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
     };
-  }, [chatId, epicId, replaceParked]);
+  }, [handBackParked]);
 
   const parks = served || askFirst || parked.length > 0;
   return useMemo(
-    () => ({ parks, served, parked, ready, park, take, settle, refuse }),
-    [parks, served, parked, ready, park, take, settle, refuse],
+    () => ({
+      parks,
+      served,
+      parked,
+      ready,
+      park,
+      take,
+      settle,
+      handBackParked,
+      refuse,
+    }),
+    [parks, served, parked, ready, park, take, settle, handBackParked, refuse],
   );
 }
