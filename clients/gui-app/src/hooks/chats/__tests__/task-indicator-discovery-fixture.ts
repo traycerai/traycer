@@ -99,7 +99,7 @@ export function listedChats(
 
 /** Holds `chats` in the session the way a read by id does: as the host's rows for them. */
 export function holdChats(
-  session: OpenedStoreForTest,
+  session: Pick<OpenedStoreForTest, "store">,
   chats: ReadonlyArray<ChatProjection>,
 ): void {
   const state = session.store.getState();
@@ -186,6 +186,7 @@ export function arrangeDiscovery(input: {
       teamOwned: false,
       route: "relay",
     })),
+    readyComputers: input.hostIds,
     pool: "disabled",
   });
   return { session, harness, lookup, leases };

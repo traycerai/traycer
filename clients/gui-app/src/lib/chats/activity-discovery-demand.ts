@@ -66,6 +66,27 @@ export function useTaskDiscoveryDemand(
   return useMemo(() => parseDemandSignature(signature), [signature]);
 }
 
+/** Each task a mounted strip lists the live agents of, once, sorted. */
+export function useActivityDemandTaskIds(): ReadonlyArray<string> {
+  // A string, for the same reason as `useTaskDiscoveryDemand`'s.
+  const signature = useDemandStore((state) =>
+    JSON.stringify(
+      [
+        ...new Set(
+          state.demands.flatMap((demand) => [...demand.tabHostsByTask.keys()]),
+        ),
+      ].sort(),
+    ),
+  );
+  return useMemo(() => {
+    const decoded: unknown = JSON.parse(signature);
+    const taskIds: readonly unknown[] = Array.isArray(decoded) ? decoded : [];
+    return taskIds.filter(
+      (taskId): taskId is string => typeof taskId === "string",
+    );
+  }, [signature]);
+}
+
 /** {@link useTaskDiscoveryDemand} as it stands now, outside a render. */
 export function readTaskDiscoveryDemand(
   taskId: string,

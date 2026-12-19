@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import {
+  useTaskLookups,
+  useTaskSurfaceLookups,
+} from "@/hooks/chats/use-task-chat-lookups";
 import { CHAT_LOOKUP_PARENT_DEPTH } from "@/lib/chats/ensure-chats-held";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
@@ -115,7 +118,8 @@ function controller(): TabStripController {
 
 /** The task's lookups, mounted the way its tab mounts them. */
 function Lookups(): ReactNode {
-  useTaskChatLookups(TAB.id);
+  useTaskSurfaceLookups(TAB.id);
+  useTaskLookups(session.store);
   return null;
 }
 

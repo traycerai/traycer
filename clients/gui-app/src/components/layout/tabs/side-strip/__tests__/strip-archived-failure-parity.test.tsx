@@ -20,7 +20,7 @@ import {
   fetchesSettled,
   lit,
 } from "@/components/notifications/__tests__/chat-indicator-host-scopes-fixture";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import { useTaskLookups } from "@/hooks/chats/use-task-chat-lookups";
 import { LOOKUP_VIEWER } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   EpicSessionContext,
@@ -101,13 +101,18 @@ interface Seen {
 const seen: { current: Seen | null } = { current: null };
 let arranged: Arranged | null = null;
 
+function lookupStore() {
+  if (arranged === null) throw new Error("No arrangement is mounted");
+  return arranged.session.store;
+}
+
 function Reads(): ReactNode {
   const agents = useStripTaskAgents(DISCOVERY_EPIC);
   const group = useStripTaskGroup(TAB, true, null);
   useEffect(() => {
     seen.current = { agents, group };
   });
-  useTaskChatLookups(DISCOVERY_TAB_ID);
+  useTaskLookups(lookupStore());
   return null;
 }
 
