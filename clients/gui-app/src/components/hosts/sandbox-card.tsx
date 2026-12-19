@@ -14,6 +14,12 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { HoverCard } from "@/components/ui/hover-card";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
 import {
   SandboxDestroyDialog,
@@ -33,7 +39,9 @@ import {
   sandboxGuestConfigFailure,
   sandboxGuestConfigFailureReason,
   sandboxHostVouches,
+  sandboxCardRestingRetentionLine,
   sandboxIdleLine,
+  sandboxCardIdleKind,
   sandboxOperationalLine,
   sandboxPodRoomLine,
   sandboxSecretsReadiness,
@@ -104,7 +112,7 @@ import {
   type SandboxEgressEventLine,
 } from "@/lib/sandboxes/sandbox-egress-event-line";
 import { cn } from "@/lib/utils";
-import { MoreHorizontal } from "lucide-react";
+import { Info, MoreHorizontal } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -142,6 +150,16 @@ export function SandboxInstallationGroup(props: {
         <>
           <SandboxFacts
             summary={summary}
+            frozen={frozen}
+            idleKnown={
+              !summary.burst ||
+              summary.setupBuild === true ||
+              (state !== null && props.sandbox.cachedListOnly !== true)
+            }
+            summaryStale={
+              props.sandbox.lifecycleFromRegistry === true ||
+              props.sandbox.cachedListOnly === true
+            }
             teamOwned={teamOwned}
             state={state}
             viewerUserId={viewerUserId}
@@ -442,6 +460,9 @@ function SandboxDetailsMissing(props: {
 
 function SandboxFacts(props: {
   readonly summary: SandboxSummary;
+  readonly frozen: boolean;
+  readonly idleKnown: boolean;
+  readonly summaryStale: boolean;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
   readonly viewerUserId: string | null;
@@ -458,6 +479,12 @@ function SandboxFacts(props: {
       ? null
       : sandboxSuspendKeepsLine(provider.suspendFidelity);
   const regionLabel = sandboxRegionLabel(summary);
+  const restingRetention = sandboxCardRestingRetentionLine(
+    summary,
+    props.state,
+    props.frozen,
+    props.summaryStale,
+  );
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs">
       <dt className="text-muted-foreground">Size</dt>
@@ -469,15 +496,25 @@ function SandboxFacts(props: {
         </>
       )}
       <SandboxOtherRate summary={summary} state={props.state} />
-      <dt className="text-muted-foreground">Idle policy</dt>
-      <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
-        {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps: an Automations row is never suspended, and a
-            burst row is destroyed instead. */}
-        {keeps === null || summary.burst || summary.kind === "automation"
-          ? null
-          : ` · ${keeps}`}
-      </dd>
+      {props.idleKnown ? (
+        <>
+          <dt className="text-muted-foreground">Idle policy</dt>
+          <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
+            {sandboxIdleLine(summary, props.state)}
+            {/* What a suspend keeps, on every sandbox that suspends when idle: an
+            Automations row is never suspended, a failed agent's sandbox is
+            destroyed, and a setup build's goes with its build. */}
+            {keeps === null ||
+            sandboxCardIdleKind(summary, props.state) !== "suspends" ||
+            summary.kind === "automation"
+              ? null
+              : ` · ${keeps}`}
+            {restingRetention === null ? null : (
+              <SandboxRestingRetentionInfo line={restingRetention} />
+            )}
+          </dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Last active</dt>
       <dd data-testid="sandbox-card-last-active">
         {summary.lastActivityAt === null
@@ -490,6 +527,52 @@ function SandboxFacts(props: {
         viewerUserId={props.viewerUserId}
       />
     </dl>
+  );
+}
+
+/** Resting removal policy shown on hover, keyboard focus, or tap without inline date clutter. */
+function SandboxRestingRetentionInfo(props: {
+  readonly line: string;
+}): ReactNode {
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const content = <div className="px-3 py-1.5 text-ui-xs">{props.line}</div>;
+  return (
+    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <HoverCard
+        trigger={
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Removal policy"
+              data-testid="sandbox-card-idle-retention-trigger"
+              className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm align-text-bottom text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Info className="size-3.5" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+        }
+        content={content}
+        appearance="tooltip"
+        semantics={{ role: "tooltip" }}
+        enabled={!popoverOpen}
+        open={null}
+        onOpenChange={null}
+        side="top"
+        align="center"
+        sideOffset={4}
+        testId={null}
+        className={null}
+      />
+      <PopoverContent
+        appearance="tooltip"
+        layout="bare"
+        side="top"
+        align="center"
+        className="w-auto"
+      >
+        {content}
+      </PopoverContent>
+    </Popover>
   );
 }
 

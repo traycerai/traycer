@@ -20,6 +20,7 @@ import {
   sandboxFailedChatLine,
   sandboxDestroyAllIdleOffered,
   sandboxIdlePolicyLine,
+  sandboxRestingPolicyLine,
   sandboxReleasedChatLine,
   sandboxFilterCount,
   sandboxFrozenClock,
@@ -43,6 +44,7 @@ import {
   type SandboxPageConfiguration,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxIdleTag } from "@/lib/sandboxes/sandbox-status-row";
 
 const NOW = 1_791_100_000_000;
 
@@ -771,6 +773,47 @@ describe("sandboxClockLine, a resting row", () => {
   });
 });
 
+describe("sandboxIdleTag", () => {
+  const cases = [
+    {
+      label: "failed nonburst setup build",
+      summary: { state: "failed", setupBuild: true },
+      expected: "Removed when the setup build ends",
+    },
+    {
+      label: "awake setup build",
+      summary: { state: "awake", setupBuild: true },
+      expected: "Removed when the setup build ends",
+    },
+    {
+      label: "suspended setup build",
+      summary: { state: "suspended", setupBuild: true },
+      expected: null,
+    },
+    {
+      label: "ordinary awake sandbox",
+      summary: { state: "awake", setupBuild: false },
+      expected: null,
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly summary: Pick<SandboxSummary, "state" | "setupBuild">;
+    readonly expected: string | null;
+  }[];
+
+  it.each(cases)(
+    "chooses the status tag with a null idle period for $label",
+    ({ summary, expected }) => {
+      const row = sandboxSummaryFixture({
+        ...summary,
+        burst: false,
+        idleMinutes: null,
+      });
+      expect(sandboxIdleTag(row, row.idleMinutes)).toBe(expected);
+    },
+  );
+});
+
 describe("sandboxIdlePolicyLine", () => {
   it("gives a withdrawn non-burst row the idle clause alone, never the burst sentence", () => {
     expect(
@@ -785,14 +828,18 @@ describe("sandboxIdlePolicyLine", () => {
     ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
-  it("keeps the burst sentence for a burst row even once withdrawn: the guard does not swallow it", () => {
+  it("gives a withdrawn agent's row the idle clause alone, and keeps a failed one's own sentence: the guard does not swallow it", () => {
+    const withdrawn = {
+      idleMinutes: null,
+      burst: true,
+      withdrawalEndsAt: Date.UTC(2026, 11, 1),
+    };
+    expect(sandboxIdlePolicyLine(sandboxSummaryFixture(withdrawn))).toBe(
+      `Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    );
     expect(
       sandboxIdlePolicyLine(
-        sandboxSummaryFixture({
-          idleMinutes: null,
-          burst: true,
-          withdrawalEndsAt: Date.UTC(2026, 11, 1),
-        }),
+        sandboxSummaryFixture({ ...withdrawn, state: "failed" }),
       ),
     ).toBe(
       `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
@@ -811,6 +858,69 @@ describe("sandboxIdlePolicyLine", () => {
       ),
     ).toBe(
       `Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min · destroyed after 7 days suspended or stopped`,
+    );
+  });
+});
+
+describe("a failed agent's sandbox's resting line", () => {
+  const DESTROY_AT = Date.UTC(2027, 0, 15, 12);
+
+  describe.each([
+    { name: "setup build's", setupBuild: true },
+    { name: "ordinary", setupBuild: false },
+  ] as const)("a failed agent's $name row", ({ setupBuild }) => {
+    it.each([
+      { period: "a 7-day period", row: { destroyAfterRestingMinutes: 10_080 } },
+      { period: "no period", row: { destroyAfterRestingMinutes: null } },
+      {
+        period: "a removal date",
+        row: { destroyAfterRestingMinutes: 10_080, destroyAt: DESTROY_AT },
+      },
+    ] as const)("makes no resting promise with $period", ({ row }) => {
+      expect(
+        sandboxRestingPolicyLine(
+          sandboxSummaryFixture({
+            burst: true,
+            setupBuild,
+            state: "failed",
+            ...row,
+          }),
+        ),
+      ).toBeNull();
+    });
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      expect(sandboxIdlePolicyLine(build)).toBe(
+        "Removed when the setup build ends",
+      );
+      expect(sandboxIdlePolicyLine({ ...build, setupBuild: false })).toContain(
+        "destroys itself after",
+      );
+    },
+  );
+
+  it("still reads its own idle sentence", () => {
+    expect(
+      sandboxIdlePolicyLine(
+        sandboxSummaryFixture({
+          idleMinutes: null,
+          burst: true,
+          setupBuild: false,
+          state: "failed",
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      ),
+    ).toBe(
+      `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
     );
   });
 });

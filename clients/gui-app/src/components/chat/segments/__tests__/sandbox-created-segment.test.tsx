@@ -1599,10 +1599,129 @@ describe("the sandbox card of a create call", () => {
 
     const shape = ["Linux", "2 vCPU", "4 GB"];
     expect(states.map((state) => tagsOf(`sbx-${state}`))).toEqual([
-      [...shape, "Destroys itself after 12 idle min"],
+      [...shape, "Suspends after 12 idle min"],
       shape,
       shape,
       [...shape, "Destroys itself after 12 idle min"],
+    ]);
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    async (failureCode) => {
+      serveList([
+        row("sbx-build", {
+          state: "failed",
+          burst: true,
+          setupBuild: true,
+          failureCode,
+          idleMinutes: 12,
+        }),
+        row("sbx-ordinary", {
+          state: "failed",
+          burst: true,
+          setupBuild: false,
+          failureCode,
+          idleMinutes: 12,
+        }),
+      ]);
+      mount(
+        <>
+          <CreateCallRegion sandboxId="sbx-build" />
+          <CreateCallRegion sandboxId="sbx-ordinary" />
+        </>,
+      );
+      await screen.findByRole("button", { name: "View usage for sbx-build" });
+      expect(tagsOf("sbx-build")).toContain(
+        "Removed when the setup build ends",
+      );
+      expect(tagsOf("sbx-ordinary")).toContain(
+        "Destroys itself after 12 idle min",
+      );
+    },
+  );
+
+  it("shows build lifetime only on the failed nonburst setup build", async () => {
+    serveList([
+      row("sbx-build-nonburst", {
+        state: "failed",
+        burst: false,
+        setupBuild: true,
+        idleMinutes: null,
+      }),
+      row("sbx-control-nonburst", {
+        state: "failed",
+        burst: false,
+        setupBuild: false,
+        idleMinutes: null,
+      }),
+      row("sbx-automation", {
+        kind: "automation",
+        state: "awake",
+        burst: false,
+        setupBuild: false,
+        idleMinutes: null,
+      }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-build-nonburst" />
+        <CreateCallRegion sandboxId="sbx-control-nonburst" />
+        <CreateCallRegion sandboxId="sbx-automation" />
+      </>,
+    );
+    await screen.findByRole("button", {
+      name: "View usage for sbx-build-nonburst",
+    });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(tagsOf("sbx-build-nonburst")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
+    ]);
+    expect(tagsOf("sbx-control-nonburst")).toEqual(shape);
+    expect(tagsOf("sbx-automation")).toEqual(shape);
+  });
+
+  it("tags a setup build's sandbox as removed when the build ends, while its idle clock runs", async () => {
+    serveList([
+      row("sbx-build", {
+        state: "awake",
+        burst: true,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
+      row("sbx-build-rest", {
+        state: "suspended",
+        burst: true,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
+      row("sbx-kept-build", {
+        state: "awake",
+        burst: false,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-build" />
+        <CreateCallRegion sandboxId="sbx-build-rest" />
+        <CreateCallRegion sandboxId="sbx-kept-build" />
+      </>,
+    );
+    await screen.findByRole("button", { name: "View usage for sbx-build" });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(tagsOf("sbx-build")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
+    ]);
+    expect(tagsOf("sbx-build-rest")).toEqual(shape);
+    expect(tagsOf("sbx-kept-build")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
     ]);
   });
 
@@ -1616,12 +1735,12 @@ describe("the sandbox card of a create call", () => {
       idleTags: ["Suspends after 12 idle min"],
     },
     {
-      source: "a burst sandbox's own period, as a self-destroy",
+      source: "an agent's sandbox's own period, as a suspend",
       sandboxId: "sbx-idle-burst",
       idleMinutes: 12,
       burst: true,
       savedDefault: null,
-      idleTags: ["Destroys itself after 12 idle min"],
+      idleTags: ["Suspends after 12 idle min"],
     },
     {
       source: "the built-in default when the created row has no idle period",
