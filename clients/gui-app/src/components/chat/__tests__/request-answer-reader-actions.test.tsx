@@ -196,9 +196,7 @@ function expectNoActionFrame(): void {
   expect(document.querySelector("[data-courier-bubble-group]")).toBeNull();
   expect(document.querySelector("[data-courier-bubble-box]")).toBeNull();
   expect(frame?.hasAttribute("tabindex")).toBe(false);
-  expect(frame?.getAttribute("style") ?? "").not.toContain(
-    "--courier-strip-room",
-  );
+  expect(frame?.getAttribute("style") ?? "").toBe("");
 }
 
 function stubMatchMedia(): Mock<(media: string) => StubMediaQueryList> {
@@ -286,9 +284,6 @@ describe("answer action setup", () => {
       document.querySelectorAll("[data-user-message-display] > div"),
     ).find((frame) => frame.closest("[data-request-answer]") === null);
     expect(permissionFrame?.className).toBe(detailedPlainFrame?.className);
-    expect(permissionFrame?.className).not.toContain(
-      "max-w-[min(86%,max(13rem,calc(100%_-_var(--courier-strip-room))))]",
-    );
   });
 });
 

@@ -1343,9 +1343,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room, and the float on
- * its bottom edge hangs into those 8px, inside its own row, which paints
- * nothing outside its box. A new run stands apart by
+ * inner boundary included; a bubble's actions take no room: the capsule on
+ * its top edge rises into the gap above it, which its row's paint clip
+ * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */
