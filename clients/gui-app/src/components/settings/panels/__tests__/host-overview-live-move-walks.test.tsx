@@ -701,7 +701,7 @@ describe("a give under way in a window that did not start it", () => {
     expect(computer.started).toEqual([]);
   });
 
-  it("holds the card without a give line until the team is listed", async () => {
+  it("shows a give without naming an unlisted team and keeps Move disabled", async () => {
     includeListedTeam = false;
     const computer = mountLiveWalk(
       movedPersonalStatus({ move: giveMove("running") }),
@@ -710,8 +710,9 @@ describe("a give under way in a window that did not start it", () => {
     const move = await screen.findByTestId("host-environment-move-to");
     await waitFor(() => expect(move.hasAttribute("disabled")).toBe(true));
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Personal",
+      "Giving this computer to a team",
     );
+    expect(screen.getByText("Details")).toBeTruthy();
     expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
     expect(computer.started).toEqual([]);
   });

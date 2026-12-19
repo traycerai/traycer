@@ -18,6 +18,7 @@ import { PermissionsSettingsPanel } from "@/components/settings/panels/permissio
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -140,6 +141,12 @@ describe("Environment page subtitles", () => {
     ],
   };
   const handlers = {
+    // Personal also checks the local computer, even with an empty registry.
+    "environment.status": () =>
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
     "environment.list": () => environments,
     "environment.configuration.items": () => ({ items: [] }),
     "environment.host.list": () => ({ hosts: [] }),

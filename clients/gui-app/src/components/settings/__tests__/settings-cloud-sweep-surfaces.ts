@@ -35,6 +35,10 @@ const HOST_PAGE_OFFLINE = [
   "cant-reach in host-overview-offline-notice: Can't reach Laptop. Everything here needs a connection.",
   ...computerNeededButtons("host-overview-notices"),
 ];
+const NO_HOSTS = [
+  "host-scope-empty:  [Start a sandbox | Connect a computer]",
+  ...computerNeededButtons("host-scope-empty"),
+];
 
 const LAPTOP_DROPDOWN = "the Environment dropdown on Laptop";
 const LAPTOP_HOST_GROUP = "the Host group on Laptop";
@@ -70,10 +74,8 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
   "providers / the team on Laptop only": [
     "needs-host-line: No host running Acme can be reached. [Retry]",
   ],
-  // An account with no computer at all.
-  // Hosts, and the retired Worktrees and Diagnostics pages that open it, draw
-  // the page head with Add a host rather than a gate notice.
-  [`host / ${NO_COMPUTER}`]: [],
-  [`worktrees / ${NO_COMPUTER}`]: [],
-  [`diagnostics / ${NO_COMPUTER}`]: [],
+  // With no rows, all three paths show the empty gate below Add a host.
+  [`host / ${NO_COMPUTER}`]: NO_HOSTS,
+  [`worktrees / ${NO_COMPUTER}`]: NO_HOSTS,
+  [`diagnostics / ${NO_COMPUTER}`]: NO_HOSTS,
 };

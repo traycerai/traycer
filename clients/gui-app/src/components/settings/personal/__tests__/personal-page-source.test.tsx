@@ -567,18 +567,39 @@ describe("PersonalPageFrame's source, one per pick", () => {
   });
 
   it("reads Personal from the cloud by Personal's environment id when the window's host does not run it", async () => {
+    const itemsRequested = Promise.withResolvers<void>();
+    const status = Promise.withResolvers<EnvironmentStatusResponseV14>();
     const mounted = mountPage({
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
-      status: () => environmentStatusFixture({ principal: null }),
+      status: () => status.promise,
+      extraHandlers: {
+        "environment.configuration.items": () => {
+          itemsRequested.resolve();
+          return { items: [] };
+        },
+      },
     });
 
-    await waitFor(() => {
-      expect(mounted.sent("environment.configuration.items")).toEqual([
-        { environmentId: "env-personal" },
-      ]);
+    await itemsRequested.promise;
+    const subtitle = screen.getByText("in Personal");
+    const changed = Promise.withResolvers<void>();
+    const observer = new MutationObserver(() => changed.resolve());
+    observer.observe(subtitle, {
+      characterData: true,
+      childList: true,
+      subtree: true,
     });
+    try {
+      status.resolve(environmentStatusFixture({ principal: null }));
+      await changed.promise;
+    } finally {
+      observer.disconnect();
+    }
     expect(screen.getByText("in Personal · no hosts yet")).toBeTruthy();
+    expect(mounted.sent("environment.configuration.items")).toEqual([
+      { environmentId: "env-personal" },
+    ]);
     expectNoHostReads(mounted);
   });
 

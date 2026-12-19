@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { hostOptionsFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  answerHostList,
   expectedSurfaces,
   refusalReport,
   registerSweepHarness,
@@ -42,11 +44,16 @@ const GATED_SECTIONS: readonly SettingsSectionId[] = [
 ];
 
 registerSweepHarness("phone");
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useHostsPageStore.getState().reset();
+});
 
 describe("settings cloud sweep, the scope gate's notice on an account with no computer: served by Traycer cloud", () => {
   for (const section of GATED_SECTIONS) {
     it(`${section} shows the surface the table names and sends nothing to Traycer cloud`, async () => {
+      // Hosts also reads Personal's inventory, independently of the account list.
+      answerHostList(() => []);
       useSettingsEnvironmentPickStore.setState({
         pick: PERSONAL_PICK,
         defaultPick: PERSONAL_PICK,
@@ -60,6 +67,7 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
 
       expect(refusalReport()).toEqual([]);
       expect(screen.getByTestId("hosts-add-host-button")).toBeTruthy();
+      expect(screen.queryByTestId("hosts-list-pane")).toBeNull();
       expect(visibleSurfaces(view.container)).toEqual(
         expectedSurfaces(section, "an account with no computer"),
       );
