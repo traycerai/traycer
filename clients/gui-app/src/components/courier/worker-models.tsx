@@ -79,9 +79,9 @@ export function WorkerModelsReader(props: {
   readonly activeWorkerIds: ReadonlyArray<string> | null;
   readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
 }): ReactNode {
-  const { epicId, activeWorkerIds, onModels } = props;
+  const { epicId, workers, activeWorkerIds, onModels } = props;
   // The workers listed when the list opened, partitioned into stable chunks.
-  const [hosts] = useState(() => hostWorkerChunks(props.workers));
+  const [hosts] = useState(() => hostWorkerChunks(workers));
   const openingId = useId();
   return hosts.map((host) => (
     <HostWorkerModelsReader
@@ -89,6 +89,7 @@ export function WorkerModelsReader(props: {
       epicId={epicId}
       openingId={openingId}
       host={host}
+      workers={workers}
       activeWorkerIds={activeWorkerIds}
       onModels={onModels}
     />
@@ -119,15 +120,20 @@ function hostWorkerChunks(
 
 function activeChunkIndexes(
   host: HostWorkerChunks,
+  workers: ReadonlyArray<CourierWorker>,
   activeWorkerIds: ReadonlyArray<string> | null,
 ): ReadonlyArray<number> {
-  if (activeWorkerIds === null) {
-    return host.chunks.map((_chunk, index) => index);
-  }
   const indexes = new Set<number>();
-  for (const chatId of activeWorkerIds) {
-    const chunkIndex = host.chunkIndexByChatId.get(chatId);
-    if (chunkIndex !== undefined) indexes.add(chunkIndex);
+  if (activeWorkerIds === null) {
+    for (const worker of workers) {
+      const chunkIndex = host.chunkIndexByChatId.get(worker.id);
+      if (chunkIndex !== undefined) indexes.add(chunkIndex);
+    }
+  } else {
+    for (const chatId of activeWorkerIds) {
+      const chunkIndex = host.chunkIndexByChatId.get(chatId);
+      if (chunkIndex !== undefined) indexes.add(chunkIndex);
+    }
   }
   return [...indexes].sort((left, right) => left - right);
 }
@@ -155,9 +161,10 @@ function containsAllSorted(
 
 function useLatchedChunkIndexes(
   host: HostWorkerChunks,
+  workers: ReadonlyArray<CourierWorker>,
   activeWorkerIds: ReadonlyArray<string> | null,
 ): ReadonlyArray<number> {
-  const needed = activeChunkIndexes(host, activeWorkerIds);
+  const needed = activeChunkIndexes(host, workers, activeWorkerIds);
   const [latched, setLatched] = useState(needed);
   if (containsAllSorted(latched, needed)) return latched;
   const merged = [...new Set<number>([...latched, ...needed])].sort(
@@ -171,10 +178,11 @@ function HostWorkerModelsReader(props: {
   readonly epicId: string;
   readonly openingId: string;
   readonly host: HostWorkerChunks;
+  readonly workers: ReadonlyArray<CourierWorker>;
   readonly activeWorkerIds: ReadonlyArray<string> | null;
   readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
 }): ReactNode {
-  const { epicId, openingId, host, activeWorkerIds, onModels } = props;
+  const { epicId, openingId, host, workers, activeWorkerIds, onModels } = props;
   const { hostId } = host;
   // The worker's own host, never the tab's: only it holds the chat's settings.
   const client = useHostClientForHostId(hostId);
@@ -184,7 +192,7 @@ function HostWorkerModelsReader(props: {
       useRequesterHostId(client),
       "epic.getChatRunSettingsBatch",
     ) === true;
-  const latchedChunks = useLatchedChunkIndexes(host, activeWorkerIds);
+  const latchedChunks = useLatchedChunkIndexes(host, workers, activeWorkerIds);
   const settingsRequests = useMemo(
     () =>
       latchedChunks.flatMap((chunkIndex): ReadonlyArray<SettingsRequest> => {

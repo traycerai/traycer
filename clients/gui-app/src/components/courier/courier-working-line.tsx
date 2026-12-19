@@ -1,4 +1,5 @@
 import {
+  createContext,
   memo,
   use,
   useCallback,
@@ -22,7 +23,7 @@ import {
   type VirtualItem,
   type Virtualizer,
 } from "@tanstack/react-virtual";
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClientContext, type Mutation } from "@tanstack/react-query";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
@@ -76,11 +77,18 @@ import {
   workerSegmentId,
 } from "@/components/courier/courier-worker-sections";
 import { WorkerModelsReader } from "@/components/courier/worker-models";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useHostClientFor } from "@/hooks/host/use-host-client-for";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
   HostDirectoryReadingContext,
   useHostDirectoryReading,
 } from "@/hooks/host/use-host-directory-reading";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import { isUnknownHost } from "@/lib/host/constants";
+import { agentMutationKeys } from "@/lib/query-keys";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -463,6 +471,170 @@ function LiveHostDirectoryScope(props: {
   );
 }
 
+interface WorkerStopAvailability {
+  readonly tabHostId: string;
+  readonly localEnabled: boolean;
+  readonly enabledRemoteHostIds: ReadonlySet<string>;
+  readonly pendingTargetKeys: ReadonlySet<string>;
+}
+
+const NO_STRING_SET: ReadonlySet<string> = new Set();
+const NO_HOST_IDS: ReadonlyArray<string> = [];
+const WorkerStopAvailabilityContext =
+  createContext<WorkerStopAvailability | null>(null);
+
+function pendingStopTargetKey(hostId: string, agentId: string): string {
+  return `${encodeURIComponent(hostId)}:${agentId}`;
+}
+
+function selectMutationKey(mutation: Mutation): readonly unknown[] | undefined {
+  return mutation.options.mutationKey;
+}
+
+function distinctPendingMoveRemoteHosts(
+  tabHostId: string,
+  workers: ReadonlyArray<CourierWorker>,
+  stopTargets: ReadonlyArray<AgentRow>,
+): ReadonlyArray<string> {
+  if (stopTargets.length === 0) return NO_HOST_IDS;
+  const hostByWorkerId = new Map<string, string>();
+  for (const target of stopTargets) {
+    hostByWorkerId.set(target.id, target.hostId);
+  }
+  const remoteHostIds = new Set<string>();
+  for (const worker of workers) {
+    if (!worker.pendingMove) continue;
+    const hostId = hostByWorkerId.get(worker.id);
+    if (
+      hostId !== undefined &&
+      !isUnknownHost(hostId) &&
+      hostId !== tabHostId
+    ) {
+      remoteHostIds.add(hostId);
+    }
+  }
+  return remoteHostIds.size === 0 ? NO_HOST_IDS : [...remoteHostIds].sort();
+}
+
+function RemoteHostStopAvailabilityReader(props: {
+  readonly hostId: string;
+  readonly onEnabledChange: (hostId: string, enabled: boolean) => void;
+}): null {
+  const { hostId, onEnabledChange } = props;
+  const reachability = useHostReachability(hostId);
+  const { entries } = useHostDirectoryReading(true);
+  const entry = useMemo(
+    () => entries?.find((item) => item.hostId === hostId) ?? null,
+    [entries, hostId],
+  );
+  const client = useHostClientFor(entry);
+  const enabled = reachability.status === "reachable" && client !== null;
+  useLayoutEffect(() => {
+    onEnabledChange(hostId, enabled);
+    return () => {
+      onEnabledChange(hostId, false);
+    };
+  }, [enabled, hostId, onEnabledChange]);
+  return null;
+}
+
+function LiveStopAvailabilityScope(props: {
+  readonly epicId: string;
+  readonly tabHostId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { epicId, tabHostId, workers, stopTargets } = props;
+  const tabHostClient = useHostClientForHostId(tabHostId);
+  const remoteHostIds = useMemo(
+    () => distinctPendingMoveRemoteHosts(tabHostId, workers, stopTargets),
+    [stopTargets, tabHostId, workers],
+  );
+  const [enabledRemoteHostIds, setEnabledRemoteHostIds] =
+    useState<ReadonlySet<string>>(NO_STRING_SET);
+  const onRemoteHostEnabledChange = useCallback(
+    (hostId: string, enabled: boolean): void => {
+      setEnabledRemoteHostIds((previous) => {
+        const has = previous.has(hostId);
+        if (enabled ? has : !has) return previous;
+        const next = new Set(previous);
+        if (enabled) next.add(hostId);
+        else next.delete(hostId);
+        return next.size === 0 ? NO_STRING_SET : next;
+      });
+    },
+    [],
+  );
+  const pendingMutationKeys = useMutationStateOf(
+    { mutationKey: agentMutationKeys.stop(), status: "pending" },
+    selectMutationKey,
+  );
+  const pendingTargetKeys = useMemo(() => {
+    if (pendingMutationKeys.length === 0) return NO_STRING_SET;
+    const keys = new Set<string>();
+    for (const key of pendingMutationKeys) {
+      if (
+        key !== undefined &&
+        key.length === 4 &&
+        key[0] === "agent.stop" &&
+        typeof key[1] === "string" &&
+        key[2] === epicId &&
+        typeof key[3] === "string"
+      ) {
+        keys.add(pendingStopTargetKey(key[1], key[3]));
+      }
+    }
+    return keys.size === 0 ? NO_STRING_SET : keys;
+  }, [epicId, pendingMutationKeys]);
+  const localEnabled = tabHostClient !== null;
+  const availability = useMemo(
+    (): WorkerStopAvailability => ({
+      tabHostId,
+      localEnabled,
+      enabledRemoteHostIds,
+      pendingTargetKeys,
+    }),
+    [enabledRemoteHostIds, localEnabled, pendingTargetKeys, tabHostId],
+  );
+  return (
+    <WorkerStopAvailabilityContext value={availability}>
+      {remoteHostIds.map((hostId) => (
+        <RemoteHostStopAvailabilityReader
+          key={hostId}
+          hostId={hostId}
+          onEnabledChange={onRemoteHostEnabledChange}
+        />
+      ))}
+      {props.children}
+    </WorkerStopAvailabilityContext>
+  );
+}
+
+function WorkingStopAvailabilityScope(props: {
+  readonly enabled: boolean;
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const tabHostId = use(TabHostContext);
+  const queryClient = use(QueryClientContext);
+  if (!props.enabled || tabHostId === null || queryClient === undefined) {
+    return props.children;
+  }
+  return (
+    <LiveStopAvailabilityScope
+      epicId={props.epicId}
+      tabHostId={tabHostId}
+      workers={props.workers}
+      stopTargets={props.stopTargets}
+    >
+      {props.children}
+    </LiveStopAvailabilityScope>
+  );
+}
+
 /**
  * The open list. In the dock it fills the frame where a pill's list opens,
  * which draws its outline; where the dock is not drawn it stands in a card of
@@ -473,9 +645,21 @@ function LiveHostDirectoryScope(props: {
  */
 export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
   const scopeKey = `${props.epicId}\0${props.chatId}\0${props.list}`;
+  const trackPendingMoveStops =
+    props.list === "working" &&
+    props.workers.length > WORKER_LIST_WINDOW_THRESHOLD &&
+    props.stopTargets.length > 0 &&
+    props.workers.some((worker) => worker.pendingMove);
   return (
     <WorkingHostDirectoryScope enabled={props.list === "working"}>
-      <CourierWorkerListScoped key={scopeKey} {...props} />
+      <WorkingStopAvailabilityScope
+        enabled={trackPendingMoveStops}
+        epicId={props.epicId}
+        workers={props.workers}
+        stopTargets={props.stopTargets}
+      >
+        <CourierWorkerListScoped key={scopeKey} {...props} />
+      </WorkingStopAvailabilityScope>
     </WorkingHostDirectoryScope>
   );
 }
@@ -519,27 +703,48 @@ function useWorkerListEscape(input: {
   }, [listRef, epicId, chatId, listId, list]);
 }
 
+interface WorkerFocusContext {
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly stopAvailability: WorkerStopAvailability | null;
+}
+
 function isWorkerRowFocusable(
   worker: CourierWorker | undefined,
-  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+  context: WorkerFocusContext,
 ): boolean {
   if (worker === undefined) return false;
   if (!worker.pendingMove) return true;
-  return stopTargetsById !== null && stopTargetsById.has(worker.id);
+  const target = context.stopTargetsById?.get(worker.id);
+  if (target === undefined) return false;
+  const { stopAvailability } = context;
+  if (stopAvailability === null) return true;
+  const targetHostId = isUnknownHost(target.hostId)
+    ? stopAvailability.tabHostId
+    : target.hostId;
+  const hostEnabled =
+    targetHostId === stopAvailability.tabHostId
+      ? stopAvailability.localEnabled
+      : stopAvailability.enabledRemoteHostIds.has(targetHostId);
+  return (
+    hostEnabled &&
+    !stopAvailability.pendingTargetKeys.has(
+      pendingStopTargetKey(targetHostId, target.id),
+    )
+  );
 }
 
 function findNeighborFocusableIndex(
-  workers: ReadonlyArray<CourierWorker>,
-  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+  context: WorkerFocusContext,
   start: number,
   step: -1 | 1,
 ): number | null {
   for (
     let index = start + step;
-    index >= 0 && index < workers.length;
+    index >= 0 && index < context.workers.length;
     index += step
   ) {
-    if (isWorkerRowFocusable(workers[index], stopTargetsById)) {
+    if (isWorkerRowFocusable(context.workers.at(index), context)) {
       return index;
     }
   }
@@ -549,26 +754,15 @@ function findNeighborFocusableIndex(
 function extractPinnedWorkerRange(
   range: Range,
   focusedIndex: number | undefined,
-  workers: ReadonlyArray<CourierWorker>,
-  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+  context: WorkerFocusContext,
 ): number[] {
   const base = defaultRangeExtractor(range);
   if (focusedIndex === undefined) return base;
   const pinned = new Set<number>(base);
   pinned.add(focusedIndex);
-  const before = findNeighborFocusableIndex(
-    workers,
-    stopTargetsById,
-    focusedIndex,
-    -1,
-  );
+  const before = findNeighborFocusableIndex(context, focusedIndex, -1);
   if (before !== null) pinned.add(before);
-  const after = findNeighborFocusableIndex(
-    workers,
-    stopTargetsById,
-    focusedIndex,
-    1,
-  );
+  const after = findNeighborFocusableIndex(context, focusedIndex, 1);
   if (after !== null) pinned.add(after);
   return [...pinned].sort((left, right) => left - right);
 }
@@ -701,6 +895,7 @@ function useWorkerListWindow(input: {
   readonly windowed: boolean;
   readonly focusedWorkerId: string | null;
   readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly stopAvailability: WorkerStopAvailability | null;
 }): {
   readonly virtualItems: ReadonlyArray<VirtualItem>;
   readonly totalSize: number;
@@ -708,16 +903,30 @@ function useWorkerListWindow(input: {
   readonly activeWorkerIds: ReadonlyArray<string> | null;
   readonly needsStopColumnSizer: boolean;
 } {
-  const { listRef, workers, windowed, focusedWorkerId, stopTargetsById } =
-    input;
+  const {
+    listRef,
+    workers,
+    windowed,
+    focusedWorkerId,
+    stopTargetsById,
+    stopAvailability,
+  } = input;
   const focusedIndex = useMemo(
     () => resolveFocusedWorkerIndex(windowed, focusedWorkerId, workers),
     [windowed, focusedWorkerId, workers],
   );
+  const focusContext = useMemo(
+    (): WorkerFocusContext => ({
+      workers,
+      stopTargetsById,
+      stopAvailability,
+    }),
+    [workers, stopTargetsById, stopAvailability],
+  );
   const extractWorkerRange = useCallback(
     (range: Range): number[] =>
-      extractPinnedWorkerRange(range, focusedIndex, workers, stopTargetsById),
-    [focusedIndex, workers, stopTargetsById],
+      extractPinnedWorkerRange(range, focusedIndex, focusContext),
+    [focusContext, focusedIndex],
   );
   const getScrollElement = useCallback(() => listRef.current, [listRef]);
   const [rowEstimatePx] = useState(defaultWorkerRowEstimatePx);
@@ -776,6 +985,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
   // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
+  const stopAvailability = use(WorkerStopAvailabilityContext);
   const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
@@ -802,6 +1012,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
     windowed,
     focusedWorkerId,
     stopTargetsById,
+    stopAvailability,
   });
   const renderedRows = windowed
     ? buildWindowedWorkerRows({

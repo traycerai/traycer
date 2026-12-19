@@ -163,10 +163,13 @@ function createHarness(
     { ...mockRemoteHostEntry, hostId: HOST_B },
   ];
   const listeners = new Set<() => void>();
+  const dirListWaiters = new Set<() => void>();
+  const stopCallWaiters = new Set<() => void>();
   let [attached, dirLists] = [0, 0];
   const directory: DirStub = {
     list: () => {
       dirLists += 1;
+      for (const wake of [...dirListWaiters]) wake();
       return Promise.resolve(entries);
     },
     findById: (id) => entries.find((e) => e.hostId === id) ?? null,
@@ -205,6 +208,7 @@ function createHarness(
       handlers: {
         "agent.stop": async (params) => {
           stops.push({ method: "agent.stop", hostId, ...params });
+          for (const wake of [...stopCallWaiters]) wake();
           if (gates.stop !== null) await gates.stop(params.agentId);
           return { stoppedAgentIds: [params.agentId] };
         },
@@ -257,6 +261,28 @@ function createHarness(
         .filter((c) => hostId === null || c.hostId === hostId)
         .map((c) => c.chatIds),
     stopCalls: () => stops,
+    waitForStopCall: (count: number): Promise<void> => {
+      if (stops.length >= count) return Promise.resolve();
+      return new Promise((resolve) => {
+        const check = (): void => {
+          if (stops.length < count) return;
+          stopCallWaiters.delete(check);
+          resolve();
+        };
+        stopCallWaiters.add(check);
+      });
+    },
+    waitForDirList: (count: number): Promise<void> => {
+      if (dirLists >= count) return Promise.resolve();
+      return new Promise((resolve) => {
+        const check = (): void => {
+          if (dirLists < count) return;
+          dirListWaiters.delete(check);
+          resolve();
+        };
+        dirListWaiters.add(check);
+      });
+    },
     dirStats: (): readonly [number, number, number] => [
       listeners.size,
       attached,
@@ -267,7 +293,7 @@ function createHarness(
     renderLine: (lists: CourierWorkerLists, open: WorkerList | null) => {
       const stopTargets: ReadonlyArray<AgentRow> = lists.working.flatMap(
         (w): ReadonlyArray<AgentRow> =>
-          w.pendingMove || w.hostId === null
+          w.hostId === null
             ? []
             : [
                 {
@@ -537,9 +563,8 @@ describe("real AgentStopButton and shared directory subscription", () => {
     expect(
       list.querySelectorAll('[data-testid="courier-worker-row"]').length,
     ).toBeGreaterThanOrEqual(20);
-    await waitFor(() => {
-      expect(h.dirStats()).toEqual([1, 1, 1]);
-    });
+    await h.waitForDirList(1);
+    expect(h.dirStats()).toEqual([1, 1, 1]);
 
     const stopDeferred = openDeferred();
     h.gates.stop = async (id) => {
@@ -549,9 +574,7 @@ describe("real AgentStopButton and shared directory subscription", () => {
       rowBtn(rowById(list, "w-002"), "stop");
     try {
       await user.click(stop2());
-      await waitFor(() => {
-        expect(h.stopCalls()).toHaveLength(1);
-      });
+      await h.waitForStopCall(1);
       expect(h.stopCalls()).toEqual([
         {
           method: "agent.stop",
@@ -591,9 +614,7 @@ describe("real AgentStopButton and shared directory subscription", () => {
     const readsBefore = h.dirStats()[2];
     await user.click(screen.getByRole("button", { name: "70 failed" }));
     listEl("failed");
-    await waitFor(() => {
-      expect(h.dirStats()[0]).toBe(0);
-    });
+    expect(h.dirStats()[0]).toBe(0);
     expect(h.dirStats()[2]).toBe(readsBefore);
   });
 });
@@ -683,6 +704,29 @@ describe("WorkerModelsReader lazy chunking and scope reset", () => {
     expect(h.batchCalls(HOST_B)).toHaveLength(2);
   });
 
+  it("activates only remaining direct-mode chunks when an open list shrinks", async () => {
+    const all = makeWorkers("s", 520, { harnessId: "codex" });
+    const h = createHarness([HOST_A], () => settings("codex", "gpt-6.3-astra"));
+    h.renderLine({ working: all, failed: [] }, "working");
+    const list = listEl("working");
+    await expectModel(list, "s-000", "GPT-6.3-Astra");
+    expect(h.batchCalls(HOST_A)).toEqual([
+      all.slice(0, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map((w) => w.id),
+    ]);
+
+    h.renderLine({ working: all.slice(0, THRESHOLD), failed: [] }, "working");
+    await expectModel(list, "s-063", "GPT-6.3-Astra");
+    expect(h.batchCalls(HOST_A)).toEqual([
+      all.slice(0, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map((w) => w.id),
+      all
+        .slice(
+          GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
+          2 * GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
+        )
+        .map((w) => w.id),
+    ]);
+  });
+
   it("resets scroll and chunk scope on scrolled list switch", async () => {
     const user = userEvent.setup();
     const sharedId = "shared-000";
@@ -755,9 +799,11 @@ describe("WorkerModelsReader lazy chunking and scope reset", () => {
 describe("focus retention, Tab neighbor pinning, and DnD Escape guard", () => {
   it("pins focus past overscan and yields Escape during DnD", async () => {
     const user = userEvent.setup();
-    const workers = makeWorkers("w", 180, { harnessId: null }).map((w, i) =>
-      i === 4 ? { ...w, pendingMove: true } : w,
-    );
+    const workers = makeWorkers("w", 180, { harnessId: null }).map((w, i) => {
+      if (i === 4) return { ...w, pendingMove: true, hostId: "host-offline" };
+      if (i === 6) return { ...w, pendingMove: true };
+      return w;
+    });
     createHarness([HOST_A], () => null).renderLine(
       { working: workers, failed: [] },
       null,
@@ -781,11 +827,23 @@ describe("focus retention, Tab neighbor pinning, and DnD Escape guard", () => {
     expect(document.activeElement).toBe(rowBtn(rowById(list, "w-003"), "stop"));
     await user.tab();
     expect(document.activeElement).toBe(rowBtn(rowById(list, "w-005"), "open"));
-    expectRows(list, ["w-006"], ["w-002"]);
+    expectRows(list, ["w-006"], ["w-002", "w-004", "w-007"]);
+
+    await user.tab();
+    expect(document.activeElement).toBe(rowBtn(rowById(list, "w-005"), "stop"));
+    await user.tab();
+    expect(document.activeElement).toBe(rowBtn(rowById(list, "w-006"), "stop"));
+    expectRows(list, ["w-007"], ["w-003"]);
+    await user.tab();
+    expect(document.activeElement).toBe(rowBtn(rowById(list, "w-007"), "open"));
 
     await user.tab({ shift: true });
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(focused);
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    const refocused = rowBtn(rowById(list, "w-003"), "open");
+    expect(document.activeElement).toBe(refocused);
     expect(queryRow(list, "w-002")).not.toBeNull();
 
     act(() => {
@@ -803,17 +861,91 @@ describe("focus retention, Tab neighbor pinning, and DnD Escape guard", () => {
     });
     await user.keyboard("{Escape}");
     expect(screen.getByRole("group", { name: "Workers working" })).toBe(list);
-    expect(document.activeElement).toBe(focused);
+    expect(document.activeElement).toBe(refocused);
 
     act(() => {
       useEpicDndStore.getState().dragEnded();
     });
-    await waitFor(() => {
-      expect(useEpicDndStore.getState().activeSource).toBeNull();
-    });
+    expect(useEpicDndStore.getState().activeSource).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("group")).toBeNull();
     expect(document.activeElement).toBe(chip);
+  });
+
+  it("skips a long disabled pending-move run beyond overscan without hidden buttons", async () => {
+    const user = userEvent.setup();
+    const workers = makeWorkers("d", 180, { harnessId: null }).map((w, i) => {
+      if (i === 4) return { ...w, pendingMove: true, hostId: HOST_A };
+      if (i >= 5 && i <= 93) {
+        return {
+          ...w,
+          pendingMove: true,
+          hostId: i % 2 === 0 ? "host-offline-a" : "host-offline-b",
+        };
+      }
+      if (i === 94) return { ...w, pendingMove: true, hostId: HOST_B };
+      return w;
+    });
+    const h = createHarness([HOST_A, HOST_B], () => null);
+    const stop4Deferred = openDeferred();
+    h.gates.stop = async (id) => {
+      if (id === "d-004") await stop4Deferred.promise;
+    };
+    try {
+      h.renderLine({ working: workers, failed: [] }, "working");
+      const list = listEl("working");
+      await h.waitForDirList(1);
+
+      await user.click(rowBtn(rowById(list, "d-004"), "stop"));
+      await h.waitForStopCall(1);
+      expect(rowBtn(rowById(list, "d-004"), "stop").disabled).toBe(true);
+
+      act(() => {
+        rowBtn(rowById(list, "d-003"), "open").focus();
+      });
+      scrollList(list, 140 * FINE_PX);
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-003"), "open"),
+      );
+      expectRows(
+        list,
+        ["d-002", "d-003", "d-094", "d-140"],
+        ["d-004", "d-005", "d-050", "d-093", "d-095"],
+      );
+      expect(list.querySelectorAll("[hidden]")).toHaveLength(0);
+      expect(list.querySelectorAll("button").length).toBeLessThanOrEqual(65);
+
+      await user.tab();
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-003"), "stop"),
+      );
+      await user.tab();
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-094"), "stop"),
+      );
+      expectRows(
+        list,
+        ["d-003", "d-094", "d-095"],
+        ["d-004", "d-050", "d-093"],
+      );
+      expect(list.querySelectorAll("[hidden]")).toHaveLength(0);
+
+      await user.tab();
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-095"), "open"),
+      );
+
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-094"), "stop"),
+      );
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(
+        rowBtn(rowById(list, "d-003"), "stop"),
+      );
+    } finally {
+      stop4Deferred.resolve();
+    }
   });
 });
 
