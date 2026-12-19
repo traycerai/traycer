@@ -533,13 +533,63 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 2 h idle",
+      "Suspends after 2 h idle",
     );
     expect(screen.getByText("An agent, for one task")).toBeDefined();
     cleanup();
 
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.queryByText("An agent, for one task")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 10 min idle",
+    );
+  });
+
+  it("says a setup build's sandbox is removed when the build ends, awake or kept, and still offers Suspend", () => {
+    renderCard(sandboxOf("awake", false, { burst: true, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { burst: false, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+  });
+
+  it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
+    mocks.catalogue = {
+      providers: [
+        {
+          provider: "firecracker",
+          os: ["linux"],
+          shape: {
+            cpuMin: 1,
+            cpuMax: 16,
+            cpuStep: 1,
+            memoryPerCpuMinMb: 1024,
+            memoryPerCpuMaxMb: 8192,
+            memoryMinMb: 1024,
+            memoryMaxMb: 65536,
+            memoryStepMb: 512,
+            diskMinMb: 10240,
+            diskMaxMb: 102400,
+            diskDefaultMb: 20480,
+          },
+          suspendFidelity: "future-fidelity",
+          stoppedStorage: "snapshot",
+          wakeClass: "resume",
+          shapes: null,
+          dockerInGuest: true,
+          creatable: true,
+          notCreatableReason: null,
+          regions: [],
+        },
+      ],
+    };
+    renderCard(sandboxOf("awake", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
       "Suspends after 10 min idle",
     );
@@ -661,7 +711,7 @@ describe("per state", () => {
     );
   });
 
-  it("says what a suspend keeps from the provider's catalogue, but not on a burst sandbox", () => {
+  it("says what a suspend keeps from the provider's catalogue, on an agent's sandbox as on any, but not on a failed agent's", () => {
     mocks.catalogue = {
       providers: [
         {
@@ -697,8 +747,14 @@ describe("per state", () => {
     );
     cleanup();
     renderCard(sandboxOf("awake", false, { burst: true }));
-    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
+    );
+    cleanup();
+    // A failed agent's sandbox is destroyed once idle, never suspended.
+    renderCard(sandboxOf("failed", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Destroyed after 10 min idle",
     );
     cleanup();
     // An Automations row is released, never suspended.

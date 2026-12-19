@@ -1385,6 +1385,125 @@ describe("<SandboxesSettingsPanel />", () => {
     ).toBe("Keep this sandbox");
   });
 
+  describe("an agent sandbox's idle and resting line", () => {
+    function clockOf(id: string): string {
+      return within(rowOf(id)).getByTestId("sandboxes-row-clock").textContent;
+    }
+
+    it("says a setup build's sandbox is removed when the build ends, with no Keep, awake or at rest", () => {
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("build")).toContain("Removed when the setup build ends");
+      expect(
+        within(rowOf("build")).getByTestId("row-primary").textContent,
+      ).toBe("");
+      expect(clockOf("build-rest")).toContain(
+        "Removed when the setup build ends",
+      );
+    });
+
+    it("keeps a kept setup build's ordinary actions and gives it no Keep", () => {
+      renderPanel([
+        row("kept-build", {
+          state: "awake",
+          burst: false,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("kept-build")).toContain(
+        "Removed when the setup build ends",
+      );
+      expect(
+        within(rowOf("kept-build")).getByTestId("row-primary").textContent,
+      ).toBe("Suspend");
+    });
+
+    it("says an agent sandbox with no resting period is kept until you destroy it, awake and at rest", () => {
+      renderPanel([
+        row("kept", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("kept-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("kept")).toContain(
+        "Suspends after 10 idle min · kept until you destroy it",
+      );
+      expect(clockOf("kept-rest")).toContain("kept until you destroy it");
+    });
+
+    it("says only the idle rule when the server reports neither a setup build nor a resting period", () => {
+      renderPanel([
+        row("unreported", {
+          state: "awake",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("unreported-rest", {
+          state: "suspended",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("unreported")).toContain("Suspends after 10 idle min");
+      expect(clockOf("unreported")).not.toContain("kept until you destroy it");
+      expect(clockOf("unreported-rest")).not.toContain(
+        "kept until you destroy it",
+      );
+      expect(clockOf("unreported-rest")).not.toContain("destroyed after");
+    });
+
+    it("says an agent sandbox with a resting period is destroyed after it", () => {
+      renderPanel([
+        row("periodic", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+      ]);
+      expect(clockOf("periodic")).toContain(
+        "Suspends after 10 idle min · destroyed after 7 days suspended or stopped",
+      );
+    });
+
+    it("says only the idle rule on a withdrawn agent sandbox", () => {
+      renderPanel([
+        row("withdrawn", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+          withdrawalEndsAt: 1_900_000_000_000,
+        }),
+      ]);
+      expect(clockOf("withdrawn")).toContain("Suspends after 10 idle min");
+      expect(clockOf("withdrawn")).not.toContain("destroyed after");
+    });
+
+    it("still offers an ordinary awake agent sandbox Keep", () => {
+      renderPanel([
+        row("ordinary", { state: "awake", burst: true, setupBuild: false }),
+      ]);
+      expect(
+        within(rowOf("ordinary")).getByTestId("row-primary").textContent,
+      ).toBe("Keep this sandbox");
+    });
+  });
+
   describe("row ordering", () => {
     it("holds row positions through activity reports while rendering fresh data", () => {
       mocks.sandboxes = [

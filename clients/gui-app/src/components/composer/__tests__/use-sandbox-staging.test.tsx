@@ -2534,7 +2534,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     return null;
   }
 
-  it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
+  it("lists the agent sandbox created for the task, with who created it and what idling does", () => {
     const mine = agentSandbox("box-agent26", "epic-1", "awake", {
       burst: true,
       agentId: "agent-26",
@@ -2545,7 +2545,32 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       "box-agent26",
     ]);
     expect(staging().composer.subLinesFor("box-agent26")).toEqual([
-      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · destroys itself after 30 idle min",
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · suspends after 30 idle min",
+    ]);
+  });
+
+  it("says a setup build's agent sandbox is removed when the build ends", () => {
+    const build = sandboxHost(
+      "box-build",
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({
+          state: "awake",
+          id: "sbx-box-build",
+          hostId: "box-build",
+          burst: true,
+          setupBuild: true,
+          idleMinutes: 30,
+          createdByTaskId: "epic-1",
+          createdByAgentId: "agent-26",
+        }),
+      },
+      null,
+    );
+    render(<InTask hosts={[LAPTOP, build]} />);
+
+    expect(staging().composer.subLinesFor("box-build")).toEqual([
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · removed when the setup build ends",
     ]);
   });
 

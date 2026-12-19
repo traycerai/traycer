@@ -56,7 +56,10 @@ import {
 import {
   sandboxMemberName,
   sandboxHostActivityLine,
+  sandboxDestroysWhenIdle,
   sandboxIdlePolicyLine,
+  sandboxKeepOffered,
+  sandboxRestingPolicyLine,
   sandboxSessionKinds,
   sandboxShapeLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -368,7 +371,7 @@ function HostActions(props: {
       >
         {DETAILS}
       </Button>
-      {sandbox.burst && canOpen ? (
+      {sandboxKeepOffered(sandbox) && canOpen ? (
         <Button
           type="button"
           size="xs"
@@ -413,22 +416,28 @@ function HostIdentity(props: {
 function HostIdlePolicy(props: {
   readonly sandbox: SandboxSummary;
 }): ReactNode {
-  const catalogue = useSandboxCatalogue(
-    !props.sandbox.burst && !props.sandbox.frozen,
-  );
+  const { sandbox } = props;
+  // What a suspend keeps, said of every sandbox that suspends when idle.
+  const suspends =
+    !sandboxDestroysWhenIdle(sandbox) && sandbox.setupBuild !== true;
+  const catalogue = useSandboxCatalogue(suspends && !sandbox.frozen);
   const fidelity = catalogue.data?.providers.find(
     (provider) =>
-      provider.provider === props.sandbox.provider &&
-      provider.os.includes(props.sandbox.os),
+      provider.provider === sandbox.provider &&
+      provider.os.includes(sandbox.os),
   )?.suspendFidelity;
   const wake = fidelity === undefined ? null : wakeString(fidelity);
-  if (props.sandbox.frozen || props.sandbox.state === "destroyed") return null;
-  // An agent's own sandbox is destroyed for idleness only while its clock runs.
-  if (props.sandbox.burst && !sandboxIdleClockRuns(props.sandbox)) return null;
+  if (sandbox.frozen || sandbox.state === "destroyed") return null;
+  // At rest, an agent's own sandbox says how long it is kept, not its idle rule.
+  const atRest = sandbox.burst && !sandboxIdleClockRuns(sandbox);
+  const line = atRest
+    ? sandboxRestingPolicyLine(sandbox)
+    : sandboxIdlePolicyLine(sandbox);
+  if (line === null) return null;
   return (
     <p className="text-muted-foreground">
-      {sandboxIdlePolicyLine(props.sandbox)}
-      {!props.sandbox.burst && wake !== null ? ` · ${wake}` : ""}
+      {line}
+      {suspends && !atRest && wake !== null ? ` · ${wake}` : ""}
     </p>
   );
 }

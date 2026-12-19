@@ -489,12 +489,18 @@ describe("sandboxIdleLine", () => {
     ).toBe("Stops after 30 min idle");
   });
 
-  it("says Suspends for a normal row and Destroyed for a burst row", () => {
+  it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
     ).toBe("Suspends after 30 min idle");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
+    ).toBe("Suspends after 30 min idle");
+    expect(
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 30 min idle");
   });
 
@@ -503,7 +509,10 @@ describe("sandboxIdleLine", () => {
       "Suspends after 10 min idle",
     );
     expect(
-      sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 10 min idle");
   });
 
