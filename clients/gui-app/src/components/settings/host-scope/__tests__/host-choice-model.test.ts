@@ -80,6 +80,7 @@ function sandbox(input: {
       item,
       sandbox: {
         state,
+        registryState: state,
         frozen,
         summary,
         ownerKind: "user",

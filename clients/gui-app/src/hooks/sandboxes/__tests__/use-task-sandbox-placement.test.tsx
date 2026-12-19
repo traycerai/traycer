@@ -64,6 +64,7 @@ const STOPPED = hostScopeOptionFixture({
   kind: "sandbox",
   sandbox: {
     state: "stopped",
+    registryState: "stopped",
     frozen: false,
     teamOwned: false,
     ownerKind: "unknown",
@@ -92,6 +93,7 @@ const PERSONAL_STOPPED = hostScopeOptionFixture({
   },
   sandbox: {
     state: "stopped",
+    registryState: "stopped",
     frozen: false,
     teamOwned: false,
     ownerKind: "user",
@@ -102,6 +104,7 @@ const UNRESOLVED_TEAM_STOPPED = hostScopeOptionFixture({
   ...STOPPED,
   sandbox: {
     state: "stopped",
+    registryState: "stopped",
     frozen: false,
     teamOwned: true,
     ownerKind: "team",

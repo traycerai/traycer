@@ -25,6 +25,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { hostChoiceWakeTermsKey } from "@/components/settings/host-scope/host-choice-consequence";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import {
+  knownSandboxFacts,
   sandboxStateOfSnapshotAgainstEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -518,6 +519,7 @@ function pickerWakeCheck(
       entry,
       sandbox: {
         state: row.state,
+        registryState: knownSandboxFacts(entry, item)?.state ?? null,
         frozen: row.frozen,
         summary: row,
         // The summary identifies a team's creator but carries no owner principal.
