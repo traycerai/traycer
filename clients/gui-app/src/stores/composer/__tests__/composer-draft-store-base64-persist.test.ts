@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -88,6 +89,8 @@ function containsB64String(value: unknown): boolean {
   }
   return false;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   window.localStorage.clear();

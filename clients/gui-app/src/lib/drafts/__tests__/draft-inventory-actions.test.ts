@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -193,6 +194,7 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   return draftId;
 }
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   useAuthStore.setState({
     status: "signed-in",

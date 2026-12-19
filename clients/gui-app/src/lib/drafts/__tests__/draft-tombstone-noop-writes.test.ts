@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
@@ -55,6 +56,8 @@ function writesUnderPrefix(
     (call) => typeof call[0] === "string" && call[0].startsWith(prefix),
   ).length;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(async () => {
   await resetTabRecoveryHistory();

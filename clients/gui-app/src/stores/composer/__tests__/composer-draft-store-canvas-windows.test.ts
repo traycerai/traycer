@@ -138,6 +138,7 @@ describe("canvas annotations in the shared composer drafts", () => {
         stampDraftKey("user-canvas-windows", chatDraftKey(ADDRESS)),
       ]),
     );
+    await withAccountStorageLock(() => undefined);
     const shared = window.localStorage.getItem(browserRowKey) ?? "";
     expect(shared).toContain("browser-ann");
     expect(shared).not.toContain("canvas-ann");

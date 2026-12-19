@@ -1,3 +1,4 @@
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import {
   sendOnPress,
   writePressEnded,
@@ -410,7 +411,8 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    this.sendFlushFrame(ids, signal);
+    const saved = ids.filter((id) => pendingPhoneDraftWrite(id) === null);
+    if (saved.length) this.sendFlushFrame(saved, signal);
   }
 
   /**
@@ -982,6 +984,29 @@ export class DraftMirrorSession {
     return pending.promise;
   }
 
+  private async prepareAndSend(entry: DraftDirtyWrite, signal: AbortSignal) {
+    const draftId = entry.write.draftId;
+    const saving = pendingPhoneDraftWrite(draftId);
+    if (saving !== null && !(await saving)) return null;
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    const prepared = await this.sink.prepareWrite(
+      this.hostId,
+      entry.write,
+      signal,
+    );
+    // Blob preparation is asynchronous. Submission can fence the row while
+    // this write is waiting there, so gate again at actual RPC dispatch.
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    if (pendingPhoneDraftWrite(draftId) !== null) {
+      this.scheduleRetry(draftId);
+      return null;
+    }
+
+    return this.rpc.upsert(prepared, signal);
+  }
+
   private async runUpsert(
     entry: DraftDirtyWrite,
     signal: AbortSignal,
@@ -990,16 +1015,8 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
-      const prepared = await this.sink.prepareWrite(
-        this.hostId,
-        entry.write,
-        signal,
-      );
-      // Blob preparation is asynchronous. Submission can fence the row while
-      // this write is waiting there, so gate again at actual RPC dispatch.
-      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
-      const response = await this.rpc.upsert(prepared, signal);
-      if (!this.isCurrentWrite(signal)) return;
+      const response = await this.prepareAndSend(entry, signal);
+      if (response === null) return;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1058,6 +1075,9 @@ export class DraftMirrorSession {
   private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
+      const saving = pendingPhoneDraftWrite(pending.draftId);
+      if (saving !== null && !(await saving)) continue;
+      if (!this.isCurrentWrite(signal)) return;
       const outcome = pending.retract
         ? await this.retractOnHostOutcome(pending.draftId)
         : await this.deleteOnHostOutcome(pending.draftId, null);

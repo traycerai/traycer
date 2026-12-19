@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 /**
  * Ordinary typing into the real `ChatComposer` saves one draft, under the
@@ -297,6 +298,8 @@ const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
 const TASK = "task-typing";
 const CHAT = "chat-typing";
 const USER = "user-typing";
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   window.localStorage.clear();

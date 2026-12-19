@@ -1,3 +1,4 @@
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
@@ -117,7 +118,7 @@ import {
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
-  composerSubmittedDraftDeleteIsPending,
+  composerDraftWriteIsRetired,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
@@ -767,7 +768,7 @@ const sink: DraftMirrorSink = {
       (desktopLandingSends()
         ? desktopLandingDraftAdmission(draftId) !== "allowed"
         : landingDraftIsRetired(draftId)) ||
-      composerSubmittedDraftDeleteIsPending(draftId)
+      composerDraftWriteIsRetired(draftId)
     );
   },
   pendingDeletesForHost(hostId) {
@@ -834,8 +835,7 @@ const sink: DraftMirrorSink = {
           ? null
           : new Set(
               ids.filter(
-                (id) =>
-                  allowed.has(id) && !composerSubmittedDraftDeleteIsPending(id),
+                (id) => allowed.has(id) && !composerDraftWriteIsRetired(id),
               ),
             );
       },
@@ -1127,7 +1127,7 @@ class ComposerListingInstalls {
 function applyWaitsAcrossTask(document: DraftDocument): boolean {
   return (
     document.kind === "stash-entry" ||
-    composerSubmittedDraftDeleteIsPending(document.draftId) ||
+    composerDraftWriteIsRetired(document.draftId) ||
     documentBlobRead(document) !== null
   );
 }
@@ -1568,7 +1568,7 @@ async function applyHeldHostDocument(
   if (queue !== null && applyWaitsAcrossTask(document))
     queue.composerInstalls.install();
   if (rejectRetiredDraftDocument(document)) return false;
-  if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
+  if (composerDraftWriteIsRetired(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
     return false;
   }
@@ -1910,6 +1910,8 @@ async function retractDraftThroughHost(
   draftId: string,
 ): Promise<void> {
   const current = captureDraftMirrorApplyLifetime();
+  const saving = pendingPhoneDraftWrite(draftId);
+  if (saving !== null && (!(await saving) || !current())) return;
   const session = sessions.get(hostId)?.session;
   if (session !== undefined) {
     const outcome = await session.retractOnHostOutcome(draftId);
@@ -2529,6 +2531,8 @@ export async function retrySubmittedDraftDelete(
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
   const current = captureDraftMirrorApplyLifetime();
+  const saving = pendingPhoneDraftWrite(draftId);
+  if (saving !== null && (!(await saving) || !current())) return;
   const outcome = pending.retract
     ? await session.retractOnHostOutcome(draftId)
     : await session.deleteOnHostOutcome(draftId, null);

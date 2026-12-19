@@ -1,3 +1,4 @@
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import {
   blobClientOnPress,
   sendOnPress,
@@ -578,14 +579,15 @@ export function deleteComposerDraftRow(
     store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
     if (client !== null) {
       settleComposerDelete(
-        client.requestAsVersion(
-          "drafts.retract",
-          { draftId: row.draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-          },
-        ),
+        () =>
+          client.requestAsVersion(
+            "drafts.retract",
+            { draftId: row.draftId },
+            {
+              ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+              ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+            },
+          ),
         row.draftId,
       );
     }
@@ -600,14 +602,15 @@ export function deleteComposerDraftRow(
   }
   if (client !== null) {
     settleComposerDelete(
-      client.requestAsVersion(
-        "drafts.delete",
-        { draftId: row.draftId },
-        {
-          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-        },
-      ),
+      () =>
+        client.requestAsVersion(
+          "drafts.delete",
+          { draftId: row.draftId },
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          },
+        ),
       row.draftId,
     );
   }
@@ -692,7 +695,16 @@ async function publishRestoredDraft(
   const sameOwner = (): boolean =>
     lifetime() && currentDraftBlobOwnerId() === accountOwner;
   const signal = draftMirrorWriteSignal();
+  const ready = () =>
+    sameOwner() &&
+    draftMirrorWriteIsCurrent(signal) &&
+    stillUnmounted() &&
+    !writePressEnded(press) &&
+    pendingPhoneDraftWrite(write.draftId) === null;
   try {
+    const saving = pendingPhoneDraftWrite(write.draftId);
+    if (saving !== null && !(await saving)) return;
+    if (!ready()) return;
     await putDraftBlobsForWrite(
       hostId,
       blobClientOnPress(press, client),
@@ -703,13 +715,7 @@ async function publishRestoredDraft(
       },
     );
     // Blob upload yielded: a mounted session may now own this write.
-    if (
-      !sameOwner() ||
-      !draftMirrorWriteIsCurrent(signal) ||
-      !stillUnmounted() ||
-      writePressEnded(press)
-    )
-      return;
+    if (!ready()) return;
     const response = await sendOnPress(press, "drafts.upsert", null, () =>
       upsertMirroredDraft(owner, write, signal),
     );
@@ -739,11 +745,22 @@ async function publishRestoredDraft(
  * nothing to owe; anything else leaves the receipt pending, for whichever
  * session for that host mounts next to retry.
  */
-function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
+function settleComposerDelete(
+  send: () => Promise<unknown>,
+  draftId: string,
+): void {
   const accountOwner = currentDraftBlobOwnerId();
   const lifetime = captureDraftMirrorApplyLifetime();
   const sameOwner = (): boolean =>
     lifetime() && currentDraftBlobOwnerId() === accountOwner;
+  const saving = pendingPhoneDraftWrite(draftId);
+  if (saving !== null) {
+    void saving.then((saved) => {
+      if (saved && sameOwner()) settleComposerDelete(send, draftId);
+    });
+    return;
+  }
+  const answer = send();
   void answer.then(
     () => {
       if (!sameOwner()) return;

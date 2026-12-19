@@ -3,6 +3,7 @@
  * the draft: the composer stages it again after a reload, never over a pick
  * of its own, and a deleted draft takes it along.
  */
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
@@ -119,6 +120,8 @@ function returnedOnDraft(): StoredReturnedSandbox | undefined {
   return useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
     ?.returnedSandbox;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   localStorage.clear();

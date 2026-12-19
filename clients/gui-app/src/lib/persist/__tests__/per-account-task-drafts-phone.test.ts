@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "../test-support/draft-storage-lock";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -297,6 +298,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    return installDraftStorageLock();
   });
 
   afterEach(() => {
@@ -638,12 +640,14 @@ describe("per-account task drafts (phone / localStorage path)", () => {
             }),
           );
         }
+        // Queue the newer writes before the delayed claim. The stale window
+        // still reads X until those writes get the grant.
+        composer.getState().setSnapshot(ADDRESS, typed("newer X"), null);
+        modal.getState().setContent(EPIC_ID, typed("newer modal"));
         signInVerified(stale.useAuthStore, ACCT_A, EMAIL_A);
         expect(
           stale.composerMod.readComposerDraftSnapshot(ADDRESS).content,
         ).toEqual(typed("initial X"));
-        composer.getState().setSnapshot(ADDRESS, typed("newer X"), null);
-        modal.getState().setContent(EPIC_ID, typed("newer modal"));
         const done = navigator.locks.request(
           "traycer-account-retirement",
           () => undefined,
@@ -1291,6 +1295,12 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(record);
     const safe = installFakeWebLocks();
     onTestFinished(safe.restore);
+    // The first edit was unsaved until the interrupted writer could retry.
+    await composerMod.useComposerDraftStore.persist.rehydrate();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
     const next = await loadPhoneModules();
     signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
     await navigator.locks.request(
@@ -1769,6 +1779,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         from: 1,
         to: 1,
       });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
     expect(
       stale.composerMod.readStoredComposerDraftContent(otherAddress),
     ).toEqual(typed("temporary stale edit"));
@@ -1808,7 +1822,12 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     const refuseFence = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation(function (this: Storage, key, value) {
-        if (this === window.localStorage && key === fenceKey)
+        if (
+          this === window.localStorage &&
+          (key === fenceKey ||
+            (key.startsWith(recordMapStorageKey(COMPOSER_KEY, ACCT_A)) &&
+              value.includes("pendingSubmittedDraftDeletes")))
+        )
           throw new DOMException("quota", "QuotaExceededError");
         (this === window.localStorage ? local : session)(key, value);
       });
@@ -1834,6 +1853,365 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       reloaded.composerMod.useComposerDraftStore.getState()
         .pendingSubmittedDraftDeletes[submittedId],
     ).toBeUndefined();
+  });
+
+  it.each(["held", "refused"] as const)(
+    "keeps a pending paste safe while the first account claim is %s",
+    async (schedule) => {
+      const locks = installFakeWebLocks();
+      try {
+        const legacy = JSON.stringify({
+          version: 1,
+          state: {
+            drafts: { [CHAT_KEY]: rawComposerRow("legacy", "legacy text") },
+          },
+        });
+        window.localStorage.setItem(COMPOSER_KEY, legacy);
+        const grant = schedule === "held" ? locks.holdGrants() : null;
+        const stopRefusing =
+          schedule === "refused" ? locks.refuseRequests() : null;
+        const { useAuthStore, composerMod } = await loadPhoneModules();
+        signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+        const editedAddress = { ...ADDRESS, chatId: "pending-image-chat" };
+        const imageHash = "a".repeat(64);
+        const pending = hashedImageDoc(
+          "pasted while claim waits",
+          "pending-claim-image",
+          imageHash,
+        );
+        const selection = { from: 2, to: 2 };
+        composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot(editedAddress, pending, selection);
+
+        const canonicalRowKey = recordMapStorageKey(
+          recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+          JSON.stringify([
+            "drafts",
+            stampedKey(ACCT_A, chatDraftKey(editedAddress)),
+          ]),
+        );
+        expect(window.localStorage.getItem(canonicalRowKey)).toBeNull();
+        expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(legacy);
+
+        if (schedule === "held") {
+          const barrier = navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          if (grant === null) throw new Error("expected the held claim grant");
+          grant();
+          await barrier;
+        } else {
+          if (stopRefusing === null)
+            throw new Error("expected the refused claim release");
+          const refusedBarrier = navigator.locks
+            .request("traycer-account-retirement", () => undefined)
+            .catch(() => undefined);
+          await refusedBarrier;
+          stopRefusing();
+          await composerMod.useComposerDraftStore.persist.rehydrate();
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+        }
+
+        expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+        expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+          typed("legacy text"),
+        );
+        expect(
+          composerMod.readComposerDraftSnapshot(editedAddress).content,
+        ).toEqual(pending);
+        expect(
+          composerMod.readComposerDraftSnapshot(editedAddress).selection,
+        ).toEqual(selection);
+        const { landingLiveImageRootHashes } =
+          await import("@/lib/composer/landing-image-budget");
+        expect(landingLiveImageRootHashes().has(imageHash)).toBe(true);
+
+        const reloaded = await loadPhoneModules();
+        signInVerified(reloaded.useAuthStore, ACCT_A, EMAIL_A);
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        const { landingLiveImageRootHashes: reloadedImageRoots } =
+          await import("@/lib/composer/landing-image-budget");
+        expect(
+          reloaded.composerMod.readStoredComposerDraftContent(ADDRESS),
+        ).toEqual(typed("legacy text"));
+        expect(
+          JSON.stringify(
+            reloaded.composerMod.readStoredComposerDraftContent(editedAddress),
+          ),
+        ).toContain(imageHash);
+        expect(reloadedImageRoots().has(imageHash)).toBe(true);
+      } finally {
+        locks.restore();
+      }
+    },
+  );
+
+  it("keeps D's stale caret from replacing F and restores D's authored image only after F retires", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const tabD = await loadPhoneModules();
+    signInVerified(tabD.useAuthStore, ACCT_A, EMAIL_A);
+    const hashD = "d".repeat(64);
+    const authoredD = hashedImageDoc("authored in D", "image-from-D", hashD);
+    tabD.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, authoredD, { from: 1, to: 1 });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const draftD = tabD.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftD === null) throw new Error("expected draft D");
+
+    const staleD = await loadPhoneModules();
+    signInVerified(staleD.useAuthStore, ACCT_A, EMAIL_A);
+    expect(staleD.composerMod.readComposerDraftSnapshot(ADDRESS).draftId).toBe(
+      draftD,
+    );
+    tabD.composerMod.useComposerDraftStore
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, draftD, "host-1");
+    tabD.composerMod.useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(draftD);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    tabD.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("current in F"), { from: 1, to: 1 });
+    const draftF = tabD.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftF === null) throw new Error("expected draft F");
+    expect(draftF).not.toBe(draftD);
+
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const staleF = await loadPhoneModules();
+    signInVerified(staleF.useAuthStore, ACCT_A, EMAIL_A);
+    expect(staleF.composerMod.readComposerDraftSnapshot(ADDRESS).draftId).toBe(
+      draftF,
+    );
+    staleD.composerMod.useComposerDraftStore
+      .getState()
+      .setSelection(ADDRESS, { from: 2, to: 2 }, "host-1");
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const staleAuthoredD = hashedImageDoc(
+      "edited in stale D",
+      "image-from-D",
+      hashD,
+    );
+    const canonicalRowKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
+    );
+    const currentFBytes = window.localStorage.getItem(canonicalRowKey);
+    expect(currentFBytes).not.toBeNull();
+    expect(currentFBytes).toContain("current in F");
+    staleD.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, staleAuthoredD, { from: 2, to: 2 });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(window.localStorage.getItem(canonicalRowKey)).toBe(currentFBytes);
+    const whileFIsLive = await loadPhoneModules();
+    signInVerified(whileFIsLive.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      whileFIsLive.composerMod.readStoredComposerDraftContent(ADDRESS),
+    ).toEqual(typed("current in F"));
+    expect(
+      whileFIsLive.composerMod.readComposerDraftSnapshot(ADDRESS).draftId,
+    ).toBe(draftF);
+
+    whileFIsLive.composerMod.useComposerDraftStore
+      .getState()
+      .clearDraft(ADDRESS);
+    whileFIsLive.composerMod.useComposerDraftStore
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, draftF, "host-1");
+    whileFIsLive.composerMod.useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(draftF);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const vacantReload = await loadPhoneModules();
+    signInVerified(vacantReload.useAuthStore, ACCT_A, EMAIL_A);
+    const recoveredD =
+      vacantReload.composerMod.readComposerDraftSnapshot(ADDRESS);
+    expect(recoveredD.content).toEqual(staleAuthoredD);
+    expect(recoveredD.draftId).not.toBeNull();
+    expect(recoveredD.draftId).not.toBe(draftD);
+    expect(recoveredD.draftId).not.toBe(draftF);
+    const { landingLiveImageRootHashes } =
+      await import("@/lib/composer/landing-image-budget");
+    expect(landingLiveImageRootHashes().has(hashD)).toBe(true);
+  });
+
+  it("keeps a durable delete receipt when its content-free retirement marker write is refused", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const modules = await loadPhoneModules();
+    signInVerified(modules.useAuthStore, ACCT_A, EMAIL_A);
+    const composer = modules.composerMod.useComposerDraftStore;
+    composer.getState().setSnapshot(ADDRESS, typed("marker refusal text"), {
+      from: 1,
+      to: 1,
+    });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const submittedId =
+      modules.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (submittedId === null) throw new Error("expected submitted draft D");
+    const fenceKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify([
+        "pendingSubmittedDraftDeletes",
+        stampedKey(ACCT_A, submittedId),
+      ]),
+    );
+    const markerPrefix = "traycer-gui-app:composer-retired:records:";
+    const canonicalRowKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
+    );
+    composer
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, submittedId, "host-1");
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const local = window.localStorage.setItem.bind(window.localStorage);
+    const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+    let markerRefused = false;
+    const refuseMarker = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (this === window.localStorage && key.startsWith(markerPrefix)) {
+          markerRefused = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === window.localStorage ? local : session)(key, value);
+      });
+    try {
+      composer.getState().completeSubmittedDraftDelete(submittedId);
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+    } finally {
+      refuseMarker.mockRestore();
+    }
+    expect(markerRefused).toBe(true);
+    expect(
+      composer.getState().pendingSubmittedDraftDeletes[submittedId],
+    ).toEqual({
+      hostId: "host-1",
+      retract: false,
+    });
+    expect(window.localStorage.getItem(fenceKey)).not.toBeNull();
+    expect(window.localStorage.getItem(canonicalRowKey)).not.toBeNull();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+
+    const retry = await loadPhoneModules();
+    signInVerified(retry.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      retry.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes[submittedId],
+    ).toEqual({ hostId: "host-1", retract: false });
+    retry.composerMod.useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(submittedId);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const markerEntries = () =>
+      Object.entries(snapshotStorage(window.localStorage)).filter(([key]) =>
+        key.startsWith(markerPrefix),
+      );
+    expect(markerEntries().length).toBeGreaterThan(0);
+    for (const [, value] of markerEntries())
+      expect(value).not.toContain("marker refusal text");
+
+    const finalReload = await loadPhoneModules();
+    signInVerified(finalReload.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      finalReload.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes,
+    ).toEqual({});
+    expect(markerEntries().length).toBeGreaterThan(0);
+    for (const [, value] of markerEntries())
+      expect(value).not.toContain("marker refusal text");
+  });
+
+  it("does not enumerate localStorage keys for warm edits or receipt settlement", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const modules = await loadPhoneModules();
+    signInVerified(modules.useAuthStore, ACCT_A, EMAIL_A);
+    const composer = modules.composerMod.useComposerDraftStore;
+    composer.getState().setSnapshot(ADDRESS, typed("submitted text"), {
+      from: 1,
+      to: 1,
+    });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const submittedId =
+      modules.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (submittedId === null) throw new Error("expected submitted draft D");
+    const enumerate = vi.spyOn(Storage.prototype, "key");
+    onTestFinished(() => {
+      enumerate.mockRestore();
+    });
+
+    composer
+      .getState()
+      .setSnapshot(
+        { ...ADDRESS, chatId: "ordinary-edit" },
+        typed("ordinary edit"),
+        { from: 1, to: 1 },
+      );
+    composer
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, submittedId, "host-1");
+    composer.getState().completeSubmittedDraftDelete(submittedId);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+
+    expect(enumerate).not.toHaveBeenCalled();
   });
 
   it("clears a successful first row write after a later row in the same batch is refused", async () => {
@@ -1910,7 +2288,13 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toBeNull();
   });
 
-  it.each(["edit", "settlement", "sibling"])(
+  it.each([
+    "edit",
+    "settlement",
+    "sibling",
+    "sibling-after-settlement",
+    "sibling-during-remove",
+  ])(
     "recovers a refused detach when %s happens first after restart",
     async (first) => {
       const initial = await loadPhoneModules();
@@ -1924,7 +2308,9 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         initial.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
       if (submittedId === null)
         throw new Error("expected the submitted draft identity");
-      const sibling = first === "sibling" ? await loadPhoneModules() : null;
+      const sibling = first.startsWith("sibling")
+        ? await loadPhoneModules()
+        : null;
       if (sibling !== null)
         signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
       const rowKey = recordMapStorageKey(
@@ -2027,6 +2413,100 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         });
         expect(
           finalTab.composerMod.useComposerDraftStore.getState()
+            .pendingSubmittedDraftDeletes,
+        ).toEqual({});
+        return;
+      }
+      if (
+        first === "sibling-after-settlement" ||
+        first === "sibling-during-remove"
+      ) {
+        if (sibling === null)
+          throw new Error("expected the preloaded sibling tab");
+        const originalBytes = window.localStorage.getItem(rowKey);
+        expect(originalBytes).not.toBeNull();
+        const selection = { from: 8, to: 8 };
+        if (first === "sibling-after-settlement") {
+          afterRestart.composerMod.useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(submittedId);
+          sibling.composerMod.useComposerDraftStore
+            .getState()
+            .setSelection(ADDRESS, selection, "host-1");
+        } else {
+          const local = window.localStorage.removeItem.bind(
+            window.localStorage,
+          );
+          const session = window.sessionStorage.removeItem.bind(
+            window.sessionStorage,
+          );
+          let movedBeforeReceiptRemoval = false;
+          const removeItem = vi
+            .spyOn(Storage.prototype, "removeItem")
+            .mockImplementation(function (this: Storage, key) {
+              if (
+                this === window.localStorage &&
+                key === fenceKey &&
+                !movedBeforeReceiptRemoval
+              ) {
+                movedBeforeReceiptRemoval = true;
+                const beforeSiblingWrite = window.localStorage.getItem(rowKey);
+                sibling.composerMod.useComposerDraftStore
+                  .getState()
+                  .setSelection(ADDRESS, selection, "host-1");
+                // A nested write is journaled, but cannot enter the held grant.
+                expect(window.localStorage.getItem(rowKey)).toBe(
+                  beforeSiblingWrite,
+                );
+              }
+              (this === window.localStorage ? local : session)(key);
+            });
+          try {
+            afterRestart.composerMod.useComposerDraftStore
+              .getState()
+              .completeSubmittedDraftDelete(submittedId);
+          } finally {
+            removeItem.mockRestore();
+          }
+          expect(movedBeforeReceiptRemoval).toBe(true);
+        }
+        const siblingBytes = window.localStorage.getItem(rowKey);
+        expect(siblingBytes).not.toBeNull();
+        expect(siblingBytes).not.toBe(originalBytes);
+        expect(
+          sibling.composerMod.readComposerDraftSnapshot(ADDRESS).selection,
+        ).toEqual(selection);
+
+        const settled = await loadPhoneModules();
+        signInVerified(settled.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          settled.composerMod.readStoredComposerDraftContent(ADDRESS),
+        ).toEqual(typed("submitted text"));
+        expect(
+          settled.composerMod.readComposerDraftSnapshot(ADDRESS).selection,
+        ).toEqual(selection);
+        settled.composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("fresh edit after sibling settlement"), {
+            from: 8,
+            to: 8,
+          });
+        const fresh = settled.composerMod.readComposerDraftSnapshot(ADDRESS);
+        if (fresh.draftId === null)
+          throw new Error("expected the fresh edit to have a draft identity");
+        expect(fresh.draftId).not.toBe(submittedId);
+
+        const finalReload = await loadPhoneModules();
+        signInVerified(finalReload.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          finalReload.composerMod.readComposerDraftSnapshot(ADDRESS),
+        ).toMatchObject({
+          content: typed("fresh edit after sibling settlement"),
+          selection,
+          draftId: fresh.draftId,
+        });
+        expect(
+          finalReload.composerMod.useComposerDraftStore.getState()
             .pendingSubmittedDraftDeletes,
         ).toEqual({});
         return;
@@ -2141,6 +2621,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     first.composerMod.useComposerDraftStore
       .getState()
       .completeSubmittedDraftDelete(derivedId);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
     expect(
       first.composerMod.useComposerDraftStore.getState()
         .pendingSubmittedDraftDeletes,
@@ -2152,6 +2636,438 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       reloaded.composerMod.useComposerDraftStore.getState()
         .pendingSubmittedDraftDeletes,
     ).toEqual({});
+  });
+
+  it("retires sequential submitted ids across stale writers and a paused storage setter", async () => {
+    const initial = await loadPhoneModules();
+    signInVerified(initial.useAuthStore, ACCT_A, EMAIL_A);
+    initial.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("same submitted text"), {
+        from: 1,
+        to: 1,
+      });
+    const draftD =
+      initial.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftD === null) throw new Error("expected submitted identity D");
+
+    const staleD = await loadPhoneModules();
+    signInVerified(staleD.useAuthStore, ACCT_A, EMAIL_A);
+    expect(staleD.composerMod.readComposerDraftSnapshot(ADDRESS).draftId).toBe(
+      draftD,
+    );
+    const local = window.localStorage.setItem.bind(window.localStorage);
+    const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+    let settledBeforeStaleCommit = false;
+    let staleCommitCompleted = false;
+    const pauseSetter = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        const isStaleWrite =
+          this === window.localStorage &&
+          value.includes("paused stale D write") &&
+          !settledBeforeStaleCommit;
+        if (isStaleWrite) {
+          initial.composerMod.useComposerDraftStore
+            .getState()
+            .fenceAndDetachSubmittedDraft(ADDRESS, draftD, "host-1");
+          initial.composerMod.useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftD);
+          settledBeforeStaleCommit = true;
+        }
+        (this === window.localStorage ? local : session)(key, value);
+        if (isStaleWrite) staleCommitCompleted = true;
+      });
+    try {
+      staleD.composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, typed("paused stale D write"), {
+          from: 2,
+          to: 2,
+        });
+    } finally {
+      pauseSetter.mockRestore();
+    }
+    expect(settledBeforeStaleCommit).toBe(true);
+    expect(staleCommitCompleted).toBe(true);
+
+    const afterD = await loadPhoneModules();
+    signInVerified(afterD.useAuthStore, ACCT_A, EMAIL_A);
+    expect(afterD.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("paused stale D write"),
+    );
+    expect(
+      afterD.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes,
+    ).toEqual({});
+    afterD.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("same submitted text"), {
+        from: 1,
+        to: 1,
+      });
+    const draftF =
+      afterD.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftF === null) throw new Error("expected submitted identity F");
+    expect(draftF).not.toBe(draftD);
+
+    const staleF = await loadPhoneModules();
+    signInVerified(staleF.useAuthStore, ACCT_A, EMAIL_A);
+    expect(staleF.composerMod.readComposerDraftSnapshot(ADDRESS).draftId).toBe(
+      draftF,
+    );
+    afterD.composerMod.useComposerDraftStore
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, draftF, "host-1");
+    afterD.composerMod.useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(draftF);
+
+    staleF.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("stale sibling after D and F settled"), {
+        from: 8,
+        to: 8,
+      });
+    const finalReload = await loadPhoneModules();
+    signInVerified(finalReload.useAuthStore, ACCT_A, EMAIL_A);
+    const retained = finalReload.composerMod.readComposerDraftSnapshot(ADDRESS);
+    expect(retained.content).toEqual(
+      typed("stale sibling after D and F settled"),
+    );
+    expect(retained.draftId).not.toBeNull();
+    expect(retained.draftId).not.toBe(draftD);
+    expect(retained.draftId).not.toBe(draftF);
+    expect(retained.selection).toEqual({ from: 8, to: 8 });
+    expect(
+      finalReload.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes,
+    ).toEqual({});
+  });
+
+  it.each(["newer sibling edit", "sibling settles D"] as const)(
+    "does not replay an applied pending edit over %s after cleanup refusal",
+    async (schedule) => {
+      const locks = installFakeWebLocks();
+      try {
+        const first = await loadPhoneModules();
+        signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+        first.composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("submitted D"), {
+            from: 1,
+            to: 1,
+          });
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        const draftD =
+          first.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+        if (draftD === null) throw new Error("expected draft D");
+
+        const sibling = await loadPhoneModules();
+        signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          sibling.composerMod.readComposerDraftSnapshot(ADDRESS).draftId,
+        ).toBe(draftD);
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+
+        const canonicalKey = recordMapStorageKey(
+          recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+          JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
+        );
+        const activePendingKey = recordMapStorageKey(
+          recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+          JSON.stringify(["pending", "active"]),
+        );
+        const local = window.localStorage.removeItem.bind(window.localStorage);
+        const session = window.sessionStorage.removeItem.bind(
+          window.sessionStorage,
+        );
+        let cleanupRefused = false;
+        const refusePendingCleanup = vi
+          .spyOn(Storage.prototype, "removeItem")
+          .mockImplementation(function (this: Storage, key) {
+            if (this === window.localStorage && key === activePendingKey) {
+              expect(window.localStorage.getItem(canonicalKey)).toContain(
+                "older D edit",
+              );
+              expect(
+                window.localStorage.getItem(activePendingKey),
+              ).not.toBeNull();
+              cleanupRefused = true;
+              throw new DOMException("quota", "QuotaExceededError");
+            }
+            (this === window.localStorage ? local : session)(key);
+          });
+        const releaseGrant = locks.holdGrants();
+        try {
+          first.composerMod.useComposerDraftStore
+            .getState()
+            .setSnapshot(ADDRESS, typed("older D edit"), {
+              from: 2,
+              to: 2,
+            });
+          expect(window.localStorage.getItem(canonicalKey)).toContain(
+            "submitted D",
+          );
+          expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+          const applied = navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          releaseGrant();
+          await applied;
+        } finally {
+          refusePendingCleanup.mockRestore();
+        }
+        expect(cleanupRefused).toBe(true);
+        expect(window.localStorage.getItem(canonicalKey)).toContain(
+          "older D edit",
+        );
+        expect(window.localStorage.getItem(activePendingKey)).not.toBeNull();
+
+        if (schedule === "newer sibling edit") {
+          sibling.composerMod.useComposerDraftStore
+            .getState()
+            .setSnapshot(ADDRESS, typed("newer sibling D"), {
+              from: 3,
+              to: 3,
+            });
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+        } else {
+          sibling.composerMod.useComposerDraftStore
+            .getState()
+            .clearDraft(ADDRESS);
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          sibling.composerMod.useComposerDraftStore
+            .getState()
+            .fenceAndDetachSubmittedDraft(ADDRESS, draftD, "host-1");
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          sibling.composerMod.useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftD);
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+        }
+
+        const cold = await loadPhoneModules();
+        signInVerified(cold.useAuthStore, ACCT_A, EMAIL_A);
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+        if (schedule === "newer sibling edit") {
+          expect(
+            cold.composerMod.readStoredComposerDraftContent(ADDRESS),
+          ).toEqual(typed("newer sibling D"));
+          expect(
+            cold.composerMod.readComposerDraftSnapshot(ADDRESS).draftId,
+          ).toBe(draftD);
+        } else {
+          const coldRow = cold.composerMod.readComposerDraftSnapshot(ADDRESS);
+          expect(JSON.stringify(coldRow.content)).not.toContain("older D edit");
+          expect(coldRow.draftId).not.toBe(draftD);
+          expect(
+            cold.composerMod.useComposerDraftStore.getState()
+              .pendingSubmittedDraftDeletes,
+          ).toEqual({});
+        }
+      } finally {
+        locks.restore();
+      }
+    },
+  );
+
+  it("drops an A edit held through sign-out and B return without writing before grant", async () => {
+    const locks = installFakeWebLocks();
+    try {
+      const legacy = JSON.stringify({
+        version: 1,
+        state: {
+          drafts: { [CHAT_KEY]: rawComposerRow("legacy", "legacy text") },
+        },
+      });
+      window.localStorage.setItem(COMPOSER_KEY, legacy);
+      const { useAuthStore, composerMod } = await loadPhoneModules();
+      signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+      const editedAddress = { ...ADDRESS, chatId: "uncommitted-A" };
+      const grant = locks.holdGrants();
+      composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(editedAddress, typed("uncommitted A text"), {
+          from: 1,
+          to: 1,
+        });
+      const canonicalRowKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify([
+          "drafts",
+          stampedKey(ACCT_A, chatDraftKey(editedAddress)),
+        ]),
+      );
+      const activePendingKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify(["pending", "active"]),
+      );
+      expect(window.localStorage.getItem(canonicalRowKey)).toBeNull();
+      expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+      expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(legacy);
+      expect(
+        JSON.stringify(snapshotStorage(window.localStorage)),
+      ).not.toContain(editedAddress.chatId);
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+
+      useAuthStore.getState().setSignedOut();
+      signInVerified(useAuthStore, ACCT_B, EMAIL_B);
+      signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+
+      const barrier = navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      grant();
+      await barrier;
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("legacy text"),
+      );
+
+      expect(window.localStorage.getItem(canonicalRowKey)).toBeNull();
+      expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+      expect(
+        JSON.stringify(snapshotStorage(window.localStorage)),
+      ).not.toContain("uncommitted A text");
+      expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+
+      composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(editedAddress, typed("retry after return"), {
+          from: 2,
+          to: 2,
+        });
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      expect(composerMod.readStoredComposerDraftContent(editedAddress)).toEqual(
+        typed("retry after return"),
+      );
+      expect(window.localStorage.getItem(canonicalRowKey)).not.toBeNull();
+      expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+    } finally {
+      locks.restore();
+    }
+  });
+
+  it("keeps a denied edit unload-protected and retries it on the next edit without early writes", async () => {
+    const locks = installFakeWebLocks();
+    try {
+      const legacy = JSON.stringify({
+        version: 1,
+        state: {
+          drafts: { [CHAT_KEY]: rawComposerRow("legacy", "legacy text") },
+        },
+      });
+      window.localStorage.setItem(COMPOSER_KEY, legacy);
+      const stopRefusing = locks.refuseRequests();
+      const { useAuthStore, composerMod } = await loadPhoneModules();
+      signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+      const errors = await import("@/lib/reportable-error-toast");
+      const report = vi.spyOn(errors, "reportableErrorToast");
+      const editedAddress = { ...ADDRESS, chatId: "denied-edit" };
+      composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(editedAddress, typed("held after denial"), {
+          from: 1,
+          to: 1,
+        });
+      const canonicalRowKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify([
+          "drafts",
+          stampedKey(ACCT_A, chatDraftKey(editedAddress)),
+        ]),
+      );
+      const activePendingKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify(["pending", "active"]),
+      );
+      const refused = navigator.locks
+        .request("traycer-account-retirement", () => undefined)
+        .catch(() => undefined);
+      await refused;
+      expect(window.localStorage.getItem(canonicalRowKey)).toBeNull();
+      expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+      expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(legacy);
+      expect(
+        JSON.stringify(snapshotStorage(window.localStorage)),
+      ).not.toContain(editedAddress.chatId);
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+
+      const notice = report.mock.calls.find(
+        ([message]) => message === "Your draft hasn't been saved.",
+      );
+      expect(notice?.[1]?.action).toMatchObject({ label: "Retry" });
+      expect(notice?.[2]).toMatchObject({ source: "Composer" });
+      report.mockRestore();
+      stopRefusing();
+      composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(editedAddress, typed("retry on next edit"), {
+          from: 2,
+          to: 2,
+        });
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      await composerMod.useComposerDraftStore.persist.rehydrate();
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("legacy text"),
+      );
+      expect(composerMod.readStoredComposerDraftContent(editedAddress)).toEqual(
+        typed("retry on next edit"),
+      );
+      expect(window.localStorage.getItem(canonicalRowKey)).not.toBeNull();
+      expect(window.localStorage.getItem(activePendingKey)).toBeNull();
+      const fresh = await loadPhoneModules();
+      signInVerified(fresh.useAuthStore, ACCT_A, EMAIL_A);
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      expect(
+        fresh.composerMod.readStoredComposerDraftContent(editedAddress),
+      ).toEqual(typed("retry on next edit"));
+    } finally {
+      locks.restore();
+    }
   });
 
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {

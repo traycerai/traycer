@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { installFakeWebLocks } from "../test-support/fake-web-locks";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -241,6 +242,8 @@ let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
 
 beforeEach(() => {
+  const webLocks = installFakeWebLocks();
+  onTestFinished(webLocks.restore);
   drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
@@ -279,6 +282,93 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
+  it.each(["missing", "denied", "quota"])(
+    "leaves the durable draft intact when Clear admission is %s",
+    async (failure) => {
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const key = recordMapStorageKey(
+        persistKey("composer-drafts-by-task"),
+        "owner",
+      );
+      localStorageMock.setItem(key, "unsent");
+      if (failure === "missing") locks.remove();
+      if (failure === "denied") locks.refuseRequests();
+      if (failure === "quota") {
+        const write = localStorageMock.setItem.bind(localStorageMock);
+        vi.spyOn(localStorageMock, "setItem").mockImplementation(
+          (name, value) => {
+            if (name === persistKey("phone-draft-lifetime"))
+              throw new DOMException("quota", "QuotaExceededError");
+            write(name, value);
+          },
+        );
+      }
+      await expect(
+        clearAllPersistedStores({ hostClear: null }),
+      ).rejects.toThrow();
+      expect(localStorageMock.getItem(key)).toBe("unsent");
+      expect(reloadSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the pre-Clear writer out even when its pending lock request resumes after the sweep", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { PhoneDraftJournal, phoneDraftChange, phoneDraftRowKey } =
+      await import("../phone-draft-journal");
+    const name = persistKey("composer-drafts-by-task");
+    const owner = "owner";
+    const key = "@owner/epic:chat";
+    const address = phoneDraftRowKey(name, owner, "drafts", key);
+    const journal = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const row = JSON.stringify({
+      state: { drafts: { [key]: { draftId: "prior", content: "old bytes" } } },
+    });
+    const change = phoneDraftChange({ field: "drafts", key }, row, null, null);
+    journal.stage([change]);
+    await clearAllPersistedStores({ hostClear: null });
+    journal.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(() => journal.stage([change])).toThrow();
+    expect(localStorageMock.getItem(address)).toBeNull();
+    expect(
+      snapshotKeys(localStorageMock).some((k) =>
+        localStorageMock.getItem(k)?.includes("old bytes"),
+      ),
+    ).toBe(false);
+    const fresh = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const next = JSON.stringify({
+      state: {
+        drafts: { [key]: { draftId: "current", content: "new bytes" } },
+      },
+    });
+    fresh.stage([phoneDraftChange({ field: "drafts", key }, next, null, null)]);
+    fresh.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(localStorageMock.getItem(address)).toBe(next);
+  });
+
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
     for (const owner of ["a", "b"]) {
       for (const record of [
@@ -297,7 +387,12 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     await clearAllPersistedStores({ hostClear: null });
 
     expect(snapshotKeys(localStorageMock)).toEqual(
-      ["traycer.token", "some-unrelated-key", "traycer-gui-appX:foo"].sort(),
+      [
+        "traycer.token",
+        "some-unrelated-key",
+        "traycer-gui-appX:foo",
+        persistKey("phone-draft-lifetime"),
+      ].sort(),
     );
     expect(localStorageMock.getItem(SKELETON_RESUME_PRESENT_KEY)).toBeNull();
     expect(snapshotKeys(sessionStorageMock)).toEqual(

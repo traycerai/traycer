@@ -1040,6 +1040,7 @@ describe("a retired draft with no draft id", () => {
       useComposerDraftStore
         .getState()
         .setSnapshot(OTHER, doc("elsewhere"), null);
+      await withAccountStorageLock(() => undefined);
 
       expect(savedRow(OTHER)).toBeDefined();
       expect(savedRow(ADDRESS_X)).toBeUndefined();
@@ -1068,6 +1069,7 @@ describe("a retired draft with no draft id", () => {
       useComposerDraftStore
         .getState()
         .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
+      await withAccountStorageLock(() => undefined);
 
       expect(savedRow(ADDRESS_X)).toMatchObject({
         draftId: null,

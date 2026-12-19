@@ -273,12 +273,14 @@ describe("composer draft store hydration", () => {
         stampDraftKey("user-hydration", draftId),
       ]),
     );
+    await withAccountStorageLock(() => undefined);
     const persisted = window.localStorage.getItem(receiptKey);
 
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
     });
+    await withAccountStorageLock(() => undefined);
     if (persisted === null) throw new Error("Missing receipt");
     window.localStorage.setItem(receiptKey, persisted);
     await useComposerDraftStore.persist.rehydrate();
@@ -358,6 +360,7 @@ describe("composer draft store hydration", () => {
       "d-other": { hostId: "host-b", retract: true },
     });
     useComposerDraftStore.getState().completeSubmittedDraftDelete(derived);
+    await withAccountStorageLock(() => undefined);
     await useComposerDraftStore.persist.rehydrate();
     await withAccountStorageLock(() => undefined);
     expect(

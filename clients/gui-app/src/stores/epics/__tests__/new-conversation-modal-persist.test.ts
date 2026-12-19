@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -44,6 +45,8 @@ function reset(): void {
 }
 
 describe("new-conversation modal store: persistence", () => {
+  beforeEach(installDraftStorageLock);
+
   beforeEach(() => {
     reset();
     useAuthStore.setState({

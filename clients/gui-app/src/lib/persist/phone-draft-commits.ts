@@ -1,0 +1,135 @@
+import { toast } from "sonner";
+import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { requireAccountStorageLock } from "./account-storage-lock";
+
+const pending = new Set<PhoneDraftCommits>();
+const failureToast = "phone-draft-save-failed";
+function preventLoss(event: BeforeUnloadEvent): void {
+  if (pending.size > 0) event.preventDefault();
+}
+function retry(): void {
+  for (const writes of [...pending]) writes.retry();
+}
+
+function reportFailure(): void {
+  reportableErrorToast(
+    "Your draft hasn't been saved.",
+    {
+      id: failureToast,
+      description: "Keep this tab open and try saving again.",
+      duration: Infinity,
+      action: { label: "Retry", onClick: retry },
+    },
+    {
+      title: "Could not save a draft",
+      message: "Draft storage was unavailable.",
+      code: null,
+      source: "Composer",
+    },
+  );
+}
+
+interface Work {
+  readonly commit: () => void;
+  readonly ids: ReadonlySet<string>;
+}
+
+/** An unsaved edit stays in this document until the account grant. Never
+ * acknowledge queued work, or let it outlive its sign-in or a Clear. */
+export class PhoneDraftCommits {
+  private readonly work: Work[] = [];
+  private running = false;
+  private granted = false;
+  private failed = false;
+  private readonly waiters = new Set<(saved: boolean) => void>();
+  constructor(private readonly current: () => boolean) {}
+  holds(id: string): boolean {
+    return this.work.some((item) => item.ids.has(id));
+  }
+  get unsaved(): boolean {
+    return this.work.length > 0;
+  }
+  wait(): Promise<boolean> {
+    if (this.failed) return Promise.resolve(false);
+    return new Promise((resolve) => this.waiters.add(resolve));
+  }
+  enqueue(commit: () => void, ids: ReadonlySet<string>): void {
+    this.work.push({ commit, ids });
+    if (pending.size === 0)
+      window.addEventListener("beforeunload", preventLoss);
+    pending.add(this);
+    this.retry();
+  }
+  private finish(saved: boolean): void {
+    this.running = false;
+    for (const resolve of this.waiters) resolve(saved);
+    this.waiters.clear();
+    if (this.work.length !== 0) return;
+    pending.delete(this);
+    if (!pending.size) {
+      window.removeEventListener("beforeunload", preventLoss);
+      if (this.failed) toast.dismiss(failureToast);
+    }
+    this.failed = false;
+  }
+  cancel(): void {
+    this.work.length = 0;
+    this.finish(false);
+  }
+  private refuse(): void {
+    if (!this.work.length) return;
+    const first = !this.failed;
+    this.failed = true;
+    this.finish(false);
+    if (first) reportFailure();
+  }
+  commitGranted(): void {
+    if (this.granted) return;
+    this.granted = true;
+    try {
+      while (this.work.length) {
+        if (!this.current()) {
+          this.cancel();
+          return;
+        }
+        const next = this.work[0];
+        next.commit();
+        this.work.shift();
+      }
+      this.finish(true);
+    } finally {
+      this.granted = false;
+    }
+  }
+  retry(): void {
+    if (this.running || !this.work.length) return;
+    this.running = true;
+    let inline = true;
+    let refused: Error | undefined;
+    void requireAccountStorageLock(() => {
+      try {
+        this.commitGranted();
+      } catch (error) {
+        this.refuse();
+        if (inline)
+          refused =
+            error instanceof Error || error instanceof DOMException
+              ? error
+              : new Error("Draft write failed", { cause: error });
+      }
+    }).catch(() => this.refuse());
+    inline = false;
+    if (refused !== undefined) throw refused;
+  }
+}
+
+export function pendingPhoneDraftWrite(
+  draftId: string,
+): Promise<boolean> | null {
+  const writes = [...pending].filter((writer) => writer.holds(draftId));
+  return writes.length === 0
+    ? null
+    : Promise.all(writes.map((writer) => writer.wait())).then((results) =>
+        results.every(Boolean),
+      );
+}

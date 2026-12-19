@@ -635,7 +635,8 @@ function recoverInterruptedDetaches(
   for (const [key, draft] of Object.entries(drafts)) {
     if (
       draft?.draftId &&
-      pendingSubmittedDraftDeletes[draft.draftId]?.retract === false
+      (pendingSubmittedDraftDeletes[draft.draftId]?.retract === false ||
+        phoneStorage?.blocked(draft.draftId))
     ) {
       drafts[key] = detachedSubmittedRow(draft);
       detached.push(key);
@@ -868,9 +869,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // per tombstone: an id with nothing pending must not reach `set`.
         const pending = get().pendingSubmittedDraftDeletes;
         if (pending[draftId] === undefined) return;
-        const pendingSubmittedDraftDeletes = { ...pending };
-        delete pendingSubmittedDraftDeletes[draftId];
-        set({ pendingSubmittedDraftDeletes });
+        const receipt = pending[draftId];
+        const finish = () => {
+          const current = get().pendingSubmittedDraftDeletes;
+          if (current[draftId] !== receipt) return;
+          const pendingSubmittedDraftDeletes = { ...current };
+          delete pendingSubmittedDraftDeletes[draftId];
+          set({ pendingSubmittedDraftDeletes });
+        };
+        if (phoneStorage !== null) {
+          phoneStorage.settle(draftId, receipt.retract, finish);
+          return;
+        }
+        finish();
         const owner = currentDraftOwner();
         if (draftHome.kind === "desktop" && owner !== null) {
           sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
@@ -1743,7 +1754,11 @@ function touchLocalComposerDraft(
 ): string {
   let draftId = "";
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, key);
+    const held = ensureDraft(state.drafts, key);
+    const current =
+      held.draftId !== null && phoneStorage?.blocked(held.draftId)
+        ? detachedSubmittedRow(held)
+        : held;
     draftId = current.draftId ?? mintSendableComposerDraftId();
     return {
       drafts: {
@@ -1780,6 +1795,13 @@ export function composerSubmittedDraftDeleteIsPending(
   return (
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] !==
     undefined
+  );
+}
+
+export function composerDraftWriteIsRetired(draftId: string): boolean {
+  return (
+    composerSubmittedDraftDeleteIsPending(draftId) ||
+    phoneStorage?.blocked(draftId) === true
   );
 }
 
@@ -2031,7 +2053,7 @@ function draftsWithHostDocument(
   }
   // An id fenced by a submit is on its way to a tombstone; its late echo
   // must not put the sent content back into the cleared composer.
-  if (composerSubmittedDraftDeleteIsPending(document.draftId)) return null;
+  if (composerDraftWriteIsRetired(document.draftId)) return null;
   // Revision frontier, the same one `applyLandingHostDocument` keeps and for
   // the same reason: image reads finish OUT OF ORDER after subscribe-frame
   // admission. The stream handler admits a frame against the revision it

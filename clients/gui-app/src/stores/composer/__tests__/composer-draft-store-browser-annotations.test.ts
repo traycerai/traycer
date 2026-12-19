@@ -407,6 +407,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-roundtrip",
       comment: "persisted add",
     });
+    await withAccountStorageLock(() => undefined);
     const storageKey = persistedComposerRowKey("chat-roundtrip");
     const stored = window.localStorage.getItem(storageKey);
     expect(stored).not.toBeNull();
@@ -418,6 +419,7 @@ describe("composer draft store browserAnnotations", () => {
 
     // setState persists; write the captured payload back so rehydrate sees it.
     useComposerDraftStore.setState({ drafts: {} });
+    await withAccountStorageLock(() => undefined);
     window.localStorage.setItem(storageKey, stored ?? "");
     await useComposerDraftStore.persist.rehydrate();
     await withAccountStorageLock(() => undefined);

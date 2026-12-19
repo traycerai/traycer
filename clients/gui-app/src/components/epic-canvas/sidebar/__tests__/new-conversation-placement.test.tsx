@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
@@ -1313,6 +1314,8 @@ function draftSurvived(): boolean {
     useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
   return patch?.content !== undefined && patch.content !== null;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   poolHostBinding = null;

@@ -1,3 +1,5 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -70,11 +72,14 @@ function writesTo(
 ): number {
   return setItem.mock.calls.filter(
     (call) =>
-      typeof call[0] === "string" && call[0].startsWith(key + ":records:"),
+      typeof call[0] === "string" &&
+      call[0].startsWith(key + ":records:") &&
+      !call[0].startsWith(recordMapStorageKey(key, '["pending",')),
   ).length;
 }
 
 interface HostLog {
+  deletes: number;
   readonly upserts: DraftWrite[];
   /** When set, `drafts.delete` parks until it resolves. */
   deleteGate: Promise<void> | null;
@@ -116,6 +121,7 @@ function parkBlobReads(): ParkedBlobReads {
 
 function hostLog(): HostLog {
   return {
+    deletes: 0,
     upserts: [],
     revisions: new Map(),
     deleteGate: null,
@@ -168,6 +174,7 @@ function mountHost(log: HostLog, hostId: string) {
           return Promise.resolve({ draft: document });
         }
         if (method === "drafts.delete") {
+          log.deletes++;
           if (log.deleteGate !== null) {
             log.deleteRequested.resolve();
             return log.deleteGate.then(() => ({ deleted: true }));
@@ -200,6 +207,8 @@ async function syncedRow(log: HostLog) {
   expect(log.upserts.map((write) => write.draftId)).toEqual([draftId]);
   return { session, stream, draftId };
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   useAuthStore.setState({
@@ -301,6 +310,39 @@ describe("a host delete landing on a synced composer row", () => {
     ).toEqual([otherId]);
   });
 
+  it.each(["delete", "upsert"])(
+    "withholds a composer %s while its storage grant is refused",
+    async (operation) => {
+      const log = hostLog();
+      const { session, draftId } = await syncedRow(log);
+      const locks = installFakeWebLocks();
+      const release = locks.refuseRequests();
+      try {
+        if (operation === "delete") {
+          await submitComposerDraft(ADDRESS);
+          expect(log.deletes).toBe(0);
+          expect(
+            useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
+              draftId
+            ],
+          ).toEqual({ hostId: HOST_ID, retract: false });
+        } else {
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(ADDRESS, typed("unsaved edit"), null);
+          await session.flush([draftId]);
+          expect(log.upserts).toHaveLength(1);
+          expect(readRow()?.content).toEqual(typed("unsaved edit"));
+        }
+        const leave = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(leave);
+        expect(leave.defaultPrevented).toBe(true);
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
   it("leaves a submit in flight as it was: a tombstone landing during its delete RPC clears nothing", async () => {
     const log = hostLog();
     const { stream, draftId } = await syncedRow(log);

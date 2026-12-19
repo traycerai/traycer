@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -159,6 +160,8 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("per-account task drafts: phone image GC roots and async annotation/image fences", () => {
+  beforeEach(installDraftStorageLock);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();

@@ -1,5 +1,8 @@
-import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
-import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
+import {
+  PhoneDraftJournal,
+  phoneDraftChange,
+  phoneDraftRowKey,
+} from "./phone-draft-journal";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
@@ -474,59 +477,84 @@ interface ComposerRecovery {
 
 export interface PhoneDraftStorage extends StateStorage {
   readonly hydrated: (state: object, recovery: ComposerRecovery | null) => void;
+  readonly blocked: (id: string) => boolean;
+  readonly settle: (id: string, retract: boolean, done: () => void) => void;
 }
 
-/** Per-entry writes keep edits to unrelated chats independent, even in two
- * documents signed in to the same account. A missing entry is a deletion
- * only if this store previously held it. */
+interface SavedEntry {
+  readonly field: string;
+  readonly key: string;
+  readonly bytes: string;
+}
+
+/** Compare live edits with the decoded projection, but compare deletions with
+ * the actual durable bytes. Hydration normalizes rows, including resetEpoch. */
 export function phoneDraftStorage(
   local: Storage,
   recordKey: typeof COMPOSER_DRAFTS_KEY | typeof NEW_CONVERSATION_DRAFTS_KEY,
   fields: readonly string[],
   beforeRead: (() => void) | null,
 ): PhoneDraftStorage {
-  // Decoding normalizes rows (including resetEpoch). Compare edits with the
-  // local projection, but compare deletions with the bytes actually read.
   let observed = new Map<string, string>();
-  let projected = new Map<string, string>();
+  let projected = new Map<string, SavedEntry>();
   let lastRead = new Map<string, string>();
-  const aliases = new Map<string, Set<string>>();
+  const aliases = new Map<string, string[]>();
   const detached = new Set<string>();
   let active: DraftOwnerLifetime | null = null;
+  let journal: PhoneDraftJournal | null = null;
 
-  function rowKey(
-    name: string,
-    owner: string,
-    field: string,
-    key: string,
-  ): string {
-    return recordMapStorageKey(
-      recordMapStorageKey(name, owner),
-      JSON.stringify([field, key]),
-    );
+  function bind(lifetime: DraftOwnerLifetime): PhoneDraftJournal {
+    if (active === lifetime && journal !== null) return journal;
+    journal?.cancel();
+    active = lifetime;
+    observed = new Map();
+    projected = new Map();
+    aliases.clear();
+    detached.clear();
+    journal = new PhoneDraftJournal({
+      local,
+      name: recordKey,
+      owner: lifetime.owner,
+      fields,
+      admitted: () => readDraftOwnerLifetimeSnapshot() === lifetime,
+      refresh: () => {
+        if (readDraftOwnerLifetimeSnapshot() !== lifetime) return;
+        const prior = claimingPhoneDrafts;
+        claimingPhoneDrafts = true;
+        try {
+          participants.get(recordKey)?.rehydrate();
+        } finally {
+          claimingPhoneDrafts = prior;
+        }
+      },
+    });
+    return journal;
   }
 
-  function entries(
-    name: string,
-    owner: string,
-    record: PreferenceFieldRecord | null,
-  ) {
-    const rows = new Map<string, string>();
+  function entries(owner: string, record: PreferenceFieldRecord | null) {
+    const rows = new Map<string, SavedEntry>();
     for (const field of fields) {
       for (const [key, value] of Object.entries(
         phoneEntries(record, field, owner),
       )) {
-        const id = rowKey(name, owner, field, key);
-        rows.set(id, JSON.stringify({ state: { [field]: { [key]: value } } }));
+        const id = phoneDraftRowKey(recordKey, owner, field, key);
+        rows.set(id, {
+          field,
+          key,
+          bytes: JSON.stringify({ state: { [field]: { [key]: value } } }),
+        });
       }
     }
     return rows;
   }
 
-  function readRows(name: string, owner: string) {
-    const legacy = parsePhoneRecord(local.getItem(name));
-    const rows = entries(name, owner, legacy);
-    const prefix = recordMapStoragePrefix(recordMapStorageKey(name, owner));
+  function readRows(owner: string) {
+    const legacy = entries(owner, parsePhoneRecord(local.getItem(recordKey)));
+    const rows = new Map<string, string>();
+    for (const [key, value] of legacy) rows.set(key, value.bytes);
+    const prefix = recordMapStoragePrefix(
+      recordMapStorageKey(recordKey, owner),
+    );
     for (let i = 0; i < local.length; i++) {
       const key = local.key(i);
       if (key === null || !key.startsWith(prefix)) continue;
@@ -537,110 +565,67 @@ export function phoneDraftStorage(
     return rows;
   }
 
-  function stillAttached(
-    name: string,
-    owner: string,
-    removed: string,
-  ): boolean {
-    const fences = phoneEntries(
-      parsePhoneRecord(removed),
-      "pendingSubmittedDraftDeletes",
-      owner,
-    );
-    const retiring = new Set<string>();
-    for (const [key, fence] of Object.entries(fences)) {
-      const id = parseStampedDraftKey(key);
-      if (id !== null && isFieldRecord(fence) && fence.retract === false)
-        retiring.add(id.key);
+  function changedEntries(current: Map<string, SavedEntry>) {
+    const changes = [];
+    for (const [id, entry] of current) {
+      const prior = projected.get(id);
+      if (prior?.bytes === entry.bytes && !detached.has(id)) continue;
+      const previous = observed.get(id) ?? null;
+      if (
+        detached.has(id) &&
+        prior?.bytes === entry.bytes &&
+        (local.getItem(id) ?? previous) !== previous
+      )
+        continue;
+      changes.push(
+        phoneDraftChange(entry, entry.bytes, previous, prior?.bytes ?? null),
+      );
     }
-    if (retiring.size === 0) return false;
-    // A sibling can write back the submitted ID after hydration. Leave its
-    // newer bytes alone and retain the retry receipt for the next load.
-    for (const [id, raw] of readRows(name, owner)) {
-      const drafts = phoneEntries(parsePhoneRecord(raw), "drafts", owner);
-      for (const [key, draft] of Object.entries(drafts)) {
-        if (!isFieldRecord(draft) || rowKey(name, owner, "drafts", key) !== id)
-          continue;
-        const stamped = parseStampedDraftKey(key);
-        if (stamped === null) continue;
-        const address = chatDraftAddressFromKey(stamped.key);
-        if (address === null) continue;
-        const draftId = persistedComposerDraftId(draft, address.chatId);
-        if (draftId !== null && retiring.has(draftId)) return true;
-      }
+    for (const [id, entry] of projected) {
+      if (current.has(id)) continue;
+      changes.push(
+        phoneDraftChange(entry, null, observed.get(id) ?? null, entry.bytes),
+      );
     }
-    return false;
+    return changes;
   }
 
-  function save(name: string, raw: string | null): void {
+  function save(raw: string | null): void {
     const lifetime = readDraftOwnerLifetimeSnapshot();
     if (lifetime === null || isDraftOwnerResetting()) return;
     const incoming = parsePhoneRecord(raw);
     if (raw !== null && incoming === null) return;
     const { owner } = lifetime;
-    const current = entries(name, owner, incoming);
-    if (active !== lifetime) {
-      active = lifetime;
-      observed = new Map();
-      projected = new Map();
-      aliases.clear();
-      detached.clear();
-    }
-    const legacy = entries(name, owner, parsePhoneRecord(local.getItem(name)));
-    const unchanged = (key: string) => {
-      const previous = observed.get(key);
-      return (
-        previous !== undefined &&
-        (local.getItem(key) ?? legacy.get(key)) === previous
-      );
-    };
-    for (const [key, value] of current) {
-      // Recovered detaches need a durable write before their fence can go
-      // away, even if the first operation after restart is completion.
-      if (
-        projected.get(key) === value &&
-        !(detached.has(key) && unchanged(key))
-      )
-        continue;
-      local.setItem(key, value);
+    const storage = bind(lifetime);
+    const current = entries(owner, incoming);
+    const changes = changedEntries(current);
+    if (!changes.length) return;
+    storage.stage(changes);
+    for (const change of changes) {
+      const key = phoneDraftRowKey(recordKey, owner, change.field, change.key);
+      if (change.value === null) observed.delete(key);
+      else observed.set(key, change.value);
       detached.delete(key);
-      // A later entry can exceed quota. Clear must still see this one.
-      observed.set(key, value);
-      projected.set(key, value);
     }
-    removeMissing();
-
-    function removeMissing(): void {
-      for (const [key, previous] of projected) {
-        if (current.has(key)) continue;
-        if (
-          raw !== null &&
-          name === COMPOSER_DRAFTS_KEY &&
-          stillAttached(name, owner, previous)
-        )
-          continue;
-        for (const original of [key, ...(aliases.get(key) ?? [])]) {
-          if (unchanged(original)) {
-            if (legacy.has(original)) local.setItem(original, "null");
-            else local.removeItem(original);
-          }
-          observed.delete(original);
-        }
-        aliases.delete(key);
-        detached.delete(key);
-        projected.delete(key);
-      }
-    }
+    projected = current;
+    storage.flush();
   }
 
   return {
-    getItem: (name) => {
+    getItem: () => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (lifetime === null) return null;
       const { owner } = lifetime;
+      const storage = bind(lifetime);
       beforeRead?.();
       claimPhoneRecordIfDue(local, recordKey, owner);
-      const rows = readRows(name, owner);
+      let rows = readRows(owner);
+      const queued = storage.unsaved;
+      if (
+        storage.recover(rows, claimingPhoneDrafts) ||
+        (queued && claimingPhoneDrafts)
+      )
+        rows = readRows(owner);
       lastRead = rows;
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
@@ -651,7 +636,8 @@ export function phoneDraftStorage(
           for (const [key, value] of Object.entries(
             phoneEntries(row, field, owner),
           )) {
-            if (id === rowKey(name, owner, field, key)) map.set(key, value);
+            if (id === phoneDraftRowKey(recordKey, owner, field, key))
+              map.set(key, value);
           }
         }
       }
@@ -661,38 +647,50 @@ export function phoneDraftStorage(
       return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
     hydrated: (state, recovery) => {
-      active = readDraftOwnerLifetimeSnapshot();
-      if (active === null) return;
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      if (lifetime === null) return;
+      const owner = lifetime.owner;
+      bind(lifetime);
       observed = lastRead;
-      projected = entries(
-        recordKey,
-        active.owner,
-        parsePhoneRecord(JSON.stringify({ state })),
-      );
+      projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
       aliases.clear();
       detached.clear();
       if (recovery === null) return;
-      const owner = active.owner;
       for (const key of recovery.detached)
         detached.add(
-          rowKey(recordKey, owner, "drafts", stampDraftKey(owner, key)),
+          phoneDraftRowKey(
+            recordKey,
+            owner,
+            "drafts",
+            stampDraftKey(owner, key),
+          ),
         );
-      const fenceKey = (id: string) =>
-        rowKey(
-          recordKey,
-          owner,
-          "pendingSubmittedDraftDeletes",
-          stampDraftKey(owner, id),
-        );
-      for (const { from, to } of recovery.movedFences) {
-        const key = fenceKey(to);
-        const originals = aliases.get(key) ?? new Set<string>();
-        originals.add(fenceKey(from));
-        aliases.set(key, originals);
-      }
+      for (const { from, to } of recovery.movedFences)
+        aliases.set(to, [...(aliases.get(to) ?? []), from]);
     },
-    setItem: (name, value) => save(name, value),
-    removeItem: (name) => save(name, null),
+    blocked: (id) => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      return lifetime !== null && bind(lifetime).blocked(id);
+    },
+    settle: (id, retract, done) => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      if (lifetime === null) return;
+      bind(lifetime).settle(id, retract, aliases.get(id) ?? [], () => {
+        if (readDraftOwnerLifetimeSnapshot() !== lifetime) return;
+        const key = phoneDraftRowKey(
+          recordKey,
+          lifetime.owner,
+          "pendingSubmittedDraftDeletes",
+          stampDraftKey(lifetime.owner, id),
+        );
+        projected.delete(key);
+        observed.delete(key);
+        aliases.delete(id);
+        done();
+      });
+    },
+    setItem: (_, value) => save(value),
+    removeItem: () => save(null),
   };
 }
 
