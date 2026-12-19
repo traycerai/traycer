@@ -348,8 +348,14 @@ export async function openShippedSkill(
   user: UserEvent,
   name: string,
 ): Promise<HTMLElement> {
-  const rows = await screen.findAllByRole("button", {
-    name: new RegExp(`^${name}`),
+  // The tab panel also reads "Skills" until its count arrives.
+  const list = await screen.findByLabelText("Skills", {
+    selector: "[aria-label]",
+  });
+  const rows = await within(list).findAllByRole("button", {
+    name: new RegExp(
+      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+    ),
   });
   const row = rows.at(-1);
   if (row === undefined) throw new Error(`No Built-in row for ${name}`);

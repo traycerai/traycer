@@ -29,6 +29,9 @@ import {
   minutesAgo,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
+  needsApprovalRowButton,
+  queryNeedsApprovalRowButton,
+  tooltipOf,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -249,14 +252,7 @@ async function openReview(
   skillId: string,
 ): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  const skill = within(strip).getAllByRole("button", { name: skillId })[0];
-  const row = skill.parentElement?.parentElement;
-  if (!(row instanceof HTMLElement))
-    throw new Error(`Missing waiting row for ${skillId}`);
-  const decision =
-    within(row).queryByRole("button", { name: "Review" }) ??
-    within(row).getByRole("button", { name: "View" });
-  await user.click(decision);
+  await user.click(needsApprovalRowButton(strip, skillId, false));
   return screen.findByRole("dialog");
 }
 
@@ -335,10 +331,10 @@ describe("Traycer's update review", () => {
       await waitFor(() => {
         const strip = screen.getByRole("region", { name: "Needs approval" });
         expect(
-          within(strip).queryByRole("button", { name: "traycer-review" }),
+          queryNeedsApprovalRowButton(strip, "traycer-review", false),
         ).toBeNull();
         expect(
-          within(strip).getByRole("button", { name: "another-skill" }),
+          needsApprovalRowButton(strip, "another-skill", false),
         ).toBeTruthy();
       });
       // Taking Traycer's leaves the built-in following the app, not customized.
@@ -430,7 +426,7 @@ describe("Traycer's update review", () => {
     await waitFor(() => {
       const strip = screen.getByRole("region", { name: "Needs approval" });
       expect(
-        within(strip).queryByRole("button", { name: "traycer-review" }),
+        queryNeedsApprovalRowButton(strip, "traycer-review", false),
       ).toBeNull();
       expect(within(strip).getByText("new-ordinary")).toBeTruthy();
     });
@@ -461,7 +457,7 @@ describe("Traycer's update review", () => {
       name: "Needs approval",
     });
     await user.click(
-      within(ordinaryStrip).getByRole("button", { name: "Review" }),
+      needsApprovalRowButton(ordinaryStrip, "new-ordinary", false),
     );
     const ordinaryReview = await screen.findByRole("dialog");
     const declineOrdinary = within(ordinaryReview).getByRole("button", {
@@ -592,10 +588,14 @@ describe("Traycer's update review", () => {
   });
 
   it.each([
-    { button: "Decline", resultVersion: "ours-v1", reason: "Declined" },
-    { button: "Accept", resultVersion: "agent-v1", reason: "Accepted" },
+    { button: "Decline both", resultVersion: "ours-v1", reason: "Declined" },
+    {
+      button: "Accept Scribe's",
+      resultVersion: "agent-v1",
+      reason: "Accepted",
+    },
   ] as const)(
-    "an agent's $button also drops the waiting Traycer update",
+    "settling a competing review with $button also settles the waiting Traycer update",
     async ({ button, resultVersion, reason }) => {
       const agentChange = waitingChange({
         version: "agent-v1",
@@ -639,10 +639,9 @@ describe("Traycer's update review", () => {
       const review = await openReview(user, "traycer-review");
 
       expect(
-        within(review).getByText(
-          "Traycer's update is also waiting on this skill. Either choice drops it.",
-        ),
+        within(review).getByText("Accepting one drops the other."),
       ).toBeTruthy();
+      await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {
         if (choice.hasAttribute("disabled"))
@@ -673,10 +672,10 @@ describe("Traycer's update review", () => {
       await waitFor(() => {
         const strip = screen.getByRole("region", { name: "Needs approval" });
         expect(
-          within(strip).queryByRole("button", { name: "traycer-review" }),
+          queryNeedsApprovalRowButton(strip, "traycer-review", false),
         ).toBeNull();
         expect(
-          within(strip).getByRole("button", { name: "another-skill" }),
+          needsApprovalRowButton(strip, "another-skill", false),
         ).toBeTruthy();
       });
       const retained = await findListRow("traycer-review");
@@ -812,10 +811,10 @@ describe("Traycer's update review", () => {
       name: "Needs approval",
     });
     expect(
-      within(approvals).queryByRole("button", { name: "traycer-review" }),
+      queryNeedsApprovalRowButton(approvals, "traycer-review", false),
     ).toBeNull();
     expect(
-      within(approvals).getByRole("button", { name: "another-skill" }),
+      needsApprovalRowButton(approvals, "another-skill", false),
     ).toBeTruthy();
   });
 
@@ -913,15 +912,31 @@ describe("Traycer's update review", () => {
     expect(within(review).queryByText(/Moves it from/)).toBeNull();
   });
 
-  it("omits Merge with an agent when no personal computer is available", async () => {
+  it("disables Merge with an agent with a tooltip when no personal computer is available", async () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user, "traycer-review");
 
-    expect(
-      within(review).queryByRole("button", { name: "Merge with an agent" }),
-    ).toBeNull();
+    const take = within(review).getByRole("button", {
+      name: "Take Traycer's",
+    });
+    await waitFor(() => {
+      if (take.hasAttribute("disabled"))
+        throw new Error("Traycer decision is not ready");
+    });
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    expect(merge.getAttribute("aria-disabled")).toBe("true");
+    expect(merge.getAttribute("aria-description")).toBe(
+      "Connect one of your own computers to review with an agent.",
+    );
+    expect(await tooltipOf(merge)).toBe(
+      "Connect one of your own computers to review with an agent.",
+    );
+    await user.click(merge);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
   it("omits Merge with an agent in the installed mobile app when a personal computer is available", async () => {
@@ -1014,7 +1029,11 @@ describe("Traycer's update review", () => {
     const merge = within(review).getByRole("button", {
       name: "Merge with an agent",
     });
-    expect(merge.hasAttribute("disabled")).toBe(true);
+    expect(merge.getAttribute("aria-disabled")).toBe("true");
+    expect(merge.getAttribute("aria-description")).toBe(
+      "Connect one of your own computers to review with an agent.",
+    );
+    await user.click(merge);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
@@ -1093,6 +1112,62 @@ describe("Traycer's update review", () => {
           frozen: null,
         },
       ]);
+    });
+  });
+
+  it("falls back to shared and Now/Traycer's when a built-in becomes uncustomized while Traycer's changes is selected", async () => {
+    const change = traycerUpdate("traycer-v1");
+    const shell = shellWith(builtinSkill([change], {}));
+    shell.addVersion(
+      "pinned-v1",
+      { "SKILL.md": "pinned wording\n" },
+      { name: "traycer-review" },
+    );
+    const harness = mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    await user.click(
+      within(review).getByRole("button", { name: "Traycer's changes" }),
+    );
+    expect(await within(review).findByText("Before")).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["the settled wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+
+    shell.skills = [
+      builtinSkill([change], {
+        mode: "frozen",
+        frozen: true,
+        shared: "pinned-v1",
+        inUse: null,
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(review).queryByRole("button", { name: "Traycer's changes" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Against yours" }),
+      ).toBeNull();
+    });
+    expect(await within(review).findByText("Now")).toBeTruthy();
+    expect(within(review).getByText("Traycer's")).toBeTruthy();
+    expect(within(review).queryByText("Before")).toBeNull();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["pinned wording"],
+        added: ["traycer-v1 wording"],
+      });
     });
   });
 });

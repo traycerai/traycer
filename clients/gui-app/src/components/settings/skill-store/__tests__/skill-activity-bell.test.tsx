@@ -62,6 +62,7 @@ import {
   byPerson,
   findNotice,
   minutesAgo,
+  needsApprovalRowButton,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -1075,7 +1076,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const list = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(list).getByRole("button", { name: "gamma" }));
+    await user.click(needsApprovalRowButton(list, "gamma", false));
     await screen.findByRole("dialog");
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -1148,8 +1149,9 @@ describe("the bell's row for several skills waiting in one environment", () => {
       expect(within(list).getByText("gamma")).toBeTruthy();
     });
     const teamList = screen.getByRole("region", { name: "Needs approval" });
-    // alpha waits twice, once for each version.
-    expect(within(teamList).getAllByText("alpha")).toHaveLength(2);
+    // alpha has two waiting versions folded into one competing row.
+    expect(within(teamList).getAllByText("alpha")).toHaveLength(1);
+    expect(within(teamList).getByText("2 changes")).toBeTruthy();
     expect(within(teamList).queryByText("journal")).toBeNull();
   });
 });

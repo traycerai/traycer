@@ -34,6 +34,7 @@ import {
   mountSkillsPage,
   mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
+  needsApprovalRowButtons,
   noticeIsShown,
   pickInPicker,
   placesInTwoEnvironments,
@@ -656,9 +657,7 @@ describe("the Needs approval explanation for new skills", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
-    expect(
-      within(strip).getAllByRole("button", { name: "Review" }),
-    ).toHaveLength(4);
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(4);
     expect(
       within(strip).queryByText(/start Frozen, so new ones wait here/),
     ).toBeNull();
@@ -686,9 +685,7 @@ describe("the Needs approval explanation for new skills", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(await findNewSkillsTrigger("traycerai", "Frozen")).toBeTruthy();
-    expect(
-      within(strip).getAllByRole("button", { name: "Review" }),
-    ).toHaveLength(1);
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
     expect(
       within(strip).queryByText(/start Frozen, so new ones wait here/),
     ).toBeNull();
@@ -696,12 +693,9 @@ describe("the Needs approval explanation for new skills", () => {
   });
 });
 
-async function openReview(
-  user: UserEvent,
-  name: "Review" | "View",
-): Promise<HTMLElement> {
+async function openReview(user: UserEvent): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  await user.click(within(strip).getByRole("button", { name }));
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
 
@@ -719,14 +713,13 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shellWithNewSkillWaiting(true), "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     expect(
       within(review).getByRole("heading", { name: "pr-review" }),
     ).toBeTruthy();
-    expect(
-      within(review).getByText("New skill from Scribe · 45m"),
-    ).toBeTruthy();
+    expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^Change from/)).toBeNull();
     expect(within(review).queryByText("Now")).toBeNull();
     expect(within(review).queryByText("Proposed")).toBeNull();
@@ -802,7 +795,7 @@ describe("the review of a new skill waiting for approval", () => {
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     await accept(user, review);
 
@@ -826,7 +819,7 @@ describe("the review of a new skill waiting for approval", () => {
     const shell = shellWithNewSkillWaiting(true);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     const choice = await within(review).findByRole("group", {
       name: "Once accepted",
     });
@@ -861,7 +854,7 @@ describe("the review of a new skill waiting for approval", () => {
     const release = shell.hold("files");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     await waitFor(() => {
       expect(shell.callsTo("files")).toHaveLength(1);
     });
@@ -939,7 +932,7 @@ describe("the review of a new skill waiting for approval", () => {
       gcTime: Number.POSITIVE_INFINITY,
     });
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     expect(
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
@@ -958,7 +951,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(harness.queryClient.getQueryData(versionKey)).toBeDefined();
     shell.failing.set("version", { kind: "no_response" });
 
-    const again = await openReview(user, "Review");
+    const again = await openReview(user);
 
     expect(
       await within(again).findByText("Couldn't read this skill."),
@@ -981,7 +974,7 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shellWithNewSkillWaiting(false), "team", "editor");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "View");
+    const review = await openReview(user);
 
     const choice = await within(review).findByRole("group", {
       name: "Once accepted",
@@ -1035,9 +1028,10 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
-    expect(within(review).getByText("Change from Scribe · 45m")).toBeTruthy();
+    expect(within(review).getByText("Change from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^New skill from/)).toBeNull();
     await accept(user, review);
     await findNotice("Accepted");

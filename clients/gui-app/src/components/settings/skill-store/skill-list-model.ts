@@ -15,7 +15,10 @@ import {
   type SkillSource,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import type { TaskOrBotPlace } from "@/lib/skill-store/skill-store-words";
+import {
+  sourceUpdateName,
+  type TaskOrBotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import {
   environmentPick,
   type SkillsPick,
@@ -737,27 +740,71 @@ export function rowMatches(row: ListRow, search: string): boolean {
   return `${row.name}\n${row.descriptionLine}`.toLowerCase().includes(needle);
 }
 
-export interface WaitingLine {
-  readonly skill: ListedSkill;
-  readonly change: WaitingChange;
-  /** What the skill's name opens: the skill, or for one with no row, this change itself. */
-  readonly opens: "skill" | "change";
+/**
+ * Whether `skill` is a customized sourced skill (a customized built-in, a
+ * customized repo-sourced skill, or a derived copy with its own text in use).
+ */
+export function isCustomizedSourcedSkill(skill: ListedSkill): boolean {
+  return (
+    skillIsCustomized(skill) ||
+    (skill.followsBuiltIn !== null && skill.inUse !== null)
+  );
 }
 
 /**
- * Needs approval for a pick, oldest first: the changes waiting on the skills
- * it lists that belong to its environment (a team's skill in Personal is that
- * team's to decide), and on a skill with no row at all (a new one that only
- * waits, or a removed one whose restore waits) where that change would apply.
+ * Orders waiting changes on one skill newest first, placing an agent or person
+ * proposal ahead of a source update on an identical timestamp, then by version.
+ */
+export function orderedWaitingChanges(
+  changes: readonly WaitingChange[],
+): readonly WaitingChange[] {
+  return [...changes].sort((a, b) => {
+    if (a.at !== b.at) return b.at - a.at;
+    const aSource = sourceUpdateName(a) !== null;
+    const bSource = sourceUpdateName(b) !== null;
+    if (aSource !== bSource) return aSource ? 1 : -1;
+    if (a.version !== b.version) return a.version < b.version ? -1 : 1;
+    return 0;
+  });
+}
+
+/**
+ * One row of Needs approval: one per skill with waiting changes in the current
+ * pick, matching backend reconciliation where one decision settles the skill.
+ */
+export interface WaitingRow {
+  readonly skill: ListedSkill;
+  /** Every waiting change on this skill, newest first. */
+  readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  /** One-line description for the row. */
+  readonly descriptionLine: string;
+  /** Where the skill or waiting change applies here, for the reach chip. */
+  readonly places: readonly SkillPlace[];
+  /** True when the skill is a customized sourced skill. */
+  readonly customized: boolean;
+  /** Earliest waiting timestamp across `changes`, used for longest-waiting-first order. */
+  readonly oldestAt: number;
+  /** Newest waiting timestamp across `changes`, shown as the row's age. */
+  readonly latestAt: number;
+}
+
+/**
+ * Needs approval for a pick, one row per skill, longest-waiting first: the
+ * skills it lists that belong to its environment (a team's skill in Personal
+ * is that team's to decide), and rowless skills (a new one that only waits, or
+ * a removed one whose restore waits) whose waiting change reaches the pick.
  * `rows` is every row of the environment, listed for the pick or not.
  */
-export function waitingLinesFor(
+export function waitingRowsFor(
   pick: SkillsPick,
   rows: readonly ListRow[],
   list: PickList,
   skills: readonly ListedSkill[],
-): readonly WaitingLine[] {
-  const withRow = new Set(rows.map((row) => row.skill?.skillId));
+): readonly WaitingRow[] {
+  const rowBySkillId = new Map<string, ListRow>();
+  for (const row of rows) {
+    if (row.skill !== null) rowBySkillId.set(row.skill.skillId, row);
+  }
   const listedHere = new Set(
     listedRows(list).flatMap((row) =>
       row.skill !== null && ownedHere(pick, row.owner)
@@ -765,46 +812,104 @@ export function waitingLinesFor(
         : [],
     ),
   );
-  const rowless = (skill: ListedSkill, change: WaitingChange): boolean =>
-    !withRow.has(skill.skillId) &&
-    ownedHere(pick, skill.owner) &&
-    (pick.kind === "environment" ||
-      slotsOf(pick, change.places, skill.owner, skill.builtIn !== null).length >
-        0);
-  return skills
-    .flatMap((skill) =>
-      skill.waiting.flatMap((change): WaitingLine[] => {
-        if (listedHere.has(skill.skillId))
-          return [{ skill, change, opens: "skill" }];
-        return rowless(skill, change)
-          ? [{ skill, change, opens: "change" }]
-          : [];
-      }),
-    )
-    .sort(waitingOrder);
+  const result: WaitingRow[] = [];
+  for (const skill of skills) {
+    if (skill.waiting.length === 0 || !ownedHere(pick, skill.owner)) continue;
+    const included =
+      listedHere.has(skill.skillId) ||
+      (!rowBySkillId.has(skill.skillId) &&
+        (pick.kind === "environment" ||
+          skill.waiting.some(
+            (change) =>
+              slotsOf(pick, change.places, skill.owner, skill.builtIn !== null)
+                .length > 0,
+          )));
+    if (!included) continue;
+    const ordered = orderedWaitingChanges(skill.waiting);
+    if (ordered.length === 0) continue;
+    const [first, ...rest] = ordered;
+    const changes: readonly [WaitingChange, ...WaitingChange[]] = [
+      first,
+      ...rest,
+    ];
+    result.push({
+      skill,
+      changes,
+      descriptionLine: waitingRowDescription(
+        skill,
+        changes,
+        rowBySkillId.get(skill.skillId)?.descriptionLine ?? "",
+      ),
+      places: waitingRowPlaces(
+        skill,
+        changes,
+        pick,
+        rowBySkillId.has(skill.skillId),
+      ),
+      customized: isCustomizedSourcedSkill(skill),
+      oldestAt: Math.min(...changes.map((change) => change.at)),
+      latestAt: first.at,
+    });
+  }
+  return result.sort(waitingRowOrder);
+}
+
+function waitingRowDescription(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+  listedDescription: string,
+): string {
+  if (
+    skill.inUse?.description !== undefined &&
+    skill.inUse.description !== null
+  )
+    return collapseToSingleLine(skill.inUse.description);
+  if (listedDescription !== "") return listedDescription;
+  for (const change of changes) {
+    if (change.description !== null)
+      return collapseToSingleLine(change.description);
+  }
+  return "";
+}
+
+function waitingRowPlaces(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+  pick: SkillsPick,
+  hasListedRow: boolean,
+): readonly SkillPlace[] {
+  if (changes.length === 1) {
+    const [only] = changes;
+    if (!only.gone && only.places.length > 0) return only.places;
+    return skill.inUse?.places ?? skill.builtIn?.places ?? [];
+  }
+  if (skill.inUse !== null) return skill.inUse.places;
+  if (!hasListedRow && pick.kind !== "environment") {
+    const forPick = changes.find(
+      (change) =>
+        !change.gone &&
+        change.places.length > 0 &&
+        slotsOf(pick, change.places, skill.owner, skill.builtIn !== null)
+          .length > 0,
+    );
+    if (forPick !== undefined) return forPick.places;
+  }
+  const withPlaces = changes.find(
+    (change) => !change.gone && change.places.length > 0,
+  );
+  return withPlaces?.places ?? skill.builtIn?.places ?? [];
 }
 
 /**
- * Needs approval's order: the longest waiting first, and changes made at the
- * same moment by skill and version, so each change has one place a review
- * steps from, also once it has left the list.
+ * Needs approval's order: the longest waiting skill first, tie-broken by skill
+ * id, so each skill has one place a review steps from, also once it leaves.
  */
-export function waitingOrder(
-  a: Pick<WaitingLine, "skill" | "change">,
-  b: Pick<WaitingLine, "skill" | "change">,
+export function waitingRowOrder(
+  a: Pick<WaitingRow, "skill" | "oldestAt">,
+  b: Pick<WaitingRow, "skill" | "oldestAt">,
 ): number {
-  if (a.change.at !== b.change.at) return a.change.at - b.change.at;
+  if (a.oldestAt !== b.oldestAt) return a.oldestAt - b.oldestAt;
   if (a.skill.skillId !== b.skill.skillId)
     return a.skill.skillId < b.skill.skillId ? -1 : 1;
-  if (a.change.version !== b.change.version)
-    return a.change.version < b.change.version ? -1 : 1;
   return 0;
-}
-
-/** The sidebar's count: changes waiting on the skills this person reviews. */
-export function reviewableWaitingCount(skills: readonly ListedSkill[]): number {
-  return skills.reduce(
-    (count, skill) => count + (skill.reviewer ? skill.waiting.length : 0),
-    0,
-  );
 }
