@@ -1,6 +1,9 @@
 import { useCallback, useMemo } from "react";
 
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 
 import {
   useChatAttachmentScope,
@@ -111,6 +114,38 @@ function chatPlaneReadSelector(
  * bound replaces that pre-check rather than being added on top of it.
  */
 export const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 8_000;
+
+/**
+ * Bound on the local landing-store fallback after a transient host RPC failure.
+ * On desktop a miss in `getImageBytes` can await `legacyImportCompleted()`
+ * indefinitely, which would stall `useImageBlobUrl` from scheduling the next
+ * RPC retry once the host recovers.
+ */
+export const LANDING_FALLBACK_TIMEOUT_MS = 1_000;
+
+async function readLandingImageBytesBounded(
+  hash: string,
+  signal: AbortSignal,
+): Promise<ImageBytes | undefined> {
+  if (signal.aborted) return undefined;
+  return new Promise<ImageBytes | undefined>((resolve) => {
+    let settled = false;
+    const finish = (value: ImageBytes | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = () => finish(undefined);
+    const timer = setTimeout(
+      () => finish(undefined),
+      LANDING_FALLBACK_TIMEOUT_MS,
+    );
+    signal.addEventListener("abort", onAbort, { once: true });
+    getImageBytes(hash).then(finish, () => finish(undefined));
+  });
+}
 
 /**
  * Host BUILDS that have answered `E_HOST_UNSUPPORTED` for
@@ -324,20 +359,41 @@ export function useChatImageFetcher(
     async (hash, signal) => {
       // Re-read per fetch, not captured at hook time: a Retry or a late
       // render after a demotion must see the verdict as it is now.
-      const fromChatPlane = chatPlaneLegAdmitted(handle, scope)
-        ? await readChatAttachmentFromHost(scope, hash, signal)
-        : null;
+      let fromChatPlane: ImageBytesResult | null = null;
+      let hasChatPlaneError = false;
+      let chatPlaneError: unknown;
+      if (chatPlaneLegAdmitted(handle, scope)) {
+        try {
+          fromChatPlane = await readChatAttachmentFromHost(scope, hash, signal);
+        } catch (error: unknown) {
+          if (
+            signal.aborted ||
+            error instanceof HostMethodVersionUnsatisfiedError
+          ) {
+            throw error;
+          }
+          hasChatPlaneError = true;
+          chatPlaneError = error;
+        }
+      }
       if (fromChatPlane !== null) return fromChatPlane;
-      const fromDoc = await readAttachmentFromEpicDoc(handle, hash);
-      if (fromDoc !== null) return fromDoc;
+      // A transient RPC failure must not silently fall back to the legacy doc
+      // replica, only to the local content-addressed landing store below.
+      if (!hasChatPlaneError) {
+        const fromDoc = await readAttachmentFromEpicDoc(handle, hash);
+        if (fromDoc !== null) return fromDoc;
+      }
       try {
-        const fromLanding = await getImageBytes(hash);
+        const fromLanding = hasChatPlaneError
+          ? await readLandingImageBytesBounded(hash, signal)
+          : await getImageBytes(hash);
         if (fromLanding !== undefined) {
           return { bytes: fromLanding, mediaType: null };
         }
       } catch {
         // Partition missing (tests, no IndexedDB) is hash-only unavailable.
       }
+      if (hasChatPlaneError) throw chatPlaneError;
       throw new Error(`Image attachment ${hash} unavailable`);
     },
     [scope, handle],

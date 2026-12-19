@@ -64,8 +64,11 @@ export function useProvidersSetPackPolicyForClient(
       mutationKey: providersMutationKeys.setPackPolicy(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (_result, _variables, context) => {
-        if (context.hostId === null) return;
-        void queryClient.invalidateQueries({
+        if (context.hostId === null) return undefined;
+        // Returned, so the save stays pending until the list is read again:
+        // the panel sends both halves of the pack's policy from that list, and
+        // its next save must not carry the value this one replaced.
+        return queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, "providers.list"),
         });
       },

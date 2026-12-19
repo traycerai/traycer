@@ -317,6 +317,7 @@ it("does not measure an expanded title when its hover card is unconditional", ()
     agents: NO_LIVE_AGENTS,
     status: null,
     section: null,
+    unread: false,
     disclosure: null,
     title: "A title that could be truncated",
     hoverCardBody: null,

@@ -3,10 +3,10 @@ import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/hos
 import {
   appliesToFailure,
   appliesToWrite,
-  freezeWrite,
-  freezeFailure,
   removeFailure,
   removeWrite,
+  setModeFailure,
+  setModeWrite,
   useSkillStoreWrite,
   useSkillWriteOnItsWay,
   type SkillWriteCaller,
@@ -19,9 +19,12 @@ import {
   skillListSchema,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
   type SkillWritten,
 } from "@/lib/skill-store/skill-store-answers";
 import { readSkillStore } from "@/lib/skill-store/skill-store-call";
+
+const BUILT_IN_SOURCE = { kind: "built_in" } as const;
 
 /**
  * What a press asks of the built-in. Remove and Applies to change it, each on
@@ -29,7 +32,7 @@ import { readSkillStore } from "@/lib/skill-store/skill-store-call";
  * no copy then.
  */
 type Action =
-  | { readonly kind: "freeze" | "unfreeze" }
+  | { readonly kind: "set-mode"; readonly mode: SkillMode }
   | {
       readonly kind: "remove";
       readonly base: string | null;
@@ -108,6 +111,7 @@ export function useBuiltInFollowingAction(input: {
   readonly name: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
+  readonly canRead: boolean;
   readonly read: () => Promise<
     EnvironmentBuiltInSkillsReadResponse | undefined
   >;
@@ -128,7 +132,7 @@ export function useBuiltInFollowingAction(input: {
       failure: (action: Action) => {
         if (action.kind === "remove") return removeFailure(input.name);
         if (action.kind === "applies-to") return appliesToFailure(input.name);
-        return freezeFailure(input.name, action.kind === "freeze");
+        return setModeFailure(input.name);
       },
       prepare: (caller, action) => {
         const skill = input.skill;
@@ -171,12 +175,22 @@ export function useBuiltInFollowingAction(input: {
                   ),
           );
         }
-        const frozen = action.kind === "freeze";
-        if (skill !== null && (frozen || skill.waiting.length > 0))
-          return freezeWrite(skill.skillId, frozen);
+        const { mode } = action;
+        // Adopt first only when creating a copy or snapshotting current app
+        // text before leaving `follows` / pinning as `frozen`.
+        if (
+          skill !== null &&
+          (mode === "follows" ||
+            skill.mode === "frozen" ||
+            skill.waiting.length > 0 ||
+            !input.canRead)
+        )
+          return setModeWrite(skill.skillId, mode, BUILT_IN_SOURCE);
         return targetFor(caller, input.reviewer, input.read, null).then(
           (target) =>
-            target === null ? null : freezeWrite(target.skillId, frozen),
+            target === null
+              ? null
+              : setModeWrite(target.skillId, mode, BUILT_IN_SOURCE),
         );
       },
       otherSkillId: provisionalId,

@@ -309,18 +309,23 @@ interface RunningHost {
 }
 
 const guests = new Map<string, GuestRecord>();
-const takeoverHolds = new Map<string, Set<string>>();
+const agentInputHolds = new Map<string, Set<string>>();
 
-export function setBrowserGuestTakeoverHeld(
+/**
+ * Holds a guest's input while an agent acts on it and the host refuses the
+ * person's input meanwhile (a host before `browser.sessions@2.10`). Each
+ * tile showing the guest holds it under its own `owner`.
+ */
+export function setBrowserGuestAgentInputHeld(
   registrationId: string,
   owner: string,
   held: boolean,
 ): void {
-  const owners = takeoverHolds.get(registrationId) ?? new Set<string>();
+  const owners = agentInputHolds.get(registrationId) ?? new Set<string>();
   if (held) owners.add(owner);
   else owners.delete(owner);
-  if (owners.size === 0) takeoverHolds.delete(registrationId);
-  else takeoverHolds.set(registrationId, owners);
+  if (owners.size === 0) agentInputHolds.delete(registrationId);
+  else agentInputHolds.set(registrationId, owners);
   const guest = guests.get(registrationId);
   if (guest !== undefined) syncInputHeld(guest);
 }
@@ -659,7 +664,8 @@ function handleInputHeld(change: BrowserViewGuestInputHeld): void {
 }
 
 function syncInputHeld(guest: GuestRecord): void {
-  const held = guest.dialogInputHeld || takeoverHolds.has(guest.registrationId);
+  const held =
+    guest.dialogInputHeld || agentInputHolds.has(guest.registrationId);
   if (guest.inputHeld === held) return;
   guest.inputHeld = held;
   // Over a guest whose input is held, the wrapper gets the pointer.
@@ -736,7 +742,7 @@ function handKeysBack(guest: GuestRecord): void {
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
   if (
-    takeoverHolds.has(report.registrationId) &&
+    agentInputHolds.has(report.registrationId) &&
     (report.kind === "key" ||
       report.kind === "pointer" ||
       report.kind === "wheel")

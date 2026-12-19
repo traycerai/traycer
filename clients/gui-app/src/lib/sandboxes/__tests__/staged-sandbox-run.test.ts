@@ -45,7 +45,10 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  environmentStatusResponseSchemaV11,
+  type EnvironmentStatusResponseV11,
+} from "@traycer/protocol/host/environment-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxCatalogueFetchResult,
@@ -2289,6 +2292,69 @@ describe("runStagedSandbox settling", () => {
       expect(stageOf().phase).toBe("handoff");
       expect(stageOf().failure).toBeNull();
     });
+
+    /** Resumes a person's own awake sandbox that stopped sharing, whose status reads Local with `setup`. */
+    const resumeLocalWith = async (
+      setup: EnvironmentStatusResponseV11["setup"],
+    ): Promise<void> => {
+      useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+      const { deps } = harness(
+        {
+          lists: [
+            listOf(
+              sandboxSummaryFixture({
+                id: "sbx_resting",
+                hostId: "host-resting",
+                state: "awake",
+                guestConfigured: true,
+              }),
+            ),
+          ],
+          entries: [{ ...DIALABLE, hostId: "host-resting" }],
+        },
+        true,
+      );
+      await run(false, {
+        ...deps,
+        readSettings: () =>
+          Promise.resolve({
+            ...statusOf(null, []),
+            principal: null,
+            bindingGeneration: null,
+            desiredRevision: null,
+            sandboxSettingsOperationId: null,
+            planes: { records: "stopped", broker: "stopped", room: "stopped" },
+            setup,
+          }),
+      });
+    };
+
+    it("hands off a person's own sandbox that stopped sharing, being resumed: Local has no settings to wait for", async () => {
+      await resumeLocalWith(null);
+
+      expect(stageOf()).toMatchObject({
+        phase: "handoff",
+        createdSandboxId: "sbx_resting",
+        step: "delivering",
+        failure: null,
+      });
+    });
+
+    it.each([
+      { stage: "moving_settings", state: "running" },
+      { stage: "applying", state: "running" },
+    ] as const)(
+      "holds the send at applying while a Move at $stage runs on a resumed Local sandbox",
+      async (setup) => {
+        await resumeLocalWith(setup);
+
+        expect(stageOf().phase).not.toBe("handoff");
+        expect(stageOf().failure).toEqual({
+          kind: "timed-out",
+          step: "applying",
+        });
+      },
+    );
 
     it("waits for the current revision even when every item receipt is applied", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);

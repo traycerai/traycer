@@ -303,14 +303,15 @@ function RailSectionMarks(props: {
 /**
  * A needs-you task with no tab in the strip, drawn as a Needs you row of its
  * own. It opens the chat on its pending card through the notification's own
- * activation; nothing is approved or answered here.
+ * activation; nothing is approved or answered here. Its title is regular: the
+ * strip reads no unread reply for a task it has no tab for.
  */
 function StripPromptRow(props: {
   readonly entry: StripPromptEntry;
 }): ReactNode {
   const { entry } = props;
   const onActivate = useNeedsYouActivation();
-  const wait = twoLineStatusOf(entry.row, null);
+  const wait = twoLineStatusOf(entry.row);
   return (
     <button
       type="button"
@@ -328,12 +329,7 @@ function StripPromptRow(props: {
       )}
     >
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={cn(
-            SIDE_TAB_TITLE_CLASS,
-            "header-tab-title-text font-semibold",
-          )}
-        >
+        <span className={cn(SIDE_TAB_TITLE_CLASS, "header-tab-title-text")}>
           {displayTitle(entry.item.taskTitle, "epic")}
         </span>
         {sectionStyleOf(entry.row, false, null).detail}

@@ -105,27 +105,16 @@ export class BrowserAnnotationSession {
     return this.isActive() && this.markCount > 0;
   }
 
+  /** Wait for an already-started attach capture to finish without starting a new one. */
+  async awaitInFlightCapture(): Promise<void> {
+    const current = this.captureInFlight;
+    if (current === null) return;
+    await racePreserveTimeout(current.then(() => undefined));
+  }
+
   async preserveBeforeViewportChange(): Promise<void> {
     if (!this.isActive()) return;
-    let timer: NodeJS.Timeout | null = null;
-    try {
-      await Promise.race([
-        this.preserveMarks(),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  "Saving the annotation took too long. The viewport was not changed.",
-                ),
-              ),
-            10_000,
-          );
-        }),
-      ]);
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-    }
+    await racePreserveTimeout(this.preserveMarks());
   }
 
   private async preserveMarks(): Promise<void> {
@@ -560,6 +549,26 @@ export class BrowserAnnotationSession {
       undefined,
     );
   }
+}
+
+function racePreserveTimeout(work: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | null = null;
+  return Promise.race([
+    work,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              "Saving the annotation took too long. The viewport was not changed.",
+            ),
+          ),
+        10_000,
+      );
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
 }
 
 function evaluateFailed(value: unknown): boolean {

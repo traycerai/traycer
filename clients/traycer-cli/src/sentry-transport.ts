@@ -3,6 +3,8 @@ import * as http from "node:http";
 import type { RequestOptions as HttpRequestOptions } from "node:http";
 import * as https from "node:https";
 import type { RequestOptions as HttpsRequestOptions } from "node:https";
+import * as Sentry from "@sentry/node";
+import { spoolCrashReport } from "@traycer/protocol/config/crash-report-spool";
 
 // Sentry's node transport owns an `http.Agent` we cannot reach, and its request
 // path installs no timeout - `req.on("error", reject)` is the only listener
@@ -99,3 +101,44 @@ export function destroySentryTransportRequests(): number {
   liveRequests.clear();
   return outstanding;
 }
+
+// Where this process's reports wait for the host, inside a sandbox. The spool
+// is under the data root, which nothing may write before the invocation is
+// admitted, so it is chosen only then; `null` until it is.
+let envelopeSpoolDir: string | null = null;
+
+export function spoolSentryEnvelopesTo(dir: string | null): void {
+  envelopeSpoolDir = dir;
+}
+
+/**
+ * The client's transport inside a sandbox, where the team's network policy
+ * judges every dial the CLI makes: it writes each request (endpoint and
+ * serialized envelope, as the network would have received them) to the host's
+ * spool, and the host delivers it. It never dials. Only envelopes carrying an
+ * error or message event are kept: traces, profiles and sessions would crowd
+ * crash reports out of the spool's bounds. A report made before the spool is
+ * chosen, or by an entry that is never admitted, is dropped.
+ */
+export const sandboxSentryTransport: NonNullable<
+  Sentry.NodeOptions["transport"]
+> = (options) => {
+  const spooled = Sentry.createTransport(options, async (request) => {
+    const dir = envelopeSpoolDir;
+    if (
+      dir === null ||
+      !(await spoolCrashReport(dir, options.url, request.body, Date.now()))
+    ) {
+      throw new Error("Sentry envelope spool is unavailable");
+    }
+    return {};
+  });
+  return {
+    send: (envelope) =>
+      envelopeSpoolDir !== null &&
+      envelope[1].some((item) => item[0].type === "event")
+        ? spooled.send(envelope)
+        : Promise.resolve({}),
+    flush: (timeout) => spooled.flush(timeout),
+  };
+};

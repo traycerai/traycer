@@ -58,6 +58,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
+  guardedHostSelect,
   withHostQueryErrorBoundary,
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
@@ -676,19 +677,8 @@ export function useHostQueryWithResponseMap<
           },
         }
       : {}),
-    // A throw inside a caller-supplied `select` is stored by the observer
-    // as `result.error` - the same `HostRpcError`-typed channel the queryFn
-    // boundary protects - so it must be normalized too.
     select:
-      select === undefined
-        ? undefined
-        : (data) => {
-            try {
-              return select(data);
-            } catch (error) {
-              throw toHostRpcError(error, method);
-            }
-          },
+      select === undefined ? undefined : guardedHostSelect(select, method),
     queryKey,
     queryFn: request,
     // The builder's stamp is an identity input to the coordinator. It must

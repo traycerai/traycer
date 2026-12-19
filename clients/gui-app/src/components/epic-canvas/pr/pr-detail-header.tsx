@@ -105,20 +105,20 @@ export function PrDetailHeader(props: {
   const displayState = prDisplayState(props.core);
 
   return (
-    <div className="flex min-w-0 items-start gap-2">
-      <h1 className="min-w-0 flex-1 text-ui-lg leading-snug font-medium break-words text-foreground">
+    <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1.5">
+      <h1 className="min-w-[min(100%,12rem)] flex-1 text-ui-lg leading-snug font-medium break-words text-foreground">
         <PrDetailIdentityBadge
           state={displayState}
           prNumber={props.core.base.prNumber}
         />{" "}
         {title}
       </h1>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex max-w-full min-w-0 shrink-0 items-center gap-1">
         {/* Freshness lives here and not only in the context card: that card is
             hidden below 1180px, so on a narrower tile the ⓘ beside it would be
             explaining a pause with nothing on screen to say how old the rows
             it is pausing actually are. */}
-        <span className="max-w-[min(40vw,10rem)] truncate text-ui-xs text-muted-foreground">
+        <span className="min-w-0 max-w-[min(40vw,10rem)] truncate text-ui-xs text-muted-foreground">
           <PrDetailStaleness observedAt={props.observedAt} />
         </span>
         {props.notice === null ? null : (

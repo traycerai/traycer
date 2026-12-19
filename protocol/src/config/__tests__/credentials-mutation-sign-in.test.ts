@@ -243,7 +243,6 @@ describe("credentials mutation store", () => {
         }
         writeFileSync(stagePath, stageContents);
 
-        const store = makeStore(refreshStub(rotateOk).fn);
         await expect(
           runInitGate({
             paths: { credentialsPath, metaPath },
@@ -252,6 +251,9 @@ describe("credentials mutation store", () => {
             pollIntervalMs: 15,
           }),
         ).resolves.toBe("ready");
+        // The store's background reserve fill must not compete with the
+        // simulated startup gate for the fixture lock.
+        const store = makeStore(refreshStub(rotateOk).fn);
         await expect(store.read()).resolves.toBeNull();
         await seedSignedIn(store);
         rmSync(credentialsPath);

@@ -178,17 +178,24 @@ for (const width of [390, 320]) {
       for (const gapMs of [100, 300]) {
         await page.touchscreen.tap(x, y);
         await page.waitForTimeout(gapMs);
-        // The dialog's send button opens under the finger that opened it.
-        const under = await page.evaluate(
-          ([px, py]) =>
-            document
-              .elementFromPoint(px, py)
-              ?.closest("button")
-              ?.getAttribute("data-testid") ?? null,
-          [x, y],
-        );
-        expect(under).toBe("steer-settings-conflict-confirm");
-        await page.touchscreen.tap(x, y);
+        // The second tap lands on the send button wherever the dialog draws
+        // it: under the finger at 390, above it at 320 where the footer
+        // stacks.
+        const target = await page.evaluate(() => {
+          const button = document.querySelector(
+            '[data-testid="steer-settings-conflict-confirm"]',
+          );
+          if (button === null) return null;
+          const rect = button.getBoundingClientRect();
+          const px = rect.left + rect.width / 2;
+          const py = rect.top + rect.height / 2;
+          const hit = document.elementFromPoint(px, py)?.closest("button");
+          return hit === button ? { px, py } : null;
+        });
+        if (target === null) {
+          throw new Error("the dialog's send button is not the hit target");
+        }
+        await page.touchscreen.tap(target.px, target.py);
         await nextFrames(page, 5);
         expect(await sentFromDialog(page)).toBe(0);
         await page.keyboard.press("Escape");

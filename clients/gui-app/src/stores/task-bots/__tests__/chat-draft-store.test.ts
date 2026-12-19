@@ -10,6 +10,7 @@ const TARGET = {
   hostId: "host-1",
   thread: null,
   fork: null,
+  anchorTitle: null,
 } as const;
 
 async function loadStore(): Promise<

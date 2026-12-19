@@ -180,47 +180,28 @@ describe("/btw in a bot's or a thread's chat, one case each", () => {
     expect(request.workspaceMode).toBe("folderless");
   });
 
-  it("a bot the person may not write to says why, keeps the question and creates nothing", async () => {
-    await mountSideChatTile("unlabelled", 6, true);
-    nameBotUnchecked();
-    const composer = mountComposer(TYPED);
+  it.each([
+    ["unlabelled", 6],
+    ["bot", 5],
+    ["agent", 5],
+  ] as const)(
+    "forks a %s chat with its history at epic.createChat@1.%s",
+    async (kind, minor) => {
+      await mountSideChatTile(kind, minor, true);
+      if (kind === "unlabelled") nameBotUnchecked();
 
-    composer.submit();
+      mountComposer(TYPED).submit();
 
-    expect(toastTitles()).toEqual([
-      "We couldn't finish checking this bot. It's read-only for now.",
-    ]);
-    expect(createChatCapture.calls).toEqual([]);
-    expect(composer.editor.clears).toEqual([]);
-  });
-
-  it("a bot on a computer that cannot make threads says why, keeps the question and creates nothing", async () => {
-    await mountSideChatTile("bot", 5, true);
-    const composer = mountComposer(TYPED);
-
-    composer.submit();
-
-    expect(toastTitles()).toEqual([
-      "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
-    ]);
-    expect(createChatCapture.calls).toEqual([]);
-    expect(composer.editor.clears).toEqual([]);
-  });
-
-  it("a worker is forked, with its history", async () => {
-    await mountSideChatTile("agent", 5, true);
-    const composer = mountComposer(TYPED);
-
-    composer.submit();
-
-    expect(createChatCapture.calls).toHaveLength(1);
-    const { request } = createChatCapture.calls[0];
-    expect(request.thread).toBeUndefined();
-    expect(request.forkSource).toMatchObject({
-      boundary: "latest",
-      sourceChatId: CHAT_ARTIFACT.id,
-    });
-  });
+      expect(toastTitles()).toEqual([]);
+      expect(createChatCapture.calls).toHaveLength(1);
+      const { request } = createChatCapture.calls[0];
+      expect(request.thread).toBeUndefined();
+      expect(request.forkSource).toMatchObject({
+        boundary: "latest",
+        sourceChatId: CHAT_ARTIFACT.id,
+      });
+    },
+  );
 });
 
 it("keeps send callbacks across timestamp updates and starts /btw with the latest owner", async () => {

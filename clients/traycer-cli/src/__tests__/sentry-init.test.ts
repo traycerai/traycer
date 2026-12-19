@@ -1,8 +1,10 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { NodeOptions } from "@sentry/node";
 import {
   afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -12,10 +14,18 @@ import {
 import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "../config";
+import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
+import {
+  startLocalIngest,
+  type LocalIngest,
+} from "./support/sentry-local-ingest";
 
 interface CapturedInitOptions {
   beforeSend?: (event: ClientSentryEvent) => ClientSentryEvent | null;
+  transport?: NodeOptions["transport"];
+  tracesSampleRate?: number;
+  profilesSampleRate?: number;
 }
 
 const captured: CapturedInitOptions[] = [];
@@ -34,22 +44,83 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.dir };
 });
 
-vi.mock("@sentry/node", () => ({
-  init: (options: CapturedInitOptions) => {
-    captured.push(options);
-  },
-  onUncaughtExceptionIntegration: () => ({ name: "stub-uncaught" }),
-  onUnhandledRejectionIntegration: () => ({ name: "stub-rejection" }),
+// The real module with only `init` replaced, so the captured `transport`
+// factory is the one the CLI would hand the client.
+vi.mock("@sentry/node", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@sentry/node")>();
+  return {
+    ...actual,
+    init: (options: CapturedInitOptions) => {
+      captured.push(options);
+    },
+  };
+});
+
+// Calls the build with no reporting address must not make, seen through the
+// real functions: `vi.resetModules()` gives each import fresh copies, so the
+// counts live outside them.
+const reads = vi.hoisted(() => ({
+  hostHomeDir: vi.fn<(environment: string) => void>(),
+  spoolSentryEnvelopesTo: vi.fn<(dir: string | null) => void>(),
 }));
+
+vi.mock("../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: (environment: Environment) => {
+      reads.hostHomeDir(environment);
+      return actual.hostHomeDir(environment);
+    },
+  };
+});
+
+vi.mock("../sentry-transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../sentry-transport")>();
+  return {
+    ...actual,
+    spoolSentryEnvelopesTo: (dir: string | null) => {
+      reads.spoolSentryEnvelopesTo(dir);
+      actual.spoolSentryEnvelopesTo(dir);
+    },
+  };
+});
+
+const ENDPOINT = "https://o1.ingest.sentry.invalid/api/2/envelope/";
+const SPOOL_DIRNAME = "crash-spool";
+
+let ingest: LocalIngest;
+
+async function sendThroughCapturedTransport(): Promise<void> {
+  const factory = captured[0]?.transport;
+  if (factory === undefined) throw new Error("the client has no transport");
+  await factory({
+    url: ENDPOINT,
+    recordDroppedEvent: () => undefined,
+    httpModule: ingest.httpModule,
+  }).send([
+    { event_id: "0".repeat(32), sent_at: new Date(0).toISOString() },
+    [[{ type: "event" }, { message: "boom", level: "error" }]],
+  ]);
+}
+
+const spoolFolder = (): string =>
+  join(hostHomeDir(config.environment), SPOOL_DIRNAME);
 
 const MARKER = (): string => join(hostHomeDir(config.environment), "host-kind");
 
+beforeAll(async () => {
+  ingest = await startLocalIngest();
+});
+
 beforeEach(() => {
+  ingest.reset();
   // Any worker can be a sandbox's own: the cases choose it explicitly.
   vi.stubEnv("TRAYCER_SANDBOX", undefined);
 });
 
-afterAll(() => {
+afterAll(async () => {
+  await ingest.close();
   rmSync(osHome.dir, { recursive: true, force: true });
 });
 
@@ -60,6 +131,7 @@ afterEach(() => {
     force: true,
   });
   rmSync(MARKER(), { force: true });
+  rmSync(spoolFolder(), { recursive: true, force: true });
   vi.unstubAllEnvs();
   vi.resetModules();
 });
@@ -129,23 +201,84 @@ describe("CLI Sentry init", () => {
     });
   });
 
-  it("starts no client in a process the host marked as a sandbox's own", async () => {
+  it.each([
+    {
+      name: "a process the host marked as a sandbox's own",
+      mark: (): void => {
+        vi.stubEnv("TRAYCER_SANDBOX", "1");
+      },
+    },
+    {
+      name: "a host home the image marked",
+      mark: (): void => {
+        mkdirSync(hostHomeDir(config.environment), { recursive: true });
+        writeFileSync(MARKER(), "sandbox");
+      },
+    },
+  ])(
+    "in $name, starts one client whose reports go to the host's spool and are never sent",
+    async ({ mark }) => {
+      vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+      mark();
+
+      const sentry = await import("../sentry");
+
+      expect(captured).toHaveLength(1);
+      expect(captured[0]?.tracesSampleRate).toBe(0);
+      expect(captured[0]?.profilesSampleRate).toBe(0);
+      const spool = await import("@traycer/protocol/config/crash-report-spool");
+      sentry.selectSandboxReportSpool(config.environment);
+      await sendThroughCapturedTransport();
+
+      const folder = spool.crashReportSpoolDir(hostHomeDir(config.environment));
+      const entries = await spool.listSpooledCrashReports(folder, Date.now());
+      expect(entries).toHaveLength(1);
+      expect(ingest.requestCount()).toBe(0);
+    },
+  );
+
+  it("on a computer, sends through the native transport and creates no spool folder", async () => {
     vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
-    vi.stubEnv("TRAYCER_SANDBOX", "1");
 
-    await import("../sentry");
+    const sentry = await import("../sentry");
 
-    expect(captured).toHaveLength(0);
+    expect(captured).toHaveLength(1);
+    sentry.selectSandboxReportSpool(config.environment);
+    await sendThroughCapturedTransport();
+    expect(ingest.requestCount()).toBe(1);
+    expect(existsSync(spoolFolder())).toBe(false);
   });
 
-  it("starts no client where the image marked the host home", async () => {
+  it("with TRAYCER_SANDBOX=1 and an unusable location record, still starts the client and sends nothing", async () => {
     vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+    vi.stubEnv("TRAYCER_SANDBOX", "1");
+    const record = dataLocationRecordPath(osHome.dir);
+    mkdirSync(dirname(record), { recursive: true });
+    writeFileSync(record, "{ not json");
+
+    const sentry = await import("../sentry");
+
+    expect(captured).toHaveLength(1);
+    expect(() => {
+      sentry.selectSandboxReportSpool(config.environment);
+    }).not.toThrow();
+    await sendThroughCapturedTransport();
+    expect(ingest.requestCount()).toBe(0);
+  });
+
+  it("with no reporting address starts no client and reads no file", async () => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", undefined);
     mkdirSync(hostHomeDir(config.environment), { recursive: true });
     writeFileSync(MARKER(), "sandbox");
+    reads.hostHomeDir.mockClear();
+    reads.spoolSentryEnvelopesTo.mockClear();
 
-    await import("../sentry");
+    const sentry = await import("../sentry");
+    sentry.selectSandboxReportSpool(config.environment);
 
     expect(captured).toHaveLength(0);
+    expect(reads.hostHomeDir).not.toHaveBeenCalled();
+    expect(reads.spoolSentryEnvelopesTo).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -174,12 +307,4 @@ describe("CLI Sentry init", () => {
       expect(captured).toHaveLength(1);
     },
   );
-
-  it("starts the client once on a computer: no mark in the process and none in the host home", async () => {
-    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
-
-    await import("../sentry");
-
-    expect(captured).toHaveLength(1);
-  });
 });

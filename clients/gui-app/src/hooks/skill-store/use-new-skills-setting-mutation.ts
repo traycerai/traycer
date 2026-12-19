@@ -4,6 +4,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
@@ -51,4 +52,17 @@ export function useNewSkillsSettingChange(
       toastFromAuthError(error, "Couldn't change how new skills start.");
     },
   });
+}
+
+/**
+ * Whether a New skills setting change for this environment is in flight.
+ * Counted by key so an in-flight write stays locked across pick switches.
+ */
+export function useNewSkillsSettingChanging(environmentId: string): boolean {
+  const { userId } = useSkillStoreViewer();
+  return (
+    useIsMutatingOf({
+      mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
+    }) > 0
+  );
 }

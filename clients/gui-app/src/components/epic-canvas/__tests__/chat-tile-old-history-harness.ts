@@ -23,6 +23,8 @@ import {
   chatHarness,
   emitChatSnapshot,
   EPIC_ID,
+  QUEUED_CONTENT,
+  queuedPromptItem,
   renderChatTile,
 } from "./chat-tile-queue-edit-harness";
 
@@ -269,3 +271,30 @@ export const FOLDED_AT_NEW_MESSAGE: ChatOldHistory = {
   messageId: NEW_MESSAGE_ID,
   at: CUT_AT,
 };
+
+const HER_ITEM_ID = "her";
+/** Her message, queued while an old turn is still running, then the fold at it. */
+export const HER_MESSAGE_ID = `message-${HER_ITEM_ID}`;
+
+const FOLDED_AT_HER_MESSAGE: ChatOldHistory = {
+  version: 1,
+  state: "folded",
+  messageId: HER_MESSAGE_ID,
+  at: CUT_AT,
+};
+
+/** Her row in the transcript: the turn rail's tick for it carries the id too. */
+export function herRow(): string {
+  return `[data-testid="chat-messages-scroll"] [data-message-id="${HER_MESSAGE_ID}"]`;
+}
+
+/** The host queues her message and, accepting it, folds the old conversation at it. */
+export function hostQueuesAndFolds(): void {
+  // A later revision of the chat's record: the host's fold after its accept.
+  publishBot(FOLDED_AT_HER_MESSAGE, 3);
+  act(() => {
+    emitChatSnapshot(chatHarness.callbacks(), "owner", [
+      { ...queuedPromptItem(HER_ITEM_ID, QUEUED_CONTENT), createdAt: 9_000 },
+    ]);
+  });
+}

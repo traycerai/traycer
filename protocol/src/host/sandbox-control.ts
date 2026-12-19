@@ -368,6 +368,12 @@ export interface SandboxSummary {
    * offers neither.
    */
   readonly handoff?: SandboxHandoffOffer;
+  /**
+   * `true` when a setup build owns this sandbox and the server removes it when
+   * the build ends; `false` when the server reports it is not one; absent when
+   * the server or host is too old to say.
+   */
+  readonly setupBuild?: boolean;
 }
 
 /**
@@ -626,6 +632,9 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // An unreadable offer (a verb newer than this build) must not fail the
     // row; the row then offers neither verb.
     handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
+    // An unreadable value must not fail the row, and with it the whole
+    // sandbox list; the row then reads as one the server does not say.
+    setupBuild: z.boolean().optional().catch(undefined),
   }),
 );
 

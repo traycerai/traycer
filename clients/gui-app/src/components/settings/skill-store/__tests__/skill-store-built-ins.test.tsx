@@ -1,11 +1,12 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SkillStoreShell,
   listedSkill,
   mountSidebarCount,
   mountSkillsPage,
+  needsApprovalRowButton,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -48,8 +49,7 @@ describe("a built-in's copy in the person's list", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    expect(within(strip).getByText("bundled")).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "bundled", false)).toBeTruthy();
   });
 
   it("counts a change waiting on it in the sidebar for a reviewer", async () => {

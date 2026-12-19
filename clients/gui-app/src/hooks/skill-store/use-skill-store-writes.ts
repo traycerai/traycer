@@ -21,6 +21,7 @@ import {
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   isSkillListOf,
   skillStoreMutationKeys,
@@ -36,19 +37,26 @@ import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   skillName,
+  skillSourceOf,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
+  type SkillRepositoryImportAnswer,
+  type SkillRepositoryScanAnswer,
+  type SkillSource,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  importSkillRepository,
+  scanSkillRepository,
   writeSkillStore,
   type SkillStoreCaller,
   type SkillStoreWriteAnswer,
 } from "@/lib/skill-store/skill-store-call";
 import {
-  RESET_TO_TRAYCERS,
   sayChangedWhileLooking,
+  skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -216,6 +224,9 @@ export function useSkillStoreWrite<TVariables>(
       queryClient.isMutating({
         mutationKey: skillStoreMutationKeys.onSkill(skillId),
       }) !== 0 ||
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.anyBulkSettle(),
+      }) !== 0 ||
       (otherSkillId !== null &&
         queryClient.isMutating({
           mutationKey: skillStoreMutationKeys.onSkill(otherSkillId),
@@ -234,10 +245,13 @@ export function useSkillStoreWrite<TVariables>(
  * else's.
  */
 export function useSkillWriteOnItsWay(skillId: string | null): boolean {
-  return (
+  const single =
     useIsMutatingOf({ mutationKey: skillStoreMutationKeys.onSkill(skillId) }) >
-    0
-  );
+    0;
+  const bulk =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyBulkSettle() }) >
+    0;
+  return single || bulk;
 }
 
 function changedNotice(
@@ -251,69 +265,78 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
+      case "mode_set":
       case "adopted":
         return null;
     }
   };
 }
 
-/** Frozen on (`true`) or off. Offered to the skill's reviewer, also while a change waits. */
-export function useSkillFreeze(
+/** Sets a skill's three-value mode. Offered to the skill's reviewer, also while a change waits. */
+export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
-): UseMutationResult<SkillWriteResult, Error, boolean> {
+  onWritten: ((mode: SkillMode, answer: SkillWritten) => void) | null,
+): UseMutationResult<SkillWriteResult, Error, SkillMode> {
   const name = skillName(skill);
+  const source = skillSourceOf(skill);
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "freeze"),
+    skillStoreMutationKeys.write(skill.skillId, "set-mode"),
     {
-      failure: (frozen: boolean) => freezeFailure(name, frozen),
-      prepare: (_caller, frozen: boolean) => freezeWrite(skill.skillId, frozen),
+      failure: () => setModeFailure(name),
+      prepare: (_caller, mode: SkillMode) =>
+        setModeWrite(skill.skillId, mode, source),
       otherSkillId: null,
-      onWritten: null,
+      onWritten,
     },
   );
 }
 
-export function freezeWrite(skillId: string, frozen: boolean): SkillWrite {
+export function setModeWrite(
+  skillId: string,
+  mode: SkillMode,
+  source: SkillSource | null,
+): SkillWrite {
+  const label = skillModeLabel(mode, source);
   return {
     operation: {
-      kind: "freeze",
+      kind: "set_mode",
       skillId,
-      frozen,
-      reason: frozen ? "Frozen" : "Unfrozen",
+      mode,
+      reason: mode === "follows" ? `Switched to ${label}` : `Set to ${label}`,
     },
-    notice: frozen ? frozenNotice : unfrozenNotice,
+    notice: (answer) => modeSetNotice(answer, mode, source),
   };
 }
 
-export function freezeFailure(name: string, frozen: boolean): string {
-  return frozen ? `Couldn't freeze ${name}.` : `Couldn't unfreeze ${name}.`;
+export function setModeFailure(name: string): string {
+  return `Couldn't update ${name}.`;
 }
 
 export function removeFailure(name: string): string {
   return `Couldn't remove ${name}.`;
 }
 
-/** A freeze takes out of use each change that was in use where it was made. */
-function frozenNotice(answer: SkillWritten): string | null {
-  if (answer.outcome !== "frozen") return null;
+function modeSetNotice(
+  answer: SkillWritten,
+  mode: SkillMode,
+  source: SkillSource | null,
+): string | null {
+  if (answer.outcome !== "mode_set") return null;
+  const label = skillModeLabel(mode, source);
+  if (mode === "self_evolving") {
+    const released = answer.released.length;
+    if (released === 0) return `Set to ${label}.`;
+    if (released === 1)
+      return `Set to ${label}. The waiting change is now in use.`;
+    return `Set to ${label}. ${String(released)} waiting changes are now in use.`;
+  }
   const held = answer.held.length;
-  if (held === 0) return "Frozen";
-  if (held === 1) return "Frozen. A change that was in use now waits.";
-  return `Frozen. ${String(held)} changes that were in use now wait.`;
-}
-
-/** An unfreeze puts each waiting change into use where it was made. */
-function unfrozenNotice(answer: SkillWritten): string | null {
-  if (answer.outcome !== "unfrozen") return null;
-  const released = answer.released.length;
-  if (released === 0) return "Unfrozen";
-  if (released === 1) return "Unfrozen. The waiting change is now in use.";
-  return `Unfrozen. ${String(released)} waiting changes are now in use.`;
+  if (held === 0) return `Set to ${label}.`;
+  if (held === 1) return `Set to ${label}. A change that was in use now waits.`;
+  return `Set to ${label}. ${String(held)} changes that were in use now wait.`;
 }
 
 /**
@@ -327,7 +350,7 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove, Reset, Applies to and Restore this version take it, or
+ * The skill as Remove, Applies to and Restore this version take it, or
  * null where there is no version for them to build on. A change waiting on
  * the skill also stops them; the caller asks that of the skill, and says so.
  */
@@ -417,39 +440,6 @@ export function useSkillRestore(
 }
 
 /**
- * Reset a customized built-in to Traycer's text: a restore of the version it
- * last settled against, offered only to its reviewer, so it is never held for
- * approval.
- */
-export function useSkillReset(
-  environmentId: string,
-  skill: ChangeableSkill,
-  onWritten: () => void,
-): UseMutationResult<SkillWriteResult, Error, string> {
-  return useSkillStoreWrite(
-    environmentId,
-    skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "restore"),
-    {
-      failure: () => `Couldn't reset ${skill.name}.`,
-      prepare: (_caller, traycersVersion: string) => ({
-        operation: {
-          kind: "restore",
-          skillId: skill.skillId,
-          base: skill.base,
-          version: traycersVersion,
-          reason: RESET_TO_TRAYCERS,
-        },
-        notice: (answer) =>
-          answer.outcome === "live" ? RESET_TO_TRAYCERS : null,
-      }),
-      otherSkillId: null,
-      onWritten: () => onWritten(),
-    },
-  );
-}
-
-/**
  * The reviewer's choice on a waiting change. Accepting a new skill also sets
  * its lock, as its review's "Once accepted" says; null keeps the lock of any
  * other skill.
@@ -459,6 +449,7 @@ export type SkillSettlement =
       readonly choice: "accept";
       readonly change: WaitingChange;
       readonly frozen: boolean | null;
+      readonly mode?: SkillMode | null;
     }
   | { readonly choice: "decline" };
 
@@ -483,6 +474,15 @@ export function useSkillSettle(
       prepare: (_caller, settlement: SkillSettlement) => {
         const accept = settlement.choice === "accept";
         const replaced = skill.waiting.map((waiting) => waiting.version);
+        const settledMode =
+          accept && settlement.mode !== undefined ? settlement.mode : null;
+        let settledFrozen: boolean | null = null;
+        if (accept) {
+          settledFrozen =
+            settledMode !== null
+              ? settledMode !== "self_evolving"
+              : settlement.frozen;
+        }
         return {
           settles: replaced,
           operation: {
@@ -492,7 +492,8 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
-            frozen: accept ? settlement.frozen : null,
+            frozen: settledFrozen,
+            ...(settledMode !== null ? { mode: settledMode } : {}),
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;
@@ -525,6 +526,238 @@ function settledResult(
   if (settlement.choice === "accept")
     return { version: settlement.change.version };
   return skill.shared === null ? { gone: true } : { version: skill.shared };
+}
+
+export type SkillBulkSettleInput =
+  | {
+      readonly choice: "accept";
+      readonly targets: readonly {
+        readonly skill: ListedSkill;
+        readonly change: WaitingChange;
+      }[];
+    }
+  | {
+      readonly choice: "decline";
+      readonly skills: readonly ListedSkill[];
+    };
+
+export interface SkillBulkSettleResult {
+  readonly choice: "accept" | "decline";
+  readonly total: number;
+  readonly settled: readonly {
+    readonly skill: ListedSkill;
+    readonly settlement: SkillSettlement;
+    readonly versions: readonly string[];
+  }[];
+  readonly stale: number;
+  readonly failed: number;
+  readonly firstError: Error | null;
+}
+
+/**
+ * Bulk Accept or Decline across selected waiting skills. Runs reconciliations
+ * sequentially so PostgreSQL's per-environment revision update never collides
+ * under RepeatableRead, then clears settled waiting entries from cached lists
+ * and re-reads. New skills accepted in bulk default to Frozen.
+ */
+export function useSkillBulkSettle(
+  environmentId: string,
+): UseMutationResult<SkillBulkSettleResult, Error, SkillBulkSettleInput> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const press = useWritePress();
+  const mutationKey = skillStoreMutationKeys.bulkSettle(environmentId);
+  const written = usePressCapturedMutation<
+    SkillBulkSettleResult,
+    Error,
+    SkillBulkSettleInput,
+    WritePress
+  >(press, {
+    mutationKey,
+    mutationFn: (
+      input: SkillBulkSettleInput,
+      write: WritePress,
+    ): Promise<SkillBulkSettleResult> =>
+      failedOnPress(
+        write,
+        "skills.write",
+        null,
+        async (): Promise<SkillBulkSettleResult> => {
+          if (writePressEnded(write))
+            throw pressEndedError(write, "skills.write", null, null);
+          if (auth === null || userId === null)
+            throw new Error("Sign in again.");
+          const caller = { auth, environmentId, userId };
+          const items: readonly {
+            readonly skill: ListedSkill;
+            readonly settlement: SkillSettlement;
+          }[] =
+            input.choice === "accept"
+              ? input.targets.map(({ skill, change }) => ({
+                  skill,
+                  settlement: {
+                    choice: "accept",
+                    change,
+                    frozen: isNewSkill(skill) ? true : null,
+                  },
+                }))
+              : input.skills.map((skill) => ({
+                  skill,
+                  settlement: { choice: "decline" },
+                }));
+          const settled: {
+            readonly skill: ListedSkill;
+            readonly settlement: SkillSettlement;
+            readonly versions: readonly string[];
+          }[] = [];
+          let stale = 0;
+          let failed = 0;
+          let firstError: Error | null = null;
+          for (const { skill, settlement } of items) {
+            const accept = settlement.choice === "accept";
+            const replaced = skill.waiting.map((waiting) => waiting.version);
+            const operation = {
+              kind: "reconcile",
+              skillId: skill.skillId,
+              base: skill.shared,
+              replaced,
+              result: settledResult(skill, settlement),
+              reason: accept ? "Accepted" : "Declined",
+              frozen: accept ? settlement.frozen : null,
+            };
+            try {
+              const answer = await sendOnPress(
+                write,
+                "skills.write",
+                null,
+                () => writeSkillStore(caller, operation),
+              );
+              if (answer.kind === "stale") stale += 1;
+              else if (answer.answer.outcome === "live")
+                settled.push({ skill, settlement, versions: replaced });
+              else failed += 1;
+            } catch (error) {
+              if (
+                error instanceof SupersededAuthEraError ||
+                error instanceof SettingsSaveSignInEndedError
+              )
+                throw error;
+              if (writePressEnded(write))
+                throw pressEndedError(write, "skills.write", null, error);
+              failed += 1;
+              if (firstError === null)
+                firstError =
+                  error instanceof Error ? error : new Error(String(error));
+            }
+          }
+          return {
+            choice: input.choice,
+            total: items.length,
+            settled,
+            stale,
+            failed,
+            firstError,
+          };
+        },
+      ),
+    onSuccess: (result) => {
+      const { choice, total, settled, stale, failed, firstError } = result;
+      if (total === 0) return;
+      if (settled.length === total) {
+        if (total === 1) {
+          toast.success(settledNotice(settled[0].skill, settled[0].settlement));
+        } else {
+          toast.success(
+            choice === "accept"
+              ? `Accepted ${String(settled.length)} changes.`
+              : `Declined ${String(settled.length)} changes.`,
+          );
+        }
+        return;
+      }
+      if (settled.length === 0 && stale > 0 && failed === 0) {
+        sayChangedWhileLooking();
+        return;
+      }
+      if (settled.length === 0 && failed > 0) {
+        const fallback =
+          choice === "accept"
+            ? "Couldn't accept the selected changes."
+            : "Couldn't decline the selected changes.";
+        if (firstError !== null) toastFromAuthError(firstError, fallback);
+        else toast.error(fallback);
+        return;
+      }
+      const verb = choice === "accept" ? "Accepted" : "Declined";
+      toast.info(
+        `${verb} ${String(settled.length)} of ${String(total)}. The rest changed or couldn't be saved.`,
+      );
+    },
+    onError: (error, input) => {
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(
+        error,
+        input.choice === "accept"
+          ? "Couldn't accept the selected changes."
+          : "Couldn't decline the selected changes.",
+      );
+    },
+    onSettled: async (result) => {
+      const isList = (query: Query): boolean =>
+        isSkillListOf(userId, query.queryKey);
+      await queryClient.cancelQueries({ predicate: isList });
+      if (result !== undefined && result.settled.length > 0) {
+        const settledItems = result.settled;
+        changeSkillListsLocally(queryClient, userId, (list) =>
+          settledItems.reduce(
+            (current, item) =>
+              withoutSettled(current, item.skill.skillId, item.versions),
+            list,
+          ),
+        );
+      }
+      const changing = skillStoreQueryKeys.changing(userId, environmentId);
+      const reread = Promise.all([
+        queryClient.invalidateQueries({ queryKey: changing }),
+        queryClient.invalidateQueries({
+          predicate: (query) =>
+            isList(query) && !matchQuery({ queryKey: changing }, query),
+        }),
+      ]);
+      const rounds = skillStoreQueryKeys.reviewRounds(userId);
+      void queryClient
+        .cancelQueries({ queryKey: rounds })
+        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+      await reread;
+    },
+  });
+  const mutate: UseMutateFunction<
+    SkillBulkSettleResult,
+    Error,
+    SkillBulkSettleInput
+  > = (variables, options) => {
+    if (
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.anyBulkSettle(),
+      }) !== 0 ||
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.anyWrite(),
+      }) !== 0
+    )
+      return;
+    written.mutate(variables, options);
+  };
+  return { ...written, mutate };
+}
+
+/** Whether any single-skill or bulk skill-store write is in flight. */
+export function useSkillAnyWriteOnItsWay(): boolean {
+  const single =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyWrite() }) > 0;
+  const bulk =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyBulkSettle() }) >
+    0;
+  return single || bulk;
 }
 
 function withoutSettled(
@@ -564,8 +797,7 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
+      case "mode_set":
       case "adopted":
         return null;
     }
@@ -667,4 +899,125 @@ export function useSkillAdd(
       onWritten: null,
     },
   );
+}
+
+/** Scans a GitHub repository reference for valid skills in `environmentId`. */
+export function useSkillRepositoryScan(
+  environmentId: string,
+): UseMutationResult<SkillRepositoryScanAnswer, Error, string> {
+  const { auth, userId } = useSkillStoreViewer();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryScanAnswer,
+    Error,
+    string,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `scan:${environmentId}`,
+      "repository-scan",
+    ),
+    mutationFn: (input: string, write: WritePress) =>
+      failedOnPress(write, "skills.repository.scan", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.scan", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        return sendOnPress(write, "skills.repository.scan", null, () =>
+          scanSkillRepository({ auth, environmentId, userId }, input),
+        );
+      }),
+  });
+}
+
+export interface SkillRepositoryImportInput {
+  readonly source: {
+    readonly owner: string;
+    readonly repo: string;
+    readonly refKind: "branch" | "pinned";
+    readonly ref: string;
+    readonly commitSha: string;
+    readonly subpath: string;
+  };
+  readonly skillNames: readonly string[];
+  readonly appliesTo: AppliesTo;
+  readonly mode: SkillMode;
+}
+
+/** Imports selected skills from a scanned GitHub repository commit. */
+export function useSkillRepositoryImport(
+  environmentId: string,
+): UseMutationResult<
+  SkillRepositoryImportAnswer,
+  Error,
+  SkillRepositoryImportInput
+> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryImportAnswer,
+    Error,
+    SkillRepositoryImportInput,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `import:${environmentId}`,
+      "repository-import",
+    ),
+    mutationFn: (input: SkillRepositoryImportInput, write: WritePress) =>
+      failedOnPress(write, "skills.repository.import", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.import", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        return sendOnPress(write, "skills.repository.import", null, () =>
+          importSkillRepository(
+            { auth, environmentId, userId },
+            {
+              source: input.source,
+              skillNames: input.skillNames,
+              appliesTo: appliesToWire(input.appliesTo),
+              mode: input.mode,
+            },
+          ),
+        );
+      }),
+    onSuccess: (result) => {
+      const count = result.skills.length;
+      if (count === 0) {
+        toast.info("All selected skills are already here.");
+        return;
+      }
+      const anyWaiting = result.skills.some((s) => s.status === "waiting");
+      if (anyWaiting) {
+        toast.success("Sent for approval");
+      } else {
+        toast.success(
+          count === 1
+            ? "Imported 1 skill."
+            : `Imported ${String(count)} skills.`,
+        );
+      }
+    },
+    onError: (error) => {
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(error, "Couldn't import these skills.");
+    },
+    onSettled: async () => {
+      const isList = (query: Query): boolean =>
+        isSkillListOf(userId, query.queryKey);
+      await queryClient.cancelQueries({ predicate: isList });
+      const changing = skillStoreQueryKeys.changing(userId, environmentId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: changing }),
+        queryClient.invalidateQueries({
+          predicate: (query) =>
+            isList(query) && !matchQuery({ queryKey: changing }, query),
+        }),
+      ]);
+      const rounds = skillStoreQueryKeys.reviewRounds(userId);
+      void queryClient
+        .cancelQueries({ queryKey: rounds })
+        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+    },
+  });
 }

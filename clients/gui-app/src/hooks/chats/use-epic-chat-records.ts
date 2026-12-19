@@ -13,7 +13,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
-  type ChatRecordSummaryV113,
+  type ChatRecordSummaryV114,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -199,7 +199,7 @@ interface ChatRecordListAnswer {
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV113[] | null;
+  readonly chats: readonly ChatRecordSummaryV114[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the
@@ -286,42 +286,47 @@ function applyChatRecordAnswer(
   // one answer twice makes the second apply see the first as a newer
   // write, so the store reports a partial snapshot and drops both stamps.
   if (state.chatRecordListAnswerSequence === answer.answerSequence) return;
-  state.recordChatPublicationRedirectRevision(
-    answer.publicationRedirectRevision,
-    answer.publicationRedirectRevisionSupported,
-    answer.answerSequence,
-    answer.chats === null
-      ? null
-      : answer.chats
-          .filter(
-            (row) =>
-              row.ownerEpoch !== null &&
-              isChatVisibleToUser(
-                row.origin,
-                row.ownerUserId,
-                viewerUserId,
-                viewerUserId,
-              ),
-          )
-          .map((row) => row.chatId),
-  );
   if (answer.chats !== null) {
-    // The fence is used as captured. It was read from THIS store, because
-    // the generation is in the cache key - see `ChatRecordListAnswer`.
-    state.applyChatRecords(answer.chats, answer.issuedAtSeq);
-    // `evicted` rides beside the record table, restated by every
-    // snapshot and kept across the `unchanged` arm below.
-    state.applyChatRecordEvictions(answer.chats);
-    // The chat references too, each owner's row with its public id, so a
-    // value the host no longer states does not outlive the snapshot that
-    // dropped it, and a delta written since dispatch is not undone.
-    state.applyChatRecordRefs(
-      answer.chats,
-      answer.refsIssuedAtSeq,
-      answer.publicIdStated,
-      answer.askedForViewer,
+    // One write before the rows go to the worker and one after, rather
+    // than one per plane: a large task's every store subscriber runs on
+    // each write.
+    state.applyChatRecordSnapshot({
+      revision: answer.publicationRedirectRevision,
+      supported: answer.publicationRedirectRevisionSupported,
+      answerSequence: answer.answerSequence,
+      snapshotChatIds: answer.chats
+        .filter(
+          (row) =>
+            row.ownerEpoch !== null &&
+            isChatVisibleToUser(
+              row.origin,
+              row.ownerUserId,
+              viewerUserId,
+              viewerUserId,
+            ),
+        )
+        .map((row) => row.chatId),
+      // The fence is used as captured. It was read from THIS store,
+      // because the generation is in the cache key - see
+      // `ChatRecordListAnswer`.
+      rows: answer.chats,
+      issuedAtSeq: answer.issuedAtSeq,
+      // `evicted` rides beside the record table, restated by every
+      // snapshot and kept across the `unchanged` arm below. The chat
+      // references too, each owner's row with its public id, so a value
+      // the host no longer states does not outlive the snapshot that
+      // dropped it, and a delta written since dispatch is not undone.
+      refsIssuedAtSeq: answer.refsIssuedAtSeq,
+      publicIdStated: answer.publicIdStated,
+      askedForViewer: answer.askedForViewer,
+    });
+  } else {
+    state.recordChatPublicationRedirectRevision(
+      answer.publicationRedirectRevision,
+      answer.publicationRedirectRevisionSupported,
+      answer.answerSequence,
+      null,
     );
-  } else if (answer.touched.length > 0) {
     // The `unchanged` arm. No fence: this answer carried no rows, so it
     // authorizes no omission and the snapshot watermark stays where the
     // last rows answer left it.
@@ -330,7 +335,9 @@ function applyChatRecordAnswer(
     // epic - `unchanged` with nothing touched, every 20s - and the apply
     // crosses the runtime worker's command bridge. The table would gate it
     // to nothing at the far end; not sending it costs one comparison.
-    state.applyChatRecordTouches(answer.touched);
+    if (answer.touched.length > 0) {
+      state.applyChatRecordTouches(answer.touched);
+    }
   }
 }
 

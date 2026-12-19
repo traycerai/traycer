@@ -22,7 +22,7 @@ import {
   ShadowDocumentViewer,
   type ShadowDocumentViewerProps,
 } from "../document-preview/shadow-document-viewer";
-import type { PresentationCommentScope } from "./pptx-comment-context";
+import type { FileCommentScope } from "../document-preview/file-comment-context";
 
 // A replacement deck can reuse every shape id for different content. Only the
 // exact file revision can resolve a position in its rendered element order.
@@ -40,7 +40,7 @@ function slideOf(node: HTMLElement): string {
 }
 
 function openDraft(
-  scope: PresentationCommentScope,
+  scope: FileCommentScope,
   node: HTMLElement,
   elementId: string,
 ) {
@@ -78,7 +78,7 @@ function openDraft(
 
 function enablePicking(
   wrapper: HTMLElement,
-  scope: PresentationCommentScope,
+  scope: FileCommentScope,
   elements: Map<string, HTMLElement>,
 ) {
   const ids = new Map<HTMLElement, string>();
@@ -129,7 +129,7 @@ function enablePicking(
 export function CommentablePresentation({
   scope,
   ...viewer
-}: ShadowDocumentViewerProps & { readonly scope: PresentationCommentScope }) {
+}: ShadowDocumentViewerProps & { readonly scope: FileCommentScope }) {
   const { epicId, artifactId, tileId, sha256 } = scope;
   const client = useTabHostClient();
   const supported = useFrameCommentsEnabled();

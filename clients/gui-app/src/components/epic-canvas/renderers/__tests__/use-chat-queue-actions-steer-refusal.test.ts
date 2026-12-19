@@ -6,7 +6,7 @@
  * an unfocused pane renders no dialog, so a live owner's question stays there.
  */
 import { act, renderHook, type RenderHookResult } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatActiveTurn,
@@ -28,6 +28,7 @@ import {
   type ChatSessionStoreHandle,
   type SteerRestartRefusal,
 } from "@/stores/chats/chat-session-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
@@ -1080,6 +1081,48 @@ describe("steering a queued prompt from the row", () => {
     expect(chat.handle.store.getState().steerRestartRefusals).toEqual([]);
   });
 
+  describe("with asking before ending the turn turned off", () => {
+    afterEach(() => {
+      useSettingsStore.setState({ askBeforeEndingTurn: true });
+    });
+
+    function refuseSendNow(turnRunningAtRefusal: string) {
+      useSettingsStore.setState({ askBeforeEndingTurn: false });
+      const chat = openRunningChatOn(true);
+      const { row, steerFrames } = steerFromRow(chat);
+      const [frame] = steerFrames();
+      act(() => {
+        chat.handle.store.setState({
+          activeTurn: runningTurn(turnRunningAtRefusal),
+        });
+        ack(chat.callbacks, {
+          clientActionId: frame.clientActionId,
+          action: "queueSteerNow",
+          refusedUnconfirmed: true,
+          steerRestartReasons: ["settings"],
+        });
+      });
+      return { row, steerFrames };
+    }
+
+    it("confirms a refusal that names the turn the press was made against, without a dialog", () => {
+      const { row, steerFrames } = refuseSendNow("turn-1");
+
+      expect(steerFrames().map((frame) => frame.restartConfirmed)).toEqual([
+        false,
+        true,
+      ]);
+      expect(row.result.current.steerRestart.open).toBe(false);
+    });
+
+    it("still asks when the refusal names a different turn", () => {
+      const { row, steerFrames } = refuseSendNow("turn-2");
+
+      expect(steerFrames()).toHaveLength(1);
+      expect(row.result.current.steerRestart.open).toBe(true);
+    });
+  });
+
   it("asks locally about a model change on a host that predates restart confirmation, sending nothing yet", () => {
     const chat = openRunningChatOn(false);
     const { row, steerFrames } = steerFromRow(chat);
@@ -1087,6 +1130,47 @@ describe("steering a queued prompt from the row", () => {
     expect(row.result.current.steerRestart.open).toBe(true);
     expect(row.result.current.steerRestart.changed).toContain("model");
     expect(steerFrames()).toEqual([]);
+  });
+});
+
+describe("a host's refusal that names other settings", () => {
+  it("names the agent the turn would switch to when the refused message is on another harness", () => {
+    const handle = createHandle();
+    handle.store.setState({
+      connectionStatus: "open",
+      access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      activeTurn: {
+        ...runningTurn("turn-1"),
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+      },
+      runStatus: "running",
+      queue: { status: "idle", items: [queuedRow()] },
+      steerRestartRefusals: [
+        {
+          ...refusalFrom("tile-a", "steer-1"),
+          reasons: ["settings"],
+          newSettings: SETTINGS,
+        },
+      ],
+    });
+
+    const tile = renderHook(() =>
+      useChatQueueActions(
+        tileInput(
+          handle,
+          "tile-a",
+          vi.fn<ChatActions["queueSteerNow"]>(() => null),
+        ),
+      ),
+    );
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.changed).toEqual(["agent"]);
+    expect(tile.result.current.steerRestart.agentSwitch).toEqual({
+      from: "claude",
+      to: "codex",
+    });
   });
 });
 
@@ -1128,7 +1212,11 @@ describe("explainWaitingSend", () => {
 
     expect(tile.result.current.steerRestart.open).toBe(true);
     expect(tile.result.current.steerRestart.reasons).toEqual(["settings"]);
-    expect(tile.result.current.steerRestart.changed).toEqual(["model"]);
+    expect(tile.result.current.steerRestart.changed).toEqual(["agent"]);
+    expect(tile.result.current.steerRestart.agentSwitch).toEqual({
+      from: "claude",
+      to: "codex",
+    });
     expect(tile.result.current.steerRestart.waiting).toBeNull();
 
     act(() => {
@@ -1975,6 +2063,32 @@ describe("explainWaitingSend", () => {
         });
       });
       expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+    });
+
+    it("offers nothing for a message already set to end the turn at its next step gap, and a tap sends nothing", () => {
+      const { tile, queueSteerNow } = setupWaiting({
+        activeTurn: runningTurn("turn-1"),
+        item: {
+          ...queuedRow(),
+          status: "steer_requested",
+          targetTurnId: "turn-1",
+          steerRequest: {
+            mode: "interrupt_restart",
+            targetTurnId: "turn-1",
+            requestedAt: 2,
+          },
+          settings: OTHER_SETTINGS,
+        },
+      });
+
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+
+      act(() => {
+        tile.result.current.waitingSend.open("queue-1");
+      });
+
+      expect(tile.result.current.steerRestart.open).toBe(false);
+      expect(queueSteerNow).not.toHaveBeenCalled();
     });
 
     it("keeps the same waitingSend object across an unrelated streamed-token store update", () => {

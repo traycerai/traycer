@@ -105,7 +105,9 @@ export interface EpicSessionFacts {
    * snapshot lands, where refusing everything would silently drop a legitimate
    * owner's edits. On lanes, both roles come from the status stream; workspace
    * context never supplies a provisional role. While either lane is
-   * pending the action gate returns null.
+   * pending the action gate returns the last role this task confirmed: `null`
+   * on first open and after a revocation, so only a reconnect keeps it. A write
+   * it admits is queued, and its send still waits for {@link isWritableRole}.
    */
   writeGateRole(): PermissionRole | null;
   isWritableRole(): boolean;

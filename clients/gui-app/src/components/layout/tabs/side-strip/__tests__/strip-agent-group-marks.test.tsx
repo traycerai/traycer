@@ -46,6 +46,7 @@ function agent(id: string, title: string): StripAgent {
     status: "turn",
     kind: "running",
     since: 0,
+    unread: false,
   };
 }
 
@@ -189,6 +190,7 @@ function promptRow(notification: MergedNotificationRow): StripGroupRow {
       status: "waiting",
       kind: "approval",
       since: 0,
+      unread: false,
     },
     notification,
     prompt: null,

@@ -48,6 +48,8 @@ import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
 import { useSideTabLiveAgents } from "./side-tab-live-agents";
+import { TaskCountWords } from "./count-ping";
+import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "./task-summary-bots";
 
 /**
@@ -169,8 +171,8 @@ interface TaskListTabItemProps {
   /** The section the row is in, which is also the lane it drags in. */
   readonly lane: string;
   readonly handlers: SideStripHandlers;
-  /** `null` while someone waits but the task's chats do not say how many. */
-  readonly needsYouCount: number | null;
+  /** How many conversations wait on the person; `0` for none. */
+  readonly needsYouCount: number;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
@@ -269,6 +271,7 @@ function TaskListTabItemRow(
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
             draft={row.draft}
+            unread={item.indicatorState.unreadDone}
             peopleMark={props.peopleMark}
             needsYouCount={props.needsYouCount}
             agents={agents}
@@ -283,10 +286,11 @@ function TaskListTabItemRow(
             dropIndicator={presentation.dropIndicator}
             pairPreview={presentation.pairPreview}
             dragSource={presentation.dragSource}
-            card={taskCardOf({
+            card={taskCardFor({
               tab,
               row,
               title,
+              needsYouCount: props.needsYouCount,
               onOpen: item.rootProps.onClick,
               listHostId: props.listHostId,
               environmentName: props.environmentName,
@@ -468,21 +472,27 @@ function leaderBadgeOf(badge: StripTabLeaderBadge | null): ReactNode {
   );
 }
 
-function taskCardOf(input: {
+/**
+ * The row's card, given the row's failure reading: the row reads it once, for
+ * its pills and this card's counts line alike.
+ */
+function taskCardFor(input: {
   readonly tab: HeaderTab;
   readonly row: TaskListTabRow;
   readonly title: string;
+  readonly needsYouCount: number;
   readonly onOpen: () => void;
   readonly listHostId: string | null;
   readonly environmentName: string | null;
   readonly close: SideTabRowClose | null;
-}): ReactNode {
+}): (failed: TaskFailures | null) => ReactNode {
   const { tab, row } = input;
-  if (tab.kind !== "epic") return null;
-  return (
+  if (tab.kind !== "epic") return NO_CARD;
+  const { epicId } = tab;
+  return (failed) => (
     <TaskHoverCard
       task={{
-        id: tab.epicId,
+        id: epicId,
         title: input.title,
         onOpen: input.onOpen,
         servingHostId: tab.hostId ?? input.listHostId,
@@ -490,9 +500,17 @@ function taskCardOf(input: {
         factoryBadge: row.kind === "factory" ? { color: row.badgeColor } : null,
         environmentName: input.environmentName,
         close: input.close,
+        counts: (
+          <TaskCountWords needsYouCount={input.needsYouCount} failed={failed} />
+        ),
       }}
     />
   );
+}
+
+/** A row with no card: a tab that is not a task's. */
+function NO_CARD(): ReactNode {
+  return null;
 }
 
 /** The split pair a drop on the row would make, or `null`. */
@@ -516,12 +534,13 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
  * the task tab's own reading (`hasUnreadNonTerminalFailure` on its
  * indicator), which also counts chats that are no bot, thread or worker and
  * is read from the list's host. A tab that is not a task's reads its own.
+ * Only the open task's reading is a count; the tab's is a flag.
  */
 /** The row's failed-read wrapper for `tab`, bound to the tab's own reading. */
 function failedReadFor(
   tab: HeaderTab,
   tabFailed: boolean,
-): (draw: (failed: boolean) => ReactNode) => ReactNode {
+): (draw: (failed: TaskFailures | null) => ReactNode) => ReactNode {
   return (draw) => (
     <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
   );
@@ -531,9 +550,11 @@ function RowFailedRead(props: {
   readonly tab: HeaderTab;
   /** The task tab's own reading. */
   readonly tabFailed: boolean;
-  readonly draw: (failed: boolean) => ReactNode;
+  readonly draw: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
-  if (props.tab.kind !== "epic") return props.draw(props.tabFailed);
+  if (props.tab.kind !== "epic") {
+    return props.draw(props.tabFailed ? FLAGGED_FAILURE : null);
+  }
   return (
     <TaskFailedRead taskId={props.tab.epicId} fallback={props.tabFailed}>
       {props.draw}

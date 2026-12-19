@@ -213,26 +213,42 @@ describe("useArtifactSearchAvailable against a real Epic store", () => {
     expect(availability()).toBe("yes");
   });
 
-  it("answers no once the role is lost, even when artifacts exist", async () => {
+  it("keeps search available during reconnect and hides it when the host refuses access", async () => {
     const session = await openStore("editor", ["art-1"]);
     renderProbe(session);
     expect(availability()).toBe("yes");
 
-    // A device with no writable role never runs epic file sync, so the search
-    // RPC's disk mirror never materializes; the gate hides search rather than
-    // offering a permanently "still syncing" dead end. The status lane reopens
-    // with nothing to resume: the role waits for its next answer while the
-    // records lane, and its rows, stay as they were.
     await act(async () => {
       session.lanes
         .statusCallbacks()
         .onConnectionStatus("open", null, null, null);
       await session.handle.flush();
     });
+    expect(session.handle.store.getState().permissionRole).toBeNull();
+    expect(availability()).toBe("yes");
+
+    await act(async () => {
+      session.lanes.statusCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "EPIC_ACCESS_DENIED",
+            reason: "Access to the task was revoked",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+      await session.handle.flush();
+    });
     const state = session.handle.store.getState();
     expect(state.artifacts.allIds).toEqual(["art-1"]);
-    expect(state.permissionRole).toBeNull();
-
+    expect(state.accessLost).toBe(true);
     expect(availability()).toBe("no");
   });
 
