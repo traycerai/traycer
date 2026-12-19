@@ -1096,10 +1096,13 @@ export interface OpenEpicState {
    * Hold the rows a read by id answered for `answeredForViewer`, each its id's
    * current visible winner, archived ones included. They do not answer the
    * list, and the worker drops them once the viewer has changed.
+   * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
+   * the read left: a row written after it is not replaced.
    */
   applyLookedUpChatRows: (
     records: readonly CompatibleChatRecordSummary[],
     answeredForViewer: string,
+    issuedAtSeq: number,
   ) => void;
   /**
    * Which STORE GENERATION the ingest counter above belongs to. The
@@ -1916,6 +1919,23 @@ function projectedNodeTitle(
     return state.chats.byId[nodeId].title;
   }
   return null;
+}
+
+/**
+ * Whether `value` is a slice whose `byId` holds an entry keyed `__proto__`.
+ * `replaceEqualDeep` copies entries by assignment, which would set the
+ * copy's prototype instead of keeping that entry.
+ */
+function holdsProtoEntry(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || !("byId" in value)) {
+    return false;
+  }
+  const { byId } = value;
+  return (
+    typeof byId === "object" &&
+    byId !== null &&
+    Object.hasOwn(byId, "__proto__")
+  );
 }
 
 /**
@@ -2872,7 +2892,7 @@ export function createOpenEpicStore(
     key: K,
   ): void {
     const incoming = projected[key];
-    if (incoming === undefined) return;
+    if (incoming === undefined || holdsProtoEntry(incoming)) return;
     projected[key] = replaceEqualDeep(current[key], incoming);
   }
 
@@ -6584,11 +6604,11 @@ export function createOpenEpicStore(
               payload: { mutation },
             });
           },
-          applyLookedUpChatRows: (records, answeredForViewer) => {
+          applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
             if (records.length === 0) return;
             runtime.command({
               kind: "apply-looked-up-chat-rows",
-              payload: { records, answeredForViewer },
+              payload: { records, answeredForViewer, issuedAtSeq },
             });
           },
           applyChatRecordRefDelta: (delta, answeredForViewer) => {

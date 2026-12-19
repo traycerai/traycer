@@ -121,13 +121,15 @@ export interface ChatRecordTable {
   /**
    * Rows a read by id answered, each its id's current visible winner, archived
    * ones included. Applied as point reads: they do not answer the list. A row
-   * whose identity this table saw deleted, an older revision, or another
-   * host's row of an identity held from one host is left out. Nothing when
-   * the viewer is no longer `answeredForViewer`.
+   * whose identity this table saw deleted, one the table wrote after
+   * `issuedAtSeq`, an older revision, or another host's row of an identity
+   * held from one host is left out. Nothing when the viewer is no longer
+   * `answeredForViewer`.
    */
   applyLookedUpRows(
     records: readonly CompatibleChatRecordSummary[],
     answeredForViewer: string,
+    issuedAtSeq: number,
   ): ChatRecordPublication | null;
   beginPendingCreation(
     pending: PendingChatCreation,
@@ -1168,7 +1170,7 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
-    applyLookedUpRows: (records, answeredForViewer) => {
+    applyLookedUpRows: (records, answeredForViewer, issuedAtSeq) => {
       observeViewer();
       if (getCurrentUserId() !== answeredForViewer) return null;
       // Rows that land stamp the viewer they were answered for, as every
@@ -1178,9 +1180,11 @@ export function createChatRecordTable(
       let publication: RecordTablePublication<ChatsSlice> | null = null;
       for (const record of records) {
         if (confirmedDeletions.has(identityKey(record))) continue;
-        const held = table.retainedRow(
-          recordKey(record.ownerUserId, record.chatId),
-        );
+        const key = recordKey(record.ownerUserId, record.chatId);
+        // A row written after the read left is newer than its answer, even at
+        // an equal revision.
+        if (!table.snapshotMayObserve(key, issuedAtSeq)) continue;
+        const held = table.retainedRow(key);
         if (
           held !== null &&
           (held.originHostId !== record.originHostId ||

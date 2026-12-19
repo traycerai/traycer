@@ -135,18 +135,19 @@ describe("reading chats by id", () => {
       .toEqual([["leaf"], ["middle"], ["upper"], ["control"]]);
   });
 
-  it("asks again for a parent whose read failed once the list answers, for any later ask", async () => {
+  it("asks again for a parent whose read failed once the list answers, only for an ask that names what started its walk", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     host.answer = (ids) => {
       if (ids.includes("thread-root")) throw lookupFailure("RPC_ERROR");
       return {
         kind: "rows",
         chats: ids.map((id) =>
-          lookupRow(id, {
-            archived: true,
-            archivedAt: 5,
-            threadOf: "thread-root",
-          }),
+          lookupRow(
+            id,
+            id === "thread"
+              ? { archived: true, archivedAt: 5, threadOf: "thread-root" }
+              : {},
+          ),
         ),
         absent: [],
         notChat: [],
@@ -168,8 +169,89 @@ describe("reading chats by id", () => {
     });
     ensureChatsHeld(session.store, ["control"]);
     await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests.slice(4)).toEqual([["control"]]);
 
-    expect(host.requests[4]).toEqual(["control", "thread-root"]);
+    ensureChatsHeld(session.store, ["thread"]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(host.requests.slice(4)).toEqual([["control"], ["thread-root"]]);
+  });
+
+  it("does not carry a walk edge found in one epoch of the list into the next", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = (ids) => {
+      if (ids.includes("shared-parent")) throw lookupFailure("RPC_ERROR");
+      return {
+        kind: "rows",
+        chats: ids.map((id) =>
+          lookupRow(id, {
+            archived: true,
+            archivedAt: 5,
+            threadOf: "shared-parent",
+          }),
+        ),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["first"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    session.store.getState().forgetAbsentChatIds();
+    ensureChatsHeld(session.store, ["second"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([
+      ["first"],
+      ["shared-parent"],
+      ["shared-parent"],
+      ["shared-parent"],
+      ["second"],
+      ["shared-parent"],
+      ["shared-parent"],
+      ["shared-parent"],
+    ]);
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+
+    ensureChatsHeld(session.store, ["first"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests).toHaveLength(8);
+    ensureChatsHeld(session.store, ["second"]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(host.requests[8]).toEqual(["shared-parent"]);
+  });
+
+  it("holds a row whose chat id is __proto__ as an entry of its own, once a list has answered", async () => {
+    session.store
+      .getState()
+      .applyChatRecords([lookupRow("listed", { title: "Listed" })], null);
+    host.answer = (ids) => ({
+      kind: "rows",
+      chats: ids.map((id) => lookupRow(id, { title: "Proto" })),
+      absent: [],
+      notChat: [],
+    });
+
+    ensureChatsHeld(session.store, ["__proto__"]);
+
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "__proto__"),
+      )
+      .toBe(true);
+    expect(
+      Object.entries(session.store.getState().chats.byId).map(([id, chat]) => [
+        id,
+        chat.title,
+      ]),
+    ).toEqual([
+      ["listed", "Listed"],
+      ["__proto__", "Proto"],
+    ]);
   });
 
   it("stops a walk that comes back to an id it already answered", async () => {

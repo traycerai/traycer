@@ -66,6 +66,7 @@ import {
   treeNodesEq,
   composeEpicProjection,
   readEpicRawProjectionSources,
+  setOwnEntry,
   unionChatsForConnection,
 } from "../projection-helpers";
 import type {
@@ -1132,10 +1133,10 @@ function spliceIdSlice<T>(
   for (const key of nextKeys) {
     const row = next.byId[key];
     if (Object.hasOwn(prev.byId, key) && eq(prev.byId[key], row)) {
-      byId[key] = prev.byId[key];
+      setOwnEntry(byId, key, prev.byId[key]);
       if (prev.byId[key] !== row) sameAsNext = false;
     } else {
-      byId[key] = row;
+      setOwnEntry(byId, key, row);
       identical = false;
     }
   }

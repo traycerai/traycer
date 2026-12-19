@@ -319,6 +319,7 @@ export interface EpicRecordsReplica extends Replica<
   applyLookedUpChatRows(
     records: readonly CompatibleChatRecordSummary[],
     answeredForViewer: string,
+    issuedAtSeq: number,
   ): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
@@ -1986,11 +1987,12 @@ export function createEpicRecordsReplica(
       );
     },
 
-    applyLookedUpChatRows(records, answeredForViewer): void {
+    applyLookedUpChatRows(records, answeredForViewer, issuedAtSeq): void {
       if (isDisposed()) return;
       publishRecordApply(
         chatTable,
-        () => chatTable.applyLookedUpRows(records, answeredForViewer),
+        () =>
+          chatTable.applyLookedUpRows(records, answeredForViewer, issuedAtSeq),
         (publication) => ({ chatRecords: publication.chatRecords }),
       );
     },

@@ -222,6 +222,7 @@ export interface EpicRuntimeCorePortSource {
   applyLookedUpChatRows(
     records: readonly ChatRecordSummaryV17[],
     answeredForViewer: string,
+    issuedAtSeq: number,
   ): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
@@ -1270,6 +1271,7 @@ function applyRecordPlaneCommand(
       source.applyLookedUpChatRows(
         command.payload.records,
         command.payload.answeredForViewer,
+        command.payload.issuedAtSeq,
       );
       return;
     case "apply-chat-record-delta":

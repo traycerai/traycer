@@ -653,11 +653,13 @@ export interface RuntimeCommandMap {
    * Rows a read by id answered, each its id's current visible winner, archived
    * ones included. Applied as point reads: they neither answer the list nor
    * retract what they omit. Dropped unless the worker's viewer is still the
-   * one the read was answered for.
+   * one the read was answered for. `issuedAtSeq` is the chat ingest counter
+   * when the read left: a row the table wrote after it is newer than the read.
    */
   "apply-looked-up-chat-rows": {
     readonly records: readonly CompatibleChatRecordSummary[];
     readonly answeredForViewer: string;
+    readonly issuedAtSeq: number;
   };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;

@@ -51,6 +51,7 @@ describe("a table applying the rows a read by id answered", () => {
         }),
       ],
       VIEWER,
+      table.ingestSeq(),
     );
 
     expect(published?.chatRecords.byId["archived-chat"].title).toBe("Archived");
@@ -64,6 +65,7 @@ describe("a table applying the rows a read by id answered", () => {
     const published = table.applyLookedUpRows(
       [record({ ownerUserId: "user-b" })],
       VIEWER,
+      table.ingestSeq(),
     );
 
     expect(published).toBeNull();
@@ -78,7 +80,11 @@ describe("a table applying the rows a read by id answered", () => {
       chatId: "chat-1",
     });
 
-    const published = table.applyLookedUpRows([record({})], VIEWER);
+    const published = table.applyLookedUpRows(
+      [record({})],
+      VIEWER,
+      table.ingestSeq(),
+    );
 
     expect(published).toBeNull();
   });
@@ -90,6 +96,7 @@ describe("a table applying the rows a read by id answered", () => {
     const published = table.applyLookedUpRows(
       [record({ originHostId: "host-2", title: "other host", revision: 5 })],
       VIEWER,
+      table.ingestSeq(),
     );
 
     expect(published).toBeNull();
@@ -105,10 +112,12 @@ describe("a table applying the rows a read by id answered", () => {
     const older = table.applyLookedUpRows(
       [record({ title: "older", revision: 3, docResident: true })],
       VIEWER,
+      table.ingestSeq(),
     );
     const newer = table.applyLookedUpRows(
       [record({ title: "newer", revision: 6, docResident: true })],
       VIEWER,
+      table.ingestSeq(),
     );
 
     expect(older).toBeNull();
@@ -124,7 +133,11 @@ describe("a table applying the rows a read by id answered", () => {
       reason: "deleted",
     });
 
-    const published = table.applyLookedUpRows([record({})], VIEWER);
+    const published = table.applyLookedUpRows(
+      [record({})],
+      VIEWER,
+      table.ingestSeq(),
+    );
 
     expect(published).toBeNull();
   });
@@ -143,6 +156,7 @@ describe("a table applying the rows a read by id answered", () => {
         }),
       ],
       VIEWER,
+      table.ingestSeq(),
     );
 
     expect(published?.chatRecords.allIds).toEqual(["team-chat"]);
@@ -164,7 +178,7 @@ describe("a table applying the rows a read by id answered", () => {
       record: teamRow("chat-x"),
     });
     expect(table.current().allIds).toEqual([]);
-    table.applyLookedUpRows([teamRow("chat-b")], "user-b");
+    table.applyLookedUpRows([teamRow("chat-b")], "user-b", table.ingestSeq());
     expect(table.current().allIds).toEqual([]);
 
     table.applyRecords([teamRow("chat-b")], table.ingestSeq());
@@ -179,6 +193,7 @@ describe("a table applying the rows a read by id answered", () => {
     const published = table.applyLookedUpRows(
       [record({ chatId: "__proto__", title: "Proto" })],
       VIEWER,
+      table.ingestSeq(),
     );
 
     const byId = published?.chatRecords.byId ?? {};
@@ -187,5 +202,22 @@ describe("a table applying the rows a read by id answered", () => {
       ["listed", "Listed"],
       ["__proto__", "Proto"],
     ]);
+  });
+
+  it("keeps a row a list answer wrote after the read left, even at an equal revision", () => {
+    const table = tableFor({ current: VIEWER });
+    const issued = table.ingestSeq();
+    table.applyRecords(
+      [record({ title: "new", revision: 0, docResident: true })],
+      table.ingestSeq(),
+    );
+
+    table.applyLookedUpRows(
+      [record({ title: "old", revision: 0, docResident: true })],
+      VIEWER,
+      issued,
+    );
+
+    expect(table.current().byId["chat-1"].title).toBe("new");
   });
 });

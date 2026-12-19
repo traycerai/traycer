@@ -633,7 +633,7 @@ function projectChatsSlice(
     if (!(entry instanceof Y.Map)) continue;
     const projected = projectChat(id, entry as Y.Map<unknown>, currentUserId);
     if (!projected.ownedByViewer) continue;
-    setChatEntry(byId, id, projected);
+    setOwnEntry(byId, id, projected);
     allIds.push(id);
   }
   return {
@@ -738,17 +738,17 @@ export function isChatPendingMoveOnHost(
 }
 
 /**
- * Sets `chat` as `byId`'s own entry for `id`. A chat id may be any non-empty
+ * Sets `value` as `byId`'s own entry for `id`. A chat id may be any non-empty
  * string, and a plain assignment of `"__proto__"` sets the object's prototype
  * instead of an entry, so the chat would never read as held.
  */
-function setChatEntry(
-  byId: Record<string, ChatProjection>,
+export function setOwnEntry<T>(
+  byId: Record<string, T>,
   id: string,
-  chat: ChatProjection,
+  value: T,
 ): void {
   Object.defineProperty(byId, id, {
-    value: chat,
+    value,
     enumerable: true,
     writable: true,
     configurable: true,
@@ -790,11 +790,11 @@ export function chatRecordsSlice(
         projected.userId === currentUserId &&
         existing.userId?.startsWith("env_")
       ) {
-        setChatEntry(byId, projected.id, projected);
+        setOwnEntry(byId, projected.id, projected);
         continue;
       }
     }
-    setChatEntry(byId, projected.id, projected);
+    setOwnEntry(byId, projected.id, projected);
     allIds.push(projected.id);
   }
   return { byId, allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds };
@@ -876,7 +876,7 @@ export function unionChatsSlice(
     // slice was built for this viewer.
     if (!record.ownedByViewer) continue;
     if (!Object.hasOwn(byId, id)) {
-      setChatEntry(byId, id, record);
+      setOwnEntry(byId, id, record);
       allIds.push(id);
       continue;
     }
@@ -885,7 +885,7 @@ export function unionChatsSlice(
     const merged: ChatProjection = { ...record, settings: doc.settings };
     // Preserve the previous reference when nothing actually differs, so a chat
     // present in BOTH sources does not churn its `byId` entry on every poll.
-    setChatEntry(byId, id, chatProjectionsEq(doc, merged) ? doc : merged);
+    setOwnEntry(byId, id, chatProjectionsEq(doc, merged) ? doc : merged);
   }
   return { byId, allIds };
 }

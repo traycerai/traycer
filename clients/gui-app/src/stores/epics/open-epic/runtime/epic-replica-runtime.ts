@@ -381,6 +381,7 @@ export interface EpicReplicaRuntime {
   applyLookedUpChatRows(
     records: readonly CompatibleChatRecordSummary[],
     answeredForViewer: string,
+    issuedAtSeq: number,
   ): void;
   republishRecordsForCurrentUser(): void;
   /**
@@ -2475,8 +2476,8 @@ export function createEpicReplicaRuntime(
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
-    applyLookedUpChatRows: (recordRows, answeredForViewer) => {
-      records.applyLookedUpChatRows(recordRows, answeredForViewer);
+    applyLookedUpChatRows: (recordRows, answeredForViewer, issuedAtSeq) => {
+      records.applyLookedUpChatRows(recordRows, answeredForViewer, issuedAtSeq);
     },
     applyChatRecordDelta: (delta) => {
       records.applyChatRecordDelta(delta);
