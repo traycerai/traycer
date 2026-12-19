@@ -31,6 +31,7 @@ import {
   bytesOf,
   confirmedHead,
   holdReadsOf,
+  localHead,
   payloads,
   placed,
   resetSessionReads,
@@ -80,6 +81,7 @@ const mocks = vi.hoisted(() => ({
     | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
     | null,
   toast: vi.fn<(message: string) => void>(),
+  openTile: vi.fn<(intent: TileOpenIntent) => null>(() => null),
   sessionClient: null as HostClient<
     import("@/lib/host").HostRpcRegistry
   > | null,
@@ -109,7 +111,7 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTile: (_intent: TileOpenIntent) => null,
+    openTile: mocks.openTile,
   }),
 }));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
@@ -496,6 +498,7 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
     mocks.history = null;
     mocks.openPageLink = null;
     mocks.toast.mockClear();
+    mocks.openTile.mockClear();
     scopeInUse.current = SCOPE;
     chat.reads = [];
     chat.refused.clear();
@@ -1196,7 +1199,12 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
   });
 
   describe("a page whose folders no longer meet the artifact's", () => {
-    it("serves the captured bytes but refuses its relative links, which would name the wrong place", async () => {
+    const MOVED_LINK = {
+      pagePath: "plans/docs/guide.html",
+      pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
+    };
+
+    async function mountMovedGuide(): Promise<ArtifactSource> {
       mocks.history = historyWithHead();
       rig.lane.upsert([
         placed(PLANS_PARENT, null),
@@ -1205,11 +1213,16 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
           confirmedHead({ "guide.html": HEAD_SHA }, 2_000),
         ),
       ]);
+      return mountToFrame(stampWith({ "docs/guide.html": STAMPED_FILE }), true);
+    }
 
-      const source = await mountToFrame(
-        stampWith({ "docs/guide.html": STAMPED_FILE }),
-        true,
-      );
+    function openLink(href: string): void {
+      if (mocks.openPageLink === null) throw new Error("no link opener");
+      mocks.openPageLink({ href, ...MOVED_LINK }, new AbortController().signal);
+    }
+
+    it("serves the captured bytes but refuses its relative links, which would name the wrong place", async () => {
+      const source = await mountMovedGuide();
 
       expect([source.treePath, source.entryPath]).toEqual([
         "plans",
@@ -1218,17 +1231,88 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(deliveredBytes(await readOf(source, STAMP_SHA))).toEqual(
         FIRST_PAGE_BYTES,
       );
-      if (mocks.openPageLink === null) throw new Error("no link opener");
-      mocks.openPageLink(
-        {
-          href: "notes.md",
-          pagePath: "plans/docs/guide.html",
-          pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
-        },
-        new AbortController().signal,
-      );
+      openLink("notes.md");
       expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
       expect(rig.questions.requests("resolvePaths")).toEqual([]);
+    });
+
+    it("opens a rooted link from that page, which names the same place from any folder", async () => {
+      await mountMovedGuide();
+      rig.questions.answer("resolvePaths", (request) => ({
+        kind: "answer",
+        paths: request.paths.map((path) => ({
+          path,
+          resolved: {
+            result: "artifact",
+            artifactId: "top-html",
+            artifactKind: "html",
+            title: "Top",
+            naming: "confirmed",
+            object: { coverage: "unavailable" },
+          },
+        })),
+      }));
+
+      openLink("/research/top/");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.openTile.mock.calls[0][0].node).toMatchObject({
+        id: "top-html",
+      });
+      expect(rig.questions.requests("resolvePaths")).toEqual([
+        { epicId: EPIC_ID, paths: ["research/top"] },
+      ]);
+      expect(mocks.toast).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a local head with no capture time", () => {
+    beforeEach(() => {
+      mocks.history = historyWithHead();
+      rig.lane.upsert([pageEntry(null, {})]);
+      rig.lane.setLocalContent("page", localHead({ "index.html": HEAD_SHA }));
+    });
+
+    it("shows the head's page when the reader picks Latest, mounted at the row's folder and read through the pin's reader, with live outside lookup", async () => {
+      await mountToFrame(PAGE_STAMP, true);
+
+      await pickFromVersionMenu(/Latest/);
+
+      const latest = latestSource();
+      expect(shaOf(latest, "index.html")).toBe(HEAD_SHA);
+      expect([latest.treePath, latest.entryPath]).toEqual([
+        "report",
+        "index.html",
+      ]);
+      expect(deliveredBytes(await readOf(latest, HEAD_SHA))).toEqual(
+        FIRST_PAGE_BYTES,
+      );
+      expect(sessionReads.map((read) => read.sha256)).toEqual([HEAD_SHA]);
+      expect(chat.reads).toEqual([]);
+      const controller = new AbortController();
+      void Promise.resolve(
+        latest.resolveOutsideReference(OUTSIDE_PATH, controller.signal),
+      ).catch(() => undefined);
+      await waitFor(() => {
+        expect(rig.questions.requests("resolvePaths")).toEqual([
+          { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
+        ]);
+      });
+      controller.abort();
+    });
+
+    it("stands in for a capture whose file is gone, with Showing latest and the picker", async () => {
+      const capture = await mountToFrame(PAGE_STAMP, true);
+
+      await loseCapture(capture, STAMP_SHA);
+
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
+      expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
+      expect(
+        screen.getByRole("button", { name: /HTML version history/ }),
+      ).toBeTruthy();
     });
   });
 

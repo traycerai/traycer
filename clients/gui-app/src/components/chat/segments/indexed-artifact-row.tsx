@@ -51,8 +51,11 @@ interface CardPage extends IndexPageMount {
 
 /** The artifact's current version, from one content pin answer. */
 interface LatestPage extends CardPage {
-  /** The bundle as the picker reads it. */
-  readonly selection: HtmlArtifactVersionSelection;
+  /**
+   * The bundle as the picker reads it: `null` for a local head with no known
+   * capture time, which still shows but matches no version in the history.
+   */
+  readonly selection: HtmlArtifactVersionSelection | null;
 }
 
 /** What a card shows, and whether that is the artifact's current version. */
@@ -85,19 +88,19 @@ function useLatestPage(
   const capturedAt = head?.capturedAt ?? null;
   return useMemo(
     () =>
-      manifest === null ||
-      mount === null ||
-      readSpan === null ||
-      capturedAt === null
+      manifest === null || mount === null || readSpan === null
         ? null
         : {
             manifest,
             ...mount,
             readSpan,
-            selection: {
-              manifest: { files: manifest.files, capturedAt },
-              entryPath: mount.entryPath,
-            },
+            selection:
+              capturedAt === null
+                ? null
+                : {
+                    manifest: { files: manifest.files, capturedAt },
+                    entryPath: mount.entryPath,
+                  },
           },
     [manifest, mount, readSpan, capturedAt],
   );

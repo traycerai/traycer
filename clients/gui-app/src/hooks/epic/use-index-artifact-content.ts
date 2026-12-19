@@ -508,7 +508,7 @@ export function useIndexArtifactContent(
 /**
  * A page held to where its artifact is placed: only while the artifact's pin
  * answers with the folder the page is mounted in does the page resolve its
- * links against where the artifact is.
+ * relative links against where the artifact is.
  */
 export interface PagePlacement {
   /** Whether the page is where its artifact is placed now. */
@@ -524,7 +524,7 @@ export interface PagePlacement {
 /**
  * The placement of a page mounted where its artifact is not, such as a
  * saved page whose folders no longer meet the artifact's: it never holds, so
- * its relative links open nothing.
+ * its relative links open nothing, while its rooted links need no placement.
  */
 const UNPLACED_PAGE: PagePlacement = {
   holds: () => false,
