@@ -12,14 +12,27 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const CHANNEL_FRAME_MAX_BYTES = 4096;
 
 test.describe("a frame on the app's input channel", () => {
-  async function openChannel(page: Page, engine: string): Promise<number> {
-    await page.goto(`${fixture("data-channel-message-size")}?engine=${engine}`);
+  async function openChannel(
+    page: Page,
+    engine: string,
+    maxMessageSizeCap: number | null,
+  ): Promise<number> {
+    const query =
+      maxMessageSizeCap === null
+        ? `engine=${engine}`
+        : `engine=${engine}&maxMessageSize=${String(maxMessageSizeCap)}`;
+    await page.goto(`${fixture("data-channel-message-size")}?${query}`);
     const maxMessageSize = await page.evaluate(() => {
       const probe = window.__dataChannelMessageSize;
       if (probe === undefined) throw new Error("fixture did not load");
       return probe.open();
     });
-    expect(maxMessageSize).toBeGreaterThan(CHANNEL_FRAME_MAX_BYTES);
+    if (maxMessageSizeCap === null) {
+      expect(maxMessageSize).toBeGreaterThan(CHANNEL_FRAME_MAX_BYTES);
+    } else {
+      expect(maxMessageSize).toBe(maxMessageSizeCap);
+      expect(maxMessageSize).toBeLessThan(CHANNEL_FRAME_MAX_BYTES);
+    }
     return maxMessageSize;
   }
 
@@ -49,7 +62,7 @@ test.describe("a frame on the app's input channel", () => {
   test("carries exactly 4096 bytes and refuses one more, leaving the channel open", async ({
     page,
   }) => {
-    await openChannel(page, "native");
+    await openChannel(page, "native", null);
 
     expect(await send(page, 0, CHANNEL_FRAME_MAX_BYTES)).toBeNull();
     expect(await send(page, 0, CHANNEL_FRAME_MAX_BYTES + 1)).toBe("TypeError");
@@ -60,7 +73,7 @@ test.describe("a frame on the app's input channel", () => {
   test("counts a three-byte character as three bytes at the 4096 boundary", async ({
     page,
   }) => {
-    await openChannel(page, "native");
+    await openChannel(page, "native", null);
     const euros = Math.floor(CHANNEL_FRAME_MAX_BYTES / 3);
     const rest = CHANNEL_FRAME_MAX_BYTES - euros * 3;
     expect(euros + rest).toBeLessThan(CHANNEL_FRAME_MAX_BYTES);
@@ -74,8 +87,20 @@ test.describe("a frame on the app's input channel", () => {
   test("refuses a send over maxMessageSize and keeps both ends open on an engine that accepts it and then closes the channel", async ({
     page,
   }) => {
-    const limit = await openChannel(page, "lenient");
+    const limit = await openChannel(page, "lenient", null);
 
+    expect(await send(page, 0, limit + 1)).toBe("TypeError");
+
+    await expectBothEndsOpen(page);
+  });
+
+  test("enforces a negotiated maxMessageSize below 4096 and keeps both ends open on a lenient engine", async ({
+    page,
+  }) => {
+    const negotiatedLimit = 1024;
+    const limit = await openChannel(page, "lenient", negotiatedLimit);
+
+    expect(await send(page, 0, limit)).toBeNull();
     expect(await send(page, 0, limit + 1)).toBe("TypeError");
 
     await expectBothEndsOpen(page);

@@ -31,10 +31,24 @@ const offerer = new RTCPeerConnection();
 const offererChannel = offerer.createDataChannel("input-reliable");
 let adapted: MediaDataChannel | null = null;
 
+const params = new URLSearchParams(window.location.search);
+const maxMessageSizeParam = params.get("maxMessageSize");
+const negotiatedCap =
+  maxMessageSizeParam === null ? null : Number(maxMessageSizeParam);
+
+function capSdpMaxMessageSize(sdp: string, cap: number | null): string {
+  if (cap === null) return sdp;
+  const line = `a=max-message-size:${String(cap)}`;
+  if (/^a=max-message-size:\d+/m.test(sdp)) {
+    return sdp.replace(/^a=max-message-size:\d+/m, line);
+  }
+  return sdp.replace(/(m=application [^\r\n]+\r?\n)/, `$1${line}\r\n`);
+}
+
 // `?engine=lenient` stands in for both phones as the rig measured them (A8,
 // Android WebView Chrome/133 and iOS WKWebView): a send over the limit
 // returns normally, then the channel fails asynchronously and closes.
-if (new URLSearchParams(window.location.search).get("engine") === "lenient") {
+if (params.get("engine") === "lenient") {
   const original: unknown = Reflect.get(RTCDataChannel.prototype, "send");
   if (typeof original !== "function") throw new Error("no send to wrap");
   RTCDataChannel.prototype.send = function (
@@ -95,8 +109,13 @@ window.__dataChannelMessageSize = {
     await offerer.setLocalDescription(await offerer.createOffer());
     const sdp = offerer.localDescription?.sdp;
     if (sdp === undefined) throw new Error("no offer");
-    const answer = await peer.answerOffer(sdp);
-    await offerer.setRemoteDescription({ type: "answer", sdp: answer });
+    const answer = await peer.answerOffer(
+      capSdpMaxMessageSize(sdp, negotiatedCap),
+    );
+    await offerer.setRemoteDescription({
+      type: "answer",
+      sdp: capSdpMaxMessageSize(answer, negotiatedCap),
+    });
     await until(() => adapted?.isOpen() === true);
     if (offerer.sctp === null) throw new Error("no SCTP transport");
     return offerer.sctp.maxMessageSize;

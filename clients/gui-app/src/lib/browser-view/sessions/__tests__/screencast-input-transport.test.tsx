@@ -1624,8 +1624,42 @@ describe("input channel message size", () => {
     expect(tile.sent.map(frameSeq)).toEqual(
       Array.from({ length: tile.sent.length }, (_, seq) => seq),
     );
-    expect(kinds(tile.sent.slice(0, 1))).toEqual(["insertText"]);
+    expect(kinds(tile.sent)).toEqual([
+      "insertText",
+      "keyboard",
+      "keyboard",
+      "keyboard",
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    const paste = tile.sent[0];
+    expect(paste.kind).toBe("insertText");
+    if (paste.kind === "insertText") {
+      expect(paste.text.length).toBe(text.length);
+      expect(paste.text === text).toBe(true);
+    }
     expect(tile.channels.sends).toEqual([]);
+
+    // Acking the oversized paste and the frames behind it re-enables the
+    // channel for subsequent frames in order.
+    const beforeResume = tile.sent.length;
+    tile.controller.noteInputAck(1, beforeResume - 1);
+    completePrintableKey(tile.imeInput, "m", "KeyM");
+    touchTap(tile.overlay, TAP_POINT.clientX, TAP_POINT.clientY);
+
+    expect(tile.sent.map(frameSeq)).toEqual(
+      Array.from({ length: tile.sent.length }, (_, seq) => seq),
+    );
+    expect(kinds(tile.sent.slice(beforeResume))).toEqual([
+      "keyboard",
+      "keyboard",
+      "keyboard",
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(tile.channels.sends.map((send) => send.frame)).toEqual(
+      tile.sent.slice(beforeResume),
+    );
   });
 
   it("puts every frame the channel accepted and then lost on the socket once, and sends the next frame there alone", () => {
