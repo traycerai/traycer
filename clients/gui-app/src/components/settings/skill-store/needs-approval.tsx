@@ -61,7 +61,7 @@ function confirmRowsSignature(rows: readonly WaitingRow[]): string {
   return rows
     .map(
       (row) =>
-        `${row.skill.skillId}:${row.changes.map((change) => change.version).join(",")}`,
+        `${row.skill.skillId}:${row.skill.shared ?? ""}:${row.changes.map((change) => change.version).join(",")}`,
     )
     .join("\0");
 }
@@ -932,12 +932,12 @@ function WarningCallout(props: {
   readonly body: string;
 }): ReactNode {
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-1.5 text-ui-sm font-semibold text-foreground">
+    <div className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning-foreground">
+      <div className="flex flex-wrap items-center gap-1.5 text-ui-sm font-semibold">
         <span>{props.name}</span>
         <Badge variant="warning">{props.badge}</Badge>
       </div>
-      <p className="text-ui-sm text-foreground">{props.body}</p>
+      <p className="text-ui-sm">{props.body}</p>
     </div>
   );
 }

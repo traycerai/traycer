@@ -374,9 +374,15 @@ function CompetingReview(props: {
 }): ReactNode {
   const [selectedVersion, setSelectedVersion] = useState(props.initialVersion);
   const [trackedInitial, setTrackedInitial] = useState(props.initialVersion);
+  // Pin the waiting set the reviewer opened (or last tabbed across) so a
+  // background replacement of an inactive proposal is never silently settled.
+  const [reviewedChanges, setReviewedChanges] = useState<
+    readonly WaitingChange[]
+  >(() => props.changes);
   if (trackedInitial !== props.initialVersion) {
     setTrackedInitial(props.initialVersion);
     setSelectedVersion(props.initialVersion);
+    setReviewedChanges(props.changes);
   }
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const activeChange =
@@ -388,7 +394,10 @@ function CompetingReview(props: {
     <Tabs
       value={activeChange.version}
       onValueChange={(next) => {
-        if (!writing) setSelectedVersion(next);
+        if (!writing) {
+          setSelectedVersion(next);
+          setReviewedChanges(props.changes);
+        }
       }}
       className="flex min-h-0 flex-1 flex-col gap-0"
     >
@@ -416,6 +425,7 @@ function CompetingReview(props: {
           environmentName={props.environmentName}
           skill={props.skill}
           changes={props.changes}
+          reviewedChanges={reviewedChanges}
           change={activeChange}
           writing={writing}
           onDecided={props.onDecided}
@@ -427,6 +437,7 @@ function CompetingReview(props: {
           environmentName={props.environmentName}
           skill={props.skill}
           changes={props.changes}
+          reviewedChanges={reviewedChanges}
           change={activeChange}
           writing={writing}
           onDecided={props.onDecided}
@@ -457,6 +468,7 @@ function CompetingDiffReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  readonly reviewedChanges: readonly WaitingChange[];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly onDecided: () => void;
@@ -532,6 +544,7 @@ function CompetingDiffReview(props: {
         environmentName={props.environmentName}
         skill={props.skill}
         changes={props.changes}
+        reviewedChanges={props.reviewedChanges}
         change={props.change}
         writing={props.writing}
         shown={shown}
@@ -549,6 +562,7 @@ function CompetingNewSkillReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  readonly reviewedChanges: readonly WaitingChange[];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly onDecided: () => void;
@@ -581,13 +595,11 @@ function CompetingNewSkillReview(props: {
         value={props.change.version}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
+        <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
           {description === null ? null : (
-            <p className="max-h-[16dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-              {description}
-            </p>
+            <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
           )}
-          <p className="max-h-[16dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
+          <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
             {whyLine(props.change.reason)}
           </p>
           {props.skill.reviewer ? (
@@ -649,6 +661,7 @@ function CompetingNewSkillReview(props: {
         environmentName={props.environmentName}
         skill={props.skill}
         changes={props.changes}
+        reviewedChanges={props.reviewedChanges}
         change={props.change}
         writing={props.writing}
         shown={shown}
@@ -666,6 +679,7 @@ function CompetingFooter(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  readonly reviewedChanges: readonly WaitingChange[];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly shown: boolean;
@@ -674,7 +688,11 @@ function CompetingFooter(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const settle = useSkillSettle(props.environmentId, props.skill);
+  const settleSkill: ListedSkill = {
+    ...props.skill,
+    waiting: [...props.reviewedChanges],
+  };
+  const settle = useSkillSettle(props.environmentId, settleSkill);
   if (!props.skill.reviewer) return <MemberFooter />;
   const unavailable = !props.shown || props.writing;
   const acceptUnavailable = unavailable || !props.acceptReady;
@@ -760,7 +778,8 @@ function ChangeReview(props: {
     customizedSourceUpdate &&
     props.change.by.traycer &&
     props.skill.builtIn !== null;
-  const beforeVersion = traycerChanges
+  const effectiveTraycerChanges = showTraycerToggle && traycerChanges;
+  const beforeVersion = effectiveTraycerChanges
     ? (props.skill.builtIn?.settled ?? null)
     : props.skill.shared;
   const versions = useComparedChange({
@@ -771,7 +790,7 @@ function ChangeReview(props: {
     keepPlaces: source !== null,
     builtInCopy: props.skill.builtIn !== null,
   });
-  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(traycerChanges)}`;
+  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(effectiveTraycerChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = versions.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
@@ -801,7 +820,7 @@ function ChangeReview(props: {
   const headings = changeReviewHeadings(
     source,
     customizedSourceUpdate,
-    traycerChanges,
+    effectiveTraycerChanges,
   );
   return (
     <>
@@ -818,7 +837,7 @@ function ChangeReview(props: {
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
         {showTraycerToggle ? (
           <TraycerCompare
-            traycerChanges={traycerChanges}
+            traycerChanges={effectiveTraycerChanges}
             onChange={(next) => {
               setDrawnPair(null);
               setTraycerChanges(next);
