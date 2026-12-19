@@ -1511,6 +1511,77 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     expect(text).not.toContain("Delivering your message");
   });
 
+  it.each([
+    {
+      step: "applying",
+      terminalOnly: false,
+      expected:
+        "Last step: Applying Acme's settings, reported 2:36 ago · your message waits · Acme pays while it is awake",
+    },
+    {
+      step: "delivering",
+      terminalOnly: false,
+      expected:
+        "Last step: Delivering your message, reported 2:36 ago · your message waits · Acme pays while it is awake",
+    },
+    {
+      step: "applying",
+      terminalOnly: true,
+      expected:
+        "Last step: Applying Acme's settings, reported 2:36 ago · Acme pays while it is awake",
+    },
+    {
+      step: "delivering",
+      terminalOnly: true,
+      expected:
+        "Last step: Opening your terminal, reported 2:36 ago · Acme pays while it is awake",
+    },
+    {
+      step: "booting",
+      terminalOnly: false,
+      expected:
+        "Last step: Resuming, reported 2:36 ago · your message waits · nothing is billed until it is awake",
+    },
+  ] as const)(
+    "uses team funding copy for a taking-longer $step stage, terminal only: $terminalOnly",
+    ({ step, terminalOnly: onlyTerminal, expected }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const now = Date.now();
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        kind: "existing",
+        hostId: NEW_HOST,
+        sandboxId: "sbx-1",
+        name: "api-refactor",
+        configuration: {
+          kind: "team",
+          teamId: "team-1",
+          teamName: "Acme",
+        },
+        verb: "resume",
+      });
+      useStagedSandboxStore.getState().begin(SURFACE, false, now, false);
+      takingLonger(step);
+      if (onlyTerminal) terminalOnly();
+
+      mocks.sandboxes = [
+        sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: step === "booting" ? "resuming" : "awake",
+          environmentId: "env-acme",
+          wakePayer: { userId: "another-member", displayName: "Other member" },
+        }),
+      ];
+      mount(vi.fn());
+
+      const detail = shownDetail();
+      expect(detail).toContain(expected);
+      expect(detail).not.toMatch(/you pay while it is awake/i);
+      if (step === "booting")
+        expect(detail).not.toContain("Acme pays while it is awake");
+    },
+  );
+
   it("drops your message waits from the taking-longer detail", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("delivering", null);

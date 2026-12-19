@@ -1313,11 +1313,16 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   it("does not show the setup charge notice for healthy or frozen sandboxes", () => {
-    const healthy = row("healthy", { state: "awake", guestConfigured: true });
+    const healthy = row("healthy", {
+      state: "awake",
+      guestConfigured: true,
+      environmentId: PERSONAL_ENV,
+    });
     const frozen = row("frozen", {
       state: "suspended",
       frozen: true,
       frozenAt: 1,
+      environmentId: PERSONAL_ENV,
     });
     mocks.sandboxes = [healthy, frozen];
 

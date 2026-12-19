@@ -67,6 +67,7 @@ import {
   traycerOffOnSandboxLine,
   stepApplyingSettings,
   takingLongerDetail,
+  type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
 import {
@@ -858,7 +859,7 @@ function ProgressDetail(props: {
           step={stage.step}
           stepAt={stage.stepAt}
           resuming={resuming}
-          configuration={configuration}
+          configuration={stage.target.configuration}
           terminalOnly={terminalOnly}
         />
       ) : null}
@@ -1144,23 +1145,24 @@ function TakingLongerDetail(props: {
   readonly step: StagedSandboxStep;
   readonly stepAt: number;
   readonly resuming: boolean;
-  readonly configuration: string;
+  readonly configuration: SandboxConfigurationCopy;
   readonly terminalOnly: boolean;
 }): ReactNode {
   const age = useElapsedSeconds(props.stepAt, 0, null);
   return (
     <p className="m-0">
-      {takingLongerDetail(
-        stepLabel(
+      {takingLongerDetail({
+        step: stepLabel(
           props.step,
           props.resuming,
-          props.configuration,
+          configurationLabel(props.configuration),
           props.terminalOnly,
         ),
-        formatStopwatch(age),
-        stepAfterWake(props.step),
-        !props.terminalOnly,
-      )}
+        age: formatStopwatch(age),
+        awake: stepAfterWake(props.step),
+        messageWaits: !props.terminalOnly,
+        configuration: props.configuration,
+      })}
     </p>
   );
 }

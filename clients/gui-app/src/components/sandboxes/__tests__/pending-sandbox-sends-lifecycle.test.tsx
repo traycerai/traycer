@@ -2901,6 +2901,67 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it.each([
+    {
+      label: "personal",
+      principal: { kind: "personal" },
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+      wakePayer: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        displayName: "Viewer",
+      },
+      charge: "You pay while it is awake.",
+    },
+    {
+      label: "team after another member woke it",
+      principal: { kind: "team", teamName: "Acme" },
+      environmentId: "env-acme",
+      wakePayer: { userId: "another-member", displayName: "Other member" },
+      charge: "Acme pays while it is awake.",
+    },
+    {
+      label: "unknown",
+      principal: null,
+      environmentId: null,
+      wakePayer: null,
+      charge: "Charges apply while it is awake.",
+    },
+  ] as const)(
+    "shows payer-aware setup details for a claimed send with $label ownership",
+    async ({ principal, environmentId, wakePayer, charge }) => {
+      await seedClaim("chat", "sending", SANDBOX_ID);
+      const sandbox = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+        environmentId,
+        guestConfigured: true,
+        wakePayer,
+      });
+      mocks.settingsStatus = {
+        principal,
+        items: [{ kind: "variable", status: "failed" }],
+      };
+      mocks.listSandboxes.mockResolvedValue(listAnswers([sandbox]));
+      answerSandboxRows([sandbox], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      const dispatch = within(
+        await screen.findByTestId("pending-sandbox-dispatch"),
+      );
+      expect(dispatch.getByText("Variables did not apply.")).toBeTruthy();
+      expect(
+        dispatch.getByText("Your message waits until they apply."),
+      ).toBeTruthy();
+      expect(dispatch.getByText(charge)).toBeTruthy();
+      if (principal?.kind !== "personal")
+        expect(dispatch.queryByText("You pay while it is awake.")).toBeNull();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);

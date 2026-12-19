@@ -47,6 +47,7 @@ import type {
   HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type {
   SandboxCreateRequest,
@@ -394,7 +395,7 @@ const mocks = vi.hoisted(() => ({
   legacyMutate: vi.fn(),
   settingsStatus: undefined as
     | {
-        readonly principal: { readonly kind: "personal" };
+        readonly principal: EnvironmentStatusResponseV11["principal"];
         readonly items: readonly {
           readonly kind: string;
           readonly status: string;

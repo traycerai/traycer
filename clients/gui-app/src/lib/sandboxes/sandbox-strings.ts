@@ -782,19 +782,43 @@ export function stepApplyingSettings(configuration: string): string {
 export const STEP_DELIVERING = "Delivering your message";
 export const STEP_OPENING_TERMINAL = "Opening your terminal";
 
+function awakeChargeClause(
+  configuration: SandboxConfigurationCopy,
+  personal: "You" | "you",
+): string {
+  const payer =
+    configuration.kind === "team"
+      ? `${configuration.teamName} pays`
+      : `${personal} pay`;
+  return `${payer} while it is awake`;
+}
+
+export function sandboxAwakeChargeSentence(
+  configuration: SandboxConfigurationCopy | null,
+): string {
+  return configuration === null
+    ? "Charges apply while it is awake."
+    : `${awakeChargeClause(configuration, "You")}.`;
+}
+
 /**
  * The taking-longer detail: `Last step: Starting up, reported 3:50 ago · …`.
- * `awake` once the sandbox has woken: the person pays from then on.
+ * `awake` once the sandbox has woken: charges start then.
  * `messageWaits` is `false` for a start that only opens a terminal.
  */
-export function takingLongerDetail(
-  step: string,
-  age: string,
-  awake: boolean,
-  messageWaits: boolean,
-): string {
+export function takingLongerDetail(input: {
+  readonly step: string;
+  readonly age: string;
+  readonly awake: boolean;
+  readonly messageWaits: boolean;
+  readonly configuration: SandboxConfigurationCopy;
+}): string {
+  const { step, age, awake, messageWaits, configuration } = input;
   const waits = messageWaits ? " · your message waits" : "";
-  return `Last step: ${step}, reported ${age} ago${waits} · ${awake ? "you pay while it is awake" : "nothing is billed until it is awake"}`;
+  const billing = awake
+    ? awakeChargeClause(configuration, "you")
+    : "nothing is billed until it is awake";
+  return `Last step: ${step}, reported ${age} ago${waits} · ${billing}`;
 }
 
 export const KEEP_WAITING = "Keep waiting";
