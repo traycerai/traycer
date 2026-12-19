@@ -595,7 +595,9 @@ export class DesktopStateService {
   >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
-  private readonly pendingDraftSlots = new Set<string>();
+  // A later install can supersede the queued write before it has moved
+  // the pre-update slot. The winning write must still retire that raw ID.
+  private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -4473,7 +4475,7 @@ export class DesktopStateService {
           current.draftId === restored.draftId &&
           current.leased,
       },
-      preClaim === null ? null : preClaim.draftId,
+      preClaim?.draftId === restored.draftId ? restored.draftId : null,
     );
     return "reinstalled";
   }
@@ -4704,9 +4706,11 @@ export class DesktopStateService {
   private installDraftTakeSlot(
     address: DraftTakeAddress,
     slot: DraftTakeSlot,
-    retireUnstampedDraftId: string | null,
+    rawDraftId: string | null,
   ): void {
     const slotKey = draftTakeSlotKey(address);
+    const retireUnstampedDraftId =
+      rawDraftId ?? this.pendingDraftSlots.get(slotKey) ?? null;
     const previousKey =
       retireUnstampedDraftId === null
         ? null
@@ -4723,7 +4727,7 @@ export class DesktopStateService {
       this.releasedDraftIds.set(slotKey, slot.draftId);
     }
     this.draftTakeSlots.set(slotKey, slot);
-    this.pendingDraftSlots.add(slotKey);
+    this.pendingDraftSlots.set(slotKey, retireUnstampedDraftId);
     this.runTurn(() => {
       if (this.draftTakeSlots.get(slotKey) !== slot) return Promise.resolve();
       const unit = this.loadedRecord({
@@ -4741,7 +4745,7 @@ export class DesktopStateService {
         leases[address.key] = {
           draftId: slot.draftId,
           used: slot.used,
-          ...(this.releasedDraftIds.get(slotKey) === slot.draftId
+          ...(this.draftSlotReleased(address, slot.draftId)
             ? { released: true }
             : {}),
         };

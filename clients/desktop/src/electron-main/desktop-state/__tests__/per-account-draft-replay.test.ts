@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type {
@@ -45,6 +46,26 @@ function typed(text: string): JsonContent {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
+}
+
+function canvasAnnotation(id: string) {
+  return canvasAnnotationRecordSchema.parse({
+    kind: "browser-annotation",
+    annotationId: id,
+    source: {
+      kind: "canvas",
+      artifactId: "artifact-1",
+      boardPath: "boards/home.html",
+      canvasPage: null,
+      artifactTitle: "Study",
+    },
+    capturedAt: 1_700_000_000_000,
+    comment: id,
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [],
+    imageFileName: null,
+    imageHash: null,
+  });
 }
 
 function serializedRow(draftId: string, editId: string, text: string): string {
@@ -154,7 +175,7 @@ describe("replay of pre-update drafts and saved takes", () => {
   }
 
   /** A process start on the same folder. */
-  async function start(): Promise<Process> {
+  async function start(account: "active" | "retired"): Promise<Process> {
     const service = newService();
     await service.load();
     const store = new LandingSendStore({
@@ -164,6 +185,11 @@ describe("replay of pre-update drafts and saved takes", () => {
       logger: quiet,
       ledger: service,
     });
+    if (account === "retired") {
+      const fence = service.clearFence();
+      if (fence === null) throw new Error("expected a readable Clear fence");
+      store.retireAccount(credentialAccountHash(ACCT_A), fence);
+    }
     store.load();
     store.attachWindows(() => ["w1"]);
     const stopRetirements = service.trackMirroredDraftRetirements(store);
@@ -183,7 +209,7 @@ describe("replay of pre-update drafts and saved takes", () => {
 
   async function restart(): Promise<Process> {
     await running.pop()?.stop();
-    return start();
+    return start("active");
   }
 
   async function composerState(): Promise<Record<string, unknown>> {
@@ -273,7 +299,7 @@ describe("replay of pre-update drafts and saved takes", () => {
     it("moves the row under the receipt's account, keeps the receipt for one start, and leaves nothing for another account's claim", async () => {
       await seedHeldRow("ed-1:1");
 
-      await start();
+      await start("active");
 
       const drafts = await mapOf("drafts");
       expect(drafts[stampDraftKey(ACCT_A, rawKey)]).toEqual(
@@ -301,7 +327,7 @@ describe("replay of pre-update drafts and saved takes", () => {
 
     it("keeps a newer edit with its owner when retirement follows the first read", async () => {
       await seedHeldRow("ed-newer:9");
-      const first = await start();
+      const first = await start("active");
       const fence = first.service.clearFence();
       if (fence === null) throw new Error("expected a readable Clear fence");
       first.store.retireAccount(credentialAccountHash(ACCT_A), fence);
@@ -327,12 +353,181 @@ describe("replay of pre-update drafts and saved takes", () => {
           receiptFor(rawKey, "claim-held", "rcpt-id", "ed-1:1", row, true),
         ],
       });
-      await start();
+      await start("active");
       await restart();
       expect(await mapOf("draftSlotsByAddress")).toEqual({
         [stampDraftKey(ACCT_A, rawKey)]: lease,
       });
     });
+  });
+
+  it("does not move a rowless lease or its canvas sidecar for A's mismatched receipt before B claims it", async () => {
+    const key = "epic-r:chat-mismatch";
+    const annotation = canvasAnnotation("lease-y-sidecar");
+    await seedComposer({
+      drafts: {},
+      draftSlotsByAddress: { [key]: { draftId: "lease-y", used: true } },
+      canvasByWindow: {
+        w1: { [key]: JSON.stringify([annotation]) },
+        w2: { [key]: JSON.stringify([annotation]) },
+      },
+    });
+    const receiptX = receiptFor(
+      key,
+      "claim-x",
+      "receipt-x",
+      "ed-x:1",
+      serializedRow("receipt-x", "ed-x:1", "A receipt X"),
+      false,
+    );
+    const receiptY = receiptFor(
+      key,
+      "claim-y",
+      "lease-y",
+      "ed-y:1",
+      serializedRow("lease-y", "ed-y:1", "B receipt Y"),
+      false,
+    );
+    await seedLanding({
+      restoreReceipts: [
+        receiptX,
+        { ...receiptY, claim: { ...receiptY.claim, accountId: ACCT_B } },
+      ],
+    });
+
+    const first = await start("active");
+    await claimOwnerless(first, ACCT_B);
+
+    const slots = await mapOf("draftSlotsByAddress");
+    expect(slots[stampDraftKey(ACCT_A, key)]).not.toEqual(
+      expect.objectContaining({ draftId: "lease-y" }),
+    );
+    expect(slots[stampDraftKey(ACCT_B, key)]).toMatchObject({
+      draftId: "lease-y",
+      used: true,
+    });
+    const canvas = await mapOf("canvasByWindow");
+    const expected = {
+      [stampDraftKey(ACCT_B, key)]: JSON.stringify([annotation]),
+    };
+    expect(canvas).toEqual({ w1: expected, w2: expected });
+
+    const second = await restart();
+    await claimOwnerless(second, ACCT_B);
+    expect(
+      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_B, key)],
+    ).toMatchObject({
+      draftId: "lease-y",
+      used: true,
+    });
+    expect(await mapOf("canvasByWindow")).toEqual(canvas);
+  });
+
+  it("finishes a take-to-receipt migration before B can claim its raw canvas sidecar", async () => {
+    const key = "epic-r:chat-take-cleanup";
+    const annotation = canvasAnnotation("take-cleanup-sidecar");
+    const receipt = receiptFor(
+      key,
+      "claim-fresh",
+      "fresh-f",
+      "ed-f:1",
+      serializedRow("fresh-f", "ed-f:1", "Receipt F"),
+      false,
+    );
+    await seedComposer({
+      drafts: { [key]: serializedRow("draft-d", "ed-d:1", "Submitted D") },
+      canvasByWindow: {
+        w1: { [key]: JSON.stringify([annotation]) },
+        w2: { [key]: JSON.stringify([annotation]) },
+      },
+    });
+    await seedLanding({
+      chatSends: [
+        {
+          accountId: ACCT_A,
+          hostId: "host-1",
+          epicId: "epic-r",
+          chatId: "chat-take-cleanup",
+          messageId: "msg-take-cleanup",
+          clientActionId: "act-take-cleanup",
+          drafts: [
+            {
+              draftId: "draft-d",
+              target: { hostId: "host-1", accountId: ACCT_A },
+              take: {
+                address: { kind: "chat-composer", key },
+                draftId: "draft-d",
+                freshId: "fresh-f",
+                clearRevision: 0,
+                clearGeneration: 0,
+                submitted: JSON.stringify({
+                  draftId: "draft-d",
+                  content: typed("Submitted D"),
+                }),
+                kept: null,
+              },
+            },
+          ],
+        },
+      ],
+      restoreReceipts: [receipt],
+    });
+
+    const first = await start("active");
+    const drafts = await mapOf("drafts");
+    expect(drafts[stampDraftKey(ACCT_A, key)]).toEqual(
+      expect.stringContaining("Receipt F"),
+    );
+    expect(drafts[key]).toBeUndefined();
+    const canvasBeforeClaim = await mapOf("canvasByWindow");
+    const expected = {
+      [stampDraftKey(ACCT_A, key)]: JSON.stringify([annotation]),
+    };
+    expect(canvasBeforeClaim).toEqual({ w1: expected, w2: expected });
+
+    await claimOwnerless(first, ACCT_B);
+    expect((await mapOf("drafts"))[stampDraftKey(ACCT_B, key)]).toBeUndefined();
+    expect(await mapOf("canvasByWindow")).toEqual(canvasBeforeClaim);
+    const second = await restart();
+    await claimOwnerless(second, ACCT_B);
+    expect((await mapOf("drafts"))[stampDraftKey(ACCT_A, key)]).toEqual(
+      expect.stringContaining("Receipt F"),
+    );
+    expect((await mapOf("drafts"))[stampDraftKey(ACCT_B, key)]).toBeUndefined();
+    expect(await mapOf("canvasByWindow")).toEqual(canvasBeforeClaim);
+  });
+
+  it("keeps a released rowless receipt lease released after retirement and active replay", async () => {
+    const key = "epic-r:chat-released-replay";
+    const lease = { draftId: "release-id", used: true, released: true };
+    const receipt = receiptFor(
+      key,
+      "claim-release",
+      "release-id",
+      "ed-release:1",
+      serializedRow("release-id", "ed-release:1", "Released row"),
+      false,
+    );
+    await seedComposer({ drafts: {}, draftSlotsByAddress: { [key]: lease } });
+    await seedLanding({ restoreReceipts: [receipt] });
+
+    const retired = await start("retired");
+    expect(
+      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_A, key)],
+    ).toEqual(lease);
+    expect((await mapOf("draftSlotsByAddress"))[key]).toBeUndefined();
+    await claimOwnerless(retired, ACCT_B);
+    expect(
+      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_B, key)],
+    ).toBeUndefined();
+    await restart();
+
+    expect(
+      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_A, key)],
+    ).toEqual(lease);
+    expect(
+      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_B, key)],
+    ).toBeUndefined();
   });
 
   describe("a key of 1,024 characters from before the update", () => {
@@ -379,7 +574,7 @@ describe("replay of pre-update drafts and saved takes", () => {
         chatSends: [send(longKey, "long"), send(shortKey, "short")],
       });
 
-      const first = await start();
+      const first = await start("active");
       // Any later write of the ledger saves what it holds, now stamped.
       first.store.call(
         {
@@ -469,7 +664,7 @@ describe("replay of pre-update drafts and saved takes", () => {
         ],
       });
 
-      const first = await start();
+      const first = await start("active");
       // Any later write of the ledger saves what it holds, now stamped.
       const allocated = first.store.call(
         { kind: "allocate-draft" },
@@ -576,7 +771,7 @@ describe("replay of pre-update drafts and saved takes", () => {
         ],
       });
 
-      const first = await start();
+      const first = await start("active");
       // Any later write of the ledger saves what it holds, now stamped.
       const allocated = first.store.call(
         { kind: "allocate-draft" },
