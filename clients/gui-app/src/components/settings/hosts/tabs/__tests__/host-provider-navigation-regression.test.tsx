@@ -555,10 +555,10 @@ describe("local host picker labels", () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("set-for-one-host-button"));
-    expect(
-      await screen.findByRole("menuitem", {
-        name: /Linux · This computer/,
-      }),
-    ).toBeTruthy();
+    const status = "Linux · This computer";
+    const row = await screen.findByRole("menuitem", {
+      name: /Linux · This computer/,
+    });
+    expect(row.textContent.indexOf(status)).toBeGreaterThan(0);
   });
 });
