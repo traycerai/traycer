@@ -1,4 +1,7 @@
-import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  splitComposerDraftStorageKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   authoredDraftEditId,
@@ -4594,7 +4597,7 @@ export class DesktopStateService {
     const lease = asRecordValue(leases?.[address.key] ?? null);
     const leasedId = typeof lease?.draftId === "string" ? lease.draftId : null;
     const row = serializedDraftRow(
-      rows?.[address.key],
+      mirroredDraftAt(rows, address),
       mirroredComposerChatId(unit, address.key),
     );
     return row === null
@@ -5145,7 +5148,24 @@ function mirroredComposerChatId(
   key: string,
 ): string | undefined {
   return unit.route.file === "composer-drafts-by-task"
-    ? chatDraftAddressFromKey(key)?.chatId
+    ? chatDraftAddressFromKey(splitComposerDraftStorageKey(key).key)?.chatId
+    : undefined;
+}
+
+function mirroredDraftAt(
+  rows: DesktopStateRecordValue | null,
+  address: DraftTakeAddress,
+): JsonValue | undefined {
+  const direct = rows?.[address.key];
+  if (direct !== undefined || address.kind !== "chat-composer") return direct;
+  const scoped = splitComposerDraftStorageKey(address.key);
+  if (scoped.accountId === null) return undefined;
+  const legacy = rows?.[scoped.key];
+  const row = parseMirroredDraftRow(legacy);
+  if (row === null) return undefined;
+  const owner = row.accountId;
+  return typeof owner !== "string" || owner === scoped.accountId
+    ? legacy
     : undefined;
 }
 

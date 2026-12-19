@@ -67,7 +67,7 @@ import {
   applyComposerHostDocument,
   currentComposerAccountId,
   readComposerDraftSnapshot,
-  seedOpeningComposerDraft,
+  restoreDeletedComposerDraft,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
@@ -651,8 +651,14 @@ export function deleteComposerDraftRow(
   const undo = row.foreign
     ? null
     : untilCleared((press) => {
-        if (readComposerDraftSnapshot(address) !== cleared) return false;
-        restoreComposerDraft(address, before, {
+        const after = restoreDeletedComposerDraft(
+          address,
+          cleared,
+          before,
+          row.ownerHostId,
+        );
+        if (after === null) return false;
+        publishRestoredComposer(address, after, {
           hostId: row.ownerHostId,
           client,
           press,
@@ -701,21 +707,12 @@ export function deleteComposerDraftRow(
 }
 
 /**
- * Put a deleted chat draft back in its composer, and - when that composer is
- * not mounted - on its owner host.
- *
- * `replaceDraft` alone is not enough for an unmounted chat. The fence dropped
- * the row's identity, so the restore mints a fresh `draftId` with no owner,
- * and nothing routes it: `routeLocalEdit` and the dirty-write collector both
- * resolve a chat draft through `composerHostByDraftKey`, which only a mounted
- * composer writes. The row would then be invisible to the drafts list (it
- * requires an owner host) and would never reach the host at all. So the
- * replacement write goes out here, and the host's answer is what restores
- * `ownerHostId` / `origin` / `hostRevision`.
+ * A restored draft has a durable route. If a live mirror cannot flush it,
+ * try the direct host client and leave the row dirty on a failure.
  */
-function restoreComposerDraft(
+function publishRestoredComposer(
   address: ChatDraftAddress,
-  before: DraftState,
+  after: DraftState,
   owner: {
     readonly hostId: string | null;
     readonly client: DraftClient;
@@ -723,17 +720,12 @@ function restoreComposerDraft(
   },
 ): void {
   const { hostId: ownerHostId, client, press } = owner;
-  if (before.opening !== null) {
-    seedOpeningComposerDraft(address, before.opening, null);
-  }
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(address, before.content, before.selection);
   if (ownerHostId === null || client === null) return;
-  // A mounted composer's own session already took the restore through
-  // `notifyDraftLocalEdit`; a second upsert here would race its flush.
-  if (composerBoundHostId(address) !== null) return;
-  const after = readComposerDraftSnapshot(address);
+  if (
+    hasDraftMirrorSession(ownerHostId) ||
+    composerBoundHostId(address) !== null
+  )
+    return;
   if (after.draftId === null) return;
   void publishRestoredDraft(
     { hostId: ownerHostId, client, press },
@@ -757,7 +749,10 @@ function restoreComposerDraft(
       opening: after.opening ?? null,
     }),
     applyComposerHostDocument,
-    () => composerBoundHostId(address) === null,
+    () =>
+      !hasDraftMirrorSession(ownerHostId) &&
+      composerBoundHostId(address) === null &&
+      readComposerDraftSnapshot(address).draftId === after.draftId,
   );
 }
 

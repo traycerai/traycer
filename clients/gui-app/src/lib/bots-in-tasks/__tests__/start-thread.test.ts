@@ -59,29 +59,6 @@ describe("Add a bot", () => {
     });
   });
 
-  it("opens a draft of its own for each press, reusing none", async () => {
-    const app = await boot();
-
-    app.createTaskBot();
-    app.createTaskBot();
-    const tabs = await app.draftTabsOpen(2);
-
-    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
-    expect(new Set(tabs.map(({ ref }) => ref.instanceId)).size).toBe(2);
-    const [first, second] = await Promise.all(
-      tabs.map(({ ref }) => app.storedDraft(ref.id)),
-    );
-    if (!first || !second) {
-      throw new Error("expected both drafts to be stored");
-    }
-    expect(first.chatId).toBeTruthy();
-    expect(first.messageId).toBeTruthy();
-    expect(second.chatId).toBeTruthy();
-    expect(second.messageId).toBeTruthy();
-    expect(first.chatId).not.toBe(second.chatId);
-    expect(first.messageId).not.toBe(second.messageId);
-  });
-
   it("opens even where the task's computer runs an older Traycer: that is said when the draft is sent", async () => {
     const app = await boot();
     app.runOlderTraycerOnTaskHost();
@@ -115,8 +92,18 @@ describe("Add a bot", () => {
   it("cleans up the draft and attaches no tile when the task tab closes while saving", async () => {
     const app = await boot();
     const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const { useChatDrafts } =
+    const { createChatDraft, useChatDrafts } =
       await import("@/stores/task-bots/chat-draft-store");
+    const create = vi.mocked(createChatDraft);
+    const createStarted = Promise.withResolvers<void>();
+    const createActual = create.getMockImplementation();
+    if (createActual === undefined) {
+      throw new Error("expected createChatDraft to wrap the real store");
+    }
+    create.mockImplementation((target) => {
+      createStarted.resolve();
+      return createActual(target);
+    });
     const cleanedUp = new Promise<string>((resolve) => {
       let createdId: string | null = null;
       const unsubscribe = useChatDrafts.subscribe((drafts) => {
@@ -132,6 +119,7 @@ describe("Add a bot", () => {
     });
 
     app.createTaskBot();
+    await createStarted.promise;
     useEpicCanvasStore.getState().closeTab(app.tabId);
 
     const draftId = await cleanedUp;
@@ -164,17 +152,6 @@ describe("the thread plus", () => {
       thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
       fork: null,
     });
-  });
-
-  it("two quick clicks open two drafts, as no thread is reused or deduplicated before Send", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startFreshThread();
-    app.startFreshThread();
-    const tabs = await app.draftTabsOpen(2);
-
-    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
   });
 
   it("opens a new draft after the last one is closed unused, and that one is deleted", async () => {

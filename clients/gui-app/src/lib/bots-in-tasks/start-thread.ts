@@ -11,6 +11,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
@@ -23,10 +24,14 @@ import {
   chatDraftOpening,
   createChatDraft,
   closeChatDraft,
+  readChatDraft,
+  useChatDrafts,
+  type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   currentComposerAccountId,
+  readComposerDraftSnapshot,
   seedOpeningComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -109,70 +114,209 @@ function openDraft(
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
-  let hostId = handle.hostId;
-  if (thread !== null) {
-    const chats = handle.store.getState().chats.byId;
-    const bot = Object.hasOwn(chats, thread.botChatId)
-      ? chats[thread.botChatId]
-      : null;
-    if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
-      toast.error(
-        "This bot or its computer is unavailable. Reopen the bot and try again.",
-      );
-      return;
-    }
-    hostId = bot.hostId;
-    const powers = readChatPowers(handle, bot.id, hostId);
-    if (powers !== "full") {
-      toast.error(chatPowersNotice(powers, "bot"));
-      return;
-    }
+  const hostId = draftHostOf(handle, thread);
+  if (hostId === null) return;
+  const currentLifetime = captureDraftMirrorApplyLifetime();
+  const target = { epicId, userId, hostId, thread, fork, tabId };
+  const stillOpen = () => {
+    const canvas = useEpicCanvasStore.getState();
+    return (
+      currentLifetime() &&
+      currentComposerAccountId() === userId &&
+      canvas.resolveTabIdForEpic(epicId) === tabId &&
+      canvas.openTabOrder.includes(tabId)
+    );
+  };
+  scheduleDraftOpening(target, quote, currentLifetime, stillOpen);
+}
+
+function scheduleDraftOpening(
+  target: OpeningTarget,
+  quote: JsonContent | null,
+  currentLifetime: () => boolean,
+  stillOpen: () => boolean,
+): void {
+  const { userId, hostId, epicId, thread, fork } = target;
+  const reuse =
+    fork === null &&
+    quote === null &&
+    (thread === null || thread.anchorMessageId === null);
+  const key = reuse
+    ? JSON.stringify([userId, hostId, epicId, thread?.botChatId ?? null])
+    : null;
+  if (key !== null && openingDrafts.get(key)?.()) return;
+  if (key !== null) openingDrafts.set(key, currentLifetime);
+  void openOrCreateDraft(target, quote, reuse, stillOpen)
+    .catch(() =>
+      toast.error("Couldn't save the draft on this device. Try again."),
+    )
+    .finally(() => {
+      if (key !== null && openingDrafts.get(key) === currentLifetime) {
+        openingDrafts.delete(key);
+      }
+    });
+}
+
+const openingDrafts = new Map<string, () => boolean>();
+
+interface OpeningTarget {
+  readonly epicId: string;
+  readonly userId: string;
+  readonly hostId: string;
+  readonly tabId: string;
+  readonly thread: CreateChatThread | null;
+  readonly fork: ThreadFork | null;
+}
+
+function draftHostOf(
+  handle: OpenEpicStoreHandle,
+  thread: CreateChatThread | null,
+): string | null {
+  if (thread === null) return handle.hostId;
+  const chats = handle.store.getState().chats.byId;
+  const bot = Object.hasOwn(chats, thread.botChatId)
+    ? chats[thread.botChatId]
+    : null;
+  if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
+    toast.error(
+      "This bot or its computer is unavailable. Reopen the bot and try again.",
+    );
+    return null;
   }
+  const powers = readChatPowers(handle, bot.id, bot.hostId);
+  if (powers !== "full") {
+    toast.error(chatPowersNotice(powers, "bot"));
+    return null;
+  }
+  return bot.hostId;
+}
+
+async function openOrCreateDraft(
+  target: OpeningTarget,
+  quote: JsonContent | null,
+  reuse: boolean,
+  stillOpen: () => boolean,
+): Promise<void> {
+  const { epicId, userId, hostId, thread, fork } = target;
+  const open = (ref: ChatDraftTileRef) => {
+    if (thread === null) openInBotsPaneOnLeft(epicId, ref);
+    else openInSidePane(epicId, ref);
+  };
+  const candidate = reuse ? await unusedDraftTab(target) : null;
+  if (!stillOpen()) return;
+  const live =
+    candidate === null ? null : revalidateDraftTile(candidate, target);
+  if (live !== null) {
+    open(live);
+    return;
+  }
+  const draft = await createChatDraft({ epicId, userId, hostId, thread, fork });
+  if (!stillOpen()) {
+    await closeChatDraft(userId, draft.id);
+    return;
+  }
+  const address = { epicId, chatId: draft.chatId };
+  seedOpeningComposerDraft(address, chatDraftOpening(draft), hostId);
   const body: JsonContent | null =
     quote === null
       ? null
       : { type: "doc", content: [quote, { type: "paragraph" }] };
-  const currentLifetime = captureDraftMirrorApplyLifetime();
-  void createChatDraft({ epicId, userId, hostId, thread, fork })
-    .then((draft) => {
-      const canvas = useEpicCanvasStore.getState();
-      if (
-        !currentLifetime() ||
-        currentComposerAccountId() !== userId ||
-        canvas.resolveTabIdForEpic(epicId) !== tabId ||
-        !canvas.openTabOrder.includes(tabId)
-      ) {
-        return closeChatDraft(userId, draft.id);
-      }
-      // The text lives in the synced composer row from the first keystroke.
-      // An empty "+" seeds the opening only, so nothing reaches the computer.
-      const address = { epicId, chatId: draft.chatId };
-      seedOpeningComposerDraft(address, chatDraftOpening(draft), hostId);
-      if (body !== null) {
-        useComposerDraftStore.getState().replaceDraft(address, body, null);
-      }
-      const initialTitle =
-        fork === null || fork.titlePrefix === null
-          ? ""
-          : prefixedThreadTitle(
-              fork.titlePrefix,
-              body === null
-                ? ""
-                : extractPlainTextFromComposerJSONContent(body),
-            );
-      const ref: ChatDraftTileRef = {
-        type: "chat-draft",
-        id: draft.id,
-        instanceId: uuidv4(),
-        hostId,
-        name: displayTitle(initialTitle, thread ? "thread" : "bot"),
-      };
-      if (thread) openInSidePane(epicId, ref);
-      else openInBotsPaneOnLeft(epicId, ref);
-    })
-    .catch(() =>
-      toast.error("Couldn't save the draft on this device. Try again."),
-    );
+  if (body !== null) {
+    useComposerDraftStore.getState().replaceDraft(address, body, null);
+  }
+  const initialTitle = fork?.titlePrefix
+    ? prefixedThreadTitle(
+        fork.titlePrefix,
+        body === null ? "" : extractPlainTextFromComposerJSONContent(body),
+      )
+    : "";
+  open({
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: uuidv4(),
+    hostId,
+    name: displayTitle(initialTitle, thread === null ? "bot" : "thread"),
+  });
+}
+
+interface DraftReuseCandidate {
+  readonly instanceId: string;
+  readonly id: string;
+}
+
+async function unusedDraftTab(
+  target: OpeningTarget,
+): Promise<DraftReuseCandidate | null> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[target.tabId];
+  if (canvas === undefined) return null;
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref?.type !== "chat-draft" || ref.hostId !== target.hostId) continue;
+    const draft =
+      useChatDrafts.getState().get(ref.id) ??
+      (await readChatDraft(target.userId, ref.id));
+    if (draft !== undefined && unusedDraftFor(draft, target)) {
+      return { instanceId: ref.instanceId, id: draft.id };
+    }
+  }
+  return null;
+}
+
+function revalidateDraftTile(
+  candidate: DraftReuseCandidate,
+  target: OpeningTarget,
+): ChatDraftTileRef | null {
+  const live =
+    useEpicCanvasStore.getState().canvasByTabId[target.tabId]
+      ?.tilesByInstanceId[candidate.instanceId];
+  const stored = useChatDrafts.getState().get(candidate.id);
+  return live?.type === "chat-draft" &&
+    live.instanceId === candidate.instanceId &&
+    stored !== undefined &&
+    live.id === stored.id &&
+    live.hostId === target.hostId &&
+    unusedDraftFor(stored, target)
+    ? live
+    : null;
+}
+
+function unusedDraftFor(draft: ChatDraft, target: OpeningTarget): boolean {
+  const body = readComposerDraftSnapshot({
+    epicId: draft.epicId,
+    chatId: draft.chatId,
+  });
+  return (
+    sameUnusedDraftTarget(draft, target) &&
+    draft.submission === null &&
+    draft.destination === null &&
+    draft.transfer === null &&
+    draft.issue === null &&
+    draft.files.length === 0 &&
+    draft.crops.length === 0 &&
+    draft.browserAnnotations.length === 0 &&
+    isEmptyLandingDraftContent(draft.content) &&
+    body.draftId === null &&
+    body.revision === 0 &&
+    body.browserAnnotations.length === 0 &&
+    isEmptyLandingDraftContent(body.content)
+  );
+}
+
+function sameUnusedDraftTarget(
+  draft: ChatDraft,
+  target: OpeningTarget,
+): boolean {
+  if (
+    draft.userId !== target.userId ||
+    draft.epicId !== target.epicId ||
+    draft.hostId !== target.hostId ||
+    draft.fork !== null
+  )
+    return false;
+  if (target.thread === null) return draft.thread === null;
+  return (
+    draft.thread?.botChatId === target.thread.botChatId &&
+    draft.thread.anchorMessageId === null
+  );
 }
 
 export function createTaskBot(taskId: string): void {

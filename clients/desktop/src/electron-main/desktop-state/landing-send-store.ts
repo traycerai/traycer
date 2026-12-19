@@ -1,4 +1,7 @@
-import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  chatDraftKey,
+  scopedComposerDraftKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -3682,7 +3685,10 @@ function chatDraftReturnedTo(
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
   return {
     ...take,
-    address: { kind: "chat-composer", key: chatDraftKey(send) },
+    address: {
+      kind: "chat-composer",
+      key: scopedComposerDraftKey(send.accountId, chatDraftKey(send)),
+    },
     freshId: chatRecoveryDraftId(send.clientActionId ?? send.messageId),
     kept: null,
   };

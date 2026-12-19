@@ -24,6 +24,8 @@ import type {
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 
@@ -56,6 +58,8 @@ type FrameListener = (frame: StreamFrameEnvelope) => void;
 export interface ComputerFault {
   /** The next `epic.createChat` is created, then answered with a lost connection. */
   loseNextCreateAnswer: boolean;
+  /** The next `drafts.upsert` is refused with an RPC error and stores nothing. */
+  failNextUpsert: boolean;
 }
 
 /** The computer the devices share. */
@@ -71,7 +75,10 @@ export class FakeComputer {
   readonly refusals: string[] = [];
   readonly created: CreateChatRequestV18[] = [];
   readonly createAttempts: CreateChatRequestV18[] = [];
-  readonly fault: ComputerFault = { loseNextCreateAnswer: false };
+  readonly fault: ComputerFault = {
+    loseNextCreateAnswer: false,
+    failNextUpsert: false,
+  };
   /** The newest `drafts.upsert` minor this computer serves. */
   upsertMinor = 1;
   private storeSeq = 0;
@@ -86,6 +93,7 @@ export class FakeComputer {
 
   recordRefusal(method: string): void {
     this.refusals.push(method);
+    signalChange();
     queueMicrotask(() => {
       for (const waiter of this.refusalWaiters) waiter();
     });
@@ -153,6 +161,7 @@ export class FakeComputer {
     this.rows.set(write.draftId, document);
     this.tombstones.delete(write.draftId);
     this.storeSeq += 1;
+    signalChange();
     this.push({
       kind: "upsert",
       hasBinaryPayload: false,
@@ -170,6 +179,7 @@ export class FakeComputer {
     this.rows.delete(draftId);
     this.tombstones.set(draftId, existing.revision + 1);
     this.storeSeq += 1;
+    signalChange();
     this.push({
       kind: "delete",
       hasBinaryPayload: false,
@@ -183,6 +193,7 @@ export class FakeComputer {
   /** The first Send per chat id: the same digest replays, another is a mismatch. */
   createChat(request: CreateChatRequestV18): CreateChatResponseV18 {
     this.createAttempts.push(request);
+    signalChange();
     const digest = JSON.stringify([
       request.initialMessage?.content,
       request.settings,
@@ -269,15 +280,82 @@ export interface Device extends DeviceModules {
   /** The chat drafts the Drafts list shows on this device. */
   readonly listed: () => readonly DraftInventoryRow[];
   readonly custody: (draft: ChatDraft) => Promise<ChatDraft | undefined>;
-  /** This device's requester to the computer, for the blob reads a tile makes. */
-  readonly client: Parameters<
-    DeviceModules["blobTransport"]["readDraftBlobsIntoLocalStore"]
-  >[1];
+  readonly client: VersionedHostRequester<HostRpcRegistry>;
 }
 
-/** Waits until `ready` holds, over real microtasks and timers the mirror uses. */
-export async function until(ready: () => boolean): Promise<void> {
-  await vi.waitUntil(ready, { timeout: 2_000, interval: 5 });
+const waiters = new Set<() => void>();
+let notifying = false;
+
+/**
+ * Tells every `until` that something a predicate can read has changed: the
+ * computer's rows or requests, a device's stores, a request's end, a stream
+ * opening. Delivered after the change's own synchronous work has finished.
+ */
+export function signalChange(): void {
+  if (notifying) return;
+  notifying = true;
+  queueMicrotask(() => {
+    notifying = false;
+    for (const waiter of [...waiters]) waiter();
+  });
+}
+
+/** Waits until `ready` holds, re-checking it on each change the rig reports. */
+export function until(ready: () => boolean): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const check = (): void => {
+      if (!ready()) return;
+      waiters.delete(check);
+      resolve();
+    };
+    waiters.add(check);
+  });
+}
+
+interface CommitHold {
+  readonly arrived: () => void;
+  readonly released: Promise<void>;
+}
+
+let commitHold: CommitHold | null = null;
+const dispatchTransactionEvent: unknown = Reflect.get(
+  IDBTransaction.prototype,
+  "dispatchEvent",
+);
+if (typeof dispatchTransactionEvent !== "function") {
+  throw new Error("IDBTransaction has no dispatchEvent");
+}
+IDBTransaction.prototype.dispatchEvent = function (event: Event): boolean {
+  const hold = commitHold;
+  if (
+    hold !== null &&
+    event.type === "complete" &&
+    this.mode === "readwrite" &&
+    this.db.name === "traycer-chat-drafts"
+  ) {
+    commitHold = null;
+    hold.arrived();
+    void hold.released.then(() => {
+      Reflect.apply(dispatchTransactionEvent, this, [event]);
+    });
+    return true;
+  }
+  return Reflect.apply(dispatchTransactionEvent, this, [event]) !== false;
+};
+
+/**
+ * Holds the completion of the next write to any device's draft custody. The
+ * write is committed to storage; its writer is told nothing until `release`.
+ */
+export function holdNextCustodyCommit(): {
+  readonly arrived: Promise<void>;
+  readonly release: () => void;
+} {
+  const arrived = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  commitHold = { arrived: arrived.resolve, released: released.promise };
+  return { arrived: arrived.promise, release: released.resolve };
 }
 
 /** What a "+" press opens: a bot, or a thread of the bot, anchored or forked. */
@@ -372,6 +450,13 @@ async function build(
     { userId: activeUser, username: activeUser },
     [],
   );
+  // Both image stores open their database on first use; open them while this
+  // device's storage is the global one.
+  await modules.images.imageHashKeys();
+  await modules.images.ensureMeasuredImageSizes();
+  modules.composer.useComposerDraftStore.subscribe(signalChange);
+  modules.store.useChatDrafts.subscribe(signalChange);
+  modules.auth.useAuthStore.subscribe(signalChange);
   const { HostMethodVersionUnsatisfiedError } = modules.messenger;
   let current = computer;
   let inFlightRpcs = 0;
@@ -415,7 +500,13 @@ async function build(
     created.setHandlerAtVersion(
       "drafts.upsert",
       capabilityModule.RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
-      ({ draft }) => ({ draft: target.upsert(draft) }),
+      ({ draft }) => {
+        if (target.fault.failNextUpsert) {
+          target.fault.failNextUpsert = false;
+          throw new Error("The computer refused the draft write.");
+        }
+        return { draft: target.upsert(draft) };
+      },
     );
     created.setHandlerAtVersion(
       "drafts.delete",
@@ -471,6 +562,7 @@ async function build(
     const target = current;
     inFlightRpcs += 1;
     target.requests.push(method);
+    signalChange();
     try {
       checkVersionFloor(target, method, requiredHostMethodVersion);
       if (method === "drafts.upsert") {
@@ -488,6 +580,7 @@ async function build(
       return await send(messengerFor(target));
     } finally {
       inFlightRpcs -= 1;
+      signalChange();
     }
   };
   const checkedMessenger: import("@traycer-clients/shared/host-transport/host-messenger").IHostMessenger<
@@ -536,7 +629,14 @@ async function build(
   };
   applyRequestContext(activeUser);
   const requester = hostClient.createRequester(hostEntry);
-  let streamClient = new fakeStreamModule.FakeStreamClient(true);
+  class SignalingStreamClient extends fakeStreamModule.FakeStreamClient {
+    override subscribe(method: string, params: unknown) {
+      const session = super.subscribe(method, params);
+      signalChange();
+      return session;
+    }
+  }
+  let streamClient = new SignalingStreamClient(true);
   let paused = false;
   const buffered: StreamFrameEnvelope[] = [];
   const followed = new Set<FakeComputer>();
@@ -559,13 +659,14 @@ async function build(
   };
   follow(computer);
   const connect = (): void => {
-    streamClient = new fakeStreamModule.FakeStreamClient(true);
+    streamClient = new SignalingStreamClient(true);
     modules.coordinator.acquireDraftMirrorSession({
       hostId: HOST,
       client: requester,
       streamClient,
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });
+    signalChange();
   };
   connect();
   let gate: Promise<void> = Promise.resolve();

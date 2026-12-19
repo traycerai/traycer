@@ -64,6 +64,7 @@ import {
   canRecoverChatDraft,
   FirstSendValidationError,
   recoverChatDraft,
+  finishRecordedReceipt,
   sendChatDraft,
 } from "@/lib/bots-in-tasks/first-send";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
@@ -130,7 +131,12 @@ export function ChatDraftTile(props: TileProps) {
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
-      .then((value) => setFailed(!value))
+      .then((value) => {
+        setFailed(!value);
+        if (value?.pendingBodySettlement !== undefined)
+          return finishRecordedReceipt(value);
+        return undefined;
+      })
       .catch(() => setFailed(true));
   }, [id, userId]);
   useEffect(load, [load]);
@@ -156,6 +162,9 @@ export function ChatDraftTile(props: TileProps) {
         )}
       </div>
     );
+  }
+  if (draft.pendingBodySettlement !== undefined) {
+    return <div className="p-4">Opening draft…</div>;
   }
   const confirmedChatId =
     draft.destination ??
@@ -456,6 +465,7 @@ async function adoptChat(
     (current.destination ??
       (current.submission === null ? current.chatId : null)) === chatId &&
     current.issue === null &&
+    current.pendingBodySettlement === undefined &&
     current.revision === draft.revision
       ? null
       : current,

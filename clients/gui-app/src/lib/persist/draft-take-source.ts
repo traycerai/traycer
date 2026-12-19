@@ -5,6 +5,7 @@ import type {
   DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operations";
+import { scopedComposerDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import type {
   ChatDraftRestoreClaim,
   DraftRestoreExpectation,
@@ -94,7 +95,9 @@ export function occupyComposerDraft(address: DraftTakeAddress): void {
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId !== undefined)
     occupyDesktopDraftSlot(
-      address,
+      address.kind === "chat-composer"
+        ? { ...address, key: scopedComposerDraftKey(accountId, address.key) }
+        : address,
       preferenceStorage.editClearRevision(),
       accountId,
     );

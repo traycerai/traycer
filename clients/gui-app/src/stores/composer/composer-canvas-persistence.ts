@@ -15,6 +15,7 @@ import {
   retiredComposerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import { moveComposerEntries } from "@traycer-clients/shared/draft-entry-operations";
 
 /** Keyed by `chatDraftKey`, like the drafts they belong to. */
 export type CanvasAnnotationsByDraft = Partial<
@@ -178,6 +179,20 @@ export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
     return parseCanvasAnnotations(target.storage.getItem(target.key));
   } catch {
     return {};
+  }
+}
+
+export function scopeWindowCanvasAnnotations(
+  moves: ReadonlyMap<string, string>,
+): void {
+  const target = windowStorage();
+  if (target === null || moves.size === 0) return;
+  const entries = parseCanvasAnnotations(target.storage.getItem(target.key));
+  if ([...moves.keys()].some((key) => Object.hasOwn(entries, key))) {
+    target.storage.setItem(
+      target.key,
+      JSON.stringify(moveComposerEntries(entries, moves)),
+    );
   }
 }
 

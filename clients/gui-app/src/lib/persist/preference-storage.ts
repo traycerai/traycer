@@ -1,5 +1,8 @@
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
-import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  splitComposerDraftStorageKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
 import {
@@ -246,7 +249,8 @@ function projectedEdit(
         : null;
       if (row === null) return edit;
       const chatId = composer
-        ? chatDraftAddressFromKey(address)?.chatId
+        ? chatDraftAddressFromKey(splitComposerDraftStorageKey(address).key)
+            ?.chatId
         : undefined;
       const draftId =
         chatId === undefined

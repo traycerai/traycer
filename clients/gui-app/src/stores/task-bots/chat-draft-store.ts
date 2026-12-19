@@ -77,6 +77,10 @@ export interface ChatDraft extends DraftTarget, DraftBody {
   destination: string | null;
   transfer: ChatDraftAddress | null;
   issue: { message: string; retryable: boolean; code?: string } | null;
+  /** A recorded receipt still owns the opening until composer settlement. */
+  pendingBodySettlement?:
+    | { readonly mismatch: ChatDraftAddress | null }
+    | undefined;
 }
 
 /**
@@ -282,6 +286,17 @@ export async function readChatDraft(
   return draft;
 }
 
+export async function pendingChatDraftSettlements(
+  userId: string,
+): Promise<ChatDraft[]> {
+  const entries = await storage()("readonly", (store) =>
+    promisifyRequest<ChatDraft[]>(
+      store.getAll(IDBKeyRange.bound([userId], [userId, []])),
+    ),
+  );
+  return entries.filter((draft) => draft.pendingBodySettlement !== undefined);
+}
+
 /** Compare and write inside one transaction, including between windows. */
 export async function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
@@ -345,6 +360,7 @@ export async function closeChatDraft(
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
 export function keepClosedDraft(draft: ChatDraft): boolean {
+  if (draft.pendingBodySettlement !== undefined) return true;
   if (draft.transfer) return true;
   if (draft.destination !== null) return draft.issue?.code === "unsent";
   return draft.submission !== null && draft.issue?.retryable !== false;

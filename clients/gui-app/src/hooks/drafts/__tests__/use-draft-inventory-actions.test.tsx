@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -14,6 +15,8 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 
 const navigateMock = vi.fn();
 vi.mock("@tanstack/react-router", () => ({
@@ -197,6 +200,46 @@ describe("useDraftInventoryActions", () => {
       used_search: false,
     });
     expect(activateTabIntentMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("openRow routes a chat row with an opening to its own tab with the opening's ids", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "user-1", email: "user-1@test.dev" },
+        { userId: "user-1", username: "user-1" },
+        [],
+      );
+    const row = chatRow({
+      id: "d-opening",
+      chatId: "chat-opening-row",
+      accountId: "user-1",
+      opening: {
+        messageId: "message-from-the-row",
+        clientActionId: "action-from-the-row",
+        thread: null,
+        fork: null,
+      },
+    });
+    vi.spyOn(Analytics.getInstance(), "track").mockImplementation(() => true);
+    const { result } = renderHook(() =>
+      useDraftInventoryActions("host-effective", "avatar_menu"),
+    );
+
+    act(() => {
+      result.current.openRow(row, "pointer", false);
+    });
+
+    await waitFor(() => expect(activateTabIntentMock).toHaveBeenCalledTimes(1));
+    expect(
+      useChatDrafts.getState().get("chat-draft:chat-opening-row"),
+    ).toMatchObject({
+      chatId: "chat-opening-row",
+      epicId: "epic-1",
+      messageId: "message-from-the-row",
+      clientActionId: "action-from-the-row",
+      thread: null,
+    });
   });
 
   it("openRow fires draft_opened for a new-agent row and opens the new-conversation modal", () => {

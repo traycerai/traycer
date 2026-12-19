@@ -1,5 +1,10 @@
 import type { StateStorage } from "zustand/middleware";
 import {
+  applyDraftEntryOperation,
+  composerDraftScopeMoves,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
@@ -9,6 +14,7 @@ import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   adoptRetiredCanvasAnnotationsForMove,
   dropRetiredWindowCanvasAnnotations,
+  scopeWindowCanvasAnnotations,
 } from "./composer-canvas-persistence";
 
 /** What the read found: no retired record, a completed move, or a refusal. */
@@ -217,7 +223,26 @@ export function composerDraftStorage(local: Storage): StateStorage {
       if (adoptLegacyComposerDrafts(local) === "none") {
         dropRetiredWindowCanvasAnnotations();
       }
-      return local.getItem(name);
+      const raw = local.getItem(name);
+      if (raw === null) return null;
+      try {
+        const record: unknown = JSON.parse(raw);
+        if (!isFieldRecord(record)) return raw;
+        const migrated = applyDraftEntryOperation(record, {
+          kind: "composer-drafts-scope",
+        });
+        if (migrated === null) return raw;
+        const text = JSON.stringify(migrated);
+        if (isFieldRecord(record.state) && isFieldRecord(record.state.drafts)) {
+          scopeWindowCanvasAnnotations(
+            composerDraftScopeMoves(record.state.drafts),
+          );
+        }
+        local.setItem(name, text);
+        return text;
+      } catch {
+        return raw;
+      }
     },
     setItem: (name, value) => {
       local.setItem(name, value);

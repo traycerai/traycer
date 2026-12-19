@@ -77,6 +77,40 @@ async function openRow(on: Device, chatId: string): Promise<ChatDraft> {
   return opened;
 }
 
+describe("two devices' storage", () => {
+  const PNG = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8,
+  ]);
+
+  it("keeps an image and a draft written after another device was built in the first device's own databases", async () => {
+    const a = await device(computer);
+    const b = await device(computer);
+
+    const onA = await a.press(NEW_BOT);
+    const write = a.images.startImageWrite();
+    const hash = await write.put(PNG);
+    write.end();
+    await a.store.closeChatDraft(USER, onA.id);
+
+    expect(await a.images.imageHashKeys()).toContain(hash);
+    expect(await b.images.imageHashKeys()).toEqual([]);
+    expect(await b.store.readChatDraft(USER, onA.id)).toBeUndefined();
+    const namesOf = async (device: Device): Promise<string[]> =>
+      (await device.storage.databases()).flatMap((db) =>
+        db.name === undefined ? [] : [db.name],
+      );
+    expect(await namesOf(a)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("landing-images"),
+        "traycer-chat-drafts",
+      ]),
+    );
+    expect(await namesOf(b)).not.toEqual(
+      expect.arrayContaining([expect.stringContaining(hash)]),
+    );
+  });
+});
+
 describe("opening a row on the other device", () => {
   it("opens its tab, and Send there creates one bot with the first device's ids, whose row then goes from both", async () => {
     const a = await device(computer);
@@ -260,6 +294,78 @@ describe("both devices press Send", () => {
           draftId: recovered.draftId,
           opening: null,
           portable: { content: doc(words) },
+        },
+      ]);
+    },
+  );
+});
+
+describe("a later edit made while Send is frozen and the winner is still unheard", () => {
+  async function typedAfterFreeze(afterTombstone: boolean) {
+    const a = await device(computer);
+    const b = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "A's words");
+    await a.settle();
+    await until(() => b.listed().length === 1);
+    const onB = await openRow(b, onA.chatId);
+
+    b.pauseFrames();
+    b.type(onB, "B's frozen words");
+    await b.settle();
+    const release = b.holdSends();
+    const sending = b.sendNow(onB);
+    await b.sendFrozen(onB);
+
+    b.type(onB, "B's latest words");
+    await b.settle();
+    expect(b.body(onB)).toEqual(doc("B's latest words"));
+    expect([...computer.rows.values()]).toMatchObject([
+      {
+        portable: { content: doc("B's latest words") },
+        opening: { messageId: onA.messageId },
+      },
+    ]);
+
+    await a.sendNow(onA);
+    await a.settle();
+    expect(computer.created).toHaveLength(1);
+    expect(computer.rows.size).toBe(0);
+    if (afterTombstone) {
+      b.resumeFrames();
+      await b.settle();
+    }
+    release();
+    await sending;
+    b.resumeFrames();
+    await b.settle();
+    return { a, b, onA, onB };
+  }
+
+  it.each([
+    ["before the tombstone reaches it", false],
+    ["after the tombstone reached it", true],
+  ] as const)(
+    "keeps the latest words as the bot's own draft when the mismatch reply comes %s",
+    async (_when, afterTombstone) => {
+      const { b, onA, onB } = await typedAfterFreeze(afterTombstone);
+
+      expect(await b.custody(onB)).toMatchObject({
+        destination: onA.chatId,
+        issue: null,
+      });
+      expect(b.body(onB)).toEqual(doc("B's latest words"));
+      expect(
+        b.composer.readComposerDraftSnapshot({
+          epicId: EPIC,
+          chatId: onA.chatId,
+        }).opening,
+      ).toBeNull();
+      expect([...computer.rows.values()]).toMatchObject([
+        {
+          kind: "chat-composer",
+          opening: null,
+          portable: { content: doc("B's latest words") },
         },
       ]);
     },
