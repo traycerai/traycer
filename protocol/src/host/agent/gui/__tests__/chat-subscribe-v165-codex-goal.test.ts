@@ -59,6 +59,18 @@ function snapshotRecord(
   return frame.snapshot;
 }
 
+function codexGoalChangedFrame(
+  codexGoal: CodexGoal | null,
+): ProjectedChatSubscribeServerFrame {
+  return {
+    kind: "codexGoalChanged",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    codexGoal,
+  };
+}
+
 describe("chat.subscribe@1.65: a Codex chat's goal", () => {
   it("strips the snapshot's codexGoal below 1.65, where the frozen line still parses it, and keeps it at 1.65", () => {
     const frame = snapshotWithGoal(GOAL);
@@ -89,6 +101,31 @@ describe("chat.subscribe@1.65: a Codex chat's goal", () => {
     );
 
     expect(Object.hasOwn(snapshotRecord(projected), "codexGoal")).toBe(false);
+  });
+
+  it("withholds codexGoalChanged below 1.65 and passes it unchanged from 1.65 upward", () => {
+    for (const codexGoal of [GOAL, null]) {
+      const frame = codexGoalChangedFrame(codexGoal);
+      for (const supported of [
+        { major: 1, minor: 65 },
+        { major: 1, minor: 66 },
+      ]) {
+        expect(projectChatServerFrameForVersion(frame, supported)).toBe(frame);
+        expect(chatSubscribeV165.serverFrameSchema.parse(frame)).toEqual(frame);
+      }
+      for (const unsupported of [
+        { major: 1, minor: 64 },
+        { major: 1, minor: 7 },
+        null,
+      ]) {
+        expect(() =>
+          projectChatServerFrameForVersion(frame, unsupported),
+        ).toThrow("codexGoalChanged requires chat.subscribe@1.65 or newer");
+      }
+      expect(chatSubscribeV164.serverFrameSchema.safeParse(frame).success).toBe(
+        false,
+      );
+    }
   });
 
   it("reads a goal status this build does not know as unknown", () => {
