@@ -7,6 +7,7 @@ import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal"
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import { legacyComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -46,6 +47,26 @@ function typed(text: string): JsonContent {
   };
 }
 
+function canvasAnnotation(id: string, comment: string) {
+  return canvasAnnotationRecordSchema.parse({
+    kind: "browser-annotation",
+    annotationId: id,
+    source: {
+      kind: "canvas",
+      artifactId: "artifact-1",
+      boardPath: "boards/home.html",
+      canvasPage: null,
+      artifactTitle: "Study",
+    },
+    capturedAt: 1_700_000_000_000,
+    comment,
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [],
+    imageFileName: null,
+    imageHash: null,
+  });
+}
+
 function stampedKey(owner: string, key: string): string {
   return `@${encodeURIComponent(owner)}/${key}`;
 }
@@ -79,7 +100,7 @@ function typedLegacyRowWithoutId(text: string): string {
   });
 }
 
-async function draftsMapFromSnapshot(
+async function composerStateFromSnapshot(
   service: DesktopStateService,
   requestId: string,
 ): Promise<Record<string, unknown>> {
@@ -89,7 +110,15 @@ async function draftsMapFromSnapshot(
   });
   const record = snapshot.records[COMPOSER_KEY]?.value;
   if (!isFieldRecord(record) || !isFieldRecord(record.state)) return {};
-  return isFieldRecord(record.state.drafts) ? record.state.drafts : {};
+  return record.state;
+}
+
+async function draftsMapFromSnapshot(
+  service: DesktopStateService,
+  requestId: string,
+): Promise<Record<string, unknown>> {
+  const state = await composerStateFromSnapshot(service, requestId);
+  return isFieldRecord(state.drafts) ? state.drafts : {};
 }
 
 async function draftsMapFromDisk(
@@ -780,6 +809,36 @@ describe("per-account draft keys (desktop main process)", () => {
         chatId: "chat-newer",
       });
 
+      const unrelatedRawKey = chatDraftKey({
+        epicId: "epic-rcpt",
+        chatId: "chat-unrelated",
+      });
+      const annotations = (windowId: string, draft: string) =>
+        JSON.stringify([canvasAnnotation(windowId + draft, draft)]);
+      function canvasKeys(owner: string | null, other: string | null) {
+        return Object.fromEntries(
+          ["w1", "w2"].map((windowId) => [
+            windowId,
+            {
+              [owner === null
+                ? matchingRawKey
+                : stampedKey(owner, matchingRawKey)]: annotations(
+                windowId,
+                "matching",
+              ),
+              [owner === null ? newerRawKey : stampedKey(owner, newerRawKey)]:
+                annotations(windowId, "newer"),
+              [other === null
+                ? unrelatedRawKey
+                : stampedKey(other, unrelatedRawKey)]: annotations(
+                windowId,
+                "unrelated",
+              ),
+            },
+          ]),
+        );
+      }
+
       {
         const pre = new DesktopStateService({
           directory,
@@ -795,6 +854,7 @@ describe("per-account draft keys (desktop main process)", () => {
           value: {
             version: 1,
             state: {
+              canvasByWindow: canvasKeys(null, null),
               drafts: {
                 [matchingRawKey]: JSON.stringify({
                   draftId: "rcpt-matching-id",
@@ -969,10 +1029,10 @@ describe("per-account draft keys (desktop main process)", () => {
           expect.stringContaining("Reinstalled from pre-update receipt"),
         );
         expect(afterBoot[lostRawKey]).toBeUndefined();
-        expect(afterBoot[stampedKey(ACCT_A, newerRawKey)]).toBeUndefined();
-        expect(afterBoot[newerRawKey]).toEqual(
+        expect(afterBoot[stampedKey(ACCT_A, newerRawKey)]).toEqual(
           expect.stringContaining("Newer pre-update edit"),
         );
+        expect(afterBoot[newerRawKey]).toBeUndefined();
       } else {
         expect(afterBoot[stampedKey(ACCT_A, lostRawKey)]).toBeUndefined();
         expect(afterBoot[lostRawKey]).toBeUndefined();
@@ -990,6 +1050,12 @@ describe("per-account draft keys (desktop main process)", () => {
         );
       }
 
+      const beforeClaim = await composerStateFromSnapshot(
+        service,
+        "canvas-before-claim",
+      );
+      expect(beforeClaim.canvasByWindow).toEqual(canvasKeys(ACCT_A, null));
+      const claimant = accountState === "live A" ? ACCT_A : SPECIAL_ACCT_B;
       await service.setItem({
         requestId: accountState === "live A" ? "claim-rcpt-a" : "claim-rcpt-b",
         id: { key: COMPOSER_KEY, accountId: null },
@@ -999,12 +1065,17 @@ describe("per-account draft keys (desktop main process)", () => {
           operation: {
             kind: "drafts-claim-ownerless",
             record: COMPOSER_KEY,
-            owner: accountState === "live A" ? ACCT_A : SPECIAL_ACCT_B,
+            owner: claimant,
           },
         },
       });
       await service.flush();
 
+      const claimed = await composerStateFromSnapshot(
+        service,
+        "canvas-after-claim",
+      );
+      expect(claimed.canvasByWindow).toEqual(canvasKeys(ACCT_A, claimant));
       const afterClaim = await draftsMapFromSnapshot(
         service,
         "snap-rcpt-claim",

@@ -1,3 +1,4 @@
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -298,24 +299,39 @@ describe("replay of pre-update drafts and saved takes", () => {
       );
     });
 
-    it("leaves a raw row with a newer, different edit alone", async () => {
+    it("keeps a newer edit with its owner when retirement follows the first read", async () => {
       await seedHeldRow("ed-newer:9");
-
       const first = await start();
-
-      const drafts = await mapOf("drafts");
-      expect(drafts[rawKey]).toEqual(expect.stringContaining("ed-newer:9"));
-      expect(drafts[stampDraftKey(ACCT_A, rawKey)]).toBeUndefined();
-      expect((await mapOf("draftSlotsByAddress"))[rawKey]).toEqual({
-        draftId: "rcpt-id",
-        used: true,
+      const fence = first.service.clearFence();
+      if (fence === null) throw new Error("expected a readable Clear fence");
+      first.store.retireAccount(credentialAccountHash(ACCT_A), fence);
+      await claimOwnerless(first, ACCT_B);
+      const owned = stampDraftKey(ACCT_A, rawKey);
+      expect(await mapOf("drafts")).toEqual({
+        [owned]: expect.stringContaining("ed-newer:9"),
       });
+      expect(await mapOf("draftSlotsByAddress")).toEqual({
+        [owned]: { draftId: "rcpt-id", used: true },
+      });
+    });
 
-      await claimOwnerless(first, ACCT_A);
-
-      expect((await mapOf("drafts"))[stampDraftKey(ACCT_A, rawKey)]).toEqual(
-        expect.stringContaining("ed-newer:9"),
-      );
+    it("preserves the release of a pre-update lease through a restart", async () => {
+      const row = serializedRow("rcpt-id", "ed-1:1", "Held row");
+      const lease = { draftId: "rcpt-id", used: true, released: true };
+      await seedComposer({
+        drafts: { [rawKey]: row },
+        draftSlotsByAddress: { [rawKey]: lease },
+      });
+      await seedLanding({
+        restoreReceipts: [
+          receiptFor(rawKey, "claim-held", "rcpt-id", "ed-1:1", row, true),
+        ],
+      });
+      await start();
+      await restart();
+      expect(await mapOf("draftSlotsByAddress")).toEqual({
+        [stampDraftKey(ACCT_A, rawKey)]: lease,
+      });
     });
   });
 

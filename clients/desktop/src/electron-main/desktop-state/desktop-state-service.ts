@@ -4441,9 +4441,8 @@ export class DesktopStateService {
     earlierEditIds: ReadonlySet<string>,
   ): "present" | "reinstalled" | "superseded" {
     const stamped = this.draftTakeSlot(restored.address);
-    // Before the claim, the row may still sit at its unstamped key. When it is
-    // this receipt's restore, or an earlier one, it moves under the receipt's
-    // account here, so no other account's claim can take it.
+    // The receipt identifies the owner even if a later edit of this draft
+    // has already replaced the restored text at the pre-update key.
     const preClaim =
       stamped === null ? this.unstampedPreClaimSlot(restored.address) : null;
     const current = stamped ?? preClaim;
@@ -4455,8 +4454,12 @@ export class DesktopStateService {
       if (
         current.editId !== restored.editId &&
         (current.editId === null || !earlierEditIds.has(current.editId))
-      )
-        return "superseded";
+      ) {
+        if (preClaim === null) return "superseded";
+        this.installDraftTakeSlot(restored.address, preClaim, preClaim.draftId);
+        // Keep the receipt until a later load sees the stamped row on disk.
+        return "reinstalled";
+      }
     }
     this.installDraftTakeSlot(
       restored.address,
@@ -4704,6 +4707,21 @@ export class DesktopStateService {
     retireUnstampedDraftId: string | null,
   ): void {
     const slotKey = draftTakeSlotKey(address);
+    const previousKey =
+      retireUnstampedDraftId === null
+        ? null
+        : parseStampedDraftKey(address.key);
+    if (
+      previousKey !== null &&
+      retireUnstampedDraftId === slot.draftId &&
+      this.draftSlotReleased(
+        { kind: address.kind, key: previousKey.key },
+        slot.draftId,
+      )
+    ) {
+      // The next edit can arrive before the preference write runs.
+      this.releasedDraftIds.set(slotKey, slot.draftId);
+    }
     this.draftTakeSlots.set(slotKey, slot);
     this.pendingDraftSlots.add(slotKey);
     this.runTurn(() => {
@@ -4720,7 +4738,13 @@ export class DesktopStateService {
       const rows = { ...asRecordValue(state?.[collection] ?? null) };
       const leases = { ...asRecordValue(state?.draftSlotsByAddress ?? null) };
       if (slot.leased)
-        leases[address.key] = { draftId: slot.draftId, used: slot.used };
+        leases[address.key] = {
+          draftId: slot.draftId,
+          used: slot.used,
+          ...(this.releasedDraftIds.get(slotKey) === slot.draftId
+            ? { released: true }
+            : {}),
+        };
       if (draft === null) delete rows[address.key];
       else
         rows[address.key] = JSON.stringify({
@@ -4728,24 +4752,34 @@ export class DesktopStateService {
           draftEditId: slot.editId,
         });
       let retiredUnstampedLease = false;
-      if (retireUnstampedDraftId !== null) {
-        const parsed = parseStampedDraftKey(address.key);
+      let moved: DesktopStateRecordValue | null = null;
+      if (
+        previousKey !== null &&
+        retireUnstampedDraftId !== null &&
+        (!isFieldRecord(value) || recordOwnerlessClaim(value) === null)
+      ) {
+        const { key, owner } = previousKey;
+        const rawRow = serializedDraftRow(
+          rows[key],
+          mirroredComposerChatId(unit, key),
+        );
+        const rawLease = asRecordValue(leases[key] ?? null);
+        if (rawRow?.draftId === retireUnstampedDraftId) delete rows[key];
+        if (rawLease?.draftId === retireUnstampedDraftId) {
+          delete leases[key];
+          retiredUnstampedLease = true;
+        }
         if (
-          parsed !== null &&
-          (!isFieldRecord(value) || recordOwnerlessClaim(value) === null)
+          unit.route.file === "composer-drafts-by-task" &&
+          (rawRow?.draftId === retireUnstampedDraftId ||
+            (rawRow === null && retiredUnstampedLease))
         ) {
-          const rawRow = serializedDraftRow(
-            rows[parsed.key],
-            mirroredComposerChatId(unit, parsed.key),
+          moved = claimedComposerFields(
+            state,
+            owner,
+            key,
+            retireUnstampedDraftId,
           );
-          if (rawRow?.draftId === retireUnstampedDraftId) {
-            delete rows[parsed.key];
-          }
-          const rawLease = asRecordValue(leases[parsed.key] ?? null);
-          if (rawLease?.draftId === retireUnstampedDraftId) {
-            delete leases[parsed.key];
-            retiredUnstampedLease = true;
-          }
         }
       }
       this.applyOrdinary(unit, {
@@ -4753,6 +4787,7 @@ export class DesktopStateService {
         ...value,
         state: {
           ...state,
+          ...moved,
           [collection]: rows,
           ...(slot.leased || retiredUnstampedLease
             ? { draftSlotsByAddress: leases }
@@ -5220,6 +5255,42 @@ function retryDelay(attempt: number): number {
 
 function draftTakeSlotKey(address: DraftTakeAddress): string {
   return JSON.stringify([address.kind, address.key]);
+}
+
+/** Canvas entries alone can recreate a draft. Move them in the same write
+ * as their row, without replacing anything the owner has already saved. */
+function claimedComposerFields(
+  state: DesktopStateRecordValue | null,
+  owner: string,
+  key: string,
+  draftId: string,
+): DesktopStateRecordValue {
+  const moved: Record<string, JsonValue> = {};
+  const windows = asRecordValue(state?.canvasByWindow ?? null);
+  if (windows !== null) {
+    const canvas = new Map(Object.entries(windows));
+    for (const [windowId, value] of canvas) {
+      const entries = asRecordValue(value);
+      if (entries !== null && Object.hasOwn(entries, key))
+        canvas.set(windowId, claimEntry(entries, key));
+    }
+    moved.canvasByWindow = Object.fromEntries(canvas);
+  }
+  const fences = asRecordValue(state?.pendingSubmittedDraftDeletes ?? null);
+  if (fences !== null && Object.hasOwn(fences, draftId))
+    moved.pendingSubmittedDraftDeletes = claimEntry(fences, draftId);
+  return moved;
+
+  function claimEntry(
+    entries: DesktopStateRecordValue,
+    raw: string,
+  ): DesktopStateRecordValue {
+    const stamped = stampDraftKey(owner, raw);
+    const claimed = { ...entries };
+    if (!Object.hasOwn(claimed, stamped)) claimed[stamped] = claimed[raw];
+    delete claimed[raw];
+    return claimed;
+  }
 }
 
 function mirroredDraftField(unit: RecordUnit): string | null {
