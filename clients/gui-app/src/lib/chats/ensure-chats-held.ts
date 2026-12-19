@@ -200,6 +200,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
   };
   store.subscribe((state, previous) => {
     noteMoved(reader, state, previous);
+    if (state.chats.byId !== previous.chats.byId) forgetHeld(reader, state);
   });
   readersByStore.set(store, reader);
   return reader;
@@ -538,18 +539,32 @@ function wantedLevel(
 
 /**
  * Whether `id` is held only because a walk read it: found above another id,
- * and not listed by the task's list.
+ * and archived, so the task's list does not hold it. A stream write that
+ * names an archived chat does not make the list hold it.
  */
 function foundByWalk(
   reader: ChatLookupReader,
   state: OpenEpicState,
   id: string,
 ): boolean {
-  if (refsIndexOf(reader, state.chatRecordRefs.byKey).has(id)) return false;
+  const { byId } = state.chats;
+  if (Object.hasOwn(byId, id) && byId[id].archivedAt === null) return false;
   for (const asked of reader.levels.get(id)?.keys() ?? []) {
     if (asked !== id) return true;
   }
   return false;
+}
+
+/**
+ * Ends the verdict about each id the task holds now, as it comes to be held
+ * and not only when next asked for: one dropped again later, as a snapshot
+ * drops an archived row, is read again even with its record facts back where
+ * they were when the verdict was given.
+ */
+function forgetHeld(reader: ChatLookupReader, state: OpenEpicState): void {
+  for (const id of reader.settled.keys()) {
+    if (Object.hasOwn(state.chats.byId, id)) reader.settled.delete(id);
+  }
 }
 
 /**

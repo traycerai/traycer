@@ -427,6 +427,28 @@ describe("a reply to a read by id that a stream write overtook", () => {
     await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
   });
 
+  it("reads an id answered as not a chat again once it has been held and then dropped, though nothing asked for it while it was held", async () => {
+    host.answer = () => ({
+      kind: "rows",
+      chats: [],
+      absent: [],
+      notChat: ["x"],
+    });
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => host.requests).toEqual([["x"]]);
+    await answerSettled();
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
+    host.answer = allAbsent;
+
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
   it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {
     host.answer = () => ({
       kind: "rows",

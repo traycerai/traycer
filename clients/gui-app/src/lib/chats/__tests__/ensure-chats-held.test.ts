@@ -341,7 +341,7 @@ describe("reading chats by id", () => {
     expect(host.requests.slice(11)).toEqual([["Q"]]);
   });
 
-  it("asks nothing for the parent of a chat a walk brought in once no caller wants that walk", async () => {
+  it("asks nothing for the parent of an archived chat a walk brought in once no caller wants that walk, though a stream write names it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     host.answer = (ids) => {
       if (ids.includes("p")) throw lookupFailure("RPC_ERROR");
@@ -371,10 +371,56 @@ describe("reading chats by id", () => {
         session.store.getState().chatRecordListAnswerSequence + 1,
     });
 
+    session.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "upsert",
+        epicId: session.store.getState().epicId,
+        record: lookupRow("x", {
+          archived: true,
+          archivedAt: 5,
+          parentChatId: "p",
+        }),
+      },
+      LOOKUP_VIEWER,
+    );
+
     ensureChatParentsHeld(session.store, [{ chatId: "x", parentId: "p" }]);
     await vi.advanceTimersByTimeAsync(31_000);
 
     expect(host.requests).toHaveLength(5);
+  });
+
+  it("asks for the parent of an unarchived chat a walk brought in once no caller wants that walk", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = (ids) => {
+      if (ids.includes("p")) throw lookupFailure("RPC_ERROR");
+      const rows = new Map([
+        [
+          "t",
+          lookupRow("t", { archived: true, archivedAt: 5, parentChatId: "x" }),
+        ],
+        ["x", lookupRow("x", { parentChatId: "p" })],
+      ]);
+      return {
+        kind: "rows",
+        chats: ids.flatMap((id) => rows.get(id) ?? []),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["t"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([["t"], ["x"], ["p"], ["p"], ["p"]]);
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+
+    ensureChatParentsHeld(session.store, [{ chatId: "x", parentId: "p" }]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(host.requests.slice(5)).toEqual([["p"]]);
   });
 
   it("asks for the unresolved parent of a listed held chat at once", async () => {
