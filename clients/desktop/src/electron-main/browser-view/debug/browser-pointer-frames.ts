@@ -18,9 +18,9 @@ import { recordValue, stringValue } from "../guards";
  *
  * A fresh press resolves at its point and keeps subsequent moves, chorded
  * button presses, and releases on that press's frame until the last held
- * button releases. If a chorded second-button press cannot read a still-live
- * owner's box, only that second press is refused while keeping the existing
- * held button's owner intact. Off-page release sentinels (`x < 0 && y < 0`,
+ * button releases. If a chorded second-button press or a drag move cannot read
+ * a still-live owner's bounds, only that input is refused while keeping the
+ * existing held button's owner intact. Off-page release sentinels (`x < 0 && y < 0`,
  * e.g. `(-1, -1)`) pass unchanged to the live owning session so they are never
  * remapped inside a scrolled frame, and a failed box read on a still-live
  * owner releases at `(-1, -1)` on that owner rather than dropping to the root.
@@ -240,14 +240,9 @@ export class BrowserPointerFrames {
         });
       }
       if (isChainLive(owner)) {
-        // Owner is still live, only its box read failed transiently: keep
-        // press ownership intact so the eventual release still hits the owner.
-        return {
-          hoverMoves: [],
-          input: rootSend(point),
-          inputSession: null,
-          commit: () => undefined,
-        };
+        throw new Error(
+          "Could not read the owning frame's bounds for drag move.",
+        );
       }
     }
     const resolved = await this.resolve(point);

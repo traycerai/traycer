@@ -132,6 +132,7 @@ class FrameTreeHarness {
   private nextSessionSeq = 0;
   private failNextDispatchSession: string | null = null;
   private failBoxModel = false;
+  private failLayoutMetrics = false;
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
@@ -165,6 +166,10 @@ class FrameTreeHarness {
 
   setFailBoxModel(fail: boolean): void {
     this.failBoxModel = fail;
+  }
+
+  setFailLayoutMetrics(fail: boolean): void {
+    this.failLayoutMetrics = fail;
   }
 
   deferNextHitTest(): () => void {
@@ -381,6 +386,11 @@ class FrameTreeHarness {
     }
 
     if (method === "Page.getLayoutMetrics") {
+      if (this.failLayoutMetrics) {
+        return Promise.reject(
+          new Error("Transient layout metrics read failure"),
+        );
+      }
       const doc = this.documentForSession(sessionId);
       return Promise.resolve({
         cssVisualViewport: {
@@ -2215,6 +2225,95 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
           y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
         })),
     ).toEqual([{ sessionId: sessionA, type: "mouseMoved", x: 460, y: 50 }]);
+
+    releaseLease();
+  });
+
+  it("refuses an unmappable drag move when layout metrics or box reads fail on a live press owner without sending root mouseMoved or dropping ownership", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Left down inside OOPIF A.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    // Failed Page.getLayoutMetrics during drag move: refuse without sending root mouseMoved.
+    harness.setFailLayoutMetrics(true);
+    const failedMetricsDrag = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 140, 70, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(failedMetricsDrag.ok).toBe(false);
+
+    // Failed DOM.getBoxModel during drag move: also refuse without sending root mouseMoved.
+    harness.setFailLayoutMetrics(false);
+    harness.setFailBoxModel(true);
+    const failedBoxDrag = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 140, 70, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(failedBoxDrag.ok).toBe(false);
+
+    // Restored reads: subsequent release must still land on live owner A, with zero root mouseMoved sent.
+    harness.setFailBoxModel(false);
+    const release = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 140, 70, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(release).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        button: cmd.params["button"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "left",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "left",
+        x: 100,
+        y: -130,
+      },
+    ]);
 
     releaseLease();
   });
