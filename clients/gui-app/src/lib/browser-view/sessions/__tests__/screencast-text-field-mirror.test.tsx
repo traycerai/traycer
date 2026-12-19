@@ -3060,72 +3060,96 @@ describe("remote text field mirror", () => {
       expect(orderedKinds(sent)).toEqual(["textEdit", "navigate", "textRead"]);
     });
 
-    it("keeps a refused tap after an earlier mirrored Go across redial", () => {
-      const { controller, imeInput, overlay, sent, fieldConflicts } =
-        readyMirroredField();
-      const original = { text: "a", selectionStart: 1, selectionEnd: 1 };
-      controller.noteTextField(field({ ...original, sampleSeq: 1 }));
-      controller.noteStreamLost(true);
-      imeInput.value = "ab";
-      imeInput.setSelectionRange(2, 2);
-      fireEvent(imeInput, insert("b", undefined));
-      controller.requestNav({
-        kind: "navigate",
-        url: "https://example.test/next",
-      });
-      controller.setInputAccess("none");
-      const finger = {
-        pointerId: 2,
-        pointerType: "touch",
-        isPrimary: true,
-        button: 0,
-        clientX: 200,
-        clientY: 300,
-      };
-      fireEvent.pointerDown(overlay, { ...finger, buttons: 1 });
-      fireEvent.pointerUp(overlay, { ...finger, buttons: 0 });
-      expect(orderedKinds(sent)).toEqual([]);
+    it.each([
+      { order: ["grant", "sample", "paint"] },
+      { order: ["navigation", "paint", "grant", "sample"] },
+      { order: ["navigation", "grant", "paint", "sample"] },
+      { order: ["navigation", "grant", "sample", "paint"] },
+      { order: ["grant", "sample", "navigation", "paint"] },
+    ] as const)(
+      "keeps a refused tap after an earlier mirrored Go across redial with $order",
+      ({ order }) => {
+        const { controller, imeInput, overlay, sent, fieldConflicts } =
+          readyMirroredField();
+        const original = { text: "a", selectionStart: 1, selectionEnd: 1 };
+        controller.noteTextField(field({ ...original, sampleSeq: 1 }));
+        controller.noteStreamLost(true);
+        imeInput.value = "ab";
+        imeInput.setSelectionRange(2, 2);
+        fireEvent(imeInput, insert("b", undefined));
+        controller.requestNav({
+          kind: "navigate",
+          url: "https://example.test/next",
+        });
+        controller.setInputAccess("none");
+        const finger = {
+          pointerId: 2,
+          pointerType: "touch",
+          isPrimary: true,
+          button: 0,
+          clientX: 200,
+          clientY: 300,
+        };
+        fireEvent.pointerDown(overlay, { ...finger, buttons: 1 });
+        fireEvent.pointerUp(overlay, { ...finger, buttons: 0 });
+        expect(orderedKinds(sent)).toEqual([]);
 
-      controller.noteStreamOpened(true);
-      controller.noteArmed(2);
-      controller.noteTextFieldReady(true);
-      controller.noteTextField(field({ ...original, sampleSeq: 0 }));
-      controller.setInputAccess("all");
-      controller.notePresentedFrame(presentedAt(8));
-      expect(orderedKinds(sent)).toEqual(["textEdit", "navigate", "textRead"]);
-      expect(sent.some((frame) => frame.kind === "pointer")).toBe(false);
+        controller.noteStreamOpened(true);
+        const steps = {
+          grant: () => controller.noteArmed(2),
+          sample: () => {
+            controller.noteTextFieldReady(true);
+            controller.noteTextField(field({ ...original, sampleSeq: 0 }));
+          },
+          navigation: () => controller.setInputAccess("navigation"),
+          paint: () => {
+            controller.notePresentedFrame(presentedAt(8));
+            controller.setInputAccess("all");
+          },
+        };
+        for (const step of order) steps[step]();
+        // Navigation-only access drops the draft, but the earlier Go survives.
+        const keepsDraft = !order.some((step) => step === "navigation");
+        const text = keepsDraft ? "ab" : "a";
+        const expected = keepsDraft
+          ? ["textEdit", "navigate", "textRead"]
+          : ["navigate", "textRead"];
+        expect(orderedKinds(sent)).toEqual(expected);
+        expect(sent.some((frame) => frame.kind === "pointer")).toBe(false);
 
-      const answerProbe = (sampleSeq: number): void => {
-        const probe = sent.at(-1);
-        if (probe?.kind !== "textRead") throw new Error("missing focus probe");
-        controller.noteTextField(
-          field({
-            text: "ab",
-            selectionStart: 2,
-            selectionEnd: 2,
-            appliedSeq: probe.editSeq,
-            sampleSeq,
-          }),
-        );
-      };
-      answerProbe(1);
-      imeInput.value = "abc";
-      imeInput.setSelectionRange(3, 3);
-      fireEvent(imeInput, insert("c", undefined));
-      expect(orderedKinds(sent)).toEqual(["textEdit", "navigate", "textRead"]);
-      expect(fieldConflicts.at(-1)).toBe(true);
+        const answerProbe = (sampleSeq: number): void => {
+          const probe = sent.at(-1);
+          if (probe?.kind !== "textRead")
+            throw new Error("missing focus probe");
+          controller.noteTextField(
+            field({
+              text,
+              selectionStart: text.length,
+              selectionEnd: text.length,
+              appliedSeq: probe.editSeq,
+              sampleSeq,
+            }),
+          );
+        };
+        answerProbe(1);
+        imeInput.value = text + "c";
+        imeInput.setSelectionRange(text.length + 1, text.length + 1);
+        fireEvent(imeInput, insert("c", undefined));
+        expect(orderedKinds(sent)).toEqual(expected);
+        expect(fieldConflicts.at(-1)).toBe(true);
 
-      fireTap(overlay, finger);
-      expect(
-        orderedKinds(sent).filter((kind) => kind === "textRead"),
-      ).toHaveLength(2);
-      answerProbe(2);
-      imeInput.value = "abd";
-      imeInput.setSelectionRange(3, 3);
-      fireEvent(imeInput, insert("d", undefined));
-      expect(sent.at(-1)).toMatchObject({ kind: "textEdit", text: "d" });
-      expect(fieldConflicts.at(-1)).toBe(false);
-    });
+        fireTap(overlay, finger);
+        expect(
+          orderedKinds(sent).filter((kind) => kind === "textRead"),
+        ).toHaveLength(2);
+        answerProbe(2);
+        imeInput.value = text + "d";
+        imeInput.setSelectionRange(text.length + 1, text.length + 1);
+        fireEvent(imeInput, insert("d", undefined));
+        expect(sent.at(-1)).toMatchObject({ kind: "textEdit", text: "d" });
+        expect(fieldConflicts.at(-1)).toBe(false);
+      },
+    );
   });
 
   describe("typing while the stream is lost", () => {

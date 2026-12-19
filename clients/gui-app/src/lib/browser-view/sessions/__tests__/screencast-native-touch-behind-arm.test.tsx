@@ -111,6 +111,61 @@ describe("a native touch made before the arm is granted", () => {
     },
   );
 
+  it.each([
+    { restoredMove: false, tail: ["touchCancel 1/2"] },
+    { restoredMove: true, tail: ["touchMove 1/2", "touchEnd 1/3"] },
+  ])(
+    "judges withheld travel by the moves sent after access returns (restoredMove=$restoredMove)",
+    ({ restoredMove, tail }) => {
+      const { controller, overlay, sent } = phone(true, false);
+      finger(overlay, "pointerDown", 300);
+      controller.noteArmed(1);
+      finger(overlay, "pointerMove", 299);
+      controller.setInputAccess("navigation");
+      finger(overlay, "pointerMove", 260);
+      controller.setInputAccess("all");
+      if (restoredMove) finger(overlay, "pointerMove", 260);
+      finger(overlay, "pointerUp", 260);
+      expect(wire(sent)).toEqual([
+        "arm 1",
+        "touchStart 1/0",
+        "touchMove 1/1",
+        ...tail,
+      ]);
+    },
+  );
+
+  it("keeps a sub-slop native movement as a tap", () => {
+    const { controller, overlay, sent } = phone(true, false);
+
+    finger(overlay, "pointerDown", 300);
+    controller.noteArmed(1);
+    finger(overlay, "pointerMove", 299);
+    finger(overlay, "pointerUp", 299);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "touchMove 1/1",
+      "touchEnd 1/2",
+    ]);
+  });
+
+  it("sends a no-move flick's lift displacement before its end", () => {
+    const { controller, overlay, sent } = phone(true, false);
+
+    finger(overlay, "pointerDown", 300);
+    controller.noteArmed(1);
+    finger(overlay, "pointerUp", 260);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "touchMove 1/1",
+      "touchEnd 1/2",
+    ]);
+  });
+
   it("waits for the grant when something made before it is held", () => {
     const { controller, overlay, imeInput, sent } = phone(true, false);
 

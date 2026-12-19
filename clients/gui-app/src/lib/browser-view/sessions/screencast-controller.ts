@@ -5350,15 +5350,23 @@ export function createScreencastController(options: {
       tellTypingDropped();
     const rest = heldFieldActions;
     heldFieldActions = [];
+    // A navigation can enter the mirror only before the grant queue holds
+    // ordered work. Keep that order if the grant is still outstanding,
+    // including across a later refused tap and multiple navigations.
+    let position = 0;
     for (const action of rest) {
       if (action.kind !== "input") continue;
-      if (isNavigationFrame(action.input)) sendNavigation(action.input);
+      if (isNavigationFrame(action.input))
+        sendNavigation(action.input, position++);
       else sendWireInput(action.input, inputChannel(action.input));
     }
     publishFieldInput();
   };
 
-  const sendNavigation = (frame: ScreencastNavInput): void => {
+  const sendNavigation = (
+    frame: ScreencastNavInput,
+    position: number,
+  ): void => {
     invalidateLegacyTextTarget("displaced");
     leaveWaitingKey();
     // Under navigation-only access a navigation goes ahead of what is held.
@@ -5369,7 +5377,7 @@ export function createScreencastController(options: {
       sendInput(frame);
       return;
     }
-    pendingInput.push({ kind: "nav", frame });
+    pendingInput.splice(position, 0, { kind: "nav", frame });
     armForGesture();
   };
 
@@ -5390,7 +5398,7 @@ export function createScreencastController(options: {
       return;
     }
     if (inputAccess === "none") return;
-    sendNavigation(frame);
+    sendNavigation(frame, pendingInput.length);
   };
 
   const releaseForwardedKeys = (codeLessOnly: boolean): void => {
@@ -6425,8 +6433,8 @@ export function createScreencastController(options: {
 
   /**
    * While a phone keyboard covers part of the tile, a single-finger native
-   * drag pans the local keyboard band first. Answers whether this segment was
-   * absorbed by the band alone, leaving the finger stationary on the page.
+   * drag pans the local keyboard band first. Measure the remaining travel
+   * separately from whether a move will carry it to the page.
    */
   const panNativeKeyboardBand = (
     touch: {
@@ -6436,7 +6444,7 @@ export function createScreencastController(options: {
       readonly lastY: number;
     },
     event: ReactPointerEvent<HTMLButtonElement>,
-  ): boolean => {
+  ): { readonly absorbed: boolean; readonly beyondSlop: boolean } => {
     const deltaY = event.clientY - touch.lastY;
     const pan =
       touch.contact.travelled &&
@@ -6453,14 +6461,15 @@ export function createScreencastController(options: {
         absorbedY = remainder === 0;
       }
     }
-    if (
-      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
-      Math.abs(event.clientY - touch.startY + touch.contact.keyboardPanY) >
-        TOUCH_SCROLL_SLOP_PX
-    ) {
-      touch.contact.movedOnPage = true;
-    }
-    return absorbedY && !touch.contact.movedOnPage;
+    const beyondSlop = travelExceedsSlop(
+      touch,
+      event.clientX,
+      event.clientY + touch.contact.keyboardPanY,
+    );
+    return {
+      absorbed: absorbedY && !touch.contact.movedOnPage && !beyondSlop,
+      beyondSlop,
+    };
   };
 
   const onNativeTouchDown = (
@@ -6516,10 +6525,10 @@ export function createScreencastController(options: {
       event.clientX,
       event.clientY,
     );
-    const absorbedByBand = panNativeKeyboardBand(touch, event);
+    const motion = panNativeKeyboardBand(touch, event);
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
-    if (absorbedByBand) return;
+    if (motion.absorbed) return;
     const frame = nativeTouchFrame(event, "touchMove", touch.touchId);
     if (frame === null) {
       cancelNativeTouch(event.timeStamp);
@@ -6527,6 +6536,7 @@ export function createScreencastController(options: {
       return;
     }
     touch.lastFrame = frame;
+    touch.contact.movedOnPage ||= motion.beyondSlop;
     sendNativeTouch(touch.contact, frame);
   };
 
@@ -6545,14 +6555,20 @@ export function createScreencastController(options: {
       event.clientX,
       event.clientY,
     );
-    const absorbedByBand = panNativeKeyboardBand(touch, event);
-    // A drag absorbed by the keyboard band or withheld while access was
-    // narrow can finish back at its origin. The page saw no travel, so an
-    // end would click. A cancel would also end a second finger.
+    const motion = panNativeKeyboardBand(touch, event);
+    // The host ignores lift coordinates. Only a finger with no move yet
+    // supplies a final sample, so a flick never steps back over its last move.
+    const sendLiftMove =
+      !motion.absorbed &&
+      touch.lastFrame.type === "touchStart" &&
+      (event.clientX !== touch.lastX || event.clientY !== touch.lastY);
+    // A drag withheld or absorbed by the keyboard band would otherwise
+    // click. Cancelling would also end a second finger.
     if (
       touch.contact.travelled &&
+      !touch.contact.secondFinger &&
       !touch.contact.movedOnPage &&
-      !touch.contact.secondFinger
+      !(sendLiftMove && motion.beyondSlop)
     ) {
       cancelNativeTouch(event.timeStamp);
       return;
@@ -6562,15 +6578,7 @@ export function createScreencastController(options: {
       cancelNativeTouch(event.timeStamp);
       return;
     }
-    // The lift's point is a move only for a finger that sent none: Android
-    // can report a flick's lift a few pixels behind its last move, and that
-    // step back as a last sample halves the glide. A phone's own browser
-    // takes no sample from a lift either.
-    if (
-      !absorbedByBand &&
-      touch.lastFrame.type === "touchStart" &&
-      (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
-    ) {
+    if (sendLiftMove) {
       sendNativeTouch(touch.contact, {
         ...frame,
         type: "touchMove",
