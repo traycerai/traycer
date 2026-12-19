@@ -608,6 +608,11 @@ interface FolderContext {
   readonly answer: "bring" | "leave" | undefined;
   /** Whether the team's GitHub connection covers the repo; `null` before the preview. */
   readonly covered: (repo: string) => boolean | null;
+  /**
+   * Whether the preview answered: until it does, a folder with no remote is
+   * not asked about, since the preview says whether it may come at all.
+   */
+  readonly previewed: boolean;
 }
 
 function travelWords(agentCount: number): string {
@@ -631,18 +636,20 @@ function noRemoteFolder(
     bring: answer === "bring",
     // Offered to every preview, so the server says whether it may come.
     draftBring: true,
-    choices: [
-      {
-        kind: "no-remote",
-        folderKey: entry.key,
-        question: `${name} is not on GitHub. Should it come along?`,
-        copyLabel: `Copy it to ${context.targetName}`,
-        copySub: context.destination.readers,
-        leaveLabel: `Leave it on ${entry.sourceLabel}`,
-        leaveSub: `${travelWords(entry.agentCount)}, without the folder.`,
-        answer,
-      },
-    ],
+    choices: !context.previewed
+      ? []
+      : [
+          {
+            kind: "no-remote",
+            folderKey: entry.key,
+            question: `${name} is not on GitHub. Should it come along?`,
+            copyLabel: `Copy it to ${context.targetName}`,
+            copySub: context.destination.readers,
+            leaveLabel: `Leave it on ${entry.sourceLabel}`,
+            leaveSub: `${travelWords(entry.agentCount)}, without the folder.`,
+            answer,
+          },
+        ],
     row: {
       folderKey: entry.key,
       name,
@@ -650,10 +657,12 @@ function noRemoteFolder(
       value,
       isPath: false,
       answer,
-      options: [
-        { answer: "bring", label: copy },
-        { answer: "leave", label: stay },
-      ],
+      options: !context.previewed
+        ? []
+        : [
+            { answer: "bring", label: copy },
+            { answer: "leave", label: stay },
+          ],
     },
     matched: null,
     cloned: null,
@@ -693,7 +702,7 @@ function unmatchedRepoValue(
   // Only a sandbox clones; with no computer picked, the words hold for both.
   return target?.sandbox === true
     ? `Clone ${repo}`
-    : `Its copy of ${repo}, if it has one`;
+    : "Its own copy, if it has one";
 }
 
 function clonedRepo(
@@ -1051,15 +1060,10 @@ function staysWithYouOf(
   };
 }
 
-/**
- * Chats that cannot move because of where they are: never synced from a
- * switched-off computer, or still kept on the chosen computer from an earlier
- * move.
- */
+/** Chats that cannot move because they were never synced from a switched-off computer. */
 function placeBlockers(
   inputs: MoveInputs,
   moving: ReadonlyArray<MoveChat>,
-  target: TargetComputer | null,
 ): ReadonlyArray<string> {
   const reasons = new Map(
     (inputs.preview?.blockingChats ?? []).map((blocking) => [
@@ -1067,7 +1071,7 @@ function placeBlockers(
       blocking.reason,
     ]),
   );
-  const lines = moving
+  return moving
     .filter((chat) => reasons.get(chat.chatId) === "no-synced-copy")
     .map((chat) => {
       const label =
@@ -1075,15 +1079,6 @@ function placeBlockers(
         "its computer";
       return `${chat.title} has never been synced. Turn ${label} on, or leave the agent with you.`;
     });
-  const kept = moving.filter(
-    (chat) => reasons.get(chat.chatId) === "kept-copy-on-target",
-  );
-  if (kept.length > 0) {
-    lines.push(
-      `${target?.label ?? "The chosen computer"} still has an old copy of ${listWords(kept.map((chat) => chat.title))} from an earlier move. Pick another computer. Old copies are removed after 7 days, or when you delete them.`,
-    );
-  }
-  return lines;
 }
 
 function blockersOf(
@@ -1098,13 +1093,14 @@ function blockersOf(
   );
   const tooLarge = new Map<string, number>();
   const unsettled = new Set<string>();
+  // A reason this build does not know names no cause.
+  const unknown = new Set<string>();
   for (const blocking of inputs.preview?.blockingChats ?? []) {
     if (blocking.reason === "too-large") {
       tooLarge.set(blocking.chatId, blocking.historyBytes);
-    } else if (
-      blocking.reason !== "kept-copy-on-target" &&
-      blocking.reason !== "no-synced-copy"
-    ) {
+    } else if (blocking.reason === "unknown") {
+      unknown.add(blocking.chatId);
+    } else if (blocking.reason !== "no-synced-copy") {
       unsettled.add(blocking.chatId);
     }
   }
@@ -1128,7 +1124,13 @@ function blockersOf(
       `${listWords(settling.map((chat) => chat.title))} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
-  blockers.push(...placeBlockers(inputs, moving, target));
+  const stuck = moving.filter((chat) => unknown.has(chat.chatId));
+  if (stuck.length > 0) {
+    blockers.push(
+      `${listWords(stuck.map((chat) => chat.title))} can't move right now. Try again later.`,
+    );
+  }
+  blockers.push(...placeBlockers(inputs, moving));
   if (target === null) {
     blockers.push(noTargetBlocker(inputs, destination));
   }
@@ -1499,6 +1501,7 @@ export function buildMoveOverview(
       // The person's own access decides what they can clone; no team
       // connection is asked.
       covered: destination.coverage ? coveredBy(inputs.preview) : () => null,
+      previewed: inputs.preview !== null,
     },
     choices,
     notBrought,

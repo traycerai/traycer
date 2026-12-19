@@ -11,10 +11,7 @@ import {
   closedInputForTask,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
-import {
-  useMovedChatOffer,
-  useTaskMoveFreeze,
-} from "@/hooks/task-move/use-task-move-progress";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -443,7 +440,6 @@ import {
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { LiveChatMove, OfflineChatMove } from "./live-chat-move";
-import { useMovedCopyDelete } from "@/hooks/task-move/use-moved-copy-delete";
 import { useChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 import {
   useEpicCreateChatForHost,
@@ -1939,20 +1935,6 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
   };
 }
 
-/**
- * The banner's reason: a moved agent's first, then an offline team sandbox's
- * continue on another sandbox (`continues`), else the tile's own.
- */
-function deadTileChoice(
-  moved: boolean,
-  continueEligible: boolean,
-  reason: ChatDeadTileBannerReason,
-): { readonly reason: ChatDeadTileBannerReason; readonly continues: boolean } {
-  if (moved) return { reason: "chat-moved", continues: false };
-  const continues = continueEligible && reason === "host-offline";
-  return { reason: continues ? "sandbox-removed" : reason, continues };
-}
-
 /** The dead-tile banner and its recovery action. */
 export function ChatDeadTileBannerContainer(
   props: ChatDeadTileBannerContainerProps,
@@ -1992,26 +1974,8 @@ export function ChatDeadTileBannerContainer(
     environmentOwned,
   });
   const [choosingHost, setChoosingHost] = useState(false);
-  // A tab left on the computer its task moved away from opens the agent
-  // where it now runs.
-  const moved = useMovedChatOffer(
-    props.epicId,
-    props.chatId,
-    props.sourceHostId,
-    sourceTitle,
-  );
-  const copyDelete = useMovedCopyDelete({
-    epicId: props.epicId,
-    chatId: props.chatId,
-    sourceHostId: props.sourceHostId,
-    sourceLabel: props.hostLabel,
-    moved,
-  });
-  const { reason, continues } = deadTileChoice(
-    moved !== null,
-    continueOffer.eligible,
-    props.reason,
-  );
+  const continues = continueOffer.eligible && props.reason === "host-offline";
+  const reason = continues ? "sandbox-removed" : props.reason;
   const moves = canChangeOfflineHost(reason, {
     ownedByViewer,
     environmentOwned,
@@ -2050,18 +2014,14 @@ export function ChatDeadTileBannerContainer(
         cloneTargetLabel={cloneTargetLabel}
         environmentOwned={environmentOwned}
         showsPublishedCopy={props.showsPublishedCopy}
-        continueTargetLabel={moved?.label ?? continueOffer.targetLabel}
+        continueTargetLabel={continueOffer.targetLabel}
         chatKind={chatKind}
-        onDeleteCopy={copyDelete.open}
         onAction={() => {
-          if (moved !== null) moved.open();
-          else if (moves) setChoosingHost(true);
+          if (moves) setChoosingHost(true);
           else if (continues) continueOffer.continueHere();
           else if (!offer.readUnavailableOnPool()) offer.clone();
         }}
-        actionUnavailable={
-          !continues && !moves && moved === null && offer.unavailableOnPool
-        }
+        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
         actionPending={offer.cloning || continueOffer.continuing}
         className={continues ? "order-last border-b-0 border-t" : undefined}
         testId={props.testId}
@@ -2075,7 +2035,6 @@ export function ChatDeadTileBannerContainer(
           onClose={() => setChoosingHost(false)}
         />
       ) : null}
-      {copyDelete.dialog}
     </>
   );
 }

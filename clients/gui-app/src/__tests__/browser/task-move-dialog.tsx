@@ -4,8 +4,6 @@ import type {
   TaskMove,
   TaskMovePlan,
 } from "@traycer/protocol/host/epic/task-move-cloud";
-import { ChatDeadTileBanner } from "@/components/epic-canvas/renderers/dead-tile-banner";
-import { MovedCopyDeleteDialog } from "@/components/task-move/moved-copy-delete-dialog";
 import {
   TaskMoveFinalView,
   TaskMoveHiddenBarView,
@@ -51,16 +49,15 @@ import "@/index.css";
 /**
  * THE TASK MOVE DIALOG, ONE STATE PER PAGE, from sample facts run through
  * the real `buildMoveOverview`. `?state=` is `checking`, `choices` (two
- * left), `clean`, `blocker`, `kept-copy` (the chosen computer still has an
- * agent's old copy), `copied` (a folder with no remote copied), `change`,
+ * left), `clean`, `blocker`, `copied` (a folder with no remote copied),
+ * `change`,
  * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
  * `undoing`, `undo-long` (the undo is taking long), `stuck` (agents still
  * being saved after two minutes), `finish-long` (every agent arrived, the
  * move not finished after two minutes), `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
- * threads and a Jira issue it paused), `cancelled`, `stale` (a tab left on the old
- * computer), `stale-copy` (that tab offering to delete the copy left there),
- * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
+ * threads and a Jira issue it paused), `cancelled`, and `walk` (overview,
+ * Move, the move running, done). A team's
  * task: `person` (an Admin picks a member), `waiting` (the request's line on
  * the task), `accept` (the member opens it), `request-ended` (it ended while
  * open), `to-person` (their overview)
@@ -87,7 +84,6 @@ const BLOCKING_CHATS: Partial<
   Record<string, NonNullable<MoveInputs["preview"]>["blockingChats"]>
 > = {
   blocker: [{ chatId: "a2", reason: "too-large", historyBytes: 214_000_000 }],
-  "kept-copy": [{ chatId: "a2", reason: "kept-copy-on-target" }],
 };
 
 const INPUTS: MoveInputs = {
@@ -297,6 +293,13 @@ const PERSON_INPUTS: MoveInputs = {
     stayingChats: 1,
     attachmentBytes: 12_400_000,
     repos: [],
+    foldersNotBrought: [
+      {
+        sourceHostId: LAPTOP,
+        folderPath: "/Users/anurag/code/latency-notes",
+        reason: "no-remote-to-person",
+      },
+    ],
   },
   names: new Map([["env-acme", "Acme Platform"]]),
 };
@@ -440,14 +443,6 @@ const ANSWERED: MoveChoices = {
 };
 
 const NO_OP = () => undefined;
-
-/** A tab left on the old computer; the dialog states show its delete confirm. */
-const STALE_STATES = new Set([
-  "stale",
-  "stale-copy",
-  "stale-dialog",
-  "stale-dialog-kept",
-]);
 
 const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 const AGENTS = INPUTS.chats.filter((chat) => !chat.isPrivate);
@@ -691,48 +686,6 @@ function MovingFixture(): ReactElement {
       toast(taskMoveEndedLine(move, SURROUNDINGS.toName));
     }
   }, [move]);
-  if (STALE_STATES.has(STATE)) {
-    return (
-      <SampleTask
-        composer={OPEN_COMPOSER}
-        top={
-          <ChatDeadTileBanner
-            hostLabel="Anurag’s MacBook Pro"
-            reason="chat-moved"
-            ownedByViewer
-            ownerName={null}
-            cloneTargetLabel={null}
-            environmentOwned={false}
-            showsPublishedCopy
-            continueTargetLabel="build-box-01"
-            onDeleteCopy={STATE === "stale" ? null : NO_OP}
-            chatKind="chat"
-            onAction={NO_OP}
-            actionPending={false}
-            className={undefined}
-            testId="task-move-stale-banner"
-          />
-        }
-      >
-        <MovedCopyDeleteDialog
-          open={STATE === "stale-dialog" || STATE === "stale-dialog-kept"}
-          onOpenChange={NO_OP}
-          targetLabel="build-box-01"
-          sourceLabel="Anurag’s MacBook Pro"
-          pending={false}
-          note={
-            STATE === "stale-dialog-kept"
-              ? {
-                  text: "The copy on Anurag’s MacBook Pro is still in use. Try again in a minute.",
-                  failed: false,
-                }
-              : null
-          }
-          onConfirm={NO_OP}
-        />
-      </SampleTask>
-    );
-  }
   if (move === undefined) throw new Error(`unknown state ${STATE}`);
   const model = buildTaskMoveMovingModel(move, SURROUNDINGS);
   if (STATE === "hidden") {
@@ -845,7 +798,7 @@ function WalkFixture(): ReactElement {
     return (
       <SampleTask top={null} composer={OPEN_COMPOSER}>
         <Dialog open>
-          <TaskMoveDialogContent>
+          <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveOverviewView
               taskTitle="Checkout latency regression"
               teamName={INPUTS.teamName}
@@ -946,7 +899,7 @@ function RequestFixture(): ReactElement {
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>
       <Dialog open>
-        <TaskMoveDialogContent>
+        <TaskMoveDialogContent closeDisabled={false}>
           {STATE === "person" ? (
             <TaskMoveRequestPickerView
               taskTitle="Checkout latency regression"
@@ -1007,7 +960,7 @@ export function Fixture(): ReactElement {
       </TooltipProvider>
     );
   }
-  if (MOVES.has(STATE) || STALE_STATES.has(STATE)) {
+  if (MOVES.has(STATE)) {
     return (
       <TooltipProvider>
         <MovingFixture />
@@ -1035,7 +988,7 @@ function OverviewFixture(): ReactElement {
   return (
     <TooltipProvider>
       <Dialog open>
-        <TaskMoveDialogContent>
+        <TaskMoveDialogContent closeDisabled={false}>
           {STATE === "change" || STATE === "person-local-change" ? (
             <TaskMoveChangeView
               teamName={inputs.teamName}

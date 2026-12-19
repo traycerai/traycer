@@ -187,7 +187,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead"
@@ -220,7 +219,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-null"
@@ -249,7 +247,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-absent"
@@ -281,7 +278,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-here"
@@ -322,7 +318,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-revoked"
@@ -366,7 +361,6 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId={`chat-dead-${reason}`}
@@ -397,7 +391,6 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId="chat-dead-foreign"
@@ -456,7 +449,6 @@ describe("<ChatDeadTileBanner />", () => {
             environmentOwned={false}
             showsPublishedCopy
             continueTargetLabel={null}
-            onDeleteCopy={null}
             actionPending={false}
             onAction={() => undefined}
             testId="chat-dead-foreign-named"
@@ -486,7 +478,6 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId="chat-dead-foreign-no-copy"
@@ -520,7 +511,6 @@ describe("<ChatDeadTileBanner />", () => {
             environmentOwned={false}
             showsPublishedCopy
             continueTargetLabel={null}
-            onDeleteCopy={null}
             actionPending={false}
             onAction={() => undefined}
             testId={`chat-dead-foreign-${reason}`}
@@ -551,7 +541,6 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId="chat-dead-foreign-revoked"
@@ -584,7 +573,6 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId={`chat-dead-report-${reason}`}
@@ -612,7 +600,6 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-report-offline"
@@ -646,7 +633,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           environmentOwned
           showsPublishedCopy
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId={testId}
@@ -688,7 +674,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-env-live"
@@ -714,7 +699,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-env-report"
@@ -743,7 +727,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-env-revoked"
@@ -771,7 +754,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           actionPending={false}
           onAction={() => undefined}
           continueTargetLabel="l-e2e-team-e7"
-          onDeleteCopy={null}
           testId="chat-dead-sandbox-removed"
           className={undefined}
         />,
@@ -805,7 +787,6 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           actionPending={false}
           onAction={() => undefined}
           continueTargetLabel="l-e2e-team-e7"
-          onDeleteCopy={null}
           testId="chat-dead-sandbox-removed-unlabelled"
           className={undefined}
         />,
@@ -841,7 +822,6 @@ describe("the chat banners name the chat by its kind", () => {
         environmentOwned={input.environmentOwned}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="named-banner"
@@ -981,7 +961,6 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         onAction={() => undefined}
         testId="chat-dead-kind"
@@ -1032,7 +1011,6 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          onDeleteCopy={null}
           actionPending={false}
           onAction={() => undefined}
           testId="chat-dead-copy"

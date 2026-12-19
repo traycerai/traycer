@@ -18,6 +18,7 @@ import type {
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { taskMoveFreezes } from "@/lib/task-move/task-move-progress";
@@ -181,6 +182,27 @@ export type TaskMoveWriteCall = Exclude<
   TaskMoveCall,
   { readonly op: "get" | "preview" }
 >;
+
+/**
+ * Whether a start is on its way to Traycer cloud: the overview cannot be
+ * closed then, since the move may already exist when the answer lands.
+ */
+export function useTaskMoveStarting(): boolean {
+  return (
+    useIsMutatingOf({
+      mutationKey: taskMoveMutationKeys.send(),
+      predicate: (mutation) => {
+        const call = mutation.state.variables;
+        return (
+          typeof call === "object" &&
+          call !== null &&
+          "op" in call &&
+          call.op === "start"
+        );
+      },
+    }) > 0
+  );
+}
 
 /**
  * Sends a call that changes a move and reads the move again. The answer is

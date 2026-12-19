@@ -10,7 +10,6 @@ const harness = vi.hoisted(() => ({
     | { readonly kind: "move"; readonly move: TaskMove | null }
     | undefined,
   requested: [] as string[],
-  replaced: vi.fn(),
   tiers: new Map<string, string>(),
 }));
 
@@ -23,13 +22,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
     { type: "chat", id: "chat-bg", name: "Background", hostId: "host-b" },
     { type: "chat", id: "chat-idle", name: "Idle", hostId: "host-a" },
   ],
-}));
-vi.mock("@/hooks/chats/use-chat-continue-here", () => ({
-  replaceMovedChatTabs: harness.replaced,
-}));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string | null) =>
-    hostId === "host-box" ? { label: "build-box-01" } : null,
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: { environments: [] } }),
@@ -70,30 +62,14 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   }),
 }));
 
-const {
-  useMovedChatOffer,
-  useTaskMove,
-  useTaskMoveNudge,
-  useTaskMoveSurroundings,
-} = await import("../use-task-move-progress");
-
-const DONE: TaskMove = {
-  moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
-  from: { kind: "personal", userId: "user-me" },
-  to: { kind: "team", environmentId: "env-acme" },
-  targetHostId: "host-box",
-  state: "done",
-  endReason: "moved",
-  chats: [{ chatId: "chat-turn", state: "rekeyed" }],
-  folders: [],
-};
+const { useTaskMove, useTaskMoveNudge, useTaskMoveSurroundings } =
+  await import("../use-task-move-progress");
 
 beforeEach(() => {
   harness.role = null;
   harness.readTask.mockClear();
   harness.requested.length = 0;
   harness.read = undefined;
-  harness.replaced.mockReset();
   harness.tiers = new Map();
 });
 
@@ -142,37 +118,5 @@ describe("useTaskMoveSurroundings", () => {
       useTaskMoveSurroundings("task-1", null, null),
     );
     expect([...view.result.current.busyChatIds]).toEqual(["chat-turn"]);
-  });
-});
-
-describe("useMovedChatOffer", () => {
-  function offer(chatId: string, sourceHostId: string) {
-    return renderHook(() =>
-      useMovedChatOffer("task-1", chatId, sourceHostId, "Turn"),
-    ).result.current;
-  }
-
-  it("offers the new computer by name for a chat the finished move took, and opening swaps the tab there", () => {
-    harness.role = "owner";
-    harness.read = { kind: "move", move: DONE };
-    const found = offer("chat-turn", "host-a");
-    expect(found?.label).toBe("build-box-01");
-    found?.open();
-    expect(harness.replaced).toHaveBeenCalledWith({
-      epicId: "task-1",
-      chatId: "chat-turn",
-      sourceHostId: "host-a",
-      ownerHostId: "host-box",
-      name: "Turn",
-    });
-  });
-
-  it("offers nothing for a chat the move did not take, one already on the target, or a move still running", () => {
-    harness.role = "owner";
-    harness.read = { kind: "move", move: DONE };
-    expect(offer("chat-idle", "host-a")).toBeNull();
-    expect(offer("chat-turn", "host-box")).toBeNull();
-    harness.read = { kind: "move", move: { ...DONE, state: "preparing" } };
-    expect(offer("chat-turn", "host-a")).toBeNull();
   });
 });

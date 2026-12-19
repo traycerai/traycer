@@ -92,7 +92,7 @@ describe("taskMoveViaHttp", () => {
           refusals: [],
           losesAccess: [],
           blockingChats: [
-            { chatId: "chat-1", reason: "kept-copy-on-target" },
+            { chatId: "chat-1", reason: "transfer-open" },
             { chatId: "chat-2", reason: "no-synced-copy" },
             { chatId: "chat-3", reason: "being-audited" },
           ],
@@ -121,7 +121,7 @@ describe("taskMoveViaHttp", () => {
       kind: "preview",
       preview: expect.objectContaining({
         blockingChats: [
-          { chatId: "chat-1", reason: "kept-copy-on-target" },
+          { chatId: "chat-1", reason: "transfer-open" },
           { chatId: "chat-2", reason: "no-synced-copy" },
           { chatId: "chat-3", reason: "unknown" },
         ],

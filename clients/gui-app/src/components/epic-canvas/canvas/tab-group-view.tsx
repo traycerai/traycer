@@ -2725,7 +2725,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          onDeleteCopy={null}
           chatKind={revokedChatKind}
           onAction={noopBannerAction}
           actionPending={false}

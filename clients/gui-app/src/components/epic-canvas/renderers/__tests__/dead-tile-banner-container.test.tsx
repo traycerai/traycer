@@ -1,6 +1,5 @@
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import userEvent from "@testing-library/user-event";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   afterEach,
   beforeEach,
@@ -157,16 +156,9 @@ const MOCK_HOST_CLIENT = {
     ...MOCK_HOST_CLIENT,
     getActiveHostId: () => hostId,
     getActiveHost: () => MOCK_HOST_DIRECTORY.findById(hostId),
-    request: (method: string, params: unknown) => {
-      cloneTargetState.hostRequest(hostId, method);
-      return MOCK_HOST_CLIENT.request(method, params);
-    },
   }),
   request: (method: string, params: unknown) => {
     cloneTargetState.continueRequest(method, params);
-    if (method === "epic.move.deleteCopy") {
-      return Promise.resolve({ outcome: cloneTargetState.copyOutcome });
-    }
     if (method === "epic.getChatRunSettings")
       return Promise.resolve({ settings: runSettingsAnswer.current });
     return Promise.resolve(cloneTargetState.continueResponse);
@@ -182,7 +174,6 @@ const MOCK_HOST_CLIENT = {
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
   getLocalHostId: () => null,
-  getLocalEntry: () => null,
   findById: (hostId: string) => {
     if (hostId === POOL_HOST_ID) return poolEntry;
     return hostId === addressableSource.current?.hostId
@@ -209,9 +200,6 @@ const cloneTargetState = vi.hoisted(() => ({
   realClone: false,
   cloneAttempt: vi.fn<(args: CloneChatOnHostSwitchArgs) => void>(),
   continueRequest: vi.fn<(method: string, params: unknown) => void>(),
-  hostRequest: vi.fn<(hostId: string, method: string) => void>(),
-  copyOutcome: "removed" as "removed" | "absent" | "kept",
-  moved: null as { label: string; open: () => void } | null,
   continueResponse: {
     kind: "accepted",
     operationId: "00000000-0000-4000-8000-000000000001",
@@ -297,15 +285,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => {
         : { mutate: vi.fn(), isPending: false },
   };
 });
-
-// Whether the task's latest move took this chat away from the tab's computer
-// is `useMovedChatOffer`'s own decision, covered in its suite.
-vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/task-move/use-task-move-progress")
-  >()),
-  useMovedChatOffer: () => cloneTargetState.moved,
-}));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => {
@@ -706,9 +685,6 @@ beforeEach(() => {
   cloneTargetState.realClone = false;
   cloneTargetState.cloneAttempt.mockReset();
   cloneTargetState.continueRequest.mockReset();
-  cloneTargetState.hostRequest.mockReset();
-  cloneTargetState.copyOutcome = "removed";
-  cloneTargetState.moved = null;
   cloneTargetState.continueResponse = {
     kind: "accepted",
     operationId: "00000000-0000-4000-8000-000000000001",
@@ -1255,125 +1231,6 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain("This agent's host isn't available");
     expect(text).not.toContain("belongs to another collaborator");
-  });
-});
-
-describe("ChatDeadTileBannerContainer - a moved agent's old copy", () => {
-  const SOURCE = {
-    hostId: "owner-host-1",
-    kind: "remote",
-    teamOwned: false,
-    route: "relay" as const,
-  } as const;
-  const EPIC = "epic-old-copy";
-
-  function openMovedTab(sourceReachable: boolean): string {
-    mountTestSelectionAuthority({
-      hosts: sourceReachable ? [WINDOW_COMPUTER, SOURCE] : [WINDOW_COMPUTER],
-      readyComputers: sourceReachable
-        ? [WINDOW_COMPUTER.hostId, SOURCE.hostId]
-        : [WINDOW_COMPUTER.hostId],
-    });
-    recordNegotiatedHostMethods(SOURCE.hostId, ["epic.move.deleteCopy"]);
-    onTestFinished(resetNegotiatedManifests);
-    cloneTargetState.hasBinding = true;
-    cloneTargetState.moved = { label: "build-box-01", open: () => undefined };
-    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC, "Tab");
-    useEpicCanvasStore.getState().openTileInTab(tabId, {
-      id: CHAT_ID,
-      instanceId: "inst-old-copy",
-      type: "chat",
-      name: "Moved chat",
-      hostId: SOURCE.hostId,
-    });
-    renderContainer({
-      epicId: EPIC,
-      ownerUserId: VIEWER_USER_ID,
-      providedOwnerUserId: undefined,
-      showsPublishedCopy: true,
-      reason: "chat-not-visible",
-    });
-    return tabId;
-  }
-
-  function oldCopyTile(tabId: string): unknown {
-    return useEpicCanvasStore.getState().canvasByTabId[tabId]
-      ?.tilesByInstanceId["inst-old-copy"];
-  }
-
-  async function confirmDelete(): Promise<void> {
-    const user = userEvent.setup();
-    await settleEpicSession();
-    expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "This agent moved to build-box-01 with its task.",
-    );
-    await user.click(screen.getByRole("button", { name: "Delete old copy" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Delete copy" }),
-    );
-  }
-
-  it("asks only the old computer to delete its copy, then closes that computer's tab", async () => {
-    const tabId = openMovedTab(true);
-    useEpicCanvasStore.getState().openTileInTab(tabId, {
-      id: CHAT_ID,
-      instanceId: "inst-moved-chat",
-      type: "chat",
-      name: "Moved chat",
-      hostId: "build-box-01",
-    });
-    await confirmDelete();
-
-    await waitFor(() => expect(oldCopyTile(tabId)).toBeUndefined());
-    expect(
-      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-        "inst-moved-chat"
-      ],
-    ).toBeDefined();
-    expect(cloneTargetState.hostRequest.mock.calls).toEqual([
-      [SOURCE.hostId, "epic.move.deleteCopy"],
-    ]);
-  });
-
-  it("offers no delete while the old computer is out of the fleet", async () => {
-    openMovedTab(false);
-    await settleEpicSession();
-
-    expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "This agent moved to build-box-01 with its task.",
-    );
-    expect(
-      screen.queryByRole("button", { name: "Delete old copy" }),
-    ).toBeNull();
-    expect(cloneTargetState.hostRequest).not.toHaveBeenCalledWith(
-      expect.anything(),
-      "epic.move.deleteCopy",
-    );
-  });
-
-  it("keeps the dialog open with its reason when the old computer keeps the copy", async () => {
-    cloneTargetState.copyOutcome = "kept";
-    const tabId = openMovedTab(true);
-    await confirmDelete();
-
-    expect(
-      await screen.findByText(
-        "The copy on owner-host-1 is still in use. Try again in a minute.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(oldCopyTile(tabId)).toBeDefined();
-  });
-
-  it("closes the tab and says so when the copy was already gone", async () => {
-    cloneTargetState.copyOutcome = "absent";
-    const tabId = openMovedTab(true);
-    await confirmDelete();
-
-    await waitFor(() => expect(oldCopyTile(tabId)).toBeUndefined());
-    expect(cloneTargetState.toast).toHaveBeenCalledWith(
-      "The old copy was already removed.",
-    );
   });
 });
 

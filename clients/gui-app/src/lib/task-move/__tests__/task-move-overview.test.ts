@@ -293,6 +293,34 @@ describe("buildMoveOverview folders the move does not bring", () => {
     expect(overview.unpushed).toBeNull();
   });
 
+  it("asks nothing about a folder with no remote until the preview answers, and nothing once it says the folder stays", () => {
+    const toPerson = (preview: MoveInputs["preview"]): MoveInputs => ({
+      ...INPUTS,
+      direction: "team-to-person",
+      preview,
+    });
+    const unread = buildMoveOverview(toPerson(null), INITIAL_MOVE_CHOICES);
+    expect(unread.choices.map((row) => row.kind)).not.toContain("no-remote");
+    const overview = buildMoveOverview(
+      toPerson(
+        withPreview({
+          foldersNotBrought: [
+            {
+              sourceHostId: LAPTOP,
+              folderPath: "/code/latency-notes",
+              reason: "no-remote-to-person",
+            },
+          ],
+        }).preview,
+      ),
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(overview.choices.map((row) => row.kind)).not.toContain("no-remote");
+    expect(overview.staysBehind).toContain(
+      "latency-notes stays on MacBook Pro. Only repositories on GitHub come to your computer, so its agents move without its code.",
+    );
+  });
+
   it("joins folders that stay for the same reason in one sentence", () => {
     const overview = buildMoveOverview(
       withPreview({
@@ -579,19 +607,19 @@ describe("buildMoveOverview blockers", () => {
     );
   });
 
-  it("names the switched-off computer of a never-synced agent and the computer that still has an old copy", () => {
+  it("names the switched-off computer of a never-synced agent, and names no cause for a reason this build does not know", () => {
     const overview = buildMoveOverview(
       withPreview({
         blockingChats: [
           { chatId: "c-pool", reason: "no-synced-copy" },
-          { chatId: "c-api", reason: "kept-copy-on-target" },
+          { chatId: "c-api", reason: "unknown" },
         ],
       }),
       { ...ANSWERED, offline: { "c-pool": "sync" } },
     );
     expect(overview.blockers).toEqual([
+      "Find the p99 regression can't move right now. Try again later.",
       "Compare pool sizes has never been synced. Turn Mac mini on, or leave the agent with you.",
-      "build-box-01 still has an old copy of Find the p99 regression from an earlier move. Pick another computer. Old copies are removed after 7 days, or when you delete them.",
     ]);
   });
 

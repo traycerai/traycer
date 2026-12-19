@@ -9,7 +9,6 @@ import {
   type EpicCollaboratorsView,
 } from "@/hooks/epics/use-epic-collaborators-query";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
@@ -71,40 +70,6 @@ export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
   return useTaskMoveDialogStore(
     (state) => state.frozenTasks.get(taskId) ?? null,
   );
-}
-
-/**
- * Where a tab's agent went when its task moved and the tab still points at
- * the computer it left: the move's target by name, and `open`, which swaps
- * the tab there. `null` for a chat the task's latest move did not take.
- */
-export function useMovedChatOffer(
-  taskId: string,
-  chatId: string,
-  sourceHostId: string,
-  name: string,
-): { readonly label: string; readonly open: () => void } | null {
-  const move = useTaskMove(taskId);
-  const target =
-    move?.state === "done" &&
-    move.targetHostId !== sourceHostId &&
-    move.chats.some((chat) => chat.chatId === chatId)
-      ? move.targetHostId
-      : null;
-  const label = useHostDirectoryEntry(target)?.label ?? "its new computer";
-  if (target === null) return null;
-  return {
-    label,
-    open: () => {
-      replaceMovedChatTabs({
-        epicId: taskId,
-        chatId,
-        sourceHostId,
-        ownerHostId: target,
-        name,
-      });
-    },
-  };
 }
 
 /**

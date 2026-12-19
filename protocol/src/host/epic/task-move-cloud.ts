@@ -161,8 +161,6 @@ export type TaskMoveRefusalCode = z.infer<typeof taskMoveRefusalCodeSchema>;
  * - `kind-unsettled`: its computer has not said yet what kind of chat it is.
  * - `transfer-open`, `repair-open`, `quarantined`: the cloud is still
  *   settling the chat itself.
- * - `kept-copy-on-target`: the chosen computer still keeps this chat's copy
- *   from an earlier move; pick another computer or try again later.
  * - `no-synced-copy`: chosen to move from its last synced copy, but its
  *   computer never synced it; turn that computer on, or leave it.
  *
@@ -184,7 +182,6 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
           "transfer-open",
           "repair-open",
           "quarantined",
-          "kept-copy-on-target",
           "no-synced-copy",
         ],
         "unknown",

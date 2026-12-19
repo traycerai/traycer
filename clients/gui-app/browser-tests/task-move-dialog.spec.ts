@@ -252,56 +252,6 @@ test("a cancelled move says nothing changed", async ({ page }, testInfo) => {
   await picture(page, testInfo, "cancelled");
 });
 
-test("a tab left on the old computer opens where the agent went", async ({
-  page,
-}, testInfo) => {
-  await openTask(page, "stale");
-  const banner = page.getByTestId("task-move-stale-banner");
-  await expect(banner).toContainText(
-    "This agent moved to build-box-01 with its task.",
-  );
-  await expect(
-    banner.getByRole("button", { name: "Open on build-box-01" }),
-  ).toBeVisible();
-  await picture(page, testInfo, "stale");
-});
-
-test("a copy left on the old computer can be deleted from its tab", async ({
-  page,
-}, testInfo) => {
-  await openTask(page, "stale-copy");
-  const banner = page.getByTestId("task-move-stale-banner");
-  await expect(banner).toContainText(
-    "This agent moved to build-box-01 with its task.",
-  );
-  await expect(
-    banner.getByRole("button", { name: "Delete old copy" }),
-  ).toBeVisible();
-  await picture(page, testInfo, "stale-copy");
-});
-
-test("the old copy's delete confirm says what it costs, and why a copy stayed", async ({
-  page,
-}, testInfo) => {
-  await openTask(page, "stale-dialog");
-  const dialog = page.getByRole("dialog", { name: "Delete the old copy?" });
-  await expect(dialog).toContainText(
-    "The agent keeps running on build-box-01. Anything on Anurag’s MacBook Pro that did not move with it is lost.",
-  );
-  await expect(
-    dialog.getByRole("button", { name: "Delete copy" }),
-  ).toBeVisible();
-  await picture(page, testInfo, "dialog");
-
-  await openTask(page, "stale-dialog-kept");
-  await expect(
-    page.getByText(
-      "The copy on Anurag’s MacBook Pro is still in use. Try again in a minute.",
-    ),
-  ).toBeVisible();
-  await picture(page, testInfo, "dialog-kept");
-});
-
 test("a copied folder says what stays behind, and the tick leaves it out", async ({
   page,
 }, testInfo) => {
@@ -314,17 +264,6 @@ test("a copied folder says what stays behind, and the tick leaves it out", async
   );
   await dialog.getByText(/^From latency-notes/).scrollIntoViewIfNeeded();
   await picture(page, testInfo, "copied");
-});
-
-test("a computer that still has an old copy says why and what to do", async ({
-  page,
-}, testInfo) => {
-  const dialog = await open(page, "kept-copy");
-  await expect(dialog.getByTestId("task-move-blocker")).toContainText(
-    "build-box-01 still has an old copy of Bisect checkout-api deploys from an earlier move. Pick another computer. Old copies are removed after 7 days, or when you delete them.",
-  );
-  await expect(dialog.getByTestId("task-move-start")).toBeDisabled();
-  await picture(page, testInfo, "kept-copy");
 });
 
 // A team's task: an Admin asks a member, the member accepts and picks their
@@ -486,9 +425,7 @@ test("a move to Personal names a computer that is on but not in Personal, and th
     "None of your computers in Personal is on",
   );
   await expect(change).not.toContainText("team computer");
-  await expect(change).toContainText(
-    "Its copy of acme/checkout-api, if it has one",
-  );
+  await expect(change).toContainText("Its own copy, if it has one");
   await expect(change).not.toContainText("Clone");
   await picture(page, testInfo, "person-local-change");
 });

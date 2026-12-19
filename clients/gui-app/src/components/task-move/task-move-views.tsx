@@ -49,11 +49,14 @@ function focusDialogItself(event: Event): void {
 
 /** The move dialog's box: 40rem wide like the move sheet, body between bands. */
 export function TaskMoveDialogContent(props: {
+  /** A start is on its way: the dialog cannot be closed until it answers. */
+  readonly closeDisabled: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <DialogContent
       layout="banded"
+      closeDisabled={props.closeDisabled}
       className="flex max-h-[min(85dvh,48rem)] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
       onOpenAutoFocus={focusDialogItself}
     >
@@ -139,7 +142,12 @@ export function TaskMoveOverviewView(props: {
         >
           {choicesLeftWords(overview)}
         </span>
-        <Button type="button" variant="ghost" onClick={actions.onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={props.starting}
+          onClick={actions.onCancel}
+        >
           Cancel
         </Button>
         {overview === null ? null : (

@@ -9,6 +9,7 @@ import {
   useTaskMovePreviewQuery,
   useTaskMoveQuery,
   useTaskMoveSendMutation,
+  useTaskMoveStarting,
   type TaskMovePreviewRead,
   type TaskMoveRead,
   type TaskMoveWriteCall,
@@ -53,15 +54,18 @@ export function TaskMoveDialogHost(): ReactNode {
   const closeRequest = useTaskMoveDialogStore((state) => state.closeRequest);
   const acceptTarget = useTaskMoveDialogStore((state) => state.acceptTarget);
   const closeAccept = useTaskMoveDialogStore((state) => state.closeAccept);
+  // While a start is out, the move may already exist: closing then would
+  // hide a move that runs anyway. Its progress view offers the real Cancel.
+  const starting = useTaskMoveStarting();
   return (
     <>
       <Dialog
         open={target !== null}
         onOpenChange={(open) => {
-          if (!open) close();
+          if (!open && !starting) close();
         }}
       >
-        <TaskMoveDialogContent>
+        <TaskMoveDialogContent closeDisabled={starting}>
           {target === null ? null : (
             <TaskMoveOverviewDialog
               key={`${target.taskId}\n${target.environmentId}`}
@@ -79,7 +83,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open) closeRequest();
         }}
       >
-        <TaskMoveDialogContent>
+        <TaskMoveDialogContent closeDisabled={false}>
           {requestTarget === null ? null : (
             <TaskMoveRequestDialog
               key={requestTarget.taskId}
@@ -92,10 +96,10 @@ export function TaskMoveDialogHost(): ReactNode {
       <Dialog
         open={acceptTarget !== null}
         onOpenChange={(open) => {
-          if (!open) closeAccept();
+          if (!open && !starting) closeAccept();
         }}
       >
-        <TaskMoveDialogContent>
+        <TaskMoveDialogContent closeDisabled={starting}>
           {acceptTarget === null ? null : (
             <TaskMoveAcceptDialog
               key={acceptTarget.moveId}

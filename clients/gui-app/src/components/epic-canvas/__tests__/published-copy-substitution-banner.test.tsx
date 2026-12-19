@@ -253,7 +253,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
         showsPublishedCopy={props.showsPublishedCopy}
         onAction={() => undefined}
         continueTargetLabel={null}
-        onDeleteCopy={null}
         actionPending={false}
         className={undefined}
         testId={props.testId}

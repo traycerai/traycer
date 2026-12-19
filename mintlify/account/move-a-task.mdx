@@ -80,7 +80,6 @@ The overview tells you what to fix:
 - **An agent's history is too large to move.** Delete the agent or make it private, then move.
 - **None of the team's computers is on.** Turn one on, then move.
 - **An agent has never been synced.** Turn its computer on, or leave the agent with you.
-- **The chosen computer still keeps an earlier copy of an agent.** Pick another computer, or try again later. See [If Something Goes Wrong](#if-something-goes-wrong).
 
 ## Unpushed Work
 
@@ -118,10 +117,9 @@ Until the last step, **Cancel move** puts everything back as it was. The person 
 The dialog reads **Moved to _team_**.
 
 - The team owns the Task and pays for it from now on.
-- Open tabs of moved agents switch to the team's computer. A tab that was not switched says the agent moved, with **Open on _computer_**.
+- Open tabs of moved agents switch to the team's computer.
 - The Task appears for everyone in the team.
-- Your computer keeps its old copies of the moved agents for 7 days, then removes them.
-- If a computer was off during the move, its copy of those agents stays on it, read-only. It is not removed automatically.
+- Your computer removes its old copies of the moved agents after 7 days, or sooner if an agent moves back to it. A computer that was off during the move does the same once it is on again. There is nothing for you to do.
 - A Slack thread linked to a moved agent carries on if the new owner has connected the same Slack workspace and channel. Otherwise it is paused. A Jira issue is always paused, because a Jira site connects to one owner at a time. The dialog names the agents whose thread or issue is paused.
 
 ## Move a Task Out of a Team
@@ -170,7 +168,7 @@ In a repository, line endings follow the team computer's settings. A copied fold
   </Accordion>
 
   <Accordion title="Moving back to the same computer">
-    A computer keeps the old copies of moved agents for 7 days. Within that time it can't take those agents back: pick another computer, or try again later.
+    You can move a task back to a computer it came from at any time.
   </Accordion>
 </AccordionGroup>
 

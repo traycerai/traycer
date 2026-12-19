@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { INPUTS, LAPTOP } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
@@ -136,7 +136,24 @@ beforeEach(() => {
   );
   answers = {
     get: { kind: "move", move: request() },
-    preview: { kind: "preview", preview: INPUTS.preview },
+    // A move to a person: the preview names the folder with no remote that
+    // can never come.
+    preview: {
+      kind: "preview",
+      preview:
+        INPUTS.preview === null
+          ? null
+          : {
+              ...INPUTS.preview,
+              foldersNotBrought: [
+                {
+                  sourceHostId: LAPTOP,
+                  folderPath: "/code/latency-notes",
+                  reason: "no-remote-to-person",
+                },
+              ],
+            },
+    },
     request: { kind: "move", move: request() },
     decline: { kind: "move", move: { ...request(), state: "cancelled" } },
     start: { kind: "move", move: { ...request(), state: "preparing" } },
@@ -234,8 +251,9 @@ describe("a team's task moving to one of its members", () => {
     // No question for the team computer that is off: its agent moves from
     // its last synced copy.
     expect(screen.queryByLabelText(/Leave it with me/)).toBeNull();
-    await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
-    const move = screen.getByTestId("task-move-start");
+    // The preview says the folder with no remote stays: nothing to ask.
+    expect(screen.queryByLabelText(/Copy it to/)).toBeNull();
+    const move = await screen.findByTestId("task-move-start");
     await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
     await user.click(move);
     await waitFor(() => expect(sent("start")).toHaveLength(1));
@@ -286,8 +304,7 @@ describe("a team's task moving to one of its members", () => {
       const user = userEvent.setup();
       openRequest();
       await user.click(await screen.findByTestId("task-move-choose"));
-      await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
-      const move = screen.getByTestId("task-move-start");
+      const move = await screen.findByTestId("task-move-start");
       await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
       await user.click(move);
 

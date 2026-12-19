@@ -305,6 +305,41 @@ describe("the move overview dialog", () => {
     );
   });
 
+  it("cannot be closed while the start is on its way, since the move may already exist", async () => {
+    const user = userEvent.setup();
+    let answerStart: (answer: unknown) => void = () => undefined;
+    harness.taskMove.mockImplementation((call: TaskMoveCall) =>
+      call.op === "start"
+        ? new Promise((resolve) => {
+            answerStart = resolve;
+          })
+        : Promise.resolve(answerCall(call.op, answers)),
+    );
+    mount();
+    await answerAllChoices(user);
+    await waitFor(() => expect(moveButton().disabled).toBe(false));
+    await user.click(moveButton());
+    await waitFor(() => expect(sentCalls("start")).toHaveLength(1));
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await user.keyboard("{Escape}");
+    expect(useTaskMoveDialogStore.getState().target).not.toBeNull();
+
+    const call = sentCalls("start").at(0);
+    if (call?.op !== "start") throw new Error("expected a start call");
+    answerStart({ kind: "move", move: runningMove(call.body.moveId) });
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
+        call.body.moveId,
+      ),
+    );
+  });
+
   it("opens the task when the move starts from a list, so its moving view is in front", async () => {
     const user = userEvent.setup();
     tabNavigationController.setHydrationReady(true, router.navigate, false);

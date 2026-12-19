@@ -239,7 +239,7 @@ describe("task move cloud routes", () => {
     ).toBeUndefined();
   });
 
-  it("reads the newer blocking reasons and refusal as themselves", () => {
+  it("reads the newer blocking reasons and refusal as themselves, and a retired reason as unknown", () => {
     const preview = taskMovePreviewResponseSchema.parse({
       refusals: ["CHAT_NOT_MOVABLE"],
       losesAccess: [],
@@ -253,7 +253,7 @@ describe("task move cloud routes", () => {
     });
     expect(preview.refusals).toEqual(["CHAT_NOT_MOVABLE"]);
     expect(preview.blockingChats).toEqual([
-      { chatId: "chat-1", reason: "kept-copy-on-target" },
+      { chatId: "chat-1", reason: "unknown" },
       { chatId: "chat-2", reason: "no-synced-copy" },
     ]);
   });
