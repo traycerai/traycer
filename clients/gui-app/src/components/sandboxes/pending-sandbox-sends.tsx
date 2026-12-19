@@ -68,7 +68,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
 import {
-  effectiveChatAccessVerdict,
+  connectionChatAccessVerdict,
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
@@ -2883,7 +2883,7 @@ function PendingMessageDispatchSession(props: {
       epoch: state.connectionEpoch,
       status: state.connectionStatus,
       loaded: state.snapshotLoaded,
-      canAct: effectiveChatAccessVerdict(state).kind === "allowed",
+      canAct: connectionChatAccessVerdict(state).kind === "allowed",
       accepted: state.acceptedActions,
       pending: state.pendingActions,
       messages: state.messages,
@@ -3094,7 +3094,7 @@ function pendingMessageCanDispatch(input: {
   }
   if (
     !state.snapshotLoaded ||
-    effectiveChatAccessVerdict(state).kind !== "allowed" ||
+    connectionChatAccessVerdict(state).kind !== "allowed" ||
     send.userId === null ||
     pending
   )

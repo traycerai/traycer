@@ -36,6 +36,12 @@ interface DraftTarget {
   hostId: string;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
+  /**
+   * The title a thread from a bot message is created with: the name that
+   * message gives it. `null` for a bot or a fresh thread, which their host
+   * names by their first message.
+   */
+  anchorTitle: string | null;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {

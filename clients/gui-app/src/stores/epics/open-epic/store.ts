@@ -689,6 +689,8 @@ export interface OpenEpicState {
   // ── Connection / permissions / dirty-tracking ────────────────────────
   readonly snapshotMeta: SnapshotMetaEpic | null;
   readonly permissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.confirmedPermissionRole`. */
+  readonly confirmedPermissionRole: PermissionRole | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface

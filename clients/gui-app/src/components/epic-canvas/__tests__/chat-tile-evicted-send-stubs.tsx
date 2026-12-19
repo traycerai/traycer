@@ -89,13 +89,19 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
 });
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
+  const { useLayoutEffect } = await import("react");
   return {
-    useEnvironmentListQuery: () => ({
-      data: support.environmentListTestState.data,
-      error: null,
-      isError: false,
-      refetch: () => Promise.resolve(),
-    }),
+    useEnvironmentListQuery: () => {
+      useLayoutEffect(() => {
+        support.layoutPhaseProbe.current?.();
+      });
+      return {
+        data: support.environmentListTestState.data,
+        error: null,
+        isError: false,
+        refetch: () => Promise.resolve(),
+      };
+    },
   };
 });
 

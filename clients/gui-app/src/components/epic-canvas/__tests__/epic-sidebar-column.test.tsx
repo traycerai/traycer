@@ -1324,7 +1324,10 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     renderColumnWithSession(handle);
 

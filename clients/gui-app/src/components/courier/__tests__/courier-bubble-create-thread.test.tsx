@@ -307,13 +307,13 @@ describe("a bubble's thread button", () => {
     expect(button.querySelector(THREAD_MARK)).toBeNull();
   });
 
-  it("still draws Create thread, never Open thread, once the viewer's thread is anchored at the bubble", () => {
+  it("draws Open thread with the thread mark once the viewer's thread is anchored at the bubble", () => {
     renderBubbleOf(BOT, true, { chatKind: "bot" }, { anchorMessageId: "m-1" });
 
-    const button = screen.getByRole("button", { name: "Create thread" });
+    const button = screen.getByRole("button", { name: "Open thread" });
 
-    expect(button.querySelector(NEW_THREAD_MARK)).not.toBeNull();
-    expect(button.querySelector(THREAD_MARK)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    expect(button.querySelector(THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(NEW_THREAD_MARK)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
   });
 });

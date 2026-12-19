@@ -431,6 +431,22 @@ describe("taskRecipients", () => {
   });
 });
 
+describe("taskRecipients and threads nobody has written in", () => {
+  it("lists a thread whose host says it was written in, or says nothing, and leaves out one nobody has written in", () => {
+    const recipients = recipientsOf(
+      [
+        bot("bot-a", { createdAt: 1 }),
+        thread("never", "bot-a", { createdAt: 5, firstMessageAt: null }),
+        thread("numbered", "bot-a", { createdAt: 4, firstMessageAt: 9 }),
+        thread("older-host", "bot-a", { createdAt: 3 }),
+      ],
+      null,
+    );
+
+    expect(ids(recipients)).toEqual(["bot-a", "numbered", "older-host"]);
+  });
+});
+
 describe("botBehindChat", () => {
   const chats = [
     bot("bot-a", {}),
@@ -440,6 +456,10 @@ describe("botBehindChat", () => {
     worker("worker-of-written", "thread-written", {}),
     worker("worker-of-worker", "worker-of-written", {}),
     worker("worker-of-empty", "thread-empty", {}),
+    thread("thread-never", "bot-a", { firstMessageAt: null }),
+    thread("thread-numbered", "bot-a", { firstMessageAt: 5 }),
+    worker("worker-of-never", "thread-never", {}),
+    worker("worker-of-numbered", "thread-numbered", {}),
     chatProjection("loop-1", { parentId: "loop-2" }),
     chatProjection("loop-2", { parentId: "loop-1" }),
   ];
@@ -457,6 +477,17 @@ describe("botBehindChat", () => {
       "thread-empty",
     ],
     ["a thread", "thread-written", "bot-a"],
+    ["a thread a number says was written in", "thread-numbered", "bot-a"],
+    [
+      "a worker under a thread a number says was written in",
+      "worker-of-numbered",
+      "thread-numbered",
+    ],
+    [
+      "a worker under a thread nobody has written in, which has no panel row",
+      "worker-of-never",
+      "bot-a",
+    ],
     ["a bot", "bot-a", null],
     ["a chat in a parent loop", "loop-1", null],
   ])("answers for %s", (_name, chatId, expected) => {

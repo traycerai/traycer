@@ -60,6 +60,7 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
+  writtenThreadsOnly,
 } from "./task-bots-model";
 import { useFirstTaskBot } from "./use-first-task-bot";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
@@ -303,7 +304,7 @@ function sameFailures(
   return true;
 }
 
-/** The open task's bots, their states and threads. */
+/** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
@@ -361,14 +362,16 @@ export function useOpenTaskBotSummaries(
           needsYou,
         ],
         () =>
-          summarizeTaskBots({
-            chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-            uncheckedChatIds,
-            activity,
-            needsYou,
-            failures,
-          }),
+          writtenThreadsOnly(
+            summarizeTaskBots({
+              chats: rows,
+              artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+              uncheckedChatIds,
+              activity,
+              needsYou,
+              failures,
+            }),
+          ),
       ),
     [
       activity,

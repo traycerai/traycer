@@ -1,10 +1,12 @@
 import "./chat-tile-queue-edit-stubs";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -18,9 +20,11 @@ import {
   EPIC_ID,
   hostState,
   holdChatRecordList,
+  QUEUED_CONTENT,
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import { CHAT_ADDRESS } from "./chat-tile-queue-edit-row-test-support";
 import { NAMED } from "./chat-tile-migration-reason-harness";
 
 // What a tile reads when the chat's reason is known before it mounts (a saved
@@ -47,6 +51,7 @@ const DONE: ChatMigrationResult = {
 };
 
 const streams = { opened: 0 };
+const sent: ChatSubscribeClientFrame[] = [];
 
 const streamVerdict = {
   value: null as {
@@ -58,6 +63,7 @@ beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   streams.opened = 0;
+  sent.length = 0;
   streamVerdict.value = null;
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     streams.opened += 1;
@@ -87,7 +93,7 @@ beforeEach(() => {
       }
     }, 0);
     const client: ChatStreamClientHandle = {
-      sendAction: () => undefined,
+      sendAction: (frame) => sent.push(frame),
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
@@ -218,4 +224,20 @@ describe("a tile mounted on a chat whose reason is already known", () => {
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     },
   );
+
+  it("sends on an idle kindless chat when the file is held for creates and the stream grants access", async () => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(CHAT_ADDRESS, QUEUED_CONTENT, null);
+    await mountTileKnowing({
+      chatCreateReadiness: "file-converting",
+      kindlessAreUpdating: false,
+    });
+    await transcriptShown();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(sent).toMatchObject([{ kind: "send", content: QUEUED_CONTENT }]);
+    });
+  });
 });
