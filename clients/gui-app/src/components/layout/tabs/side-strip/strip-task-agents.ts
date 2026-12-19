@@ -3,12 +3,16 @@ import { useShallow } from "zustand/react/shallow";
 import {
   ownChatStatusKind,
   type ChatDescendantStatusKind,
+  type OwnChatStatusKind,
 } from "@/components/epic-canvas/sidebar/use-chat-archive-hidden-ids";
 import {
   sameIndicatorState,
   useNotificationIndicatorsSelector,
 } from "@/components/notifications/notification-indicator-context";
-import { agentActivityTiers } from "@/lib/agent-activity";
+import {
+  agentActivityTiers,
+  type AgentActivityTier,
+} from "@/lib/agent-activity";
 import {
   useRegisteredEpicAgentUpdatedAts,
   useRegisteredEpicLiveAgentIds,
@@ -28,6 +32,8 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
+import { useLiveChatReasons } from "@/stores/task-bots/needs-you-prompts";
+import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
@@ -103,7 +109,6 @@ const STATUS_OF_KIND: Readonly<
 > = {
   approval: "waiting",
   interview: "waiting",
-  fork: "waiting",
   failure: "failed",
   running: "turn",
   background: "background",
@@ -116,6 +121,28 @@ export function needsYouAgentKind(
   reason: NeedsYouReason,
 ): ChatDescendantStatusKind {
   return reason === "reply" ? "interview" : "approval";
+}
+
+/**
+ * An agent's kind: its filed prompt's, else what its live session says waits
+ * (`undefined` for no live session here), else its own indicator state, less
+ * the waiting bits a live session holding nothing has answered.
+ */
+function agentKindOf(
+  prompt: NeedsYouItem | undefined,
+  liveReason: NeedsYouReason | null | undefined,
+  state: NotificationIndicatorState,
+  tier: AgentActivityTier | undefined,
+): OwnChatStatusKind | null {
+  if (prompt !== undefined) return needsYouAgentKind(prompt.reason);
+  if (liveReason !== undefined && liveReason !== null) {
+    return needsYouAgentKind(liveReason);
+  }
+  const own =
+    liveReason === null
+      ? { ...state, pendingApproval: false, pendingInterview: false }
+      : state;
+  return ownChatStatusKind(own, tier, "indeterminate");
 }
 
 /**
@@ -167,6 +194,9 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
     sameIndicatorStates,
   );
   const needsYou = useStripTaskNeedsYou(epicId);
+  // On the phone a chat's live session answers for it, as for its task's
+  // pill: its own reason stands in for a waiting bit the feed has not cleared.
+  const liveReasons = useLiveChatReasons(epicId, useMobileStripForm() !== null);
   const statuses = useMemo(() => {
     const found: Array<{
       readonly id: string;
@@ -184,14 +214,12 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
     }
     for (const [index, id] of liveAgentIdList.entries()) {
       const prompt = asked.get(id);
-      const kind =
-        prompt === undefined
-          ? ownChatStatusKind(
-              agentStates[index],
-              tiers.get(id),
-              "indeterminate",
-            )
-          : needsYouAgentKind(prompt.reason);
+      const kind = agentKindOf(
+        prompt,
+        liveReasons.get(id),
+        agentStates[index],
+        tiers.get(id),
+      );
       // "unknown" is an agent nothing says is live, which the strip skips.
       if (kind === null || kind === "unknown") continue;
       const status = STATUS_OF_KIND[kind];
@@ -206,7 +234,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
       }
     }
     return found;
-  }, [epicId, liveAgentIdList, tiers, agentStates, needsYou]);
+  }, [epicId, liveAgentIdList, tiers, agentStates, needsYou, liveReasons]);
   const listedIds = useMemo(() => statuses.map(({ id }) => id), [statuses]);
   const refs = useMemo(
     () =>

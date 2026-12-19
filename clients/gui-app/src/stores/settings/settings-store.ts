@@ -339,6 +339,11 @@ export interface SettingsState {
    */
   steerOnModEnterEnabled: boolean;
   /**
+   * Whether a send that would end the running turn asks first. Turned off by
+   * that question's "Don't ask again"; Settings turns it back on.
+   */
+  askBeforeEndingTurn: boolean;
+  /**
    * Shared, user-level diff viewer configuration consumed by every git and
    * snapshot diff renderer. Persisted globally so the choice survives restarts
    * and live-updates all mounted viewers. Tile-local state (collapsed files)
@@ -441,6 +446,7 @@ export interface SettingsState {
   setTilePlacement: (patch: Partial<TilePlacementSettings>) => void;
   setAgentTabSurfacing: (mode: AgentTabSurfacing) => void;
   setSteerOnModEnterEnabled: (value: boolean) => void;
+  setAskBeforeEndingTurn: (value: boolean) => void;
   setDiffViewerPreferences: (preferences: DiffViewerPreferences) => void;
   patchDiffViewerPreferences: (patch: DiffViewerPreferencesPatch) => void;
   setWorkspaceFileWordWrap: (value: boolean | null) => void;
@@ -500,6 +506,7 @@ type PersistedSettingsState = Pick<
   | "tilePlacement"
   | "agentTabSurfacing"
   | "steerOnModEnterEnabled"
+  | "askBeforeEndingTurn"
   | "diffViewerPreferences"
   | "workspaceFileWordWrap"
   | "chatDockPanelHeight"
@@ -591,6 +598,7 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     tilePlacement: state.tilePlacement,
     agentTabSurfacing: state.agentTabSurfacing,
     steerOnModEnterEnabled: state.steerOnModEnterEnabled,
+    askBeforeEndingTurn: state.askBeforeEndingTurn,
     diffViewerPreferences: state.diffViewerPreferences,
     workspaceFileWordWrap: state.workspaceFileWordWrap,
     chatDockPanelHeight: state.chatDockPanelHeight,
@@ -648,6 +656,7 @@ export const useSettingsStore = create<SettingsState>()(
       tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
       agentTabSurfacing: DEFAULT_AGENT_TAB_SURFACING,
       steerOnModEnterEnabled: true,
+      askBeforeEndingTurn: true,
       diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
       workspaceFileWordWrap: null,
       chatDockPanelHeight: CHAT_DOCK_PANEL_DEFAULT_HEIGHT_RATIO,
@@ -780,6 +789,7 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setAgentTabSurfacing: makeSetter(set, "agentTabSurfacing"),
       setSteerOnModEnterEnabled: makeSetter(set, "steerOnModEnterEnabled"),
+      setAskBeforeEndingTurn: makeSetter(set, "askBeforeEndingTurn"),
       setDiffViewerPreferences: makeSetter(set, "diffViewerPreferences"),
       patchDiffViewerPreferences: (patch) => {
         set((s) => ({

@@ -91,13 +91,10 @@ export class ViewReplicaStore {
     if (!sameViewReplicaIdentity(record.identity, identity)) return null;
     const floor = this.#metaFor(address.accountId).floors[service.service];
     if (floor !== undefined && belowFloor(record, floor)) return null;
-    const page = service.join(
-      record.shell,
-      record.rows.map((row) => row.value),
-    );
+    const page = service.readCached(record);
     if (page === null) return null;
     return {
-      page: service.asCached(page, record.withdrawnScopes),
+      page,
       savedAt: record.savedAt,
       sourceGeneration: record.sourceGeneration,
       withdrawnScopes: record.withdrawnScopes,

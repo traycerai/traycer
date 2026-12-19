@@ -33,16 +33,31 @@ import type {
  * the wrong profile. Same safe-direction tradeoff the other baked-in fields
  * already accept implicitly.
  *
+ * `fold_in`: the settings differ only in a model or reasoning effort the
+ * turn's harness switches to inside the running turn
+ * (`activeTurn.midTurnSettings`), so the host folds the message in and
+ * switches the turn - nothing ends, nothing to ask. A reasoning effort going
+ * back to the default has no value to switch to and does not fold.
+ *
  * `changed` lists human-readable labels for the differing settings, for the
- * confirm dialog copy.
+ * confirm dialog copy: "agent" for another harness, "model" for another model
+ * on the same one. `agentSwitch` names both harnesses when they differ.
  */
 export type SteerSettingsDecision =
   | { readonly kind: "silent_inject" }
+  | { readonly kind: "fold_in" }
   | {
       readonly kind: "interrupt_restart";
       readonly newSettings: ChatRunSettings;
       readonly changed: ReadonlyArray<string>;
+      readonly agentSwitch: AgentSwitch | null;
     };
+
+/** The running turn's harness and the one the message asks for. */
+export interface AgentSwitch {
+  readonly from: string;
+  readonly to: string;
+}
 
 export function decideSteerSettings(
   activeTurn: ChatActiveTurn | null,
@@ -53,12 +68,12 @@ export function decideSteerSettings(
   }
 
   const changed: string[] = [];
-  if (
-    activeTurn.harnessId !== currentSettings.harnessId ||
-    activeTurn.model !== currentSettings.model
-  ) {
-    changed.push("model");
-  }
+  const agentSwitch =
+    activeTurn.harnessId === currentSettings.harnessId
+      ? null
+      : { from: activeTurn.harnessId, to: currentSettings.harnessId };
+  if (agentSwitch !== null) changed.push("agent");
+  else if (activeTurn.model !== currentSettings.model) changed.push("model");
   if (activeTurn.reasoningEffort !== currentSettings.reasoningEffort) {
     changed.push("reasoning effort");
   }
@@ -72,10 +87,24 @@ export function decideSteerSettings(
   if (changed.length === 0) {
     return { kind: "silent_inject" };
   }
+  const midTurn = activeTurn.midTurnSettings;
+  if (
+    midTurn !== undefined &&
+    changed.every(
+      (label) =>
+        (label === "model" && midTurn.model) ||
+        (label === "reasoning effort" &&
+          midTurn.reasoningEffort &&
+          currentSettings.reasoningEffort !== null),
+    )
+  ) {
+    return { kind: "fold_in" };
+  }
 
   return {
     kind: "interrupt_restart",
     newSettings: currentSettings,
     changed,
+    agentSwitch,
   };
 }

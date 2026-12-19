@@ -18,7 +18,6 @@ import type { NotificationIndicatorState } from "@/stores/notifications/notifica
 
 const CLEAN_STATE: NotificationIndicatorState = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,

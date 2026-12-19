@@ -346,11 +346,13 @@ describe("unread replies on set-aside rows", () => {
           chats: {
             "set-aside": {
               ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              pendingFork: false,
               unreadDone: true,
               unreadCount: 0,
             },
             "set-aside-thread": {
               ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              pendingFork: false,
               unreadDone: true,
               unreadCount: 0,
             },

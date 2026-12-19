@@ -8,12 +8,22 @@
  */
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { installAnimationDouble } from "@/components/chat/__tests__/animation-double";
+import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  __getChatSessionRegistryForTests,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { TabHostContext } from "../hooks/use-tab-host-id";
+import { ChatHistoryIssueNotice } from "../renderers/chat-history-issue-notice";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -277,5 +287,170 @@ describe("a chat that is not an old one", () => {
     expect(notice.getAttribute("data-state")).toBe("older-host");
     expect(notice.textContent).toContain("runs an older Traycer");
     expect(screen.queryByTestId("chat-history-retry")).toBeNull();
+  });
+
+  it("skips keyboard and directory subscriptions while healthy, then toggles keyboard visibility and cleans up", () => {
+    type ViewportFn = EventListenerOrEventListenerObject | null;
+    const viewportListeners = {
+      resize: new Set<EventListenerOrEventListenerObject>(),
+      scroll: new Set<EventListenerOrEventListenerObject>(),
+    };
+    const trackViewport = (
+      op: "add" | "delete",
+      type: string,
+      fn: ViewportFn,
+    ): void => {
+      if (fn !== null && (type === "resize" || type === "scroll")) {
+        viewportListeners[type][op](fn);
+      }
+    };
+    const viewport = new (class extends EventTarget {
+      height = 800;
+      offsetTop = 0;
+      scale = 1;
+      override addEventListener(type: string, fn: ViewportFn): void {
+        trackViewport("add", type, fn);
+        super.addEventListener(type, fn);
+      }
+      override removeEventListener(type: string, fn: ViewportFn): void {
+        trackViewport("delete", type, fn);
+        super.removeEventListener(type, fn);
+      }
+    })();
+    const overrideProp = (
+      target: object,
+      key: string,
+      value: object | number,
+    ) => {
+      const prev = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { value, configurable: true });
+      return () => {
+        if (prev === undefined) Reflect.deleteProperty(target, key);
+        else Object.defineProperty(target, key, prev);
+      };
+    };
+
+    const computer = listedCloneComputer(CHAT_ARTIFACT.hostId, "owner-1");
+    const baseEntry = computer.directory.findById(CHAT_ARTIFACT.hostId);
+    if (baseEntry === null) throw new Error("expected host directory entry");
+    let hostLabel = "Initial Mac";
+    const directoryListeners = new Set<() => void>();
+    const directory = {
+      ...computer.directory,
+      onChange: (listener: () => void) => {
+        directoryListeners.add(listener);
+        return { dispose: () => directoryListeners.delete(listener) };
+      },
+      findById: (id: string) =>
+        id === CHAT_ARTIFACT.hostId ? { ...baseEntry, label: hostLabel } : null,
+    };
+    liveCloneFixture.current = {
+      hostId: CHAT_ARTIFACT.hostId,
+      spine: computer.spine,
+      directory,
+    };
+    const session = holdChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: CHAT_ARTIFACT.hostId,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+    const listenerCounts = (): readonly [number, number, number] => [
+      viewportListeners.resize.size,
+      viewportListeners.scroll.size,
+      directoryListeners.size,
+    ];
+    const resizeViewport = (height: number): void => {
+      act(() => {
+        viewport.height = height;
+        viewport.dispatchEvent(new Event("resize"));
+      });
+    };
+    act(() => {
+      session.store.setState({
+        history: { value: { version: 1, state: "new" }, revision: 1 },
+      });
+    });
+    setNativeKeyboardState({ open: false, transitioning: false });
+
+    const restoreViewport = overrideProp(window, "visualViewport", viewport);
+    const restoreHeight = overrideProp(
+      document.documentElement,
+      "clientHeight",
+      800,
+    );
+
+    try {
+      render(
+        <TabHostContext value={CHAT_ARTIFACT.hostId}>
+          <ChatSessionHandleContext value={session}>
+            <ChatHistoryIssueNotice
+              chatId={CHAT_ARTIFACT.id}
+              handle={session}
+              isLiveSession
+              opening={false}
+            />
+          </ChatSessionHandleContext>
+        </TabHostContext>,
+      );
+
+      expect(screen.queryByTestId("chat-history-issue-notice")).toBeNull();
+      expect(listenerCounts()).toEqual([0, 0, 0]);
+
+      act(() => {
+        session.store.setState({
+          history: { value: { version: 1, state: "pending" }, revision: 2 },
+        });
+      });
+      const pendingNotice = screen.getByTestId("chat-history-issue-notice");
+      expect(pendingNotice.getAttribute("data-state")).toBe("pending");
+      expect(listenerCounts()).toEqual([1, 1, 1]);
+      resizeViewport(450);
+      expect(pendingNotice.hidden).toBe(true);
+      resizeViewport(800);
+      expect(pendingNotice.hidden).toBe(false);
+
+      act(() =>
+        session.store.setState({ historyFactProtocolSupported: false }),
+      );
+      expect(pendingNotice.textContent).toContain(hostLabel);
+      act(() => {
+        hostLabel = "Renamed Mac";
+        for (const listener of directoryListeners) listener();
+      });
+      expect(pendingNotice.textContent).toContain("Renamed Mac");
+
+      act(() => {
+        session.store.setState({
+          historyFactProtocolSupported: true,
+          history: {
+            value: { version: 1, state: "unavailable", reason: "no-evidence" },
+            revision: 3,
+          },
+        });
+      });
+      const unavailableNotice = screen.getByTestId("chat-history-issue-notice");
+      expect(unavailableNotice.getAttribute("data-state")).toBe("unavailable");
+      act(() => setNativeKeyboardState({ open: true, transitioning: false }));
+      expect(unavailableNotice.hidden).toBe(true);
+      act(() => setNativeKeyboardState({ open: false, transitioning: false }));
+      expect(unavailableNotice.hidden).toBe(false);
+
+      act(() => {
+        session.store.setState({
+          history: { value: { version: 1, state: "new" }, revision: 4 },
+        });
+      });
+      expect(screen.queryByTestId("chat-history-issue-notice")).toBeNull();
+      expect(listenerCounts()).toEqual([0, 0, 0]);
+    } finally {
+      disposeAllChatSessions();
+      setNativeKeyboardState({ open: false, transitioning: false });
+      restoreViewport();
+      restoreHeight();
+      computer.spine.dispose();
+      liveCloneFixture.current = null;
+    }
   });
 });

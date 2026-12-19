@@ -1,5 +1,4 @@
 import { createContext, use, useCallback, useSyncExternalStore } from "react";
-import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatHistoryFact,
   ChatKind,
@@ -24,11 +23,7 @@ import {
   createReportIssueContext,
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
-import {
-  effectiveChatRole,
-  type ChatSessionState,
-  type ChatSessionStoreHandle,
-} from "@/stores/chats/chat-session-store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
@@ -113,22 +108,11 @@ function cloudHasCommittedKind(
   return cloudChat.chatKind !== undefined || cloudChat.threadOf !== undefined;
 }
 
-function readHistoryValue(state: ChatSessionState): ChatHistoryFact | null {
-  return state.history?.value ?? null;
-}
-
-function readEffectiveChatRoleKind(
-  state: ChatSessionState,
-): ChatRoleFact["kind"] {
-  return effectiveChatRole(state).kind;
-}
-
-function useLiveSessionValue<T>(
+function useLiveSessionHistoryFact(
   chatId: string,
   epicId: string | null,
   hostId: string | null,
-  select: (state: ChatSessionState) => T,
-): T | null {
+): ChatHistoryFact | null {
   const contextHandle = use(ChatSessionHandleContext);
   const boundHandle =
     contextHandle !== null && contextHandle.chatId === chatId
@@ -173,30 +157,10 @@ function useLiveSessionValue<T>(
     [boundHandle, chatId, epicId, hostId],
   );
 
-  return useSyncExternalStore(subscribe, () => {
-    const handle = resolveHandle();
-    return handle === null ? null : select(handle.store.getState());
-  });
-}
-
-function useLiveSessionHistoryFact(
-  chatId: string,
-  epicId: string | null,
-  hostId: string | null,
-): ChatHistoryFact | null {
-  return useLiveSessionValue(chatId, epicId, hostId, readHistoryValue);
-}
-
-/**
- * The current connection generation's effective chat role kind for `chatId`
- * from its bound or registered live session, or `null` when none exists.
- */
-export function useLiveSessionChatRole(
-  chatId: string,
-  epicId: string | null,
-  hostId: string | null,
-): ChatRoleFact["kind"] | null {
-  return useLiveSessionValue(chatId, epicId, hostId, readEffectiveChatRoleKind);
+  return useSyncExternalStore(
+    subscribe,
+    () => resolveHandle()?.store.getState().history?.value ?? null,
+  );
 }
 
 function useOptimisticCreateHistory(

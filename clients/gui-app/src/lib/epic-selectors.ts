@@ -20,7 +20,12 @@
  * to satisfy `@typescript-eslint/no-unnecessary-condition` while keeping
  * runtime safety.
  */
-import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createSelector, lruMemoize } from "reselect";
@@ -132,6 +137,7 @@ import {
   chatTitleKindIn,
   taskChatCensus,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -894,8 +900,19 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
   return useEpicStore((s) => s.hasFreshCloudSyncStatus);
 }
 
+/**
+ * The role the person's own actions follow: this cycle's proved role, else
+ * the one last confirmed, which a reconnect keeps in force until the new
+ * answer. `null` before any answer and once access is lost or refused.
+ */
 export function useEpicPermissionRole(): PermissionRole | null {
-  return useMaybeEpicStore((s) => s.permissionRole, null);
+  return useMaybeEpicStore(actingPermissionRole, null);
+}
+
+function actingPermissionRole(
+  state: Pick<OpenEpicState, "permissionRole" | "confirmedPermissionRole">,
+): PermissionRole | null {
+  return state.permissionRole ?? state.confirmedPermissionRole;
 }
 
 export function useEpicSnapshotLoaded(): boolean {
@@ -1120,7 +1137,7 @@ export function liveEpicTitleFromHandle(
 function liveEpicPermissionRoleFromHandle(
   handle: OpenEpicStoreHandle | null,
 ): PermissionRole | null {
-  return handle?.store.getState().permissionRole ?? null;
+  return handle === null ? null : actingPermissionRole(handle.store.getState());
 }
 
 function liveEpicUpdatedAtFromHandle(
@@ -1167,10 +1184,16 @@ function recordForArtifact(
   return record;
 }
 
+/**
+ * `held` is the record a reader already holds for this position. A chat's
+ * projection is a new object on every change to it, a streamed token
+ * included, so the record is kept whenever what it says is unchanged.
+ */
 function recordForChat(
   c: ChatProjection,
   fallbackHostId: string,
   titleKind: ChatTitleKind,
+  held: EpicTreeRecord | undefined,
 ): EpicTreeRecord {
   const hostId = c.hostId ?? fallbackHostId;
   // An untitled row is named by its kind ("New bot", "New thread", "Untitled
@@ -1179,6 +1202,17 @@ function recordForChat(
   const cached = chatRecordCache.get(c);
   if (cached !== undefined && cached.hostId === hostId && cached.name === name)
     return cached;
+  if (
+    held !== undefined &&
+    held.type === "chat" &&
+    held.id === c.id &&
+    held.parentId === c.parentId &&
+    held.name === name &&
+    held.hostId === hostId
+  ) {
+    chatRecordCache.set(c, held);
+    return held;
+  }
   const record: EpicTreeRecord = {
     id: c.id,
     parentId: c.parentId,
@@ -1202,6 +1236,7 @@ export function epicTreeRecordForNodeId(
       state.chats.byId[nodeId],
       fallbackHostId,
       chatTitleKindIn(state, nodeId),
+      undefined,
     );
   }
   if (Object.hasOwn(state.artifacts.byId, nodeId)) {
@@ -1232,6 +1267,111 @@ export function epicNodeRefForNodeId(
   };
 }
 
+interface EpicTreeRecordsMemo {
+  readonly chats: OpenEpicState["chats"];
+  readonly artifacts: OpenEpicState["artifacts"];
+  readonly census: TaskChatCensus;
+  readonly fallbackHostId: string;
+  readonly records: ReadonlyArray<EpicTreeRecord>;
+}
+
+/**
+ * The next record list, built over the one already held: the held list itself
+ * while every record placed is the one it holds at that position.
+ */
+class HeldRecordList {
+  private readonly held: ReadonlyArray<EpicTreeRecord>;
+  private changed: EpicTreeRecord[] | null = null;
+  private index = 0;
+
+  constructor(held: ReadonlyArray<EpicTreeRecord>) {
+    this.held = held;
+  }
+
+  /** The held record at the position the next `place` fills. */
+  heldHere(): EpicTreeRecord | undefined {
+    return this.held.at(this.index);
+  }
+
+  place(record: EpicTreeRecord): void {
+    if (this.changed === null && this.heldHere() !== record) {
+      this.changed = this.held.slice(0, this.index);
+    }
+    this.changed?.push(record);
+    this.index += 1;
+  }
+
+  finish(): ReadonlyArray<EpicTreeRecord> {
+    if (this.changed !== null) return this.changed;
+    return this.index === this.held.length
+      ? this.held
+      : this.held.slice(0, this.index);
+  }
+}
+
+/** The last record list per open task, shared by every reader of it. */
+const epicTreeRecordsMemo = new WeakMap<object, EpicTreeRecordsMemo>();
+
+/**
+ * The task's chats then its artifacts as tree records. The list and each
+ * record keep their reference while what they say is unchanged, so a reader
+ * re-renders only on a change to a record, and the readers of one task share
+ * one pass over it.
+ */
+function epicTreeRecords(
+  task: object,
+  s: OpenEpicState,
+  fallbackHostId: string,
+): ReadonlyArray<EpicTreeRecord> {
+  if (s.chats.allIds.length === 0 && s.artifacts.allIds.length === 0) {
+    return EMPTY_RECORDS;
+  }
+  const census = taskChatCensus(s);
+  const memo = epicTreeRecordsMemo.get(task);
+  // One census means one list of chat ids and one of artifact ids, so a
+  // record sits where it sat in the held list.
+  const aligned =
+    memo !== undefined &&
+    memo.census === census &&
+    memo.fallbackHostId === fallbackHostId
+      ? memo
+      : undefined;
+  if (
+    aligned !== undefined &&
+    aligned.chats === s.chats &&
+    aligned.artifacts === s.artifacts
+  ) {
+    return aligned.records;
+  }
+  const list = new HeldRecordList(memo?.records ?? EMPTY_RECORDS);
+  for (const id of s.chats.allIds) {
+    const chat = s.chats.byId[id];
+    const held = list.heldHere();
+    list.place(
+      held !== undefined && aligned?.chats.byId[id] === chat
+        ? held
+        : recordForChat(
+            chat,
+            fallbackHostId,
+            chatTitleKind(chat, census),
+            held,
+          ),
+    );
+  }
+  for (const id of s.artifacts.allIds) {
+    list.place(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
+  }
+  const records = list.finish();
+  epicTreeRecordsMemo.set(task, {
+    chats: s.chats,
+    artifacts: s.artifacts,
+    census,
+    fallbackHostId,
+    records,
+  });
+  return records;
+}
+
 export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
   const handle = useOpenEpicHandle();
   // Artifacts and legacy / optimistic chats fall back to the host that SERVES
@@ -1240,26 +1380,8 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
   // consumers copy this field into tile refs that are bound for life.
   const fallbackHostId =
     getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER;
-  return useStore(
-    handle.store,
-    useShallow((s): ReadonlyArray<EpicTreeRecord> => {
-      if (s.chats.allIds.length === 0 && s.artifacts.allIds.length === 0) {
-        return EMPTY_RECORDS;
-      }
-      const records: EpicTreeRecord[] = [];
-      const census = taskChatCensus(s);
-      for (const id of s.chats.allIds) {
-        const chat = s.chats.byId[id];
-        records.push(
-          recordForChat(chat, fallbackHostId, chatTitleKind(chat, census)),
-        );
-      }
-      for (const id of s.artifacts.allIds) {
-        records.push(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
-      }
-      return records;
-    }),
-  );
+  const { store } = handle;
+  return useStore(store, (s) => epicTreeRecords(store, s, fallbackHostId));
 }
 
 /**
@@ -1291,18 +1413,46 @@ export function epicNodeRecency(
   return recency;
 }
 
+// Dense ordered arrays keep their published reference when a changed input
+// yields the same rows.
+function retainRows<T>(
+  previous: readonly T[],
+  next: readonly T[],
+): readonly T[] {
+  if (previous.length !== next.length) return next;
+  for (let i = 0; i < next.length; i++) {
+    if (!Object.is(previous[i], next[i])) return next;
+  }
+  return previous;
+}
+
+function makeChatReader() {
+  let previous: OpenEpicState["chats"] | undefined;
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  // The immutable slice determines every row. The optional session can
+  // disappear while this hook stays mounted, so never retain its store.
+  return ({ chats }: OpenEpicState): readonly ChatProjection[] => {
+    if (chats !== previous) {
+      records =
+        chats.allIds.length === 0
+          ? EMPTY_CHAT_PROJECTIONS
+          : retainRows(
+              records,
+              chats.allIds.map((id) => chats.byId[id]),
+            );
+      previous = chats;
+    }
+    return records;
+  };
+}
+
 /**
  * Projected chat records for the sidebar / tabs and the initial-chat-handoff
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  return useMaybeEpicStore(
-    useShallow((s): ReadonlyArray<ChatProjection> => {
-      if (s.chats.allIds.length === 0) return EMPTY_CHAT_PROJECTIONS;
-      return s.chats.allIds.map((id) => s.chats.byId[id]);
-    }),
-    EMPTY_CHAT_PROJECTIONS,
-  );
+  const [select] = useState(makeChatReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
 /**
@@ -2370,7 +2520,11 @@ export type { AgentActivityTier };
 
 const registeredLiveAgentIdsCache = new WeakMap<
   OpenEpicStoreHandle,
-  { readonly ids: ReadonlySet<string>; readonly key: string }
+  {
+    readonly source: readonly string[];
+    readonly ids: ReadonlySet<string>;
+    readonly key: string;
+  }
 >();
 
 /**
@@ -2457,14 +2611,17 @@ export function liveAgentIdsSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
-  const state = handle.store.getState();
-  const key = [...state.chats.allIds].sort().join("\x00");
+  const source = handle.store.getState().chats.allIds;
   const cached = registeredLiveAgentIdsCache.get(handle);
-  if (cached !== undefined && cached.key === key) return cached.ids;
-  const ids = new Set<string>(state.chats.allIds);
-  const entry = { ids, key };
-  registeredLiveAgentIdsCache.set(handle, entry);
-  return entry.ids;
+  // Store updates that preserve the immutable ID list also preserve membership.
+  if (cached?.source === source) return cached.ids;
+  const key = [...source].sort().join("\x00");
+  const ids =
+    cached !== undefined && cached.key === key
+      ? cached.ids
+      : new Set<string>(source);
+  registeredLiveAgentIdsCache.set(handle, { source, ids, key });
+  return ids;
 }
 
 // ─── Tree slice hooks ─────────────────────────────────────────────────────

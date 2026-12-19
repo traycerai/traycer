@@ -45,7 +45,10 @@ import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { TaskList } from "./task-list";
+import { TaskListChatIndicatorScope } from "./task-summary-bots";
+import { TaskNeedsYouCountsScope } from "./task-needs-you-counts-scope";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
 import { StripNeedsYouScope } from "./strip-needs-you-scope";
@@ -184,12 +187,15 @@ export function SideTabStrip(props: {
                 <StripSectionsScope controller={controller}>
                   {mobileForm !== null && hydrated ? (
                     // The phone shell switches and starts tasks from its rows,
-                    // so it keeps the open tabs, collapsed or not.
-                    <SideStripRowList
-                      controller={controller}
-                      edge={edge}
-                      variant={variant}
-                    />
+                    // so it keeps the open tabs, collapsed or not. Its rows
+                    // read their tasks' failures as the desktop list's do.
+                    <PhoneStripChatIndicatorScope tabs={controller.tabs}>
+                      <SideStripRowList
+                        controller={controller}
+                        edge={edge}
+                        variant={variant}
+                      />
+                    </PhoneStripChatIndicatorScope>
                   ) : (
                     <TaskListBody
                       controller={controller}
@@ -340,4 +346,26 @@ function useCollapseWidthEasing(stripRef: RefObject<HTMLElement | null>): {
     setEasing(false);
   };
   return { easing, toggle, ease, stop, settle };
+}
+
+/**
+ * The phone strip's tasks' chat indicators, asked of each chat's own host,
+ * and their needs-you counts, counted once for the whole list.
+ */
+function PhoneStripChatIndicatorScope(props: {
+  readonly tabs: ReadonlyArray<HeaderTab>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const epicIds = useMemo(
+    () =>
+      props.tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
+    [props.tabs],
+  );
+  return (
+    <TaskListChatIndicatorScope epicIds={epicIds}>
+      <TaskNeedsYouCountsScope epicIds={epicIds}>
+        {props.children}
+      </TaskNeedsYouCountsScope>
+    </TaskListChatIndicatorScope>
+  );
 }

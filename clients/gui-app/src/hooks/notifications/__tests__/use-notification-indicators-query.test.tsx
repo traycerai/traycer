@@ -286,6 +286,16 @@ const EMPTY_HOST_RESPONSE: HostNotificationsIndicatorStateResponse = {
   complete: false,
 };
 
+/** An entity in a host answer with nothing lit and nothing unread. */
+const EMPTY_WIRE_STATE: HostNotificationsIndicatorState = {
+  pendingApproval: false,
+  pendingInterview: false,
+  pendingFork: false,
+  unreadFailure: false,
+  unreadDone: false,
+  unreadCount: 0,
+};
+
 /** Serializes the flags so an assertion names the exact indicator the
  * user sees rather than a boolean in isolation. */
 function IndicatorProbe(props: {
@@ -294,7 +304,6 @@ function IndicatorProbe(props: {
 }): ReactNode {
   const state = useSurfaceNotificationIndicatorState(props.entity, null);
   const lit = [
-    state.pendingFork ? "pendingFork" : null,
     state.pendingApproval ? "pendingApproval" : null,
     state.pendingInterview ? "pendingInterview" : null,
     state.unreadFailure ? "unreadFailure" : null,
@@ -307,8 +316,8 @@ function IndicatorProbe(props: {
   );
 }
 
-/** The chat's unread count as the surface holds it, with the host-only fork
- * bit that shows the host's answer has been folded in. */
+/** The chat's unread count as the surface holds it, with its pending
+ * approval, which shows a host answer carrying one has been folded in. */
 function CountProbe(props: {
   readonly chatId: string;
   readonly testId: string;
@@ -321,7 +330,7 @@ function CountProbe(props: {
     <span data-testid={props.testId}>
       {state === undefined
         ? "absent"
-        : `${String(state.unreadCount)}${state.pendingFork ? ",pendingFork" : ""}`}
+        : `${String(state.unreadCount)}${state.pendingApproval ? ",pendingApproval" : ""}`}
     </span>
   );
 }
@@ -336,7 +345,6 @@ function HostScopedIndicatorProbe(props: {
     props.originHostId,
   );
   const lit = [
-    state.pendingFork ? "pendingFork" : null,
     state.pendingApproval ? "pendingApproval" : null,
     state.pendingInterview ? "pendingInterview" : null,
     state.unreadFailure ? "unreadFailure" : null,
@@ -437,7 +445,7 @@ function NamedHostProbe(props: { readonly hostId: string }): ReactNode {
   const indicators = useNotificationIndicators(args);
   const read = useNotificationIndicatorsWithFreshness(args);
   const describe = (state: HostNotificationsIndicatorState | undefined) =>
-    [state?.pendingFork ? "fork" : "", state?.unreadDone ? "done" : ""]
+    [state?.pendingApproval ? "approval" : "", state?.unreadDone ? "done" : ""]
       .filter((flag) => flag.length > 0)
       .join(",");
   return (
@@ -606,6 +614,18 @@ async function expectSingleLocalIndicatorRequest(
   });
 }
 
+/** No indicator read was made, and none is in flight: a disabled query
+ * never starts one, while an enabled one is fetching from its mount. */
+function expectNoIndicatorRequest(harness: Harness): void {
+  expect(
+    harness.queryClient.isFetching({
+      predicate: (query) =>
+        JSON.stringify(query.queryKey).includes("indicatorState"),
+    }),
+  ).toBe(0);
+  expect(harness.hostIndicators.requests).toEqual([]);
+}
+
 /** An unread app-local failure on the entity. Client-side state that belongs
  * to neither feed, so it must contribute in both modes. */
 function seedAppLocalFailure(): void {
@@ -634,8 +654,12 @@ afterEach(() => {
 });
 
 describe("mixed-plane notification indicators", () => {
-  it("lights a chat indicator for an entry produced on another host", async () => {
-    const harness = createHarness(EMPTY_HOST_RESPONSE);
+  it("asks no host while the cloud feed is live, and lights the dot from the cloud row", async () => {
+    const harness = createHarness({
+      epics: {},
+      chats: { [CHAT_ID]: { ...EMPTY_WIRE_STATE, pendingApproval: true } },
+      complete: true,
+    });
     applyCloudSnapshot(
       [
         cloudRow({
@@ -656,12 +680,27 @@ describe("mixed-plane notification indicators", () => {
     await waitFor(() => {
       expect(indicatorText("chat")).toBe("unreadDone");
     });
-    // The foreign row still lights the indicator even though the exact local
-    // partition is empty: the entry never entered this host's SQLite, so the
-    // local partition could not have produced it. That partition is queried
-    // precisely once, and the cloud frame stays the sole source for this
-    // foreign entry.
-    expect(OTHER_HOST_ID).not.toBe(CONNECTED_HOST_ID);
+    expectNoIndicatorRequest(harness);
+  });
+
+  it("asks the serving host for its whole origin while the cloud feed is not live, and lights the dot from its answer", async () => {
+    const harness = createHarness({
+      epics: {},
+      chats: {
+        [CHAT_ID]: { ...EMPTY_WIRE_STATE, unreadDone: true, unreadCount: 1 },
+      },
+      complete: true,
+    });
+
+    renderSurface(harness, {
+      epicIds: [],
+      chatIds: [CHAT_ID],
+      children: <IndicatorProbe entity={ENTITY} testId="chat" />,
+    });
+
+    await waitFor(() => {
+      expect(indicatorText("chat")).toBe("unreadDone");
+    });
     await expectSingleLocalIndicatorRequest(harness, {
       epicIds: [],
       chatIds: [CHAT_ID],
@@ -730,10 +769,6 @@ describe("mixed-plane notification indicators", () => {
 
     await waitFor(() => {
       expect(indicatorText("epic")).toBe("pendingApproval");
-    });
-    await expectSingleLocalIndicatorRequest(harness, {
-      epicIds: [EPIC_ID],
-      chatIds: [],
     });
   });
 
@@ -846,10 +881,6 @@ describe("mixed-plane notification indicators", () => {
     await waitFor(() => {
       expect(indicatorText("chat")).toBe("unreadDone");
     });
-    await expectSingleLocalIndicatorRequest(harness, {
-      epicIds: [],
-      chatIds: [CHAT_ID],
-    });
 
     screen.getByRole("button", { name: "Mark read" }).click();
 
@@ -858,70 +889,8 @@ describe("mixed-plane notification indicators", () => {
     });
     expect(indicatorText("row-read")).toBe("read");
     expect(harness.cloudMarkRead.calls).toEqual(["entry-b"]);
-    // Marking a cloud row changes neither the local partition nor its query;
-    // an optimistic cloud mutation must not trigger a duplicate local read.
-    expect(harness.hostIndicators.requestCount.value).toBe(1);
-  });
-
-  it("keeps a host-derived pending fork lit when its cloud row is marked read", async () => {
-    const harness = createHarness({
-      complete: false,
-      epics: {},
-      chats: {
-        [CHAT_ID]: {
-          unreadFailure: false,
-          pendingFork: true,
-          pendingApproval: false,
-          pendingInterview: false,
-          unreadDone: false,
-          unreadCount: 0,
-        },
-      },
-    });
-    applyCloudSnapshot(
-      [
-        cloudRow({
-          entryId: "entry-b",
-          originHostId: OTHER_HOST_ID,
-          readAt: null,
-        }),
-      ],
-      1,
-    );
-
-    renderSurface(harness, {
-      epicIds: [],
-      chatIds: [CHAT_ID],
-      children: (
-        <>
-          <IndicatorProbe entity={ENTITY} testId="chat" />
-          <HostScopedIndicatorProbe
-            entity={ENTITY}
-            originHostId={CONNECTED_HOST_ID}
-            testId="connected-host"
-          />
-          <HostScopedIndicatorProbe
-            entity={ENTITY}
-            originHostId={OTHER_HOST_ID}
-            testId="origin-host"
-          />
-          <MarkReadButton entryId="entry-b" />
-        </>
-      ),
-    });
-    await waitFor(() => {
-      expect(indicatorText("chat")).toBe("pendingFork,unreadDone");
-      expect(indicatorText("connected-host")).toBe("pendingFork");
-      expect(indicatorText("origin-host")).toBe("unreadDone");
-    });
-
-    screen.getByRole("button", { name: "Mark read" }).click();
-
-    await waitFor(() => {
-      expect(indicatorText("chat")).toBe("pendingFork");
-      expect(indicatorText("connected-host")).toBe("pendingFork");
-      expect(indicatorText("origin-host")).toBe("none");
-    });
+    // An optimistic cloud mutation asks no host for its indicators.
+    expectNoIndicatorRequest(harness);
   });
 
   it("keeps an unavailable mark-read's icon agreeing with its retained row without degrading the read stream, then reconverges on the next snapshot", async () => {
@@ -1002,6 +971,7 @@ describe("mixed-plane notification indicators", () => {
       complete: false,
     });
     applyCloudSnapshot([heldByCloud], 1);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
 
     renderSurface(harness, {
       epicIds: [],
@@ -1029,9 +999,9 @@ describe("mixed-plane notification indicators", () => {
       epics: {},
       chats: {
         [CHAT_ID]: {
-          pendingApproval: false,
+          pendingApproval: true,
           pendingInterview: false,
-          pendingFork: true,
+          pendingFork: false,
           unreadFailure: false,
           unreadDone: true,
           unreadCount: 1,
@@ -1040,6 +1010,7 @@ describe("mixed-plane notification indicators", () => {
       complete: true,
     });
     applyCloudSnapshot([heldByBoth], 1);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
 
     renderSurface(harness, {
       epicIds: [],
@@ -1048,7 +1019,7 @@ describe("mixed-plane notification indicators", () => {
     });
 
     await waitFor(() => {
-      expect(indicatorText("count")).toBe("1,pendingFork");
+      expect(indicatorText("count")).toBe("1,pendingApproval");
     });
   });
 
@@ -1066,9 +1037,9 @@ describe("mixed-plane notification indicators", () => {
             epics: {},
             chats: {
               [answeredChatId]: {
-                pendingApproval: false,
+                pendingApproval: true,
                 pendingInterview: false,
-                pendingFork: true,
+                pendingFork: false,
                 unreadFailure: false,
                 unreadDone: false,
                 unreadCount: 0,
@@ -1088,6 +1059,7 @@ describe("mixed-plane notification indicators", () => {
       }),
       1,
     );
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
 
     renderSurface(harness, {
       epicIds: [],
@@ -1100,9 +1072,9 @@ describe("mixed-plane notification indicators", () => {
       ),
     });
 
-    // The answered chunk has landed once its host-only fork bit is drawn.
+    // The answered chunk has landed once its pending approval is drawn.
     await waitFor(() => {
-      expect(indicatorText("answered")).toBe("1,pendingFork");
+      expect(indicatorText("answered")).toBe("1,pendingApproval");
     });
     // Both would read "0" if the answered chunk's `complete` were taken to
     // cover every id: it holds no unread record for either chat.
@@ -1122,10 +1094,6 @@ describe("mixed-plane notification indicators", () => {
 
     await waitFor(() => {
       expect(indicatorText("chat")).toBe("unreadFailure");
-    });
-    await expectSingleLocalIndicatorRequest(harness, {
-      epicIds: [],
-      chatIds: [CHAT_ID],
     });
   });
 });
@@ -1286,7 +1254,9 @@ function ActivityObserver(props: { readonly testId: string }): ReactNode {
     enabled: true,
   });
   return (
-    <span data-testid={props.testId}>{read.fresh ? "fresh" : "not-fresh"}</span>
+    <span data-testid={props.testId}>
+      {read.positiveFresh ? "fresh" : "not-fresh"}
+    </span>
   );
 }
 
@@ -1315,19 +1285,10 @@ const settleReads = (): Promise<void> =>
   });
 
 describe("a named host's notification indicators", () => {
-  it("takes only pendingFork from another host's whole-origin answer while the cloud feed is live through the local host", async () => {
+  it("does not ask a host that does not serve this window, though the cloud feed is not live, and shows its cloud rows", async () => {
     const harness = createHarness({
       epics: {},
-      chats: {
-        [CHAT_ID]: {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: true,
-          unreadFailure: false,
-          unreadDone: true,
-          unreadCount: 1,
-        },
-      },
+      chats: { [CHAT_ID]: { ...EMPTY_WIRE_STATE, pendingApproval: true } },
       complete: true,
     });
     applyCloudSnapshot(
@@ -1335,11 +1296,12 @@ describe("a named host's notification indicators", () => {
         cloudRow({
           entryId: "entry-b",
           originHostId: mockRemoteHostEntry.hostId,
-          readAt: 1_200,
+          readAt: null,
         }),
       ],
       1,
     );
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
 
     render(
       <QueryClientProvider client={harness.queryClient}>
@@ -1348,9 +1310,10 @@ describe("a named host's notification indicators", () => {
     );
 
     await waitFor(() => {
-      expect(indicatorText("attested")).toBe("fork");
+      expect(indicatorText("displayed")).toBe("done");
     });
-    expect(indicatorText("displayed")).toBe("fork");
+    expect(indicatorText("attested")).toBe("");
+    expectNoIndicatorRequest(harness);
   });
 });
 
@@ -1365,7 +1328,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
   it("an ordinary second mount inside 60 s reads nothing", async () => {
     const harness = createHarness(EPIC_ANSWER);
-    applyCloudSnapshot([], 1);
     const view = renderObservers(harness, <BaseObserver testId="a" />);
     await vi.waitFor(() => {
       expect(indicatorText("a")).toBe("has-epic");
@@ -1386,7 +1348,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
   it("an Activity mount over an answered ordinary cache starts exactly one read, though two mount together", async () => {
     const harness = createHarness(EPIC_ANSWER);
-    applyCloudSnapshot([], 1);
     const view = renderObservers(harness, <BaseObserver testId="a" />);
     await vi.waitFor(() => {
       expect(indicatorText("a")).toBe("has-epic");
@@ -1410,7 +1371,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
   it("an ordinary mount after 60 s still reads, though an Activity observer holds the same key", async () => {
     const harness = createHarness(EPIC_ANSWER);
-    applyCloudSnapshot([], 1);
     const view = renderObservers(harness, <ActivityObserver testId="x" />);
     await vi.waitFor(() => {
       expect(indicatorText("x")).toBe("fresh");
@@ -1443,7 +1403,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
       }
       return EPIC_ANSWER;
     });
-    applyCloudSnapshot([], 1);
     renderObservers(
       harness,
       <>
@@ -1479,7 +1438,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
   it("an ordinary surface reads and shows what it would alone, with or without an Activity observer", async () => {
     const alone = createHarness(EPIC_ANSWER);
-    applyCloudSnapshot([], 1);
     renderObservers(alone, <BaseObserver testId="b" />);
     await vi.waitFor(() => {
       expect(indicatorText("b")).toBe("has-epic");
@@ -1490,7 +1448,6 @@ describe("ordinary and Activity notification indicator observers over one key", 
     useCloudNotificationsStore.getState().reset();
 
     const beside = createHarness(EPIC_ANSWER);
-    applyCloudSnapshot([], 1);
     renderObservers(
       beside,
       <>
@@ -1671,19 +1628,10 @@ describe("notification host indicators while its copy delta is shown", () => {
     expect(harness.hostIndicators.requestCount.value).toBe(1);
   });
 
-  it("keeps the host answer fork-only and attests a delta approval while cloud is stale", async () => {
+  it("does not ask the serving host while it serves a copy delta, and shows and attests the delta's rows", async () => {
     const hostAnswer: HostNotificationsIndicatorStateResponse = {
       epics: {},
-      chats: {
-        [CHAT_ID]: {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: true,
-          unreadFailure: false,
-          unreadDone: false,
-          unreadCount: 0,
-        },
-      },
+      chats: { [CHAT_ID]: { ...EMPTY_WIRE_STATE, pendingInterview: true } },
       complete: true,
     };
     const harness = createHarness(hostAnswer);
@@ -1717,8 +1665,8 @@ describe("notification host indicators while its copy delta is shown", () => {
       return (
         <span data-testid="host-positive">
           {[
-            positive?.pendingFork ? "pendingFork" : "",
             positive?.pendingApproval ? "pendingApproval" : "",
+            positive?.pendingInterview ? "pendingInterview" : "",
           ]
             .filter((flag) => flag.length > 0)
             .join(",")}
@@ -1738,14 +1686,166 @@ describe("notification host indicators while its copy delta is shown", () => {
     });
 
     await waitFor(() => {
-      expect(harness.hostIndicators.requestCount.value).toBe(1);
-      expect(indicatorText("chat")).toBe("pendingFork,pendingApproval");
-      expect(indicatorText("host-positive")).toBe(
-        "pendingFork,pendingApproval",
-      );
+      expect(indicatorText("chat")).toBe("pendingApproval");
+      expect(indicatorText("host-positive")).toBe("pendingApproval");
     });
+    expectNoIndicatorRequest(harness);
     expect(useCloudNotificationsStore.getState().connectionState).toBe(
       "reconnecting",
     );
+  });
+});
+
+/** An indicator read the test answers when it chooses. */
+interface HeldRead {
+  readonly answer: Promise<HostNotificationsIndicatorStateResponse>;
+  readonly settle: (response: HostNotificationsIndicatorStateResponse) => void;
+}
+
+function holdRead(): HeldRead {
+  let settle: (
+    response: HostNotificationsIndicatorStateResponse,
+  ) => void = () => undefined;
+  const answer = new Promise<HostNotificationsIndicatorStateResponse>(
+    (resolve) => {
+      settle = resolve;
+    },
+  );
+  return { answer, settle: (response) => settle(response) };
+}
+
+/** The serving host's whole origin for chat X. */
+function wholeOrigin(flags: {
+  readonly pendingApproval: boolean;
+  readonly unreadDone: boolean;
+}): HostNotificationsIndicatorStateResponse {
+  return {
+    epics: {},
+    chats: {
+      [CHAT_ID]: {
+        ...EMPTY_WIRE_STATE,
+        ...flags,
+        unreadCount: flags.unreadDone ? 1 : 0,
+      },
+    },
+    complete: true,
+  };
+}
+
+/** A harness whose host gives `answers` in order, one per read. */
+function createHarnessInOrder(
+  answers: Array<
+    | HostNotificationsIndicatorStateResponse
+    | Promise<HostNotificationsIndicatorStateResponse>
+  >,
+): Harness {
+  return createHarnessAnswering(
+    EMPTY_HOST_RESPONSE,
+    () => answers.shift() ?? EMPTY_HOST_RESPONSE,
+  );
+}
+
+/** Answers the held read with chat X's finished turn, and waits until the
+ * surface draws that answer. */
+async function settleRead(
+  held: HeldRead,
+  pendingApproval: boolean,
+): Promise<void> {
+  await act(async () => {
+    held.settle(wholeOrigin({ pendingApproval, unreadDone: true }));
+    await held.answer;
+  });
+  await waitFor(() => {
+    expect(indicatorText("chat")).toContain("unreadDone");
+  });
+}
+
+describe("the serving host's indicators after it stops being asked", () => {
+  it.each([
+    { name: "no approval", lit: false, shows: "unreadDone" },
+    {
+      name: "the approval lit",
+      lit: true,
+      shows: "pendingApproval,unreadDone",
+    },
+  ])(
+    "shows none of its old answer when the cloud feed stops being live, until its new answer, with $name, lands",
+    async ({ lit, shows }) => {
+      const next = holdRead();
+      const harness = createHarnessInOrder([
+        wholeOrigin({ pendingApproval: true, unreadDone: false }),
+        next.answer,
+      ]);
+
+      renderSurface(harness, {
+        epicIds: [],
+        chatIds: [CHAT_ID],
+        children: <IndicatorProbe entity={ENTITY} testId="chat" />,
+      });
+      await waitFor(() => {
+        expect(indicatorText("chat")).toBe("pendingApproval");
+      });
+
+      act(() => {
+        applyCloudSnapshot([], 1);
+      });
+      expect(indicatorText("chat")).toBe("none");
+
+      act(() => {
+        useCloudNotificationsStore
+          .getState()
+          .setConnectionState("reconnecting");
+      });
+      await waitFor(() => {
+        expect(harness.hostIndicators.requests).toHaveLength(2);
+      });
+      expect(indicatorText("chat")).toBe("none");
+
+      await settleRead(next, lit);
+      expect(indicatorText("chat")).toBe(shows);
+      expect(harness.hostIndicators.requests).toHaveLength(2);
+    },
+  );
+
+  it("shows none of its pre-delta answer once it stops serving a copy delta", async () => {
+    const next = holdRead();
+    const harness = createHarnessInOrder([
+      wholeOrigin({ pendingApproval: true, unreadDone: false }),
+      next.answer,
+    ]);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    renderSurface(harness, {
+      epicIds: [],
+      chatIds: [CHAT_ID],
+      children: <IndicatorProbe entity={ENTITY} testId="chat" />,
+    });
+    await waitFor(() => {
+      expect(indicatorText("chat")).toBe("pendingApproval");
+    });
+
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+      useHostNotificationsStore.setState({ copyReport: 7 });
+    });
+    expect(indicatorText("chat")).toBe("none");
+
+    act(() => {
+      useHostNotificationsStore.setState({ copyDelta: null, copyReport: null });
+    });
+    await waitFor(() => {
+      expect(harness.hostIndicators.requests).toHaveLength(2);
+    });
+    expect(indicatorText("chat")).toBe("none");
+
+    await settleRead(next, false);
+    expect(indicatorText("chat")).toBe("unreadDone");
+    expect(harness.hostIndicators.requests).toHaveLength(2);
   });
 });

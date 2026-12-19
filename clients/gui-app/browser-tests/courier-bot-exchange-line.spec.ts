@@ -507,15 +507,17 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
     deviceScaleFactor: 1,
   });
 
-  test("keeps failure words, marks, and caret inside one phone-width line", async ({
-    page,
-  }) => {
-    for (const [caseName, expectedSuffix] of [
-      ["three-two-failed", "· 2 not delivered"],
-      ["three-one-failed", "· 1 not delivered"],
-      ["many-failed", "· 4 not delivered"],
-    ] as const) {
-      for (const width of [320, 360, 390]) {
+  // One test per case and width: each loads its own page, so the nine
+  // stay well inside the per-test budget instead of adding up in one.
+  for (const [caseName, expectedSuffix] of [
+    ["three-two-failed", "· 2 not delivered"],
+    ["three-one-failed", "· 1 not delivered"],
+    ["many-failed", "· 4 not delivered"],
+  ] as const) {
+    for (const width of [320, 360, 390]) {
+      test(`keeps failure words, marks, and caret inside one ${String(width)}px phone line: ${caseName}`, async ({
+        page,
+      }) => {
         await page.setViewportSize({ width, height: 800 });
         const line = await open(page, caseName);
         const session = await page.context().newCDPSession(page);
@@ -600,9 +602,9 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
           Math.max(...layout.centres) - Math.min(...layout.centres),
         ).toBeLessThanOrEqual(2);
         await session.detach();
-      }
+      });
     }
-  });
+  }
 
   test("four answered peers keep separate marks and open their own chats on touch", async ({
     page,

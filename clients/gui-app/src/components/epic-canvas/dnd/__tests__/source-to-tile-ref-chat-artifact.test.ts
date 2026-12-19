@@ -123,6 +123,8 @@ describe("sourceToTileRef - sidebar-node branch", () => {
       ownerUserId: null,
       mentionOnly: false,
       chatRow: false,
+      rowKind: null,
+      title: null,
     };
     const ref = sourceToTileRef(source);
 

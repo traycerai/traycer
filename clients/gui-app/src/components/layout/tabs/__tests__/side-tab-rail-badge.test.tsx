@@ -75,14 +75,6 @@ describe("railBadgeOf", () => {
       }
     }
   });
-
-  it("gives no badge for a pending fork alone", () => {
-    const forkOnly: NotificationIndicatorState = {
-      ...EMPTY_NOTIFICATION_INDICATOR_STATE,
-      pendingFork: true,
-    };
-    expect(railBadgeOf(forkOnly)).toBeNull();
-  });
 });
 
 describe("SideTabRailBadge", () => {
