@@ -125,17 +125,14 @@ interface Rig {
 
 /** The tile's wiring: a pick is recorded against the toolbar's settings once the pick has applied. */
 async function rig(): Promise<Rig> {
-  const draft = await createChatDraft(
-    {
-      userId: USER,
-      epicId: EPIC,
-      hostId: HOST,
-      thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
-      fork: null,
-      anchorTitle: null,
-    },
-    null,
-  );
+  const draft = await createChatDraft({
+    userId: USER,
+    epicId: EPIC,
+    hostId: HOST,
+    thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
+    fork: null,
+    anchorTitle: null,
+  });
   const toolbar = createComposerToolbarStore({
     purpose: "run",
     reasoningFallback: "model-default",
@@ -183,9 +180,6 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   await sendChatDraft(stored, {
     settings: null,
     workspaceMode: null,
-    flushLocalDraft: null,
-    readPendingEdit: null,
-    onFlushError: null,
     dispatch,
   });
   return dispatch.mock.calls[0][0];

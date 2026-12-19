@@ -4,11 +4,15 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { DraftDocument, HostRpcRegistry } from "@traycer/protocol/host";
+import type {
+  DraftDocument,
+  DraftWrite,
+  HostRpcRegistry,
+} from "@traycer/protocol/host";
 import {
   DRAFT_LIST_OPTIONS,
+  draftUpsertDispatchOptions,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import type { DraftInventoryRow } from "./draft-inventory";
 import { blobHashesFromContent } from "./draft-write-codec";
@@ -50,33 +54,39 @@ async function readPoolDraft(
 
 export type PoolDraftSaveResult = "saved" | "update-required" | "gone";
 
+function poolDraftWrite(draft: PoolDraft, content: JsonContent): DraftWrite {
+  const shared = {
+    draftId: draft.draftId,
+    target: draft.target,
+    revision: draft.revision,
+    workspace: draft.workspace,
+    supersedes: null,
+    lastTouchedAt: Date.now(),
+    portable: {
+      ...draft.portable,
+      content,
+      selection: null,
+      blobHashes: [...blobHashesFromContent(content)],
+    },
+  };
+  if (draft.kind === "chat-composer") {
+    return { ...shared, kind: "chat-composer", opening: draft.opening };
+  }
+  if (draft.kind === "landing") return { ...shared, kind: "landing" };
+  return { ...shared, kind: "new-chat" };
+}
+
 export async function savePoolDraft(
   client: PoolClient,
   draft: PoolDraft,
   content: JsonContent,
 ): Promise<DraftDocument | "update-required" | "gone"> {
-  const { draftId, kind, target, revision, workspace, portable } = draft;
+  const write = poolDraftWrite(draft, content);
   try {
     const result = await client.requestAsVersion(
       "drafts.upsert",
-      {
-        draft: {
-          draftId,
-          kind,
-          target,
-          revision,
-          workspace,
-          supersedes: null,
-          lastTouchedAt: Date.now(),
-          portable: {
-            ...portable,
-            content,
-            selection: null,
-            blobHashes: [...blobHashesFromContent(content)],
-          },
-        },
-      },
-      RELEASED_DRAFT_UPSERT_OPTIONS,
+      { draft: write },
+      draftUpsertDispatchOptions(write),
     );
     return result.draft;
   } catch (error) {
@@ -86,7 +96,7 @@ export async function savePoolDraft(
       // not establish that the row was deleted.
       if (
         error.code === "RPC_ERROR" &&
-        (await readPoolDraft(client, draftId)) === null
+        (await readPoolDraft(client, draft.draftId)) === null
       )
         return "gone";
     }

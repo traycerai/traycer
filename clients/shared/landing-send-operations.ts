@@ -140,7 +140,8 @@ export type DraftRestoreExpectation = z.infer<
  * What a restore claims: one prompt of one chat, restored once on this
  * device. A `message-delivery` restore owes the host an acknowledgement, and
  * a `refused-send` or `handoff-follow-ups` restore owes its handoff the
- * release of what it wrote; a `setup-interruption` restore owes nothing.
+ * release of what it wrote. A `first-send-transfer` owes source cleanup; a
+ * `setup-interruption` restore owes nothing.
  */
 export const chatDraftRestoreClaimSchema = z.strictObject({
   ...chatScopeFields,
@@ -149,6 +150,7 @@ export const chatDraftRestoreClaimSchema = z.strictObject({
     "setup-interruption",
     "refused-send",
     "handoff-follow-ups",
+    "first-send-transfer",
   ]),
   id: idSchema,
 });
@@ -212,6 +214,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     claim: chatDraftRestoreClaimSchema.optional(),
   }),
   z.strictObject({
+    kind: z.literal("read-draft-restore-claim"),
+    claim: chatDraftRestoreClaimSchema,
+  }),
+  z.strictObject({
     kind: z.literal("acknowledge-draft-restore"),
     claim: chatDraftRestoreClaimSchema,
   }),
@@ -230,6 +236,20 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("occupy-draft-slot"),
     address: draftTakeAddressSchema,
+    clearRevision: z.number().int().nonnegative(),
+    accountId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-composer-recovery-source"),
+    key: z.string().min(1),
+    accountId: idSchema,
+    clearRevision: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    kind: z.literal("discard-draft-restore"),
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+    editId: idSchema.nullable(),
     clearRevision: z.number().int().nonnegative(),
     accountId: idSchema,
   }),
@@ -435,6 +455,8 @@ export type LandingSendsResponse =
    * `acknowledged` is false while the host has not been told it landed.
    */
   | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | { readonly kind: "draft-restore-unclaimed" }
+  | { readonly kind: "composer-recovery-source"; readonly row: string | null }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];

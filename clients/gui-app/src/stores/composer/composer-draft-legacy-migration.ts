@@ -1,5 +1,20 @@
 import type { StateStorage } from "zustand/middleware";
 import {
+  applyDraftEntryOperation,
+  claimLegacyComposerRow,
+  unownedLegacyComposerRow,
+  composerDraftScopeMoves,
+} from "@traycer-clients/shared/draft-entry-operations";
+import {
+  applyPreferenceFieldEdits,
+  isFieldRecord,
+  preferenceFieldEdits,
+  type PreferenceFieldEdit,
+  type PreferenceFieldRecord,
+} from "@traycer-clients/shared/preference-field-edits";
+import { preferenceBaseline } from "@/lib/persist/preference-storage";
+import { splitComposerDraftStorageKey } from "@traycer-clients/shared/chat-draft-address";
+import {
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
@@ -9,6 +24,7 @@ import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   adoptRetiredCanvasAnnotationsForMove,
   dropRetiredWindowCanvasAnnotations,
+  scopeWindowCanvasAnnotations,
 } from "./composer-canvas-persistence";
 
 /** What the read found: no retired record, a completed move, or a refusal. */
@@ -211,19 +227,120 @@ function storedDraftId(row: Record<string, unknown>): string | null {
  * holds have no draft to follow and are deleted
  * (`dropRetiredWindowCanvasAnnotations`).
  */
-export function composerDraftStorage(local: Storage): StateStorage {
+export function composerDraftStorage(
+  local: Storage,
+  legacy: {
+    readonly observed: (scopedKey: string) => string | undefined;
+    readonly claimed: (canonicalKey: string) => void;
+    readonly refresh: () => void;
+  },
+): StateStorage {
   return {
     getItem: (name) => {
       if (adoptLegacyComposerDrafts(local) === "none") {
         dropRetiredWindowCanvasAnnotations();
       }
-      return local.getItem(name);
+      const raw = local.getItem(name);
+      if (raw === null) return null;
+      try {
+        const record: unknown = JSON.parse(raw);
+        if (!isFieldRecord(record)) return raw;
+        const migrated = applyDraftEntryOperation(record, {
+          kind: "composer-drafts-scope",
+        });
+        if (migrated === null) return raw;
+        const text = JSON.stringify(migrated);
+        if (isFieldRecord(record.state) && isFieldRecord(record.state.drafts)) {
+          scopeWindowCanvasAnnotations(
+            composerDraftScopeMoves(record.state.drafts),
+          );
+        }
+        local.setItem(name, text);
+        return text;
+      } catch {
+        return raw;
+      }
     },
     setItem: (name, value) => {
-      local.setItem(name, value);
+      const before = preferenceBaseline(name);
+      const raw = local.getItem(name);
+      if (before === null || raw === null) {
+        local.setItem(name, value);
+        return;
+      }
+      const saved: unknown = JSON.parse(raw);
+      const projected: unknown = JSON.parse(value);
+      if (
+        !isFieldRecord(saved) ||
+        !isFieldRecord(saved.state) ||
+        !isFieldRecord(projected) ||
+        !isFieldRecord(projected.state)
+      )
+        throw new Error("Cannot merge the composer record");
+      // A window's projection is its diff base, never the replacement for
+      // the drafts and receipts other windows have saved.
+      const edits = preferenceFieldEdits(
+        before,
+        projected.state,
+        (path) => path.length < 2,
+      );
+      const { current, claimed, changes, refused } = claimBrowserComposerEdits(
+        saved,
+        edits,
+        legacy.observed,
+      );
+      if (changes.length > 0 || claimed.size > 0) {
+        const state = current.state;
+        if (!isFieldRecord(state))
+          throw new Error("Cannot merge the composer record");
+        local.setItem(
+          name,
+          JSON.stringify({
+            ...current,
+            ...projected,
+            state: applyPreferenceFieldEdits(state, changes),
+          }),
+        );
+        scopeWindowCanvasAnnotations(claimed);
+        for (const key of claimed.keys()) legacy.claimed(key);
+      }
+      if (refused.size > 0) legacy.refresh();
     },
     removeItem: (name) => {
       local.removeItem(name);
     },
   };
+}
+
+function claimBrowserComposerEdits(
+  saved: PreferenceFieldRecord,
+  edits: readonly PreferenceFieldEdit[],
+  observed: (scopedKey: string) => string | undefined,
+) {
+  let current = saved;
+  const claimed = new Map<string, string>();
+  const refused = new Set<string>();
+  for (const edit of edits) {
+    const [field, scoped] = edit.path;
+    if (edit.kind !== "set" || field !== "drafts" || edit.path.length !== 2)
+      continue;
+    const expected = observed(scoped);
+    if (expected === undefined) continue;
+    const { key } = splitComposerDraftStorageKey(scoped);
+    const moved =
+      unownedLegacyComposerRow(current, scoped) === expected
+        ? claimLegacyComposerRow(current, scoped, expected)
+        : null;
+    if (moved === null) {
+      refused.add(scoped);
+      refused.add(key);
+    } else {
+      current = moved;
+      claimed.set(key, scoped);
+    }
+  }
+  const changes = edits.filter(
+    ({ path: [field, key] }) => field !== "drafts" || !refused.has(key),
+  );
+  return { current, claimed, changes, refused };
 }

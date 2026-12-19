@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
@@ -6,16 +8,24 @@ import type {
   DesktopStateRecordValue,
   JsonValue,
 } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
-import type {
-  DesktopStateTestBridge,
+import {
+  DesktopStateTestAuthSession,
   DesktopStateTestMain,
+  type DesktopStateTestBridge,
 } from "./desktop-state-test-bridge";
-import type { LandingSendsTestMain } from "./landing-sends-test-main";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { LandingSendsTestMain } from "./landing-sends-test-main";
+import { ManualSendsClock } from "./undelivered-sends-test-main";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  scopedComposerDraftKey,
+} from "@/lib/drafts/chat-draft-address";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  identity,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 
@@ -228,7 +238,9 @@ it("sends main an edit naming only the typed row, and none for a row set to unde
   expect(fields).not.toEqual([]);
   expect([
     ...new Set(fields.map(({ path }) => path.slice(0, 2).join("/"))),
-  ]).toEqual([`drafts/${chatDraftKey(address)}`]);
+  ]).toEqual([
+    `drafts/${scopedComposerDraftKey(identity.userId, chatDraftKey(address))}`,
+  ]);
   expect(preferenceStorage.getItem(COMPOSER_KEY)).not.toContain("absent");
 });
 
@@ -421,4 +433,104 @@ it("keeps the record's row order when a read mixes the rows the window holds wit
     ),
   ).toContain("c edited");
   expect(rowKeys()).toEqual(keys);
+});
+
+/** The draft rows main's durable composer record holds, by storage key. */
+async function durableDraftRows(
+  main: DesktopStateTestMain,
+): Promise<Record<string, unknown>> {
+  const text = await readFile(
+    join(main.directory, "composer-drafts-by-task.json"),
+    "utf8",
+  );
+  const file: unknown = JSON.parse(text);
+  const body = isRecord(file) ? file.body : null;
+  const state = isRecord(body) ? body.state : null;
+  const drafts = isRecord(state) ? state.drafts : null;
+  if (!isRecord(drafts)) throw new Error("main holds no durable draft rows");
+  return drafts;
+}
+
+it("moves tagged canonical rows to account-scoped keys in main's durable record, and keeps an unowned row at its released key", async () => {
+  window.localStorage.clear();
+  const session = new DesktopStateTestAuthSession();
+  const main = await DesktopStateTestMain.createWithSession(session);
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = ledger;
+  main.setSignedIn("account-a", "a@example.test");
+  // The desktop's record keeps each row as its own JSON string.
+  const row = (text: string, accountId: string | null) =>
+    JSON.stringify({
+      content: doc(text),
+      selection: null,
+      lastTouchedAt: Date.now(),
+      ...(accountId === null ? {} : { accountId }),
+    });
+  const active = chatDraftKey({ epicId: "task", chatId: "active-chat" });
+  const inactive = chatDraftKey({ epicId: "task", chatId: "inactive-chat" });
+  const legacy = chatDraftKey({ epicId: "task", chatId: "legacy-chat" });
+  await main.service.setItem({
+    requestId: "seed-tagged-canonical-rows",
+    id: { key: COMPOSER_KEY, accountId: null },
+    value: {
+      version: 1,
+      state: {
+        drafts: {
+          [active]: row("active words", "account-a"),
+          [inactive]: row("inactive words", "account-b"),
+          [legacy]: row("legacy words", null),
+        },
+        pendingSubmittedDraftDeletes: {},
+      },
+    },
+  });
+  await main.flush();
+
+  const { renderer, edits, answered } = await openWindowWithReplies(
+    main,
+    ledger,
+    "w2",
+  );
+  await answered();
+  await main.flush();
+
+  expect(
+    edits.filter(
+      ({ edit }) => edit?.operation?.kind === "composer-drafts-scope",
+    ),
+  ).toHaveLength(1);
+  const durable = await durableDraftRows(main);
+  expect(Object.keys(durable).sort()).toEqual(
+    [
+      "acct:account-a:task:active-chat",
+      "acct:account-b:task:inactive-chat",
+      "task:legacy-chat",
+    ].sort(),
+  );
+  // What a rolled-back build reads: only the unowned row has an address.
+  expect(
+    Object.keys(durable).filter((key) => chatDraftAddressFromKey(key)),
+  ).toEqual(["task:legacy-chat"]);
+  expect(chatDraftAddressFromKey("task:legacy-chat")).toEqual({
+    epicId: "task",
+    chatId: "legacy-chat",
+  });
+  expect(JSON.stringify(durable["acct:account-a:task:active-chat"])).toContain(
+    "active words",
+  );
+  expect(
+    JSON.stringify(durable["acct:account-b:task:inactive-chat"]),
+  ).toContain("inactive words");
+  expect(JSON.stringify(durable["task:legacy-chat"])).toContain("legacy words");
+  expect(
+    Object.keys(
+      renderer.composer.useComposerDraftStore.getState().drafts,
+    ).sort(),
+  ).toEqual([active, legacy].sort());
 });

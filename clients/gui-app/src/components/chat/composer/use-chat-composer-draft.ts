@@ -10,6 +10,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   COMPOSER_HOST_REFRESH_EPOCH,
+  composerAccountIdOf,
+  currentComposerAccountId,
   EMPTY_COMPOSER_DRAFT,
   type DraftState,
   EMPTY_COMPOSER_SELECTION,
@@ -17,13 +19,11 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import {
-  bindComposerDraftHost,
-  unbindComposerDraftHost,
-} from "@/lib/drafts/draft-mirror-coordinator";
+import { bindComposerDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   containsFileAttachments,
   containsPendingFileAttachment,
@@ -76,6 +76,9 @@ interface UseChatComposerDraftArgs {
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const { awaitingRestoredChat, followsStoredDraft, hasPendingEdit, hostId } =
     args;
+  const accountId = useAuthStore(composerAccountIdOf);
+  const [mountedAccountId] = useState(accountId);
+  const appliedAccountRef = useRef(accountId);
   // The row this box reads: none while it does not follow the stored draft.
   const storedAddress = followsStoredDraft ? args.address : undefined;
   const setSelectionInStore = useComposerDraftStore(
@@ -84,7 +87,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const [initialDraft] = useState(() =>
     readComposerDraftSnapshot(storedAddress),
   );
-  const initialSelection = initialDraft.selection;
+  const initialSelection =
+    accountId === mountedAccountId ? initialDraft.selection : null;
   // Invariant, for every editor that follows the applied clear: key on the
   // count of clears this window applied, never on the clear revision. The
   // revision also moves when the preferences first open, which is not a
@@ -93,7 +97,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const [mountedClear] = useState(heardClear);
   // A clear heard since mount removed the draft this composer started from.
   const initialContent =
-    heardClear === mountedClear
+    heardClear === mountedClear && accountId === mountedAccountId
       ? initialDraft.content
       : EMPTY_COMPOSER_DRAFT.content;
 
@@ -122,12 +126,17 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      if (awaitingRestoredChat === true) return;
+      if (
+        awaitingRestoredChat === true ||
+        currentComposerAccountId() !== accountId ||
+        appliedAccountRef.current !== accountId
+      )
+        return;
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
     },
-    [args.address, awaitingRestoredChat],
+    [accountId, args.address, awaitingRestoredChat],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -135,10 +144,22 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
-      if (documentChanged || awaitingRestoredChat === true) return;
+      if (
+        documentChanged ||
+        awaitingRestoredChat === true ||
+        currentComposerAccountId() !== accountId ||
+        appliedAccountRef.current !== accountId
+      )
+        return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
-    [args.address, args.hostId, awaitingRestoredChat, setSelectionInStore],
+    [
+      accountId,
+      args.address,
+      args.hostId,
+      awaitingRestoredChat,
+      setSelectionInStore,
+    ],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
@@ -171,27 +192,30 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const showsStoredDraftRef = useRef(followsStoredDraft);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
-    const editor = followsStoredDraft ? readyEditor(editorRef) : null;
-    if (editor === null) return;
+    const switched = appliedAccountRef.current !== accountId;
+    const editor =
+      followsStoredDraft || switched ? readyEditor(editorRef) : null;
+    if (editor === null || currentComposerAccountId() !== accountId) return;
     const shown = showsStoredDraftRef.current;
     showsStoredDraftRef.current = true;
-    const draft = selectComposerDraft(
-      useComposerDraftStore.getState().drafts,
-      address,
-    );
+    const draft = followsStoredDraft
+      ? selectComposerDraft(useComposerDraftStore.getState().drafts, address)
+      : undefined;
     const clears = appliedClearCount();
     const cleared = clears !== appliedClearRef.current;
     const resetEpoch = draft?.resetEpoch ?? -1;
     const locallyEdited = hasPendingEdit?.() === true;
     if (
       !cleared &&
+      !switched &&
       (locallyEdited || resetEpoch === appliedResetEpochRef.current)
     )
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    showDraft(editor, draft, cleared, shown);
-  }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
+    appliedAccountRef.current = accountId;
+    showDraft(editor, draft, cleared || switched, shown);
+  }, [accountId, editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
@@ -203,12 +227,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   });
 
   useEffect(() => {
-    if (awaitingRestoredChat === true) return;
-    bindComposerDraftHost(address, hostId);
-    return () => {
-      unbindComposerDraftHost(address, hostId);
-    };
-  }, [address, awaitingRestoredChat, hostId]);
+    if (
+      awaitingRestoredChat === true ||
+      currentComposerAccountId() !== accountId
+    )
+      return;
+    return bindComposerDraftHost(address, hostId);
+  }, [accountId, address, awaitingRestoredChat, hostId]);
 
   // Kept out of the bind effect above for two reasons: a title arriving late
   // would tear down and re-register the host binding, and the setter is a

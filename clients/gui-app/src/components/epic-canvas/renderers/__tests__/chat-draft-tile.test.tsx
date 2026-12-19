@@ -123,9 +123,8 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   changeChatDraft,
   createChatDraft,
-  editChatDraft,
+  handOverChatDraftBody,
   readChatDraft,
-  sweepClosedChatDrafts,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -185,6 +184,30 @@ function withAttachmentDoc(
         ],
       },
     ],
+  };
+}
+
+/** The person typed `content` into the tab: it lands in the synced composer row. */
+async function bodyIn(created: ChatDraft, content: JsonContent): Promise<void> {
+  await handOverChatDraftBody(created);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft({ epicId: EPIC, chatId: created.chatId }, content, null);
+}
+
+/** A claimed send as a draft made before the text moved to the composer row holds it. */
+function claimed(current: ChatDraft): NonNullable<ChatDraft["submission"]> {
+  return {
+    revision: current.revision,
+    bodyRevision: null,
+    files: [],
+    request: {
+      epicId: current.epicId,
+      hostId: current.hostId,
+      chatId: current.chatId,
+      title: "",
+      parentId: null,
+    },
   };
 }
 
@@ -295,17 +318,14 @@ async function mountDraftTile(
     hostId: null,
   };
 
-  const created = await createChatDraft(
-    {
-      userId: USER,
-      epicId: EPIC,
-      hostId: HOST,
-      thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
-      fork: null,
-      anchorTitle: null,
-    },
-    null,
-  );
+  const created = await createChatDraft({
+    userId: USER,
+    epicId: EPIC,
+    hostId: HOST,
+    thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
+    fork: null,
+    anchorTitle: null,
+  });
   await prepareDraft(created);
   const draft = await readChatDraft(USER, created.id);
   if (draft === undefined) {
@@ -385,16 +405,16 @@ afterEach(() => {
   coolAllEpics();
   resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAccountContextStore.setState(
     useAccountContextStore.getInitialState(),
     true,
   );
   useChatDrafts.setState(new Map(), true);
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useComposerHarnessMemoryStore.getState().resetForTests();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);
@@ -403,13 +423,13 @@ afterEach(() => {
 });
 
 describe("ChatDraftTile DraftEditor sending", () => {
-  it("flushes a debounced edit made while epic.createChat is in flight before recording the receipt outcome", async () => {
+  it("keeps an edit made while epic.createChat is in flight as the sent chat's own draft", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const createStarted = Promise.withResolvers<CreateChatRequestV18>();
     const createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
     const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
+      (created) => bodyIn(created, doc("sent words")),
       [],
       {
         "epic.createChat": (request) => {
@@ -418,6 +438,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
         },
       },
     );
+    await untilClockless(() => bodySeam.latestProps !== null);
 
     const sendButton = screen.getByRole("button", { name: "Send" });
     expect(sendButton.hasAttribute("disabled")).toBe(false);
@@ -435,60 +456,93 @@ describe("ChatDraftTile DraftEditor sending", () => {
         to: 1,
       });
     });
-    expect((await readChatDraft(USER, draft.id))?.content).toEqual(
-      doc("sent words"),
-    );
-
-    const outcomeSettled = new Promise<void>((resolve) => {
-      const check = () => {
-        if (
-          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId
-        ) {
-          unsubscribe();
-          resolve();
-        }
-      };
-      const unsubscribe = useChatDrafts.subscribe(check);
-      check();
-    });
 
     await act(async () => {
       createAnswer.resolve({ chatId: draft.chatId, resolution: "created" });
-      await outcomeSettled;
+      await untilClockless(
+        () =>
+          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId,
+      );
       await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
     });
 
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
-
+    const address = { epicId: EPIC, chatId: draft.chatId };
+    expect(readComposerDraftSnapshot(address).content).toEqual(
+      doc("sent words, then more"),
+    );
+    expect(readComposerDraftSnapshot(address).opening).toBeNull();
     const stored = await readChatDraft(USER, draft.id);
     if (stored === undefined) throw new Error("expected draft to remain");
     expect(stored.destination).toBe(draft.chatId);
-    expect(stored.content).toEqual(doc("sent words, then more"));
-    expect(stored.issue).toMatchObject({ code: "unsent", retryable: false });
+    expect(stored.transfer).toBeNull();
+    expect(stored.issue).toBeNull();
+    expect(stored.submission?.request.initialMessage?.content).toEqual(
+      doc("sent words"),
+    );
+  });
 
-    await sweepClosedChatDrafts(USER, new Set());
-    expect(await readChatDraft(USER, draft.id)).toEqual(stored);
+  it("becomes the chat when another device sends it and the chat appears in the task", async () => {
+    const { draft } = await mountDraftTile(
+      (created) => bodyIn(created, doc("sent from elsewhere")),
+      [],
+      {},
+    );
+    await untilClockless(() => bodySeam.latestProps !== null);
+    expect(screen.getByRole("button", { name: "Send" })).toBeDefined();
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC);
+    if (handle === null) throw new Error("the task is not warm");
+    await act(async () => {
+      const chats = handle.store.getState().chats;
+      handle.store.setState({
+        chats: {
+          allIds: [...chats.allIds, draft.chatId],
+          byId: {
+            ...chats.byId,
+            [draft.chatId]: chatProjection(draft.chatId, {
+              hostId: HOST,
+              userId: USER,
+              ownedByViewer: true,
+              chatKind: "thread",
+              threadOf: BOT,
+              parentId: BOT,
+              title: "Sent elsewhere",
+            }),
+          },
+        },
+      });
+      await untilClockless(() => {
+        const canvas = Object.values(
+          useEpicCanvasStore.getState().canvasByTabId,
+        )[0];
+        return Object.values(canvas?.tilesByInstanceId ?? {}).some(
+          (tile) => tile?.type === "chat" && tile.id === draft.chatId,
+        );
+      });
+    });
+
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    await untilClockless(
+      () => useChatDrafts.getState().get(draft.id) === undefined,
+    );
+    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
   it("surfaces FirstSendValidationError directly in the alert banner without dispatching epic.createChat", async () => {
     const { draft, messenger } = await mountDraftTile(
-      (created) =>
-        editChatDraft(created, {
-          content: doc("hello"),
+      async (created) => {
+        await bodyIn(created, doc("hello"));
+        await changeChatDraft(created, (current) => ({
+          ...current,
           overrides: { harnessId: "codex", model: "" },
           overrideMask: {
-            ...created.overrideMask,
+            ...current.overrideMask,
             harnessId: true,
             model: true,
           },
-        }),
+        }));
+      },
       [],
       {},
     );
@@ -549,7 +603,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
     let currentBotSettings: ChatRunSettings = CLAUDE_SETTINGS;
 
     const { draft, messenger, queryClient } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("hello") }),
+      (created) => bodyIn(created, doc("hello")),
       [],
       {
         "epic.getChatRunSettings": () => ({ settings: currentBotSettings }),
@@ -628,6 +682,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
       async (created) => {
         await changeChatDraft(created, (current) => ({
           ...current,
+          submission: claimed(current),
           destination: WINNER,
           issue: {
             code: "unsent",
@@ -702,86 +757,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
     });
   });
 
-  it("drains an edit typed mid-flush before recording the receipt outcome", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
-    const createAnswer = Promise.withResolvers<CreateChatResponseV18>();
-
-    const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
-      [],
-      {
-        "epic.createChat": (request) => {
-          createStarted.resolve(request);
-          return createAnswer.promise;
-        },
-      },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await createStarted.promise;
-
-    act(() => {
-      bodySeam.latestProps?.onDocumentChange(doc("sent words, then edit 1"), {
-        from: 1,
-        to: 1,
-      });
-    });
-
-    let midFlushTyped = false;
-    const unsubscribeMidFlush = useChatDrafts.subscribe((state) => {
-      const current = state.get(draft.id);
-      if (
-        !midFlushTyped &&
-        current !== undefined &&
-        current.destination === null &&
-        JSON.stringify(current.content) ===
-          JSON.stringify(doc("sent words, then edit 1"))
-      ) {
-        midFlushTyped = true;
-        bodySeam.latestProps?.onDocumentChange(
-          doc("sent words, then mid-flush edit 2"),
-          { from: 1, to: 1 },
-        );
-      }
-    });
-
-    const outcomeSettled = new Promise<void>((resolve) => {
-      const check = () => {
-        if (
-          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId
-        ) {
-          unsubscribeOutcome();
-          resolve();
-        }
-      };
-      const unsubscribeOutcome = useChatDrafts.subscribe(check);
-      check();
-    });
-
-    try {
-      await act(async () => {
-        createAnswer.resolve({ chatId: draft.chatId, resolution: "created" });
-        await outcomeSettled;
-        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-      });
-    } finally {
-      unsubscribeMidFlush();
-    }
-
-    expect(midFlushTyped).toBe(true);
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-
-    const stored = await readChatDraft(USER, draft.id);
-    if (stored === undefined) throw new Error("expected draft to remain");
-    expect(stored.destination).toBe(draft.chatId);
-    expect(stored.content).toEqual(doc("sent words, then mid-flush edit 2"));
-    expect(stored.issue).toMatchObject({ code: "unsent", retryable: false });
-  });
-
   it("holds auto-upload across keystrokes while destination is occupied, exposes Retry moving edit, and resumes when cleared", async () => {
     vi.stubGlobal("File", NodeFile);
     const WINNER = "winner-thread";
@@ -798,6 +773,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
       async (created) => {
         await changeChatDraft(created, (current) => ({
           ...current,
+          submission: claimed(current),
           destination: null,
           transfer: { epicId: EPIC, chatId: WINNER },
           issue: {
@@ -849,13 +825,15 @@ describe("ChatDraftTile DraftEditor sending", () => {
       throw new Error("expected draft to exist");
     }
     await act(async () => {
-      await editChatDraft(currentWhileOccupied, {
+      await changeChatDraft(currentWhileOccupied, (current) => ({
+        ...current,
+        revision: current.revision + 1,
         content: withAttachmentDoc(
           "edited offline twice",
           hash,
           bytes.byteLength,
         ),
-      });
+      }));
     });
     expect(putCalls).toBe(0);
 
@@ -905,6 +883,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
       async (created) => {
         await changeChatDraft(created, (current) => ({
           ...current,
+          submission: claimed(current),
           destination: null,
           transfer: { epicId: OTHER_EPIC, chatId: CROSS },
           issue: {
@@ -959,7 +938,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
     expect(after?.transfer).toBeNull();
   });
 
-  it("re-runs recovery once with latest edit B when edited mid-transfer-upload without committing stale A", async () => {
+  it("moves the latest edit B, never the stale A, when the row is edited mid-transfer-upload", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubGlobal("File", NodeFile);
     const WINNER = "winner-thread";
@@ -968,8 +947,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
     const file = new File([bytes], "notes.txt", { type: "text/plain" });
     const put1Started = Promise.withResolvers<void>();
     const put1Answer = Promise.withResolvers<DraftsPutBlobResponseV12>();
-    const put2Started = Promise.withResolvers<void>();
-    const put2Answer = Promise.withResolvers<DraftsPutBlobResponseV12>();
     let putCount = 0;
 
     const observedWinnerContents: JsonContent[] = [];
@@ -983,8 +960,14 @@ describe("ChatDraftTile DraftEditor sending", () => {
     try {
       const { draft } = await mountDraftTile(
         async (created) => {
+          await bodyIn(created, withAttachmentDoc("A", hash, bytes.byteLength));
+          const bodyRevision = readComposerDraftSnapshot({
+            epicId: EPIC,
+            chatId: created.chatId,
+          }).revision;
           await changeChatDraft(created, (current) => ({
             ...current,
+            submission: { ...claimed(current), bodyRevision },
             destination: null,
             transfer: { epicId: EPIC, chatId: WINNER },
             issue: {
@@ -1001,7 +984,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
                 file,
               },
             ],
-            content: withAttachmentDoc("A", hash, bytes.byteLength),
           }));
         },
         [
@@ -1018,12 +1000,8 @@ describe("ChatDraftTile DraftEditor sending", () => {
         {
           "drafts.putBlob": () => {
             putCount += 1;
-            if (putCount === 1) {
-              put1Started.resolve();
-              return put1Answer.promise;
-            }
-            put2Started.resolve();
-            return put2Answer.promise;
+            put1Started.resolve();
+            return put1Answer.promise;
           },
         },
       );
@@ -1039,7 +1017,9 @@ describe("ChatDraftTile DraftEditor sending", () => {
 
       await act(async () => {
         put1Answer.resolve({ ok: true });
-        await put2Started.promise;
+        await untilClockless(
+          () => useChatDrafts.getState().get(draft.id) === undefined,
+        );
       });
 
       expect(
@@ -1049,15 +1029,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
             JSON.stringify(withAttachmentDoc("A", hash, bytes.byteLength)),
         ),
       ).toBe(false);
-
-      await act(async () => {
-        put2Answer.resolve({ ok: true });
-        await untilClockless(
-          () => useChatDrafts.getState().get(draft.id) === undefined,
-        );
-      });
-
-      expect(putCount).toBe(2);
+      expect(putCount).toBe(1);
       expect(
         readComposerDraftSnapshot({ epicId: EPIC, chatId: WINNER }).content,
       ).toEqual(withAttachmentDoc("B", hash, bytes.byteLength));
@@ -1074,19 +1046,19 @@ describe("ChatDraftTile DraftEditor sending", () => {
     }
   });
 
-  it("clears saving.current on settlement so Retry succeeds after a failed flush whose edit was folded into an unconfirmed outcome", async () => {
+  it("sends the frozen request again on Retry after a refusal, whatever was typed while the first was out", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const create1Started = Promise.withResolvers<CreateChatRequestV18>();
     const create1Answer = Promise.withResolvers<CreateChatResponseV18>();
-    let createCalls = 0;
+    const requests: CreateChatRequestV18[] = [];
 
     const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
+      (created) => bodyIn(created, doc("sent words")),
       [],
       {
         "epic.createChat": (request) => {
-          createCalls += 1;
-          if (createCalls === 1) {
+          requests.push(request);
+          if (requests.length === 1) {
             create1Started.resolve(request);
             return create1Answer.promise;
           }
@@ -1097,6 +1069,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
         },
       },
     );
+    await untilClockless(() => bodySeam.latestProps !== null);
 
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await create1Started.promise;
@@ -1108,35 +1081,21 @@ describe("ChatDraftTile DraftEditor sending", () => {
       });
     });
 
-    const putSpy = vi
-      .spyOn(IDBObjectStore.prototype, "put")
-      .mockImplementationOnce(() => {
-        throw new Error("idb put failed");
+    await act(async () => {
+      create1Answer.resolve({
+        chatId: draft.chatId,
+        refusal: {
+          kind: "local-store-unavailable",
+          message: "The store is closed.",
+          remedy: "Reopen it.",
+        },
       });
-
-    try {
-      await act(async () => {
-        create1Answer.resolve({
-          chatId: draft.chatId,
-          refusal: {
-            kind: "local-store-unavailable",
-            message: "The store is closed.",
-            remedy: "Reopen it.",
-          },
-        });
-        await untilClockless(
-          () =>
-            useChatDrafts.getState().get(draft.id)?.issue?.retryable === true &&
-            (locks?.heldNames().length ?? 0) === 0,
-        );
-      });
-    } finally {
-      putSpy.mockRestore();
-    }
-
-    const foldedAfterRefusal = await readChatDraft(USER, draft.id);
-    expect(foldedAfterRefusal?.content).toEqual(doc("sent words, then more"));
-    expect(foldedAfterRefusal?.issue?.retryable).toBe(true);
+      await untilClockless(
+        () =>
+          useChatDrafts.getState().get(draft.id)?.issue?.retryable === true &&
+          (locks?.heldNames().length ?? 0) === 0,
+      );
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
@@ -1148,16 +1107,12 @@ describe("ChatDraftTile DraftEditor sending", () => {
       );
     });
 
-    expect(createCalls).toBe(2);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(requests[1].initialMessage?.content).toEqual(doc("sent words"));
     expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-    const afterRetry = await readChatDraft(USER, draft.id);
-    expect(afterRetry?.destination).toBe(draft.chatId);
-    expect(afterRetry?.content).toEqual(doc("sent words, then more"));
-    expect(afterRetry?.issue).toMatchObject({
-      code: "unsent",
-      retryable: false,
-    });
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+    ).toEqual(doc("sent words, then more"));
+    expect((await readChatDraft(USER, draft.id))?.issue).toBeNull();
   });
 });

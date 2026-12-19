@@ -15,13 +15,20 @@ import {
   SETTINGS,
   THREAD_TARGET,
   USER,
+  bodyAddress,
+  bodyText,
   created,
   doc,
+  editBody,
   held,
+  opened,
+  pick,
   restart,
   rig,
   rpcError,
   sendOf,
+  signIn,
+  signInAs,
   stored,
   typed,
   startFirstSendTest,
@@ -29,7 +36,274 @@ import {
 
 beforeEach(startFirstSendTest);
 
+function holdClaimSource(r: Rig) {
+  const reached = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  let pending: Promise<void> | undefined;
+  vi.spyOn(r.composer, "pendingComposerRecoveryWrite").mockImplementation(
+    () => pending,
+  );
+  vi.spyOn(r.composer, "refreshComposerRecoverySource").mockImplementationOnce(
+    () => {
+      pending = drained.promise;
+      r.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(
+          { epicId: EPIC, chatId: "unrelated-composer" },
+          doc("another composer edit"),
+          null,
+        );
+      reached.resolve();
+      return null;
+    },
+  );
+  return {
+    reached: reached.promise,
+    release: () => {
+      pending = undefined;
+      drained.resolve();
+    },
+  };
+}
+
+describe("claiming a first Send while a composer write is pending", () => {
+  it("waits for a write that starts inside the claim and sends the original body once", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    const competing = sendOf(r, draft, dispatch);
+    editBody(r, draft, "original words and later typing");
+    gate.release();
+    await Promise.all([sending, competing]);
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0].initialMessage?.content).toEqual(
+      doc("original words"),
+    );
+    expect(bodyText(r, draft)).toEqual(doc("original words and later typing"));
+    expect((await stored(r, draft)).destination).toBe(draft.chatId);
+  });
+
+  it("cancels an old press when another account signs in before the owner returns", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    r.auth.useAuthStore.getState().setSignedOut();
+    signInAs(r, "different-account");
+    editBody(r, draft, "the other account's text");
+    r.auth.useAuthStore.getState().setSignedOut();
+    signIn(r);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(bodyText(r, draft)).toEqual(doc("original words"));
+    await sendOf(r, draft, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    r.auth.useAuthStore.getState().setSignedOut();
+    signInAs(r, "different-account");
+    expect(bodyText(r, draft)).toEqual(doc("the other account's text"));
+  });
+
+  it("cancels a press if its opening is replaced while it waits", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const address = bodyAddress(draft);
+    const originalId = r.composer.readComposerDraftSnapshot(address).draftId;
+    if (originalId === null) throw new Error("the opening has no draft ID");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    const store = r.composer.useComposerDraftStore.getState();
+    store.clearDraft(address);
+    store.fenceAndDetachSubmittedDraft(address, originalId, null);
+    editBody(r, draft, "new ordinary draft");
+    const replacement = r.composer.readComposerDraftSnapshot(address);
+    expect(replacement.draftId).not.toBeNull();
+    expect(replacement.draftId).not.toBe(originalId);
+
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(r.composer.readComposerDraftSnapshot(address)).toEqual(replacement);
+  });
+
+  it("cancels a press if custody changes revision while it waits", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    await r.store.recordDraftPick(draft, { model: "claude-opus" }, SETTINGS);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await stored(r, draft)).toMatchObject({
+      revision: draft.revision + 1,
+      submission: null,
+      overrides: { model: "claude-opus" },
+    });
+  });
+
+  it("cancels a press when the Clear generation advances before the claim resumes", async () => {
+    const r = await rig();
+    const { preferenceStorage } =
+      await import("@/lib/persist/preference-storage");
+    const clear = vi
+      .spyOn(preferenceStorage, "writeClearRevision")
+      .mockReturnValue(4);
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    clear.mockReturnValue(5);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(bodyText(r, draft)).toEqual(doc("original words"));
+  });
+
+  it("reports an unavailable saved source when there is no write to await", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const unavailable = vi
+      .spyOn(r.composer, "refreshComposerRecoverySource")
+      .mockReturnValue(null);
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await expect(sendOf(r, draft, dispatch)).rejects.toThrow(
+      "Couldn't read the saved draft. Try again.",
+    );
+
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    unavailable.mockRestore();
+    await sendOf(r, draft, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the first Send of a thread draft", () => {
+  it("keeps a file, browser note and crop through close, sweep and reopen, then sends without explicit picks", async () => {
+    const r = await rig();
+    const draft = await opened(r, THREAD_TARGET);
+    const bytes = new Uint8Array([4, 3, 2, 1]);
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const hash = await sha256Hex(bytes);
+    const file = {
+      hash,
+      fileName: "notes.txt",
+      mediaType: "text/plain",
+      file: new File([bytes], "notes.txt", { type: "text/plain" }),
+    };
+    const binary = String.fromCharCode(...bytes);
+    const annotation = {
+      kind: "browser-annotation" as const,
+      annotationId: "legacy-note",
+      source: {
+        kind: "canvas" as const,
+        artifactId: "artifact-legacy",
+        boardPath: "board.canvas",
+        canvasPage: null,
+        artifactTitle: "Board",
+      },
+      capturedAt: 1,
+      comment: "Keep this note with the draft.",
+      counts: { elements: 0, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+      droppedElementCount: 0,
+    };
+    const content = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [
+            { type: "text" as const, text: "Read the attachment." },
+            {
+              type: "fileAttachment" as const,
+              attrs: {
+                id: "legacy-file",
+                hash,
+                fileName: file.fileName,
+                mediaType: file.mediaType,
+                size: file.file.size,
+                uploadState: null,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    r.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(bodyAddress(draft), content, null);
+    await r.store.changeChatDraft(draft, (current) => ({
+      ...current,
+      files: [file],
+      browserAnnotations: [annotation],
+      crops: [
+        {
+          id: "legacy-crop",
+          fileName: "crop.png",
+          mimeType: "image/png",
+          size: bytes.byteLength,
+          b64content: btoa(binary),
+          hash,
+        },
+      ],
+    }));
+
+    await r.store.closeChatDraft(USER, draft.id);
+    await r.store.sweepClosedChatDrafts(USER, new Set());
+
+    const reopened = await restart();
+    const restored = await reopened.store.readChatDraft(USER, draft.id);
+    expect(restored?.files.map(({ fileName }) => fileName)).toEqual([
+      "notes.txt",
+    ]);
+    expect(restored?.browserAnnotations).toEqual([annotation]);
+    expect(restored?.crops).toMatchObject([{ id: "legacy-crop", hash }]);
+    if (restored === undefined) throw new Error("expected reopened draft");
+    const dispatch = vi.fn<Dispatch>(created(restored));
+
+    await sendOf(reopened, restored, dispatch);
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request.settings).toBeUndefined();
+    expect(request.initialMessage?.settings).toBeUndefined();
+    expect(request.initialMessage?.browserAnnotations).toEqual([annotation]);
+    const sentContent = JSON.stringify(request.initialMessage?.content);
+    expect(sentContent).toContain('"type":"fileAttachment"');
+    expect(sentContent).toContain(`"hash":"${hash}"`);
+    expect(sentContent).toContain('"type":"imageAttachment"');
+    expect(sentContent).toContain(`"b64content":"${btoa(binary)}"`);
+    expect((await stored(reopened, restored)).submission?.files).toMatchObject([
+      { hash, fileName: "notes.txt" },
+    ]);
+  });
+
   it("is one epic.createChat carrying the proposed ids, the thread and the message", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "first words");
@@ -118,7 +392,7 @@ describe("the first Send of a thread draft", () => {
   it("sends only the settings the person set, and the mask that says which", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
-    await r.store.editChatDraft(draft, {
+    await pick(r, draft, {
       overrides: { model: "claude-opus" },
       overrideMask: { ...draft.overrideMask, model: true },
     });
@@ -151,7 +425,8 @@ describe("the first Send of a thread draft", () => {
   it("freezes nothing and sends nothing while a chosen setting has no value", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
-    await r.store.editChatDraft(draft, {
+    await pick(r, draft, {
+      overrides: draft.overrides,
       overrideMask: { ...draft.overrideMask, model: true },
     });
     const dispatch = vi.fn<Dispatch>(created(draft));
@@ -178,11 +453,7 @@ describe("the first Send of a thread draft", () => {
       worktreeIntent: null,
       titlePrefix: null,
     };
-    const created1 = await r.store.createChatDraft(
-      { ...THREAD_TARGET, fork },
-      null,
-    );
-    const draft = await stored(r, created1);
+    const draft = await stored(r, await opened(r, { ...THREAD_TARGET, fork }));
     const dispatch = vi.fn<Dispatch>(created(draft));
 
     await sendOf(r, draft, dispatch);
@@ -193,24 +464,21 @@ describe("the first Send of a thread draft", () => {
   it("keeps the worktree intent an explicit sibling fork chose", async () => {
     const r = await rig();
     const worktreeIntent = { entries: [] };
-    const created1 = await r.store.createChatDraft(
-      {
-        ...THREAD_TARGET,
-        fork: {
-          forkSource: {
-            boundary: "assistantMessage" as const,
-            sourceChatId: BOT,
-            assistantMessageId: "a-1",
-            interviewBlockId: "b-1",
-            carriedInterviews: "settled" as const,
-            sourceOwnerUserId: null,
-          },
-          worktreeIntent,
-          titlePrefix: null,
+    const created1 = await opened(r, {
+      ...THREAD_TARGET,
+      fork: {
+        forkSource: {
+          boundary: "assistantMessage" as const,
+          sourceChatId: BOT,
+          assistantMessageId: "a-1",
+          interviewBlockId: "b-1",
+          carriedInterviews: "settled" as const,
+          sourceOwnerUserId: null,
         },
+        worktreeIntent,
+        titlePrefix: null,
       },
-      null,
-    );
+    });
     const draft = await stored(r, created1);
     const dispatch = vi.fn<Dispatch>(created(draft));
 
@@ -221,12 +489,24 @@ describe("the first Send of a thread draft", () => {
 
   it("is created with the name its anchor message gave it, and a draft stored without one sends none", async () => {
     const r = await rig();
-    const named = await stored(
+    const opening = await typed(
       r,
-      await r.store.createChatDraft(
-        { ...THREAD_TARGET, anchorTitle: "The export fails on Sundays" },
-        null,
-      ),
+      {
+        ...THREAD_TARGET,
+        thread: { ...THREAD_TARGET.thread, anchorMessageId: "anchor-title" },
+        anchorTitle: "The export fails on Sundays",
+      },
+      "follow-up",
+    );
+    await r.store.closeChatDraft(opening.userId, opening.id);
+    const named = await r.store.openChatDraftForOpening(
+      {
+        userId: opening.userId,
+        epicId: opening.epicId,
+        hostId: opening.hostId,
+      },
+      opening.chatId,
+      r.store.chatDraftOpening(opening),
     );
     const dispatchNamed = vi.fn<Dispatch>(created(named));
     await sendOf(r, named, dispatchNamed);
@@ -234,10 +514,7 @@ describe("the first Send of a thread draft", () => {
       "The export fails on Sundays",
     );
 
-    const fresh = await stored(
-      r,
-      await r.store.createChatDraft(THREAD_TARGET, null),
-    );
+    const fresh = await stored(r, await r.store.createChatDraft(THREAD_TARGET));
     const dispatchFresh = vi.fn<Dispatch>(created(fresh));
     await sendOf(r, fresh, dispatchFresh);
     expect(dispatchFresh.mock.calls[0][0].title).toBe("");
@@ -247,25 +524,22 @@ describe("the first Send of a thread draft", () => {
     const r = await rig();
     const draft = await stored(
       r,
-      await r.store.createChatDraft(
-        {
-          ...THREAD_TARGET,
-          anchorTitle: "The export fails on Sundays",
-          fork: {
-            forkSource: {
-              boundary: "assistantMessage" as const,
-              sourceChatId: BOT,
-              assistantMessageId: "a-1",
-              interviewBlockId: "b-1",
-              carriedInterviews: "settled" as const,
-              sourceOwnerUserId: null,
-            },
-            worktreeIntent: null,
-            titlePrefix: "Cross Question",
+      await r.store.createChatDraft({
+        ...THREAD_TARGET,
+        anchorTitle: "The export fails on Sundays",
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: BOT,
+            assistantMessageId: "a-1",
+            interviewBlockId: "b-1",
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
           },
+          worktreeIntent: null,
+          titlePrefix: "Cross Question",
         },
-        null,
-      ),
+      }),
     );
     const dispatch = vi.fn<Dispatch>(created(draft));
 
@@ -297,20 +571,18 @@ describe("the first Send of a thread draft", () => {
         },
       ],
     };
-    const withQuote = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, quote),
-    );
+    const quoted = await opened(r, { ...THREAD_TARGET, fork });
+    r.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(bodyAddress(quoted), quote, null);
+    const withQuote = await stored(r, quoted);
     const dispatchQuoted = vi.fn<Dispatch>(created(withQuote));
     await sendOf(r, withQuote, dispatchQuoted);
     expect(dispatchQuoted.mock.calls[0][0].title).toBe(
       "Cross Question - Staging: Enable caching?",
     );
 
-    const blank = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, null),
-    );
+    const blank = await stored(r, await opened(r, { ...THREAD_TARGET, fork }));
     const dispatchBlank = vi.fn<Dispatch>(created(blank));
     await sendOf(r, blank, dispatchBlank);
     expect(dispatchBlank.mock.calls[0][0].title).toBe("Cross Question");
@@ -327,9 +599,7 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         workspaceMode: null,
-        flushLocalDraft: null,
-        readPendingEdit: null,
-        onFlushError: null,
+        content: bodyText(r, draft),
         dispatch,
       }),
     ).rejects.toThrow(
@@ -372,9 +642,7 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         workspaceMode: deriveWorkspaceMode(folders, null),
-        flushLocalDraft: null,
-        readPendingEdit: null,
-        onFlushError: null,
+        content: bodyText(r, draft),
         dispatch,
       });
 
@@ -412,9 +680,7 @@ describe("Retry", () => {
   it("sends the first request, not a later edit, and keeps the edit for the person", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "first words");
-    await r.store.editChatDraft(await stored(r, draft), {
-      content: doc("first words, and more"),
-    });
+    editBody(r, draft, "first words, and more");
     const retry = vi.fn<Dispatch>(created(draft));
 
     await sendOf(r, await stored(r, draft), retry);
@@ -424,8 +690,9 @@ describe("Retry", () => {
       doc("first words"),
     );
     const after = await stored(r, draft);
-    expect(after.content).toEqual(doc("first words, and more"));
-    expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
+    expect(bodyText(r, draft)).toEqual(doc("first words, and more"));
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.issue).toBeNull();
   });
 
   it("is refused for a draft the host refused for good", async () => {

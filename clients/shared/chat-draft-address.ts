@@ -41,3 +41,26 @@ export function chatDraftAddressFromKey(key: string): ChatDraftAddress | null {
     return null;
   }
 }
+
+/** Account-owned entries use a key the released two-part decoder cannot read. */
+export function scopedComposerDraftKey(accountId: string, key: string): string {
+  return `acct:${encodeURIComponent(accountId)}:${key}`;
+}
+
+export function splitComposerDraftStorageKey(key: string): {
+  readonly accountId: string | null;
+  readonly key: string;
+} {
+  const old = key.startsWith("acct\u0000");
+  if (!old && !key.startsWith("acct:")) return { accountId: null, key };
+  const separator = key.indexOf(old ? "\u0000" : ":", 5);
+  if (separator < 0) return { accountId: null, key };
+  try {
+    const accountId = decodeURIComponent(key.slice(5, separator));
+    return accountId.length === 0
+      ? { accountId: null, key }
+      : { accountId, key: key.slice(separator + 1) };
+  } catch {
+    return { accountId: null, key };
+  }
+}

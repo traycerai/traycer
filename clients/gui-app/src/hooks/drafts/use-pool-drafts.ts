@@ -34,8 +34,8 @@ import {
 import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
-  readCloudDraft,
-  type CloudDraftReadOutcome,
+  readOrdinaryCloudDraft,
+  type OrdinaryCloudDraftReadOutcome,
 } from "@/lib/drafts/cloud-draft-reader";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -208,12 +208,14 @@ export function usePoolDraftEditableHere(row: PoolDraftRow): boolean {
     taskId === null || ownerUserId === null
       ? null
       : { taskId, ownerUserId, chatId: row.id };
-  const readHead: QueryFunction<CloudDraftReadOutcome> | typeof skipToken =
+  const readHead:
+    | QueryFunction<OrdinaryCloudDraftReadOutcome>
+    | typeof skipToken =
     client === null || identity === null
       ? skipToken
       : ({ signal }) =>
           withHostQueryErrorBoundary("epic.resolveCloudChatHead", () =>
-            readCloudDraft({
+            readOrdinaryCloudDraft({
               identity,
               sha256Hex: webCryptoSha256Hex,
               port: createHostCloudChatReadPort(

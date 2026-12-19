@@ -1710,6 +1710,7 @@ describe("DraftMirrorSession", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -1754,6 +1755,7 @@ describe("DraftMirrorSession", () => {
     const listed: DraftDocument = {
       draftId: "draft-x",
       kind: "chat-composer",
+      opening: null,
       target: { epicId: "epic-1", chatId: "chat-x", blockId: null },
       revision: 4,
       lastTouchedAt: 1,
@@ -1870,6 +1872,7 @@ describe("DraftMirrorSession", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -2117,6 +2120,7 @@ describe("DraftMirrorSession", () => {
               workspace: draft.workspace,
               closed: draft.closed,
               supersedes: draft.supersedes,
+              opening: null,
             }),
           })),
         ),

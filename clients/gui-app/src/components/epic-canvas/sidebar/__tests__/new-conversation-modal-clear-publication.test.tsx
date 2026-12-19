@@ -68,6 +68,7 @@ it("drops the queued modal write when another window Clears before the host is a
                   workspace: patch.workspace,
                   closed: false,
                   supersedes: null,
+                  opening: null,
                 }),
               },
             ];

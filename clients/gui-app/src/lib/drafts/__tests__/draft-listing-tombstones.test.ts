@@ -164,6 +164,7 @@ function composerDoc(input: {
   return {
     draftId: input.draftId,
     kind: "chat-composer",
+    opening: null,
     target: { epicId: input.epicId, chatId: input.chatId, blockId: null },
     revision: input.revision,
     lastTouchedAt: 1,

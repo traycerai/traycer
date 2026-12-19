@@ -8,5 +8,6 @@
  * document codec that wraps it with the tenant `parts` envelope.
  */
 export * from "./version";
+export * from "./opening";
 export * from "./schemas";
 export * from "./document";

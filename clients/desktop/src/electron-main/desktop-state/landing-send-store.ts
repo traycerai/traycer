@@ -1,4 +1,8 @@
-import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  chatDraftKey,
+  scopedComposerDraftKey,
+  splitComposerDraftStorageKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -41,7 +45,7 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
-import type { DraftRestoreConflict, DraftTakeSlot } from "./draft-takes";
+import type { DraftRestoreConflict, PreparedDraftRestore } from "./draft-takes";
 import {
   authoredDraftEditId,
   draftTakeAddressSchema,
@@ -197,7 +201,10 @@ const restoreReceiptSchema = z.strictObject({
   clearGeneration: z.number().int().nonnegative(),
   acknowledged: z.boolean(),
 });
-type RestoreReceipt = z.infer<typeof restoreReceiptSchema>;
+type RestoreReceipt = z.infer<typeof restoreReceiptSchema> & {
+  readonly legacyComposerRow?: string | undefined;
+  readonly discarded?: true;
+};
 const RESTORE_RECEIPT_CAP = 256;
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
@@ -229,18 +236,38 @@ export interface LandingSendsLedger {
   prepareDraftRestore?(
     edit: AuthoredDraftEdit,
     expected: DraftRestoreExpectation,
-  ):
-    | { readonly kind: "admit"; readonly slot: DraftTakeSlot }
-    | DraftRestoreConflict
-    | null;
-  installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
+  ): PreparedDraftRestore | DraftRestoreConflict | null;
+  installDraftRestore?(
+    edit: AuthoredDraftEdit,
+    prepared: PreparedDraftRestore,
+  ): void;
+  composerRecoverySource?(
+    key: string,
+    clearRevision: number,
+  ): string | null | undefined;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
+  draftSlotMatches?(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    clearRevision: number,
+  ): boolean;
+  completedDraftRestore?(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly legacyComposerRow?: string | undefined;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): boolean;
   reinstallDraftRestore?(
     restored: {
       readonly address: DraftTakeAddress;
       readonly draftId: string;
       readonly editId: string;
       readonly row: string;
+      readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
   ): "present" | "reinstalled" | "superseded";
@@ -545,8 +572,19 @@ export class LandingSendStore {
   }
 
   resumeAccount(hash: string): void {
-    if (this.retiredAccounts.delete(hash) && this.heldChatSends.size > 0)
-      this.scheduleRetirementRetry();
+    if (!this.retiredAccounts.delete(hash)) return;
+    if (this.status.kind === "ready") {
+      // The first read may have loaded the ledger while this owner was retired.
+      const cutoff = this.options.ledger.clearFence()?.cutoff ?? 0;
+      this.replaySavedRestores(
+        this.status.state.restoreReceipts.filter(
+          (receipt) =>
+            receipt.clearGeneration >= cutoff &&
+            credentialAccountHash(receipt.claim.accountId) === hash,
+        ),
+      );
+    }
+    if (this.heldChatSends.size > 0) this.scheduleRetirementRetry();
   }
 
   private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
@@ -1122,6 +1160,8 @@ export class LandingSendStore {
       };
     }
     if (request.kind === "restore-draft") return this.restoreDraft(request);
+    if (request.kind === "read-draft-restore-claim")
+      return this.readDraftRestoreClaim(request.claim);
     if (request.kind === "acknowledge-draft-restore")
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
@@ -1137,6 +1177,10 @@ export class LandingSendStore {
         );
       return unchanged({ kind: "chat-draft-send-settled" });
     }
+    if (request.kind === "read-composer-recovery-source")
+      return this.readComposerRecoverySource(request);
+    if (request.kind === "discard-draft-restore")
+      return this.discardDraftRestore(request);
     if (request.kind === "release-draft-slot") {
       if (
         this.isCurrentDraftAccount(request.accountId) &&
@@ -1310,12 +1354,16 @@ export class LandingSendStore {
       !this.isCurrentDraftAccount(accountId) ||
       this.isRetiredAccount(accountId) ||
       (claim !== undefined && claim.accountId !== accountId) ||
+      (claim?.kind === "first-send-transfer" &&
+        (edit.address.kind !== "chat-composer" ||
+          edit.address.key !==
+            scopedComposerDraftKey(accountId, chatDraftKey(claim)))) ||
       (this.retiredState(edit.draftId) !== "retired" &&
         !this.canUseComposerDraft(edit.draftId))
     )
       return refused;
     if (claim !== undefined && !this.retirementReady()) return refused;
-    const state = this.readyState();
+    let state = this.readyState();
     const saved =
       claim === undefined
         ? undefined
@@ -1327,6 +1375,14 @@ export class LandingSendStore {
         kind: "draft-restore-claimed",
         acknowledged: saved.acknowledged,
       });
+    if (
+      claim !== undefined &&
+      state.restoreReceipts.length >= RESTORE_RECEIPT_CAP
+    ) {
+      const kept = this.owedRestoreReceipts(state.restoreReceipts);
+      if (kept.length >= RESTORE_RECEIPT_CAP) return refused;
+      state = { ...state, restoreReceipts: kept };
+    }
     const prepared = this.options.ledger.prepareDraftRestore?.(edit, expected);
     if (prepared == null) return refused;
     if (prepared.kind === "conflict")
@@ -1336,7 +1392,12 @@ export class LandingSendStore {
         editId: prepared.editId,
         row: prepared.row,
       });
-    const { slot } = prepared;
+    // Keep a released slot on disk even after the renderer clears its row.
+    const installation =
+      claim !== undefined
+        ? { ...prepared, slot: { ...prepared.slot, leased: true } }
+        : prepared;
+    const { slot } = installation;
     const editId = authoredDraftEditId(edit);
     const clearGeneration = this.options.ledger.clearFence()?.generation;
     if (
@@ -1346,7 +1407,7 @@ export class LandingSendStore {
         !this.commit(
           {
             ...state,
-            restoreReceipts: boundRestoreReceipts([
+            restoreReceipts: [
               ...state.restoreReceipts,
               {
                 claim,
@@ -1354,16 +1415,24 @@ export class LandingSendStore {
                 draftId: slot.draftId,
                 editId,
                 row: slot.row,
+                legacyComposerRow:
+                  prepared.legacyComposerRow ??
+                  state.restoreReceipts.findLast(
+                    (receipt) =>
+                      receipt.draftId === slot.draftId &&
+                      receipt.legacyComposerRow !== undefined &&
+                      sameDraftTakeAddress(receipt.address, edit.address),
+                  )?.legacyComposerRow,
                 clearGeneration,
                 acknowledged: claim.kind === "setup-interruption",
               },
-            ]),
+            ],
           },
           "restore-draft",
         ))
     )
       return refused;
-    this.options.ledger.installDraftRestore?.(edit, slot);
+    this.options.ledger.installDraftRestore?.(edit, installation);
     this.admittedComposerIds.add(slot.draftId);
     return unchanged({
       kind: "draft-restored",
@@ -1372,25 +1441,170 @@ export class LandingSendStore {
     });
   }
 
+  private owedRestoreReceipts(
+    receipts: readonly RestoreReceipt[],
+  ): RestoreReceipt[] {
+    const byRow = new Map<string, RestoreReceipt[]>();
+    for (const receipt of receipts) {
+      const key = restoreReceiptRow(receipt);
+      const history = byRow.get(key);
+      if (history === undefined) byRow.set(key, [receipt]);
+      else history.push(receipt);
+    }
+    const completed = new Set<string>();
+    for (const [key, history] of byRow) {
+      const latest = history.at(-1);
+      if (latest === undefined) continue;
+      const earlier = new Set(history.slice(0, -1).map(({ editId }) => editId));
+      if (
+        latest.discarded === true ||
+        this.options.ledger.completedDraftRestore?.(latest, earlier) === true
+      )
+        completed.add(key);
+    }
+    return receipts.filter(
+      (receipt) =>
+        !receipt.acknowledged || !completed.has(restoreReceiptRow(receipt)),
+    );
+  }
+
+  private readDraftRestoreClaim(
+    claim: ChatDraftRestoreClaim,
+  ): LandingSendsAnswer {
+    if (
+      !this.retirementReady() ||
+      !this.isCurrentDraftAccount(claim.accountId) ||
+      this.isRetiredAccount(claim.accountId)
+    )
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft restores are not ready",
+      });
+    const saved = this.readyState().restoreReceipts.find((receipt) =>
+      sameChatDraftRestoreClaim(receipt.claim, claim),
+    );
+    return saved === undefined
+      ? unchanged({ kind: "draft-restore-unclaimed" })
+      : unchanged({
+          kind: "draft-restore-claimed",
+          acknowledged: saved.acknowledged,
+        });
+  }
+
+  private readComposerRecoverySource(
+    request: Extract<
+      LandingSendsRequest,
+      { kind: "read-composer-recovery-source" }
+    >,
+  ): LandingSendsAnswer {
+    const { key, accountId, clearRevision } = request;
+    const address = splitComposerDraftStorageKey(key);
+    if (
+      address.accountId !== accountId ||
+      key !== scopedComposerDraftKey(accountId, address.key) ||
+      !this.isCurrentDraftAccount(accountId) ||
+      this.isRetiredAccount(accountId)
+    )
+      return unchanged({
+        kind: "unavailable",
+        reason: "composer source unavailable",
+      });
+    const row = this.options.ledger.composerRecoverySource?.(
+      key,
+      clearRevision,
+    );
+    return row === undefined
+      ? unchanged({
+          kind: "unavailable",
+          reason: "composer source unavailable",
+        })
+      : unchanged({ kind: "composer-recovery-source", row });
+  }
+
+  private discardDraftRestore(
+    request: Extract<LandingSendsRequest, { kind: "discard-draft-restore" }>,
+  ): LandingSendsAnswer {
+    const { address, draftId, editId, clearRevision, accountId } = request;
+    const refused = unchanged({
+      kind: "unavailable",
+      reason: "draft discard not saved",
+    });
+    if (
+      !this.retirementReady() ||
+      !this.isCurrentDraftAccount(accountId) ||
+      this.isRetiredAccount(accountId)
+    )
+      return refused;
+    const state = this.readyState();
+    const clearsReceipt = (candidate: RestoreReceipt) =>
+      candidate.claim.accountId === accountId &&
+      candidate.draftId === draftId &&
+      sameDraftTakeAddress(candidate.address, address) &&
+      candidate.discarded !== true;
+    const matches =
+      this.options.ledger.draftSlotMatches?.(
+        address,
+        draftId,
+        editId,
+        clearRevision,
+      ) === true;
+    if (state.restoreReceipts.some(clearsReceipt)) {
+      if (!matches) return refused;
+      // Save the intent before the renderer clears the row. Even if the
+      // preference write is lost, the retired row cannot be served or replayed.
+      if (
+        !this.commit(
+          {
+            ...state,
+            retirements: retireLandingDraftId(
+              state.retirements,
+              draftId,
+              undefined,
+            ),
+            restoreReceipts: state.restoreReceipts.map((candidate) =>
+              clearsReceipt(candidate)
+                ? { ...candidate, discarded: true }
+                : candidate,
+            ),
+          },
+          "retire-draft",
+        )
+      )
+        return refused;
+    }
+    if (matches)
+      this.options.ledger.releaseDraftSlot?.(address, draftId, clearRevision);
+    return unchanged({ kind: "chat-draft-send-settled" });
+  }
+
   /** What a claimed restore owed is settled: nothing more is owed. */
   private acknowledgeDraftRestore(
     claim: ChatDraftRestoreClaim,
   ): LandingSendsAnswer {
-    if (!this.retirementReady())
+    if (
+      !this.retirementReady() ||
+      (claim.kind === "first-send-transfer" &&
+        (!this.isCurrentDraftAccount(claim.accountId) ||
+          this.isRetiredAccount(claim.accountId)))
+    )
       return unchanged({
         kind: "unavailable",
         reason: "draft restores are not ready",
       });
     const state = this.readyState();
-    const restoreReceipts = state.restoreReceipts.map((receipt) =>
-      sameChatDraftRestoreClaim(receipt.claim, claim) && !receipt.acknowledged
-        ? { ...receipt, acknowledged: true }
-        : receipt,
-    );
+    const restoreReceipts = state.restoreReceipts.flatMap((receipt) => {
+      if (!sameChatDraftRestoreClaim(receipt.claim, claim)) return [receipt];
+      // The transfer source was durably retired before it acknowledged.
+      if (receipt.claim.kind === "first-send-transfer") return [];
+      return [
+        receipt.acknowledged ? receipt : { ...receipt, acknowledged: true },
+      ];
+    });
     if (
-      restoreReceipts.some(
-        (receipt, index) => receipt !== state.restoreReceipts[index],
-      ) &&
+      (restoreReceipts.length !== state.restoreReceipts.length ||
+        restoreReceipts.some(
+          (receipt, index) => receipt !== state.restoreReceipts[index],
+        )) &&
       !this.commit({ ...state, restoreReceipts }, "restore-draft")
     )
       return unchanged({
@@ -1404,8 +1618,8 @@ export class LandingSendStore {
    * Puts back each saved restore whose row a lost preference write left out,
    * and forgets acknowledged ones the preference file already holds or a
    * later write replaced. Restores of one row are saved in order, each merged
-   * over the one before, so only the latest is put back, over nothing or over
-   * an earlier one of them; every claim stays saved. A row whose latest
+   * over the one before, so only the latest is put back. The desktop can also
+   * replay over the receipt's exact legacy predecessor. A row whose latest
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
@@ -1414,28 +1628,12 @@ export class LandingSendStore {
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
-    const { ledger } = this.options;
     if (state.restoreReceipts.length === 0) return;
-    const cutoff = ledger.clearFence()?.cutoff ?? 0;
+    const cutoff = this.options.ledger.clearFence()?.cutoff ?? 0;
     const live = state.restoreReceipts.filter(
       (receipt) => receipt.clearGeneration >= cutoff,
     );
-    const byRow = new Map<string, RestoreReceipt[]>();
-    for (const receipt of live) {
-      if (this.isRetiredAccount(receipt.claim.accountId)) continue;
-      const row = restoreReceiptRow(receipt);
-      byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
-    }
-    const unsaved = new Set<string>();
-    for (const [row, saved] of byRow) {
-      const latest = saved[saved.length - 1];
-      const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
-      if (
-        latest !== undefined &&
-        ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
-      )
-        unsaved.add(row);
-    }
+    const unsaved = this.replaySavedRestores(live);
     const kept = live.filter(
       (receipt) =>
         this.isRetiredAccount(receipt.claim.accountId) ||
@@ -1444,6 +1642,31 @@ export class LandingSendStore {
     );
     if (kept.length !== state.restoreReceipts.length && this.retirementReady())
       this.commit({ ...state, restoreReceipts: kept }, "prune");
+  }
+
+  private replaySavedRestores(
+    receipts: readonly RestoreReceipt[],
+  ): Set<string> {
+    const byRow = new Map<string, RestoreReceipt[]>();
+    for (const receipt of receipts) {
+      if (this.isRetiredAccount(receipt.claim.accountId)) continue;
+      const row = restoreReceiptRow(receipt);
+      byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
+    }
+    const unsaved = new Set<string>();
+    for (const [row, saved] of byRow) {
+      const latest = saved[saved.length - 1];
+      const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
+      if (latest === undefined) continue;
+      if (latest.discarded || this.retiredState(latest.draftId) === "retired")
+        continue;
+      if (
+        this.options.ledger.reinstallDraftRestore?.(latest, earlier) ===
+        "reinstalled"
+      )
+        unsaved.add(row);
+    }
+    return unsaved;
   }
 
   /**
@@ -3679,9 +3902,13 @@ function chatDraftReturnedTo(
 }
 
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
+  const { legacyComposerRow: _legacy, ...submitted } = take;
   return {
-    ...take,
-    address: { kind: "chat-composer", key: chatDraftKey(send) },
+    ...submitted,
+    address: {
+      kind: "chat-composer",
+      key: scopedComposerDraftKey(send.accountId, chatDraftKey(send)),
+    },
     freshId: chatRecoveryDraftId(send.clientActionId ?? send.messageId),
     kept: null,
   };
@@ -3749,12 +3976,37 @@ function withoutConfirmedDeleteTargets(
 }
 
 function fileText(state: LandingSendsState, generation: number): string {
+  // Store replay guards beside the existing receipt and take records so a
+  // released reader's strict record schemas can still read the ledger.
+  const legacyComposerRows: Record<string, string> = {};
+  const discardedRestoreEdits: string[] = [];
+  const restoreReceipts = state.restoreReceipts.map(
+    ({ legacyComposerRow, discarded, ...receipt }) => {
+      if (discarded === true) discardedRestoreEdits.push(receipt.editId);
+      if (legacyComposerRow !== undefined)
+        legacyComposerRows[`restore:${receipt.editId}`] = legacyComposerRow;
+      return receipt;
+    },
+  );
+  const chatSends = state.chatSends.map((send) => ({
+    ...send,
+    drafts: send.drafts.map((draft) => {
+      if (draft.take?.legacyComposerRow === undefined) return draft;
+      const { legacyComposerRow, ...take } = draft.take;
+      legacyComposerRows[`take:${take.freshId}`] = legacyComposerRow;
+      return { ...draft, take };
+    }),
+  }));
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
     body: {
-      chatSends: state.chatSends,
-      restoreReceipts: state.restoreReceipts,
+      chatSends,
+      restoreReceipts,
+      ...(discardedRestoreEdits.length === 0 ? {} : { discardedRestoreEdits }),
+      ...(Object.keys(legacyComposerRows).length === 0
+        ? {}
+        : { legacyComposerRows }),
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
       retirements: {
@@ -3829,12 +4081,19 @@ function parseFile(text: string | null, now: number): ParsedFile {
     deliveries.some(({ draftId }) => !retirements.entries.has(draftId))
   )
     return { kind: "unreadable", reason: "bad draft retirements" };
+  const legacyComposerRows = isRecord(body.legacyComposerRows)
+    ? body.legacyComposerRows
+    : {};
   return {
     kind: "ok",
     generation,
     state: {
-      chatSends: readChatDraftSends(body.chatSends),
-      restoreReceipts: readRestoreReceipts(body.restoreReceipts),
+      chatSends: readChatDraftSends(body.chatSends, legacyComposerRows),
+      restoreReceipts: readRestoreReceipts(
+        body.restoreReceipts,
+        legacyComposerRows,
+        parseIds(body.discardedRestoreEdits),
+      ),
       deliveries,
       deliveryRevision,
       retirements,
@@ -3912,11 +4171,25 @@ function sameChatSendAction(
   );
 }
 
-function readRestoreReceipts(value: unknown): readonly RestoreReceipt[] {
+function readRestoreReceipts(
+  value: unknown,
+  legacyComposerRows: Readonly<Record<string, unknown>>,
+  discardedRestoreEdits: ReadonlySet<string>,
+): readonly RestoreReceipt[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = restoreReceiptSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const legacy = legacyComposerRows[`restore:${parsed.data.editId}`];
+    return [
+      {
+        ...parsed.data,
+        ...(typeof legacy === "string" ? { legacyComposerRow: legacy } : {}),
+        ...(discardedRestoreEdits.has(parsed.data.editId)
+          ? { discarded: true as const }
+          : {}),
+      },
+    ];
   });
 }
 
@@ -3929,21 +4202,28 @@ function restoreReceiptRow(receipt: RestoreReceipt): string {
   ]);
 }
 
-/** Keeps the newest receipts, dropping acknowledged ones before owed ones. */
-function boundRestoreReceipts(
-  receipts: readonly RestoreReceipt[],
-): readonly RestoreReceipt[] {
-  if (receipts.length <= RESTORE_RECEIPT_CAP) return receipts;
-  const oldest = receipts.findIndex(({ acknowledged }) => acknowledged);
-  const drop = oldest === -1 ? 0 : oldest;
-  return boundRestoreReceipts(receipts.filter((_, index) => index !== drop));
-}
-
-function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {
+function readChatDraftSends(
+  value: unknown,
+  legacyComposerRows: Readonly<Record<string, unknown>>,
+): readonly TrackedChatSend[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = trackedChatSendSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const send = parsed.data;
+    return [
+      {
+        ...send,
+        drafts: send.drafts.map((draft) => {
+          const { take } = draft;
+          if (take === undefined) return draft;
+          const legacy = legacyComposerRows[`take:${take.freshId}`];
+          return typeof legacy === "string"
+            ? { ...draft, take: { ...take, legacyComposerRow: legacy } }
+            : draft;
+        }),
+      },
+    ];
   });
 }
 

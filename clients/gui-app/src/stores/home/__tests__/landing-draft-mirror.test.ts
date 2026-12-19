@@ -2629,6 +2629,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     ): Parameters<typeof applyIncomingDraftDocument>[0] => ({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { epicId: "epic-1", chatId: "chat-1", blockId: null },
       revision,
       lastTouchedAt: revision,
@@ -2758,6 +2759,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     ): Parameters<typeof applyIncomingDraftDocument>[0] => ({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { epicId: "epic-order", chatId, blockId: null },
       revision,
       lastTouchedAt: revision,
@@ -2944,6 +2946,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     await applyIncomingDraftDocument({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { epicId: "epic-ack-owner", chatId, blockId: null },
       revision: 2,
       lastTouchedAt: 2,
@@ -2995,6 +2998,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     ): Parameters<typeof applyIncomingDraftDocument>[0] => ({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { epicId: "epic-late-ack", chatId, blockId: null },
       revision,
       lastTouchedAt: revision,

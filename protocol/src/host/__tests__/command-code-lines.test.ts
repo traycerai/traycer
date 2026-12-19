@@ -305,7 +305,7 @@ describe("every new head is the registry's canonical line", () => {
       hostStreamRpcRegistry["sessionImport.run"][1].versions[3].contract,
     ).toBe(sessionImportRunV13);
     expect(hostStreamRpcRegistry["providers.changed"][1].latestMinor).toBe(2);
-    expect(hostStreamRpcRegistry["drafts.subscribe"][1].latestMinor).toBe(1);
+    expect(hostStreamRpcRegistry["drafts.subscribe"][1].latestMinor).toBe(2);
   });
 });
 

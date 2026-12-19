@@ -6,8 +6,12 @@ import {
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import {
   decodeDraftHeadDocument,
+  decodeOrdinaryDraftHeadDocument,
   DRAFT_HEAD_DOCUMENT_CORRUPTION_MESSAGES,
   type DraftHeadDocumentCorruptionReason,
+  type DraftHeadDocumentResult,
+  type OrdinaryDraftHeadDocumentResult,
+  type OrdinaryDraftHeadRecord,
 } from "@traycer/protocol/persistence/draft/document";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 
@@ -22,8 +26,7 @@ export interface ReadCloudDraftOptions {
   readonly sha256Hex: Sha256Hex;
 }
 
-export type CloudDraftReadOutcome =
-  | { readonly kind: "ok"; readonly record: DraftHeadReaderRecord }
+type CloudDraftReadFailureOutcome =
   | { readonly kind: "unpublished" }
   | {
       readonly kind: "needs-newer-app";
@@ -42,9 +45,30 @@ export type CloudDraftReadOutcome =
       readonly diagnostic: string;
     };
 
-export async function readCloudDraft(
+export type CloudDraftReadOutcome =
+  | { readonly kind: "ok"; readonly record: DraftHeadReaderRecord }
+  | CloudDraftReadFailureOutcome;
+
+export type OrdinaryCloudDraftReadOutcome =
+  | { readonly kind: "ok"; readonly record: OrdinaryDraftHeadRecord }
+  | CloudDraftReadFailureOutcome;
+
+async function readCloudDraftWith<
+  Record extends DraftHeadReaderRecord | OrdinaryDraftHeadRecord,
+>(
   options: ReadCloudDraftOptions,
-): Promise<CloudDraftReadOutcome> {
+  decode: (
+    documentBytes: string,
+  ) =>
+    | Extract<
+        DraftHeadDocumentResult | OrdinaryDraftHeadDocumentResult,
+        { status: "corrupt" }
+      >
+    | { readonly status: "ok"; readonly record: Record },
+): Promise<
+  | { readonly kind: "ok"; readonly record: Record }
+  | CloudDraftReadFailureOutcome
+> {
   const resolved = await options.port.resolveHead(options.identity);
   const { outcome } = resolved;
   if (outcome.status === "unpublished" || outcome.status === "missing") {
@@ -66,7 +90,7 @@ export async function readCloudDraft(
       diagnostic: `Head document hashes to ${documentDigest} but the row promises ${outcome.headSha256}`,
     };
   }
-  const decoded = decodeDraftHeadDocument(outcome.head);
+  const decoded = decode(outcome.head);
   if (decoded.status === "corrupt") {
     if (decoded.reason === "schema-rejected") {
       return {
@@ -82,4 +106,21 @@ export async function readCloudDraft(
     };
   }
   return { kind: "ok", record: decoded.record };
+}
+
+export async function readCloudDraft(
+  options: ReadCloudDraftOptions,
+): Promise<CloudDraftReadOutcome> {
+  return readCloudDraftWith(options, decodeDraftHeadDocument);
+}
+
+/**
+ * Digest-verified read of an ordinary computer-owned draft head (`1.0` or
+ * `1.2`). Used where the caller understands `opening` (pool offline
+ * editability), keeping generic `1.0` replica ingest on `readCloudDraft`.
+ */
+export async function readOrdinaryCloudDraft(
+  options: ReadCloudDraftOptions,
+): Promise<OrdinaryCloudDraftReadOutcome> {
+  return readCloudDraftWith(options, decodeOrdinaryDraftHeadDocument);
 }

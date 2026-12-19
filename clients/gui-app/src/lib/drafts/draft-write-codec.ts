@@ -9,6 +9,7 @@ import type {
   DraftTarget,
   DraftWorkspaceSnapshot,
 } from "@traycer/protocol/persistence/draft/schemas";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
 import { chatRunSettingsStrictSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -117,10 +118,14 @@ export function composerDraftWrite(input: {
    * pointer on the ACK, so the write plane simply carries what the row has.
    */
   readonly supersedes: string | null;
+  /**
+   * Chat-composer only; null on landing and new-chat writes, which do not
+   * carry the field. Null keeps an opening the computer already stored.
+   */
+  readonly opening: DraftOpening | null;
 }): ComposerDraftWrite {
-  return {
+  const shared = {
     draftId: input.draftId,
-    kind: input.kind,
     target: input.target,
     revision: input.revision,
     lastTouchedAt: input.lastTouchedAt,
@@ -133,6 +138,14 @@ export function composerDraftWrite(input: {
       closed: input.closed,
     }),
   };
+  if (input.kind === "chat-composer") {
+    return {
+      ...shared,
+      kind: "chat-composer",
+      opening: input.opening,
+    };
+  }
+  return { ...shared, kind: input.kind };
 }
 
 export function interviewDraftWrite(input: {
