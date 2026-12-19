@@ -687,26 +687,29 @@ describe("sandbox confirm dialogs", () => {
       expect(screen.queryByTestId("sandbox-confirm-sessions-line")).toBeNull();
     });
 
-    it("says nothing runs on a stopped sandbox, with no sessions block", () => {
-      render(
-        <SandboxDestroyDialog
-          name={NAME}
-          hostState={undefined}
-          sandbox={sandboxSummaryFixture({
-            displayName: NAME,
-            state: "stopped",
-          })}
-          open
-          onOpenChange={vi.fn()}
-          onDestroyed={null}
-        />,
-      );
+    it.each(["stopped", "released"] as const)(
+      "says nothing runs on an ordinary %s sandbox, with no sessions block",
+      (state) => {
+        render(
+          <SandboxDestroyDialog
+            name={NAME}
+            hostState={undefined}
+            sandbox={sandboxSummaryFixture({
+              displayName: NAME,
+              state,
+            })}
+            open
+            onOpenChange={vi.fn()}
+            onDestroyed={null}
+          />,
+        );
 
-      expect(
-        screen.getByText(`Nothing is running on it. ${TAIL}`),
-      ).toBeDefined();
-      expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
-    });
+        expect(
+          screen.getByText(`Nothing is running on it. ${TAIL}`),
+        ).toBeDefined();
+        expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
+      },
+    );
   });
 
   it("keeps the opening sentence for a sandbox already mid-destroy, never Nothing is running", () => {
@@ -1212,7 +1215,7 @@ describe("sandbox confirm dialogs", () => {
       expect(screen.getByTestId("sandbox-confirm-sessions")).toBeDefined();
     });
 
-    it.each(["released", undefined] as const)(
+    it.each(["released"] as const)(
       "says nothing runs on a released pod the registry also has at rest (registry %s), with no sessions block (V8)",
       (hostState) => {
         renderPodDestroy(
@@ -1229,7 +1232,7 @@ describe("sandbox confirm dialogs", () => {
       },
     );
 
-    it.each(["starting", "resuming", null] as const)(
+    it.each(["starting", "resuming", null, undefined] as const)(
       "makes no claim that nothing runs on a released pod while the registry is %s",
       (hostState) => {
         renderPodDestroy(

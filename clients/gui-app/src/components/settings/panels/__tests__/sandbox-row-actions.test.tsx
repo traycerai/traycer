@@ -34,7 +34,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  liveSessionReport,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -200,37 +203,43 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => ({ signInUrl: "https://example.test" }),
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-// Keep the confirmation boundary observable without invoking its mutation.
-vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
-  SandboxDestroyDialog: ({
-    open,
-    name,
-  }: {
-    readonly open: boolean;
-    readonly name: string;
-  }) =>
-    open ? (
-      <div role="alertdialog" aria-label="Destroy sandbox confirmation">
-        Destroy {name}?
-      </div>
-    ) : null,
-  SandboxIdleSettingsDialog: () => null,
-  SandboxKeepDialog: () => null,
-  SandboxRenameDialog: () => null,
-  SandboxStopDialog: ({
-    open,
-    name,
-  }: {
-    readonly open: boolean;
-    readonly name: string;
-  }) =>
-    open ? (
-      <div role="alertdialog" aria-label="Stop sandbox confirmation">
-        Stop {name}?
-      </div>
-    ) : null,
-  SandboxSuspendDialog: () => null,
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: liveSessionReport({ agents: [], terminals: [] }, true),
+    failed: false,
+  }),
 }));
+vi.mock(
+  "@/components/hosts/sandbox-confirm-dialogs",
+  async (importOriginal) => {
+    const { SandboxStopDialog } =
+      await importOriginal<
+        typeof import("@/components/hosts/sandbox-confirm-dialogs")
+      >();
+    return {
+      SandboxStopDialog: (props: Parameters<typeof SandboxStopDialog>[0]) =>
+        props.sandbox.kind === "automation" ? (
+          <SandboxStopDialog {...props} />
+        ) : null,
+      SandboxDestroyDialog: ({
+        open,
+        name,
+      }: {
+        readonly open: boolean;
+        readonly name: string;
+      }) =>
+        open ? (
+          <div role="alertdialog" aria-label="Destroy sandbox confirmation">
+            Destroy {name}?
+          </div>
+        ) : null,
+      SandboxIdleSettingsDialog: () => null,
+      SandboxKeepDialog: () => null,
+      SandboxRenameDialog: () => null,
+      SandboxSuspendDialog: () => null,
+    };
+  },
+);
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ close: automation.close }),
 }));
@@ -1786,6 +1795,47 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    { settingsFailed: true, guestConfigured: true },
+    { settingsFailed: false, guestConfigured: false },
+  ])(
+    "keeps Stop in More and confirms it on an awake pod with setup failure (%j)",
+    async ({ settingsFailed, guestConfigured }) => {
+      renderRowIn(
+        new QueryClient(),
+        <SandboxRowActions
+          summary={{ ...pod("awake"), guestConfigured }}
+          pod={{ name: LABEL, lifecycle: true }}
+          configuration={TEAM}
+          credits={TEAM}
+          unreachable={false}
+          frozenOffersAddCredits={false}
+          settingsFailed={settingsFailed}
+        />,
+      );
+
+      const inlineStop = screen.queryByRole("button", { name: "Stop" });
+      expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
+      expect(inlineStop).toBeNull();
+      await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+
+      const dialog = screen.getByTestId("sandbox-confirm-stop");
+      expect(within(dialog).getByText(`Stop ${LABEL}?`)).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          "Running shells stop. Files are kept. The next shell starts it again.",
+        ),
+      ).toBeTruthy();
+      expect(verbMutate).not.toHaveBeenCalled();
+
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Stop" }),
+      );
+      expect(verbMutate).toHaveBeenCalledTimes(1);
+      expect(verbMutate).toHaveBeenCalledWith("stop", expect.any(Object));
+    },
+  );
+
   it("offers Rename, Start and Destroy on a released pod", async () => {
     renderPod(new QueryClient(), pod("released"), {
       name: LABEL,
@@ -1832,9 +1882,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     await leaveFailedSandboxOperation(client, "sbx-pod", "stop", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect(screen.getByRole("alertdialog").textContent).toBe(
-      "Stop Auto (Pod 2)?",
-    );
+    expect(screen.getByRole("dialog", { name: `Stop ${LABEL}?` })).toBeTruthy();
     expect(verbMutate).not.toHaveBeenCalled();
     expect(destroyMutate).not.toHaveBeenCalled();
   });

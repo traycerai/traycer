@@ -382,7 +382,7 @@ function destroyRunState(
   sandbox: SandboxSummary,
   hostState: HostSandboxState | null | undefined,
 ): { readonly awake: boolean; readonly runsNothing: boolean } {
-  if (sandbox.kind !== "automation" || hostState === undefined) {
+  if (sandbox.kind !== "automation") {
     return {
       awake: sandbox.state === "awake",
       runsNothing: restsWithNothing(sandbox.state),
@@ -395,6 +395,7 @@ function destroyRunState(
       !awake &&
       restsWithNothing(sandbox.state) &&
       hostState !== null &&
+      hostState !== undefined &&
       restsWithNothing(hostState),
   };
 }
