@@ -28,6 +28,7 @@ import type {
   EnvironmentMoveStageResponse,
   EnvironmentMoveStartRequest,
 } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import {
@@ -57,6 +58,7 @@ const ENVIRONMENT_ID = "env-personal";
 const ATTEMPT_ID = "a7b8c9d0-e1f2-4a3b-8c5d-6e7f8091a2b3";
 const ACCEPTANCE_ID = "c3d4e5f6-0718-4a29-8b3c-4d5e6f708192";
 const MANIFEST_HASH = "c".repeat(64);
+let statusAfterMoveStart: EnvironmentStatusResponseV14 | null = null;
 const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
   kind: "ok",
   list: {
@@ -236,6 +238,7 @@ function mountWithRunning(
   const stages: EnvironmentMoveStageRequest[] = [];
   const stageEvidence: { planHash: string; planRevision: number }[] = [];
   const starts: EnvironmentMoveStartRequest[] = [];
+  let started = false;
   let planReads = 0;
   let latestPlan: EnvironmentMovePlanResponseV20 | null = null;
   const { client } = buildEnvironmentClient({
@@ -244,6 +247,8 @@ function mountWithRunning(
       "environment.status": () => {
         if (options.statusUnreadable === true)
           throw new Error("status unavailable");
+        if (started && statusAfterMoveStart !== null)
+          return statusAfterMoveStart;
         return environmentStatusFixture({ move: null });
       },
       "environment.move.plan": (request) => {
@@ -287,6 +292,7 @@ function mountWithRunning(
       },
       "environment.move.start": (request) => {
         starts.push(request);
+        started = true;
         return {
           state: "running",
           attemptId: ATTEMPT_ID,
@@ -330,7 +336,10 @@ function mountWithRunning(
   });
   runningPersonalMock.current = running;
   recordNegotiatedHostManifest(HOST_ID, {
-    "environment.status": { major: 1, minor: 3 },
+    "environment.status": {
+      major: 1,
+      minor: statusAfterMoveStart === null ? 3 : 4,
+    },
     "environment.move.plan": { major: 2, minor: 0 },
     "environment.move.stage": { major: 1, minor: 0 },
     "environment.move.start": { major: 1, minor: 0 },
@@ -392,6 +401,7 @@ const CUSTODY =
   "Stored encrypted in Traycer's cloud. Computers running Personal receive the value, readable by their tools and agents; sandboxes use it without seeing it.";
 
 beforeEach(() => {
+  statusAfterMoveStart = null;
   installLegendListTestClock();
   useMoveSheetStore.setState({ target: null });
   useMoveProgressDialogStore.setState({ target: null });
@@ -844,6 +854,16 @@ describe("<MoveSheet />", () => {
   });
 
   it("closes on accept and opens the move's progress for that computer", async () => {
+    statusAfterMoveStart = environmentStatusFixture({
+      principal: { kind: "team", teamName: "Acme" },
+      setup: { stage: "moving_settings", state: "running" },
+      sharingGeneration: 4,
+      move: {
+        state: "running",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+      },
+    });
     mount({ plans: [FIRST_PLAN] });
     await settle();
 
