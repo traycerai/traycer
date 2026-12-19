@@ -82,12 +82,25 @@ function projectionPendingMove(
   return Object.hasOwn(chatsById, chatId) && chatsById[chatId].pendingMove;
 }
 
+/**
+ * The rows chips are drawn from: {@link listedChatRows} without a row only a
+ * read by id brought, so the read a click starts never redraws, and so
+ * cancels, the chip it was made on. The click and its checks read every row
+ * ({@link listedChatRowsIn}).
+ */
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   const treeRecords = useEpicArtifactRecords();
   const chatsById = useEpicStore((state) => state.chats.byId);
   const refs = useEpicStore((state) => state.chatRecordRefs.byKey);
   return useMemo(
-    () => listedChatRows(refs, chatsById, treeRecords),
+    () =>
+      listedChatRows(
+        Object.fromEntries(
+          Object.entries(refs).filter(([, ref]) => !ref.readById),
+        ),
+        chatsById,
+        treeRecords,
+      ),
     [refs, chatsById, treeRecords],
   );
 }

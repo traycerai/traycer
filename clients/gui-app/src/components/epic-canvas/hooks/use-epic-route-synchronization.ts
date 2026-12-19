@@ -187,17 +187,13 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import {
-  useChatLookupVerdict,
-  useReadChatsById,
-} from "@/hooks/chats/use-read-chats-by-id";
+import { useChatReadOnce } from "@/hooks/chats/use-read-chats-by-id";
 import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
 const ARTIFACT_EDITOR_SELECTOR = "[data-artifact-editor]";
 const NO_CHAT_IDS: ReadonlySet<string> = new Set();
-const NO_LOOKUP_IDS: readonly string[] = [];
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -537,8 +533,8 @@ export function useEpicRouteSynchronization(
   });
 
   // While the task lists only its unarchived chats, a requested id its answered
-  // list does not hold may name an archived chat: it is read by id, and an
-  // optional request waits for that read.
+  // list does not hold may name an archived chat: it is read by id, once per
+  // request, and an optional request waits for that read to settle.
   const focusLookupId = useStore(handle.store, (state) =>
     routeRequestedArtifactId === undefined ||
     focusRequestRetired ||
@@ -549,14 +545,7 @@ export function useEpicRouteSynchronization(
       ? null
       : routeRequestedArtifactId,
   );
-  useReadChatsById(
-    handle.store,
-    useMemo(
-      () => (focusLookupId === null ? NO_LOOKUP_IDS : [focusLookupId]),
-      [focusLookupId],
-    ),
-  );
-  const focusLookup = useChatLookupVerdict(handle.store, focusLookupId);
+  const focusRead = useChatReadOnce(handle.store, focusLookupId);
   // The bare id or the public id's answer, less an optional request the task
   // has no chat for. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({
@@ -566,7 +555,8 @@ export function useEpicRouteSynchronization(
     requestRetired: focusRequestRetired,
     chatRecordsAnswered: chatRecordListAuthoritative,
     records,
-    lookup: focusLookup,
+    lookupId: focusLookupId,
+    lookup: focusRead,
   });
   const requestedBoundHostId = boundHostOfRequest(
     epicId,
@@ -1700,9 +1690,10 @@ function gateLegacyAutoOpen(args: {
  * The artifact the route still asks for. An optional request whose record the
  * answered chat list does not hold, on the host the request names when it
  * names one, is over, and the tab lands as it would have without it; while
- * the list holds only unarchived chats, only once a read by id of it
- * (`lookup`) finds no chat, and until then it waits. One the person has
- * retired stays a request, so it spends its key.
+ * the list holds only unarchived chats, only once its one read by id of
+ * `lookupId` (`lookup`, `null` while out) has settled without bringing the
+ * chat, and until then it waits. One the person has retired stays a request, so it
+ * spends its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -1714,6 +1705,7 @@ function awaitedFocusArtifactId(args: {
     readonly id: string;
     readonly hostId: string;
   }>;
+  readonly lookupId: string | null;
   readonly lookup: ChatLookupVerdict | null;
 }): string | undefined {
   const { focusArtifactId } = args;
@@ -1730,7 +1722,8 @@ function awaitedFocusArtifactId(args: {
       record.id === focusArtifactId &&
       (mark.boundHostId === null || record.hostId === mark.boundHostId),
   );
-  return held || args.lookup === "unknown" ? focusArtifactId : undefined;
+  const readOut = args.lookupId !== null && args.lookup === null;
+  return held || readOut ? focusArtifactId : undefined;
 }
 
 /**

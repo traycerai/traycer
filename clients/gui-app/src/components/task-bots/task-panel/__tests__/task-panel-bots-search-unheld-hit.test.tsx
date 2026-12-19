@@ -125,4 +125,21 @@ describe("a message hit in a chat the task does not hold", () => {
     });
     expect(host.requests).toEqual([]);
   });
+
+  it("reads a hit whose chat id holds a NUL character as that one id", async () => {
+    const nulId = "task-search\u0000lone-thread";
+    panel.searchHandler = () =>
+      answer([
+        {
+          ...messageMatch(nulId, "assistant", "the matching passage"),
+          ownerUserId: LOOKUP_VIEWER,
+          title: "Lone thread",
+        },
+      ]);
+    render(<SearchPanel />);
+
+    await userEvent.setup().type(searchInput(), "passage");
+
+    await expect.poll(() => host.requests).toEqual([[nulId]]);
+  });
 });

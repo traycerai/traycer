@@ -77,12 +77,14 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import {
   attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
   chatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import {
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
+  lookupFailure,
   lookupRow,
   openLookupSessionFor,
   signInLookupViewer,
@@ -603,6 +605,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   hostMocks.request.mockReset();
   vi.mocked(installChatOpenExpectation).mockReset();
@@ -1840,5 +1843,27 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
       expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
     });
     expect(host.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("reads the chat once for the request: after the read fails, a list that answers again asks nothing more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { task, host } = mountOptional(() => {
+      throw lookupFailure("RPC_ERROR");
+    });
+
+    await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const requested = host.requests.length;
+    expect(requested).toBeGreaterThan(0);
+    task.store.setState({
+      chatRecordListAnswerSequence:
+        task.store.getState().chatRecordListAnswerSequence + 1,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toHaveLength(requested);
+    expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
   });
 });

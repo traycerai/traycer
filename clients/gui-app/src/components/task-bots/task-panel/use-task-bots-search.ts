@@ -1,4 +1,5 @@
 import { use, useMemo } from "react";
+import { shallow } from "zustand/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageMatch,
@@ -19,6 +20,7 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useReadChatsById } from "@/hooks/chats/use-read-chats-by-id";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
@@ -126,17 +128,12 @@ export function useTaskBotsSearch(input: {
   const ownMatches = readyMatches(ownWords.status);
   // A hit in a chat the task does not hold, such as one in an archived
   // thread, is read by id, and draws once held, as a held chat's hit does.
-  const unheldHitKey = unheldHitChatIds(ownMatches, chatsSlice.byId).join(
-    "\u0000",
+  const unheldHitIds = useStableValue(
+    unheldHitChatIds(ownMatches, chatsSlice.byId),
+    shallow,
   );
   const { store } = useOpenEpicHandle();
-  useReadChatsById(
-    store,
-    useMemo(
-      () => (unheldHitKey.length === 0 ? [] : unheldHitKey.split("\u0000")),
-      [unheldHitKey],
-    ),
-  );
+  useReadChatsById(store, unheldHitIds);
   // What the task holds, read once for every keystroke over it.
   const index = useMemo(
     () =>

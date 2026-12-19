@@ -25,6 +25,7 @@ import {
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
+  openHeldTaskChat,
   openListedTaskChat,
   openTaskArtifact,
   openTaskChat,
@@ -56,6 +57,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { cn } from "@/lib/utils";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 
@@ -82,10 +84,10 @@ const TASK_NOT_READY: MentionOpening = {
   kind: "not-ready",
   notice: "This task can't be opened yet",
 };
-const CHAT_GONE: MentionOpening = {
+const CHAT_GONE = {
   kind: "gone",
   notice: "This chat is no longer in the task",
-};
+} as const satisfies MentionOpening;
 const CHAT_AMBIGUOUS: MentionOpening = {
   kind: "not-allowed",
   notice: "This mention could name more than one chat",
@@ -430,13 +432,8 @@ function listedChatOpening(
   if (matches.length > 1) return CHAT_AMBIGUOUS;
   const row: ListedChatRow = matches[0];
   if (row.pendingMove) return CHAT_NOT_READY;
-  // The person's own chat is the projection's, which knows a bot from a
-  // thread; another person's is opened as the list names it.
-  const own =
-    row.projectionOwnerUserId !== undefined &&
-    row.projectionOwnerUserId === row.ownerUserId;
   const opened = (): boolean =>
-    own
+    ownListedChat(row)
       ? openTaskChat(taskId, chatId, mobileTarget)
       : openListedTaskChat(
           taskId,
@@ -459,10 +456,22 @@ function listedChatOpening(
 }
 
 /**
+ * Whether a listed chat is the person's own, which the projection holds and
+ * knows a bot from a thread; another person's is opened as the list names it.
+ */
+function ownListedChat(row: ListedChatRow): boolean {
+  return (
+    row.projectionOwnerUserId !== undefined &&
+    row.projectionOwnerUserId === row.ownerUserId
+  );
+}
+
+/**
  * A chat mention its task lists under no owner: gone while the list holds
  * every chat, or once the task says it has no chat of the id. A read by id
  * that failed or found no chat opens nothing. Otherwise the click reads it by
- * id, and opens it as the list names it once the task holds it.
+ * id and opens it as the list then names it, or says why it cannot
+ * ({@link whenTaskChatRead}).
  */
 function unlistedChatOpening(
   taskId: string,
@@ -485,21 +494,64 @@ function unlistedChatOpening(
   return {
     kind: "open",
     run: (event) => {
-      const resumed = whenTaskChatRead(taskId, chatId, () => {
-        const opening = listedChatOpening(
-          taskId,
-          chatId,
-          listedChatRowsIn(store.getState()),
-          mobileTarget,
-        );
-        if (opening?.kind === "open") opening.run(event);
-        else toast.error((opening ?? CHAT_NOT_READY).notice);
-      });
-      if (resumed) return "opened";
+      const waiting = whenTaskChatRead(
+        taskId,
+        chatId,
+        () =>
+          openReadChat({
+            taskId,
+            chatId,
+            rows: listedChatRowsIn(store.getState()),
+            mobileTarget,
+            event,
+          }),
+        (refusal) => {
+          toast.error(
+            refusal === "gone" ? CHAT_GONE.notice : CHAT_NOT_READY.notice,
+          );
+        },
+      );
+      if (waiting) return "opened";
       toast.error(CHAT_NOT_READY.notice);
       return "refused";
     },
   };
+}
+
+/**
+ * Opens a chat mention its task has read by id as the list now names it, or
+ * says why it cannot, and says whether the click is over. It is not while the
+ * list names no chat of the id, nor while the person's own chat is not in
+ * the projection yet, which a read reaches after the list, or has no kind
+ * yet, as a child read before its parent.
+ */
+function openReadChat(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly rows: ReadonlyArray<ListedChatRow>;
+  readonly mobileTarget: MobileTileOpenTarget | null;
+  readonly event: MouseEvent<HTMLButtonElement>;
+}): boolean {
+  const { taskId, chatId, rows, mobileTarget, event } = input;
+  const opening = listedChatOpening(taskId, chatId, rows, mobileTarget);
+  if (opening === null) return false;
+  if (opening.kind !== "open") {
+    toast.error(opening.notice);
+    return true;
+  }
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  const row = rows.find((listed) => listed.record.id === chatId);
+  if (
+    row === undefined ||
+    (row.ownerUserId !== viewerUserId && !ownListedChat(row))
+  ) {
+    opening.run(event);
+    return true;
+  }
+  const opened = openHeldTaskChat(taskId, chatId, mobileTarget);
+  if (opened === "not-held" || opened === "unsettled") return false;
+  if (opened === "refused") toast.error(CHAT_NOT_READY.notice);
+  return true;
 }
 
 function ArtifactChip(

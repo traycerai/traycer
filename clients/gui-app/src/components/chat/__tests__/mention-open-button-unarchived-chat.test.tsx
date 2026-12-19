@@ -5,7 +5,13 @@
  * edges are stood in for: the host's replies and the router's navigation.
  */
 import type { ReactNode } from "react";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import {
@@ -25,9 +31,11 @@ import {
 } from "@traycer/protocol/common/composer-mention-attrs";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
   chatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import {
@@ -100,6 +108,7 @@ const BOT: EpicNodeRef = {
   name: "Bot",
   hostId: "host-1",
 };
+const OTHER_BOT = "other-bot";
 
 let queryClient: QueryClient;
 let toastError: MockInstance<typeof toast.error>;
@@ -134,6 +143,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   __getOpenEpicRegistryForTests().disposeAll();
@@ -200,13 +210,17 @@ function canvas() {
   return found;
 }
 
-/** The host answers each id with an archived chat of `ownerUserId`, a worker of the bot. */
-function serveArchivedChat(ownerUserId: string): void {
+/** The host answers each id with an archived chat of `ownerUserId`, a worker of the bot, as `origin` says whose list it is of. */
+function serveArchivedChat(
+  ownerUserId: string,
+  origin: "own" | "foreign",
+): void {
   host.answer = (ids): LookupReply => ({
     kind: "rows",
     chats: ids.map((id) =>
       lookupRow(id, {
         ownerUserId,
+        origin,
         chatKind: "agent",
         parentChatId: BOT.id,
         archived: true,
@@ -218,9 +232,32 @@ function serveArchivedChat(ownerUserId: string): void {
   });
 }
 
+/** The tile of `chatId` on the task's canvas, if one is open. */
+function tileOf(chatId: string) {
+  return Object.values(canvas().tilesByInstanceId).find(
+    (ref) => ref?.id === chatId,
+  );
+}
+
+/** Lets what a read's answer set going run its course, so a negative claim is not read too soon. */
+async function settled(): Promise<void> {
+  for (let turn = 0; turn < 3; turn += 1) {
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+/** The task holds the chat as another bot of the person's, so a tile can open beside the first. */
+function holdOtherBot(): void {
+  session.store
+    .getState()
+    .applyChatRecords([lookupRow(OTHER_BOT, { chatKind: "bot" })], null);
+}
+
 describe("a sent mention of a chat the open task does not hold, while it lists only unarchived chats", () => {
   it("reads the person's own archived chat by id on a click, and opens it", async () => {
-    serveArchivedChat(LOOKUP_VIEWER);
+    serveArchivedChat(LOOKUP_VIEWER, "own");
     const chip = await drawn("chat-archived");
 
     await userEvent.click(chip);
@@ -235,8 +272,8 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("reads an archived chat of a teammate by id on a click, and opens it as the list names it", async () => {
-    serveArchivedChat("teammate");
+  it("reads an archived chat of a teammate by id on a click, lists it as the list names it, and opens its published copy", async () => {
+    serveArchivedChat("teammate", "foreign");
     const chip = await drawn("chat-teammate");
 
     await userEvent.click(chip);
@@ -247,7 +284,28 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
         { role: "bots", tabs: ["bot"] },
         { role: "threads", tabs: ["chat-teammate"] },
       ]);
+    expect(tileOf("chat-teammate")).toBeDefined();
+    expect(chatLookupVerdict(session.store, "chat-teammate")).toBe("held");
     expect(host.requests).toEqual([["chat-teammate"]]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("opens an archived bot of the person's own as its bot tab, whichever of the list and the projection holds it first", async () => {
+    host.answer = (ids): LookupReply => ({
+      kind: "rows",
+      chats: ids.map((id) =>
+        lookupRow(id, { chatKind: "bot", archived: true, archivedAt: 5 }),
+      ),
+      absent: [],
+      notChat: [],
+    });
+    const chip = await drawn("chat-archived-bot");
+
+    await userEvent.click(chip);
+
+    await expect
+      .poll(() => paneLayout(canvas()))
+      .toEqual([{ role: "bots", tabs: ["bot", "chat-archived-bot"] }]);
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -261,6 +319,27 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
     expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
     expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
     expect(host.requests).toEqual([]);
+  });
+
+  it("says a chat the host answered it has no row of is gone, at once, and opens nothing when its row lands later", async () => {
+    host.answer = allAbsent;
+    const chip = await drawn("chat-vanished");
+
+    await userEvent.click(chip);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
+    });
+    session.store
+      .getState()
+      .applyChatRecords(
+        [lookupRow("chat-vanished", { chatKind: "bot" })],
+        null,
+      );
+    await settled();
+
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
   });
 
   it.each([
@@ -280,20 +359,101 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
       },
     ],
   ] as const)(
-    "says a chat can't be opened yet once its read found %s, and opens nothing",
+    "says a chat can't be opened yet, on the same click, once its read found %s, and opens nothing",
     async (_name, answer) => {
       host.answer = answer;
       const chip = await drawn("chat-unreadable");
-      await userEvent.click(chip);
-      await expect
-        .poll(() => chatLookupVerdict(session.store, "chat-unreadable"))
-        .not.toBe("unknown");
 
       await userEvent.click(chip);
 
-      expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+      });
       expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
       expect(host.requests).toEqual([["chat-unreadable"]]);
     },
   );
+
+  it("says a chat can't be opened yet when no read answers within the wait, and not before", async () => {
+    host.answer = () => new Promise<LookupReply>(() => undefined);
+    const chip = await drawn("chat-silent");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(chip);
+    await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    expect(toastError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+    expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
+  });
+
+  it("opens nothing, and says nothing, when the person focuses another tile before the read answers", async () => {
+    holdOtherBot();
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    const chip = await drawn("chat-archived");
+    await userEvent.click(chip);
+    await expect.poll(() => host.requests).toEqual([["chat-archived"]]);
+
+    useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+      ...BOT,
+      id: OTHER_BOT,
+      instanceId: "inst-other",
+    });
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow("chat-archived", {
+          chatKind: "agent",
+          parentChatId: BOT.id,
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
+      )
+      .toBe(true);
+    await settled();
+
+    expect(tileOf("chat-archived")).toBeUndefined();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing, and says nothing, when another chat of the task opens on the focus it already has before the read answers", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    const chip = await drawn("chat-archived");
+    await userEvent.click(chip);
+    await expect.poll(() => host.requests).toEqual([["chat-archived"]]);
+
+    expect(openTaskChat(TASK, BOT.id, null)).toBe(true);
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow("chat-archived", {
+          chatKind: "agent",
+          parentChatId: BOT.id,
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
+      )
+      .toBe(true);
+    await settled();
+
+    expect(tileOf("chat-archived")).toBeUndefined();
+    expect(toastError).not.toHaveBeenCalled();
+  });
 });

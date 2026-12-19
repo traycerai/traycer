@@ -27,6 +27,11 @@ export interface ChatRecordRef {
   readonly pendingMove: boolean;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
+  /**
+   * Written by a read by id, not by the list: it answers clicks and matches,
+   * but no chip is drawn from it.
+   */
+  readonly readById: boolean;
 }
 
 export interface ChatRecordRefs {
@@ -62,6 +67,7 @@ function refOf(
   row: ChatRecordRefRow,
   publicIdStated: boolean,
   deltaSeq: number | null,
+  readById: boolean,
 ): ChatRecordRef {
   return {
     chatId: row.chatId,
@@ -71,6 +77,7 @@ function refOf(
     publicId: publicIdStated ? row.publicId : undefined,
     pendingMove: row.pendingMove,
     deltaSeq,
+    readById,
   };
 }
 
@@ -82,7 +89,8 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.title === b.title &&
     a.publicId === b.publicId &&
     a.pendingMove === b.pendingMove &&
-    a.deltaSeq === b.deltaSeq
+    a.deltaSeq === b.deltaSeq &&
+    a.readById === b.readById
   );
 }
 
@@ -115,7 +123,7 @@ export function chatRecordRefsFromSnapshot(
     if (Object.hasOwn(byKey, key) || Object.hasOwn(removedAt, row.chatId)) {
       continue;
     }
-    byKey[key] = refOf(row, publicIdStated, null);
+    byKey[key] = refOf(row, publicIdStated, null, false);
   }
   const next: ChatRecordRefs = {
     byKey,
@@ -138,11 +146,45 @@ export function applyChatRecordRefUpsert(
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
   return {
-    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq) },
+    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq, false) },
     removedAt: held.removedAt,
     seq,
     viewerGeneration: held.viewerGeneration,
   };
+}
+
+/**
+ * Rows a read by id answered, each its id's visible winner, written as stream
+ * upserts of their own rows, with their public id when the row states one,
+ * and marked {@link ChatRecordRef.readById}. The reader keeps no row of an id
+ * whose entries or removal moved while its read was out, so none is older
+ * than what it replaces. A row already held as answered changes nothing. A
+ * later snapshot that omits such a row drops it, as it drops any.
+ */
+export function applyChatRecordRefPointReads(
+  held: ChatRecordRefs,
+  rows: Iterable<ChatRecordRefRow>,
+): ChatRecordRefs {
+  let next = held;
+  for (const row of rows) {
+    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    const current = Object.hasOwn(next.byKey, key) ? next.byKey[key] : null;
+    const seq = next.seq + 1;
+    const ref = refOf(row, Object.hasOwn(row, "publicId"), seq, true);
+    if (
+      current !== null &&
+      sameRef(current, { ...ref, deltaSeq: current.deltaSeq })
+    ) {
+      continue;
+    }
+    next = {
+      byKey: { ...next.byKey, [key]: ref },
+      removedAt: next.removedAt,
+      seq,
+      viewerGeneration: next.viewerGeneration,
+    };
+  }
+  return next;
 }
 
 /**

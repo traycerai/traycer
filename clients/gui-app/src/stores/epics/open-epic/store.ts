@@ -89,6 +89,7 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  applyChatRecordRefPointReads,
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefsForNewViewer,
@@ -1097,7 +1098,10 @@ export interface OpenEpicState {
    * current visible winner, archived ones included. They do not answer the
    * list, and the worker drops them once the viewer has changed.
    * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
-   * the read left: a row written after it is not replaced.
+   * the read left: a row written after it is not replaced. Each row also
+   * joins {@link OpenEpicState.chatRecordRefs} with its owner, host and public
+   * id, as a reference reads it; the reader passes no row of an id whose
+   * references moved while the read was out.
    */
   applyLookedUpChatRows: (
     records: readonly CompatibleChatRecordSummary[],
@@ -6606,6 +6610,13 @@ export function createOpenEpicStore(
           },
           applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
             if (records.length === 0) return;
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
+            if (viewer === answeredForViewer) {
+              const held = get().chatRecordRefs;
+              const next = applyChatRecordRefPointReads(held, records);
+              if (next !== held) set({ chatRecordRefs: next });
+            }
             runtime.command({
               kind: "apply-looked-up-chat-rows",
               payload: { records, answeredForViewer, issuedAtSeq },

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import type { StoreApi } from "zustand";
 import {
-  chatLookupVerdict,
+  CHAT_READ_WAIT_MS,
   ensureChatsHeld,
-  subscribeChatLookupVerdicts,
+  whenChatLookupSettles,
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { subscribeViewerGeneration } from "@/stores/auth/viewer-generation";
@@ -36,26 +36,46 @@ export function useReadChatsById(
   }, [store, chatIds]);
 }
 
-/** {@link chatLookupVerdict} of `chatId` in the task, kept current; `null` with neither. */
-export function useChatLookupVerdict(
+interface SettledRead {
+  readonly store: StoreApi<OpenEpicState>;
+  readonly chatId: string;
+  readonly verdict: ChatLookupVerdict;
+}
+
+/**
+ * Reads `chatId` by id once while it is given, and returns what that read
+ * settled, `null` while it is out or with no chat. One that has not settled
+ * within {@link CHAT_READ_WAIT_MS} reads `failed`. It is not asked again
+ * while the store and `chatId` stay the same, so a request that mounts it
+ * reads once per visit.
+ */
+export function useChatReadOnce(
   store: StoreApi<OpenEpicState> | null,
   chatId: string | null,
 ): ChatLookupVerdict | null {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      store === null
-        ? noSubscription
-        : subscribeChatLookupVerdicts(store, listener),
-    [store],
-  );
-  const read = useCallback(
-    () =>
-      store === null || chatId === null
-        ? null
-        : chatLookupVerdict(store, chatId),
-    [store, chatId],
-  );
-  return useSyncExternalStore(subscribe, read, read);
+  const [settled, setSettled] = useState<SettledRead | null>(null);
+  useEffect(() => {
+    if (store === null || chatId === null) return;
+    const wait = new AbortController();
+    const timer = window.setTimeout(() => {
+      wait.abort();
+      setSettled({ store, chatId, verdict: "failed" });
+    }, CHAT_READ_WAIT_MS);
+    void whenChatLookupSettles(store, chatId, () => false, wait.signal).then(
+      (verdict) => {
+        if (verdict === null) return;
+        window.clearTimeout(timer);
+        setSettled({ store, chatId, verdict });
+      },
+    );
+    return () => {
+      window.clearTimeout(timer);
+      wait.abort();
+    };
+  }, [store, chatId]);
+  return settled !== null &&
+    settled.store === store &&
+    settled.chatId === chatId
+    ? settled.verdict
+    : null;
 }
-
-function noSubscription(): void {}

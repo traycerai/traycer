@@ -432,6 +432,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           deltaSeq: null,
+          readById: false,
         },
         foreign: {
           chatId: "ambiguous-thread",
@@ -441,6 +442,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           deltaSeq: null,
+          readById: false,
         },
         foreignBot: {
           chatId: "shared-bot",
@@ -450,6 +452,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           deltaSeq: null,
+          readById: false,
         },
       },
     };

@@ -68,7 +68,10 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { AGENT_MATCH_UNAVAILABLE_NOTICE } from "@/lib/chats/address-open-notices";
-import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
+import {
+  attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
+} from "@/lib/chats/ensure-chats-held";
 import {
   createLookupHost,
   LOOKUP_VIEWER,
@@ -2806,6 +2809,7 @@ describe("a route that names an agent whose chat the task does not hold, while i
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     detach();
     task.dispose();
     lookupHost.queryClient.clear();
@@ -2910,5 +2914,60 @@ describe("a route that names an agent whose chat the task does not hold, while i
       expect(latestRequest().agentTarget).not.toBeNull();
     });
     expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("refuses with the unavailable notice once its read has not answered within the wait, and not before", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("reads the chat once for the request: after the read fails, a list that answers again asks nothing more and opens nothing late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    lookupHost.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    const requested = lookupHost.requests.length;
+    task.store.setState({
+      chatRecordListAnswerSequence:
+        task.store.getState().chatRecordListAnswerSequence + 1,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+
+    expect(lookupHost.requests).toHaveLength(requested);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
   });
 });

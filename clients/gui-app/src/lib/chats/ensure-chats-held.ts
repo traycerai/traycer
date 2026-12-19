@@ -552,6 +552,12 @@ export function chatLookupVerdict(
 }
 
 /**
+ * The most a click or a request waits for a read by id it needs, counted from
+ * when it asks. Past it, it acts as on a read that failed: it opens nothing.
+ */
+export const CHAT_READ_WAIT_MS = 5_000;
+
+/**
  * Reads `chatId` by id in `store`'s task, asking again as the store moves,
  * and resolves with {@link chatLookupVerdict} once it is no longer `unknown`,
  * every chat is listed, or `decidable` holds (the caller no longer needs the

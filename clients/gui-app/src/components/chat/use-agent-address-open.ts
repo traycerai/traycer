@@ -84,7 +84,10 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { whenChatLookupSettles } from "@/lib/chats/ensure-chats-held";
+import {
+  CHAT_READ_WAIT_MS,
+  whenChatLookupSettles,
+} from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
@@ -245,7 +248,8 @@ async function withServingDecisionRetained(
  * {@link decideOfflineAgentChipClick}, or the lookup's own notice. While the
  * open task lists only unarchived chats, a chat id it has no row of is read
  * by id beside the re-check, and the same click decides once that read
- * answers; one that fails or finds no chat opens nothing. `shown` is the agent the chip stands for: the host's
+ * answers; one that fails, finds no chat or does not answer in time opens
+ * nothing. `shown` is the agent the chip stands for: the host's
  * draw-time answer, or the address and public id of the list row it was drawn
  * from.
  */
@@ -838,15 +842,16 @@ export function useAgentAddressOpen(args: {
                   : { kind: "fault", error },
             );
       // The read by id runs beside the re-check, within the click's own
-      // cancellation, and ends with it, or once the task handle no longer
-      // serves the task: a late answer on a replaced handle decides nothing,
-      // and a failed or unknown read leaves the match `pending`, which opens
-      // nothing.
+      // cancellation and at most CHAT_READ_WAIT_MS, and ends with either, or
+      // once the task handle no longer serves the task: a late answer on a
+      // replaced handle decides nothing, and a failed or unanswered read
+      // leaves the match `pending`, which opens nothing.
       const readSettled = (): Promise<unknown> => {
         if (handle === null) return Promise.resolve();
         const wait = new AbortController();
         const end = (): void => wait.abort();
         click.signal.addEventListener("abort", end, { once: true });
+        const timer = window.setTimeout(end, CHAT_READ_WAIT_MS);
         const offRegistry = getOpenEpicRegistry().subscribe(() => {
           if (!ownTaskServed()) end();
         });
@@ -857,6 +862,7 @@ export function useAgentAddressOpen(args: {
           wait.signal,
         ).finally(() => {
           offRegistry();
+          window.clearTimeout(timer);
           click.signal.removeEventListener("abort", end);
         });
       };

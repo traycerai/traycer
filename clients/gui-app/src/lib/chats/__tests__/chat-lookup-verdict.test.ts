@@ -11,7 +11,9 @@ import {
   whenChatLookupSettles,
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
+import { streamedChatRecord } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   allAbsent,
@@ -230,5 +232,101 @@ describe("waiting for what the task knows of a chat id", () => {
 
     expect(verdict).toBe("gone");
     expect(host.requests).toEqual([]);
+  });
+});
+
+describe("the chat references a read by id writes", () => {
+  /** The reference the task holds of `chatId` for the viewer, as a list names it. */
+  function refOf(chatId: string) {
+    const refs = session.store.getState().chatRecordRefs.byKey;
+    const key = chatRecordKey(LOOKUP_VIEWER, chatId);
+    return Object.hasOwn(refs, key) ? refs[key] : undefined;
+  }
+
+  it("lists a row it answers with its owner, host, title and public id", async () => {
+    host.answer = (ids) => ({
+      kind: "rows",
+      chats: ids.map((id) =>
+        lookupRow(id, {
+          title: "Read title",
+          originHostId: "host-read",
+          publicId: "agt-read",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ),
+      absent: [],
+      notChat: [],
+    });
+
+    ensureChatsHeld(session.store, ["listed-by-read"]);
+
+    await expect.poll(() => verdictOf("listed-by-read")).toBe("held");
+    expect(refOf("listed-by-read")).toMatchObject({
+      chatId: "listed-by-read",
+      ownerUserId: LOOKUP_VIEWER,
+      hostId: "host-read",
+      title: "Read title",
+      publicId: "agt-read",
+      readById: true,
+    });
+  });
+
+  it("leaves a stream upsert of the chat written after the read left alone", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    ensureChatsHeld(session.store, ["streamed"]);
+    await expect.poll(() => host.requests).toEqual([["streamed"]]);
+    session.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "upsert",
+        epicId: "epic-lookups",
+        record: streamedChatRecord("streamed", LOOKUP_VIEWER, "Streamed title"),
+      },
+      LOOKUP_VIEWER,
+    );
+
+    gate.resolve({
+      kind: "rows",
+      chats: [lookupRow("streamed", { title: "Read title", archived: true })],
+      absent: [],
+      notChat: [],
+    });
+
+    await expect.poll(() => verdictOf("streamed")).toBe("held");
+    // The reader sends one read at a time, so a read that has left again
+    // means this answer has been applied.
+    ensureChatsHeld(session.store, ["control"]);
+    await expect.poll(() => host.requests).toEqual([["streamed"], ["control"]]);
+    expect(refOf("streamed")?.title).toBe("Streamed title");
+  });
+
+  it("does not bring back a chat the stream removed after the read left", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    ensureChatsHeld(session.store, ["removed"]);
+    await expect.poll(() => host.requests).toEqual([["removed"]]);
+    session.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "remove",
+        epicId: "epic-lookups",
+        chatId: "removed",
+        reason: "deleted",
+      },
+      LOOKUP_VIEWER,
+    );
+
+    gate.resolve({
+      kind: "rows",
+      chats: [lookupRow("removed", { archived: true })],
+      absent: [],
+      notChat: [],
+    });
+
+    // The reader sends one read at a time, so a read that has left again
+    // means this answer has been applied.
+    ensureChatsHeld(session.store, ["control"]);
+    await expect.poll(() => host.requests).toEqual([["removed"], ["control"]]);
+    expect(refOf("removed")).toBeUndefined();
   });
 });

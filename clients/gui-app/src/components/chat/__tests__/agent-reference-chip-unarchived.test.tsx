@@ -13,6 +13,7 @@ import {
   chatInstancesOnCanvas,
   chipOfChatA,
   getQueryClient,
+  holdChatTile,
   mocks,
   navigation,
   renderMarkdown,
@@ -37,6 +38,7 @@ import {
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
   chatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import {
@@ -126,6 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   invalidations.mockRestore();
   __getOpenEpicRegistryForTests().disposeAll();
   detach();
@@ -339,6 +342,57 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
     });
     expect(invalidations).toHaveBeenCalled();
     expect(host.requests).toEqual([]);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+
+  it("reuses no tile open at its address when the row the read answers states another public id", async () => {
+    holdChatTile(LOOKUP_VIEWER);
+    serveRow({ publicId: "agt-another" });
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+      );
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(host.requests).toEqual([[CHAT_A_ID]]);
+  });
+
+  it("ends the click with the unavailable notice when no read answers within the wait, and takes the next click", async () => {
+    host.answer = () => new Promise<LookupReply>(() => undefined);
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: LOOKUP_VIEWER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(session, `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(chip);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+    );
+
+    fireEvent.click(chip);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+
+    expect(toastError).toHaveBeenCalledTimes(2);
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
   });
 });
