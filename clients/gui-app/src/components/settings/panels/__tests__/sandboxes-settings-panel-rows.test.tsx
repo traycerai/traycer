@@ -5,7 +5,7 @@
  */
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { notifyManager } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -398,6 +398,17 @@ function fakeGeometry(w: World): void {
   );
 }
 
+/** Drive host and React notifications until the observed state arrives. */
+async function advanceUntil(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (!ready() && Date.now() < deadline) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+  }
+  expect(ready()).toBe(true);
+}
+
 async function mountPanel(w: World): Promise<void> {
   fakeGeometry(w);
   act(() => {
@@ -408,17 +419,18 @@ async function mountPanel(w: World): Promise<void> {
       { wrapper: w.harness.Wrapper },
     );
   });
-  await vi.waitFor(() =>
-    expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(ROWS),
+  await advanceUntil(
+    () => screen.queryAllByTestId("sandboxes-row").length === ROWS,
   );
 }
 
-async function scrollPaneTo(w: World, offset: number): Promise<void> {
+function scrollPaneTo(w: World, offset: number): void {
   w.state.paneScroll = offset;
   const pane = document.querySelector("[data-settings-panel-pane]");
-  await act(async () => {
-    pane?.dispatchEvent(new Event("scroll"));
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+  if (pane === null) throw new Error("Missing Settings pane");
+  act(() => {
+    pane.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersToNextFrame();
   });
 }
 
@@ -453,37 +465,42 @@ async function suspendRow(w: World, index: number): Promise<void> {
   act(() => {
     fireEvent.click(button);
   });
-  const confirm = await screen.findByTestId("sandbox-confirm-suspend-action");
+  const confirm = screen.getByTestId("sandbox-confirm-suspend-action");
   act(() => {
     fireEvent.click(confirm);
   });
-  await vi.waitFor(() =>
-    expect(w.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
-  );
+  await advanceUntil(() => w.binding.auth.runSandboxVerb.mock.calls.length > 0);
+  expect(w.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
 }
 
 /** Wait for the list's queued observer notifications before counting renders. */
 async function readList(w: World): Promise<void> {
+  let delivered = false;
   await act(async () => {
     await w.harness.queryClient.refetchQueries({
       queryKey: sandboxQueryKeys.list(w.binding.auth, "u1"),
       exact: true,
     });
-    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    notifyManager.schedule(() => {
+      delivered = true;
+    });
   });
+  await advanceUntil(() => delivered);
 }
 
 /** Every row has asked its host for its settings: the page has settled. */
 async function everyRowRead(w: World): Promise<void> {
-  await vi.waitFor(() => {
+  await advanceUntil(() => {
     const readers = statusReaders(w, "environment.status");
-    for (let index = 0; index < ROWS; index += 1) {
-      expect(readers.has(hostOf(index))).toBe(true);
-    }
+    return w.state.rows.every((row) => readers.has(row.hostId));
   });
 }
 
 describe("Settings › Sandboxes with a long list", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -518,10 +535,10 @@ describe("Settings › Sandboxes with a long list", () => {
     const w = world(2);
     await mountPanel(w);
     await everyRowRead(w);
-    await vi.waitFor(() =>
-      expect(
-        within(rowOf(1)).getByTestId("sandboxes-row-name").textContent,
-      ).toBe("Automations (Pod 2)"),
+    await advanceUntil(
+      () =>
+        within(rowOf(1)).getByTestId("sandboxes-row-name").textContent ===
+        "Automations (Pod 2)",
     );
 
     mocks.rowRenders.clear();
@@ -545,14 +562,12 @@ describe("Settings › Sandboxes with a long list", () => {
   });
 
   it("polls the host of a row far below the pane and shows each answer", async () => {
-    // `host.status` polls on an interval: fake only that clock.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const w = world(0);
     const far = ROWS - 1;
     w.state.hostStatus = () => ONE_TERMINAL;
     await mountPanel(w);
-    await vi.waitFor(() =>
-      expect(rowOf(far).textContent).toContain("1 session running"),
+    await advanceUntil(() =>
+      rowOf(far).textContent.includes("1 session running"),
     );
 
     const before = readsOf(w, "host.status", hostOf(far));
@@ -564,8 +579,8 @@ describe("Settings › Sandboxes with a long list", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    await vi.waitFor(() =>
-      expect(rowOf(far).textContent).toContain("0 sessions running"),
+    await advanceUntil(() =>
+      rowOf(far).textContent.includes("0 sessions running"),
     );
     expect(readsOf(w, "host.status", hostOf(far))).toBeGreaterThan(before);
   });
@@ -578,15 +593,13 @@ describe("Settings › Sandboxes with a long list", () => {
     await everyRowRead(w);
     await suspendRow(w, 0);
 
-    await scrollPaneTo(w, 3000);
+    scrollPaneTo(w, 3000);
     await act(async () => {
       held.resolve({ kind: "ok", settled: true, state: "suspended" } as never);
       await held.promise;
     });
-    await vi.waitFor(() =>
-      expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]),
-    );
-    await scrollPaneTo(w, 0);
+    await advanceUntil(() => mocks.toastSuccess.mock.calls.length > 0);
+    scrollPaneTo(w, 0);
     expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
   });
 
@@ -598,23 +611,19 @@ describe("Settings › Sandboxes with a long list", () => {
     await mountPanel(w);
     await everyRowRead(w);
     await suspendRow(w, 0);
-    await vi.waitFor(() =>
-      expect(
-        within(rowOf(0)).getByRole("button", { name: /retry/i }),
-      ).toBeTruthy(),
+    await advanceUntil(
+      () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
     );
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await scrollPaneTo(w, 3000);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6 * 60_000);
+    scrollPaneTo(w, 3000);
+    // Expire the mutation collection window without settling every unrelated
+    // host poll between ticks. The polling test above drives those answers.
+    act(() => {
+      vi.advanceTimersByTime(6 * 60_000);
     });
-    vi.useRealTimers();
-    await scrollPaneTo(w, 0);
-    await vi.waitFor(() =>
-      expect(
-        within(rowOf(0)).getByRole("button", { name: /retry/i }),
-      ).toBeTruthy(),
+    scrollPaneTo(w, 0);
+    await advanceUntil(
+      () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
     );
     expect(within(rowOf(0)).getByText(/Couldn't suspend box-0/)).toBeTruthy();
   });

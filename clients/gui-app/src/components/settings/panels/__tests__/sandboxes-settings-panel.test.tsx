@@ -3644,6 +3644,21 @@ describe("<SandboxesSettingsPanel />", () => {
       );
     });
 
+    it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
+      const automation = { ...OPENED, displayName: "Night   shift" };
+      const ordinary = row("ordinary", { displayName: "Night shift" });
+      renderPanel([automation, ordinary]);
+
+      const search = screen.getByTestId("sandboxes-search");
+      fireEvent.change(search, { target: { value: "night   SHIFT" } });
+      expect(names()).toEqual([automation.displayName]);
+
+      fireEvent.change(search, { target: { value: "night shift" } });
+      expect(names().sort()).toEqual(
+        [automation.displayName, ordinary.displayName].sort(),
+      );
+    });
+
     it("badges a listed Automations row beside its state", () => {
       renderPanel([OPENED]);
       const listed = rowOf(OPENED.id);

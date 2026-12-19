@@ -341,15 +341,18 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  // A pod's displayed label collapses whitespace, and search reads it so.
-  const search =
-    summary.kind === "automation"
-      ? sandboxVisibleName(filter.search)
-      : filter.search.trim();
+  const automation = summary.kind === "automation";
+  const search = automation
+    ? sandboxVisibleName(filter.search)
+    : filter.search.trim();
   const term = search.toLowerCase();
   if (term.length === 0) return true;
+  // Personal automations have no preformatted team pod label.
+  const name = automation
+    ? sandboxVisibleName(summary.displayName)
+    : summary.displayName;
   return (
-    summary.displayName.toLowerCase().includes(term) ||
+    name.toLowerCase().includes(term) ||
     (summary.createdByTaskTitle?.toLowerCase().includes(term) ?? false) ||
     (summary.createdByTaskId?.toLowerCase().includes(term) ?? false)
   );
