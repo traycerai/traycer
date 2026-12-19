@@ -17,6 +17,7 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
   SandboxCatalogue,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -77,6 +78,7 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
+  sandboxIdleKind,
   sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
@@ -101,7 +103,9 @@ import {
   AGENT_SANDBOX,
   agentSandboxCreatedByLine,
   burstIdleShortLine,
+  idleClause,
   LOCAL_SUB_LINE,
+  SETUP_BUILD_REMOVAL_CLAUSE,
   reachRemedyLine,
   reachSentence,
   stagedChipLabel,
@@ -1017,10 +1021,31 @@ function teamSandboxTerms(
   return hostChoiceWakeCost(host, sandbox);
 }
 
+/** What idling does to an agent's sandbox, inside its picker line. */
+function agentSandboxIdleClause(
+  summary: SandboxSummary,
+  state: HostScopeSandbox["state"],
+): string | null {
+  // A build's lifetime is independent of an unknown host state.
+  if (state === null)
+    return summary.setupBuild === true ? SETUP_BUILD_REMOVAL_CLAUSE : null;
+  const current = state === summary.state ? summary : { ...summary, state };
+  if (!sandboxIdleClockRuns(current)) return null;
+  const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
+  switch (sandboxIdleKind(current)) {
+    case "destroys":
+      return burstIdleShortLine(minutes);
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_CLAUSE;
+    case "suspends":
+      return idleClause(minutes);
+  }
+}
+
 /**
  * A sandbox row's own line: an agent sandbox says who created it and, while
- * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
- * destroys itself after 10 idle min`); any other sandbox says whose it is
+ * its idle clock runs, what idling does (`Agent sandbox · created by Planner ·
+ * suspends after 10 idle min`); any other sandbox says whose it is
  * and what it cost today (`Personal · $0.03 today`). A computer has none
  * here.
  */
@@ -1034,8 +1059,9 @@ function sandboxRowLines(
     readonly wakesOnPick: boolean;
   },
 ): readonly string[] {
-  const summary = host.sandbox === null ? null : host.sandbox.summary;
-  if (summary === null) return [];
+  const { sandbox } = host;
+  if (sandbox === null || sandbox.summary === null) return [];
+  const { summary } = sandbox;
   const terms = teamSandboxTerms(host, context.wakesOnPick);
   if (summary.burst) {
     const creator =
@@ -1045,9 +1071,11 @@ function sandboxRowLines(
         : context.creatorName(summary.createdByAgentId);
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
-    const description = sandboxIdleClockRuns(summary)
-      ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
-      : made;
+    const idle = agentSandboxIdleClause(
+      summary,
+      sandbox.cachedListOnly === true ? null : sandbox.state,
+    );
+    const description = idle === null ? made : `${made} · ${idle}`;
     return terms === null ? [description] : [description, terms];
   }
   const cost =
