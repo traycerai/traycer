@@ -26,6 +26,13 @@ import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/co
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import {
   useBotSettingsDialogStore,
   closeBotSettings,
@@ -395,6 +402,81 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
+  it("renders the Focused decline in the mounted assistant bubble and records the dismissed verdict", async () => {
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const segment = {
+      ...personSend(BLOCK_ID, "", 1),
+      toolName: "proposal",
+      agentMessageSend: null,
+      triggerProposal: PROPOSAL,
+    };
+    const projected = projectCourierTranscript({
+      messages: [
+        { ...makeMessage(0, "user"), content: "Set up the Sentry trigger." },
+        { ...makeMessage(1, "assistant"), segments: [segment] },
+      ],
+      judgingApprovalIds: new Set(),
+      exchangePeers: NO_EXCHANGE_PEERS,
+    });
+    const assistant = projected.find((row) => row.role === "assistant");
+    if (assistant === undefined || assistant.role !== "assistant") {
+      throw new Error("Expected the projected bot proposal bubble.");
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <ChatExpansionTestProviders tileInstanceId="trigger-proposal-focused-test">
+          <ChatStatusReadOnlyContext value={false}>
+            <CourierSkinContext value>
+              <TriggerProposalProvider bot={BOT} hostId={HOST_ID} canEdit>
+                <AssistantMessageBody
+                  turnId={null}
+                  segments={assistant.segments}
+                  backgroundToolBlockIds={new Set<string>()}
+                  runState={null}
+                  messageId="assistant:trigger-proposal-focused"
+                  elapsedStartedAt={0}
+                  turnHasOnlyAutonomousResumeSegments={false}
+                  autonomousResumeOwed={false}
+                  foldedBackgroundEvents={undefined}
+                  showCompletionFooter={false}
+                  pausedDurationMs={0}
+                  pausedSinceMs={null}
+                  completedAt={null}
+                  stopped={null}
+                  meta={null}
+                  manualRungAnchorId={null}
+                  routingSettledNoticeId={null}
+                  nextStepActions={null}
+                  forkAction={null}
+                  interviewDeliveryRetry={null}
+                />
+              </TriggerProposalProvider>
+            </CourierSkinContext>
+          </ChatStatusReadOnlyContext>
+        </ChatExpansionTestProviders>
+      </QueryClientProvider>,
+    );
+
+    const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    expect(state.dismissRequests).toHaveLength(0);
+    fireEvent.click(dismiss);
+    await screen.findByText("Dismissed");
+    expect(state.dismissRequests).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "dismiss",
+      },
+    ]);
+  });
+
   it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {
     const view = mount(PROPOSAL, { canEdit: true, readOnly: false });
     await screen.findByRole("button", { name: "Connect" });
