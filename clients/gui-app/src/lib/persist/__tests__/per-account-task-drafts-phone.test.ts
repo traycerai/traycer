@@ -3337,7 +3337,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     );
     const local = window.localStorage.setItem.bind(window.localStorage);
     const session = window.sessionStorage.setItem.bind(window.sessionStorage);
-    let denied = false;
+    let denials = 0;
     const spy = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation(function (this: Storage, key, value) {
@@ -3346,7 +3346,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           key === pointer &&
           value.includes("one two")
         ) {
-          denied = true;
+          denials++;
           throw new DOMException("quota", "QuotaExceededError");
         }
         (this === window.localStorage ? local : session)(key, value);
@@ -3354,9 +3354,9 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     afterCase(() => {
       spy.mockRestore();
     });
-    return () => {
+    return (count: number) => {
       spy.mockRestore();
-      expect(denied).toBe(true);
+      expect(denials).toBe(count);
       const action = report.mock.calls.find(
         ([message]) => message === "Your draft hasn't been saved.",
       )?.[1]?.action;
@@ -3375,123 +3375,139 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       };
     };
   }
-  it.each(["typing", "queued caret", "later caret", "retry"] as const)(
-    "advances the same stale writer through %s after replacement",
-    async (mode) => {
-      const locks = installFakeWebLocks();
-      afterCase(locks.restore);
-      const first = await loadPhoneModules();
-      signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
-      const composer = first.composerMod.useComposerDraftStore;
-      composer.getState().setSnapshot(ADDRESS, typed("submitted text"), null);
-      await navigator.locks.request(
-        "traycer-account-retirement",
-        () => undefined,
-      );
-      const original =
-        first.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
-      if (original === null) throw new Error("Missing original D");
-      const sibling = await loadPhoneModules();
-      signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
-      const release = locks.holdGrants();
-      composer
+  it.each([
+    "typing",
+    "queued caret",
+    "later caret",
+    "retry",
+    "edit after refusal",
+  ] as const)("advances the same stale writer through %s", async (mode) => {
+    const locks = installFakeWebLocks();
+    afterCase(locks.restore);
+    const first = await loadPhoneModules();
+    signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+    const composer = first.composerMod.useComposerDraftStore;
+    composer.getState().setSnapshot(ADDRESS, typed("submitted text"), null);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const original =
+      first.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (original === null) throw new Error("Missing original D");
+    const sibling = await loadPhoneModules();
+    signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
+    const release = locks.holdGrants();
+    composer
+      .getState()
+      .fenceAndDetachSubmittedDraft(ADDRESS, original, "host-1");
+    composer.getState().completeSubmittedDraftDelete(original);
+    const writer = sibling.composerMod.useComposerDraftStore;
+    writer.getState().setSnapshot(ADDRESS, typed("one"), { from: 1, to: 1 });
+    const moveCaret = () =>
+      writer.getState().setSelection(ADDRESS, { from: 2, to: 2 }, "host-1");
+    if (mode === "queued caret") moveCaret();
+    const refused =
+      mode === "retry" || mode === "edit after refusal"
+        ? await refuseSecondAppend()
+        : null;
+    if (refused !== null) {
+      writer
         .getState()
-        .fenceAndDetachSubmittedDraft(ADDRESS, original, "host-1");
-      composer.getState().completeSubmittedDraftDelete(original);
-      const writer = sibling.composerMod.useComposerDraftStore;
-      writer.getState().setSnapshot(ADDRESS, typed("one"), { from: 1, to: 1 });
-      const moveCaret = () =>
-        writer.getState().setSelection(ADDRESS, { from: 2, to: 2 }, "host-1");
-      if (mode === "queued caret") moveCaret();
-      const refused = mode === "retry" ? await refuseSecondAppend() : null;
-      if (refused !== null) {
-        writer
-          .getState()
-          .setSnapshot(ADDRESS, typed("one two"), { from: 5, to: 5 });
+        .setSnapshot(ADDRESS, typed("one two"), { from: 5, to: 5 });
+      if (mode === "retry")
         writer
           .getState()
           .setSnapshot(ADDRESS, typed("one two three"), { from: 8, to: 8 });
-      }
-      const done = navigator.locks.request(
-        "traycer-account-retirement",
-        () => undefined,
-      );
-      release();
-      await done;
-      const halfway = await loadPhoneModules();
-      signInVerified(halfway.useAuthStore, ACCT_A, EMAIL_A);
-      const saved = halfway.composerMod.readComposerDraftSnapshot(ADDRESS);
-      expect(saved.content).toEqual(typed("one"));
-      expect(saved.draftId).not.toBeNull();
-      expect(saved.draftId).not.toBe(original);
-      if (saved.draftId === null)
-        throw new Error("Missing the replacement identity");
-      if (mode === "later caret") moveCaret();
-      if (refused !== null) {
-        const live = halfway.composerMod.useComposerDraftStore;
-        const replacement = saved.draftId;
-        const retry = refused();
-        live
-          .getState()
-          .fenceAndDetachSubmittedDraft(ADDRESS, replacement, "host-1");
-        live.getState().completeSubmittedDraftDelete(replacement);
-        live.getState().setSnapshot(ADDRESS, typed("another draft"), null);
-        await navigator.locks.request(
-          "traycer-account-retirement",
-          () => undefined,
-        );
-        const other =
-          halfway.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
-        if (other === null) throw new Error("Missing live draft");
-        retry();
-        await navigator.locks.request(
-          "traycer-account-retirement",
-          () => undefined,
-        );
-        expect(
-          halfway.composerMod.readStoredComposerDraftContent(ADDRESS),
-        ).toEqual(typed("another draft"));
-        live.getState().clearDraft(ADDRESS);
-        live.getState().fenceAndDetachSubmittedDraft(ADDRESS, other, "host-1");
-        live.getState().completeSubmittedDraftDelete(other);
-        await navigator.locks.request(
-          "traycer-account-retirement",
-          () => undefined,
-        );
-        const restored = await loadPhoneModules();
-        signInVerified(restored.useAuthStore, ACCT_A, EMAIL_A);
-        const recovered =
-          restored.composerMod.readComposerDraftSnapshot(ADDRESS);
-        expect(recovered.content).toEqual(typed("one two three"));
-        expect(recovered.selection).toEqual({ from: 8, to: 8 });
-        expect([original, replacement, other, null]).not.toContain(
-          recovered.draftId,
-        );
-        expect(recovered.generation).toBeGreaterThan(
-          recovered.syncedGeneration,
-        );
-        return;
-      }
-      if (mode === "typing")
+    }
+    const done = navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    release();
+    await done;
+    const halfway = await loadPhoneModules();
+    signInVerified(halfway.useAuthStore, ACCT_A, EMAIL_A);
+    const saved = halfway.composerMod.readComposerDraftSnapshot(ADDRESS);
+    expect(saved.content).toEqual(typed("one"));
+    expect(saved.draftId).not.toBeNull();
+    expect(saved.draftId).not.toBe(original);
+    if (saved.draftId === null)
+      throw new Error("Missing the replacement identity");
+    if (mode === "later caret") moveCaret();
+    if (refused !== null) {
+      const live = halfway.composerMod.useComposerDraftStore;
+      const replacement = saved.draftId;
+      if (mode === "edit after refusal") {
         writer
           .getState()
-          .setSnapshot(ADDRESS, typed("one two"), { from: 5, to: 5 });
+          .setSnapshot(ADDRESS, typed("one two three"), { from: 8, to: 8 });
+        expect(
+          sibling.composerMod.readComposerDraftSnapshot(ADDRESS).draftId,
+        ).toBe(replacement);
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+      }
+      const retry = refused(mode === "edit after refusal" ? 2 : 1);
+      live
+        .getState()
+        .fenceAndDetachSubmittedDraft(ADDRESS, replacement, "host-1");
+      live.getState().completeSubmittedDraftDelete(replacement);
+      live.getState().setSnapshot(ADDRESS, typed("another draft"), null);
       await navigator.locks.request(
         "traycer-account-retirement",
         () => undefined,
       );
-      const finalTab = await loadPhoneModules();
-      signInVerified(finalTab.useAuthStore, ACCT_A, EMAIL_A);
-      const finalRow = finalTab.composerMod.readComposerDraftSnapshot(ADDRESS);
-      const position = mode === "typing" ? 5 : 2;
-      expect(finalRow).toMatchObject({
-        draftId: saved.draftId,
-        content: typed(mode === "typing" ? "one two" : "one"),
-        selection: { from: position, to: position },
-      });
-      expect(finalRow.generation).toBeGreaterThan(finalRow.syncedGeneration);
-    },
-  );
+      const other =
+        halfway.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+      if (other === null) throw new Error("Missing live draft");
+      retry();
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      expect(
+        halfway.composerMod.readStoredComposerDraftContent(ADDRESS),
+      ).toEqual(typed("another draft"));
+      live.getState().clearDraft(ADDRESS);
+      live.getState().fenceAndDetachSubmittedDraft(ADDRESS, other, "host-1");
+      live.getState().completeSubmittedDraftDelete(other);
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      const restored = await loadPhoneModules();
+      signInVerified(restored.useAuthStore, ACCT_A, EMAIL_A);
+      const recovered = restored.composerMod.readComposerDraftSnapshot(ADDRESS);
+      expect(recovered.content).toEqual(typed("one two three"));
+      expect(recovered.selection).toEqual({ from: 8, to: 8 });
+      expect([original, replacement, other, null]).not.toContain(
+        recovered.draftId,
+      );
+      expect(recovered.generation).toBeGreaterThan(recovered.syncedGeneration);
+      return;
+    }
+    if (mode === "typing")
+      writer
+        .getState()
+        .setSnapshot(ADDRESS, typed("one two"), { from: 5, to: 5 });
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const finalTab = await loadPhoneModules();
+    signInVerified(finalTab.useAuthStore, ACCT_A, EMAIL_A);
+    const finalRow = finalTab.composerMod.readComposerDraftSnapshot(ADDRESS);
+    const position = mode === "typing" ? 5 : 2;
+    expect(finalRow).toMatchObject({
+      draftId: saved.draftId,
+      content: typed(mode === "typing" ? "one two" : "one"),
+      selection: { from: position, to: position },
+    });
+    expect(finalRow.generation).toBeGreaterThan(finalRow.syncedGeneration);
+  });
 
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {
     const parsedClaimed: unknown = structuredClone({

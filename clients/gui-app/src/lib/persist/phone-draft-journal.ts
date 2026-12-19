@@ -230,10 +230,18 @@ export class PhoneDraftJournal {
     );
   }
   replacement(id: string): string {
-    const previous = this.replacements.get(id);
-    if (previous !== undefined && !this.blocked(previous)) return previous;
+    // A refused write can precede another edit made under its replacement.
+    // Follow the writer's retired IDs to one successor so the later edit
+    // updates the same recovery even if both IDs retired before Retry.
+    let tail = id;
+    let next = this.replacements.get(tail);
+    while (next !== undefined) {
+      if (!this.blocked(next)) return next;
+      tail = next;
+      next = this.replacements.get(tail);
+    }
     const fresh = uuid();
-    this.replacements.set(id, fresh);
+    this.replacements.set(tail, fresh);
     return fresh;
   }
   private parseBatch(id: string): Batch | null {
