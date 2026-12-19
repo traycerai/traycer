@@ -383,6 +383,7 @@ function preserveEqualRevisionCreatorOwnership(
   return {
     ...held,
     origin: "own",
+    firstMessageAt: mergeFirstMessageAt(candidate, held),
     docResident: held.docResident ?? candidate.docResident,
     chatKind:
       held.chatKind ??
@@ -420,6 +421,10 @@ function preserveBatchCreatorOwnership(
     origin: isSameRevisionCreatorOwnershipChange(candidate, earlier)
       ? "own"
       : candidate.origin,
+    firstMessageAt:
+      candidate.ownerEpoch === earlier.ownerEpoch
+        ? mergeFirstMessageAt(candidate, earlier)
+        : candidate.firstMessageAt,
     docResident: candidate.docResident ?? earlier.docResident,
     chatKind:
       candidate.chatKind ??
@@ -501,6 +506,26 @@ function fillsMissingExternal(
   );
 }
 
+/**
+ * First acceptance belongs to one copy of the chat. List and stream rows
+ * carry no precision marker, so two numbers at the same revision cannot
+ * establish which time is more precise.
+ */
+function mergeFirstMessageAt(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow["firstMessageAt"] {
+  const incoming = candidate.firstMessageAt;
+  if (candidate.revision < held.revision || incoming === undefined)
+    return held.firstMessageAt;
+  if (
+    typeof held.firstMessageAt === "number" &&
+    (incoming === null || candidate.revision === held.revision)
+  )
+    return held.firstMessageAt;
+  return incoming;
+}
+
 function fillLandedChatFacts(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -508,6 +533,7 @@ function fillLandedChatFacts(
   const fillExternal = fillsMissingExternal(candidate, held);
   return {
     ...held,
+    firstMessageAt: mergeFirstMessageAt(candidate, held),
     chatKind:
       held.chatKind ??
       (held.external !== null &&
@@ -525,23 +551,11 @@ function fillLandedChatFacts(
   };
 }
 
-/**
- * An admitted row retains the immutable kind and external metadata that an
- * older projection cannot state. An equal-revision fill changes only the
- * missing facts.
- */
+/** A replacement can omit facts already known about this copy. */
 function landedChatRow(
   candidate: HeldChatRecordRow,
-  held: HeldChatRecordRow | undefined,
-  replacesHeld: (
-    candidate: HeldChatRecordRow,
-    held: HeldChatRecordRow,
-  ) => boolean,
+  held: HeldChatRecordRow,
 ): HeldChatRecordRow {
-  if (held === undefined) return candidate;
-  if (!replacesHeld(candidate, held)) {
-    return fillLandedChatFacts(candidate, held);
-  }
   const carryExternal =
     (candidate.external === null || candidate.external === undefined) &&
     canCarryExternal(candidate, held);
@@ -551,6 +565,7 @@ function landedChatRow(
   }
   return {
     ...candidate,
+    firstMessageAt: mergeFirstMessageAt(candidate, held),
     chatKind:
       external !== null && external !== undefined && held.chatKind !== "thread"
         ? candidate.chatKind
@@ -560,8 +575,8 @@ function landedChatRow(
   };
 }
 
-/** {@link snapshotReplacesHeld}, or an equal-revision fill of a missing fact. */
-function chatRowSupersedesOnSnapshot(
+/** Whether a snapshot can confirm the held external-thread facts. */
+function snapshotCanConfirmExternal(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
@@ -800,34 +815,22 @@ export function createChatRecordTable(
         ),
       supersedesOnSnapshot: (candidate, held) =>
         viewerChangeReplacesHeld(candidate, held) ||
-        chatRowSupersedesOnSnapshot(candidate, held),
-      /**
-       * The bare guard, and deliberately NOT the snapshot rule - the twin
-       * shares one function across both paths and this plane must not. Neither
-       * waiver above survives here: both rest on "a later ANSWER is a fresher
-       * read of the same map", and a delta is not a read of that map at all.
-       * See {@link snapshotReplacesHeld}'s closing section. A same-revision
-       * row that fills a missing kind or external fact lands on both paths:
-       * it arrives merged into the held row and moves nothing else.
-       */
-      supersedesOnUpsert: (candidate, held) =>
-        upsertReplacesHeld(candidate, held) ||
+        snapshotReplacesHeld(candidate, held),
+      supersedesOnUpsert: upsertReplacesHeld,
+      refinesRow: (candidate, held) =>
         fillsMissingKind(candidate, held) ||
-        fillsMissingExternal(candidate, held),
+        fillsMissingExternal(candidate, held) ||
+        (candidate.revision === held.revision &&
+          mergeFirstMessageAt(candidate, held) !== held.firstMessageAt),
       landedRow: (candidate, held, rule) => {
         // A later copy of the chat carries nothing of the one it replaces.
-        const landed =
-          rule === "watermark"
-            ? candidate
-            : landedChatRow(
-                candidate,
-                held,
-                rule === "snapshot"
-                  ? (row, heldRow) =>
-                      viewerChangeReplacesHeld(row, heldRow) ||
-                      snapshotReplacesHeld(row, heldRow)
-                  : upsertReplacesHeld,
-              );
+        let landed = candidate;
+        if (held !== undefined && rule !== "watermark") {
+          landed =
+            rule === "refinement"
+              ? fillLandedChatFacts(candidate, held)
+              : landedChatRow(candidate, held);
+        }
         const key = chatRefKey(candidate);
         if (
           pendingExternalConfirmation.has(key) &&
@@ -1014,7 +1017,7 @@ export function createChatRecordTable(
         if (
           candidate.revision < row.revision &&
           !viewerChangeReplacesHeld(candidate, row) &&
-          !chatRowSupersedesOnSnapshot(candidate, row)
+          !snapshotCanConfirmExternal(candidate, row)
         ) {
           pendingExternalConfirmation.add(key);
           return row;
@@ -1025,7 +1028,7 @@ export function createChatRecordTable(
         }
         if (
           !viewerChangeReplacesHeld(candidate, row) &&
-          !chatRowSupersedesOnSnapshot(candidate, row)
+          !snapshotCanConfirmExternal(candidate, row)
         ) {
           pendingExternalConfirmation.add(key);
           return row;
