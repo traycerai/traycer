@@ -261,6 +261,16 @@ export function TaskMoveFinalView(props: {
           {model.after}
         </DialogDescription>
       </DialogHeader>
+      {model.paused.length === 0 ? null : (
+        <div
+          className="flex flex-col gap-2 px-5 pb-4 text-ui-sm text-muted-foreground"
+          data-testid="task-move-paused"
+        >
+          {model.paused.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      )}
       <DialogFooter>
         <Button type="button" onClick={props.onDone}>
           Done

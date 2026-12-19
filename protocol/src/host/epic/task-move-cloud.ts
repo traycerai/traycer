@@ -409,6 +409,22 @@ export const taskMoveSchema = lazySchema(() =>
      * `null` once the move is not `requested`. Absent from an older server.
      */
     expiresAt: z.number().int().nonnegative().nullable().optional(),
+    /**
+     * Present once the move is done: the agents whose connector thread the
+     * move paused, because the new owner has not connected that workspace
+     * (Slack) or because a site connects to one owner at a time (Jira). A
+     * service this build does not know reads as `unknown`. Carries no thread
+     * title or link. Absent from an older server.
+     */
+    pausedThreads: z
+      .array(
+        z.object({
+          chatId: idSchema,
+          provider: lenient(["slack", "jira"], "unknown"),
+        }),
+      )
+      .max(MAX_ITEMS)
+      .optional(),
   }),
 );
 export type TaskMove = z.infer<typeof taskMoveSchema>;

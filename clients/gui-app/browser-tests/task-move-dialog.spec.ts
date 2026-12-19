@@ -189,6 +189,20 @@ test("a finished move says where it went", async ({ page }, testInfo) => {
   await picture(page, testInfo, "done");
 });
 
+test("a finished move names the agents whose thread or issue it paused", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "done-paused");
+  const paused = page.getByTestId("task-move-paused");
+  await expect(paused).toContainText(
+    "The Slack threads for “Find the p99 regression” and “Bisect checkout-api deploys” are paused. Acme Platform has not connected that Slack workspace, or not that channel.",
+  );
+  await expect(paused).toContainText(
+    "The Jira issue for “Write the incident summary” is paused. A Jira site connects to one owner at a time.",
+  );
+  await picture(page, testInfo, "done-paused");
+});
+
 test("a cancelled move says nothing changed", async ({ page }, testInfo) => {
   await openTask(page, "cancelled");
   await expect(

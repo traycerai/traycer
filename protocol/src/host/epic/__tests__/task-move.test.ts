@@ -202,6 +202,37 @@ describe("task move cloud routes", () => {
     expect(older.reposNeededOnTarget).toBeUndefined();
   });
 
+  it("names the agents whose connector thread a move paused, and reads an older answer without them", () => {
+    const done = {
+      moveId: MOVE_ID,
+      from: { kind: "personal", userId: "user-1" },
+      to: { kind: "team", environmentId: "env-1" },
+      targetHostId: "host-2",
+      state: "done",
+      endReason: "moved",
+      chats: [],
+      folders: [],
+    };
+    const answer = taskMoveResponseSchema.parse({
+      move: {
+        ...done,
+        pausedThreads: [
+          { chatId: "chat-1", provider: "slack" },
+          { chatId: "chat-2", provider: "jira" },
+          { chatId: "chat-3", provider: "linear" },
+        ],
+      },
+    });
+    expect(answer.move?.pausedThreads).toEqual([
+      { chatId: "chat-1", provider: "slack" },
+      { chatId: "chat-2", provider: "jira" },
+      { chatId: "chat-3", provider: "unknown" },
+    ]);
+    expect(
+      taskMoveResponseSchema.parse({ move: done }).move?.pausedThreads,
+    ).toBeUndefined();
+  });
+
   it("reads the newer blocking reasons and refusal as themselves", () => {
     const preview = taskMovePreviewResponseSchema.parse({
       refusals: ["CHAT_NOT_MOVABLE"],

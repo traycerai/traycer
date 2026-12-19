@@ -120,6 +120,7 @@ The dialog reads **Moved to _team_**.
 - The Task appears for everyone in the team.
 - Your computer keeps its old copies of the moved agents for 7 days, then removes them.
 - If a computer was off during the move, its copy of those agents stays on it, read-only. It is not removed automatically.
+- A Slack thread linked to a moved agent carries on if the new owner has connected the same Slack workspace and channel. Otherwise it is paused. A Jira issue is always paused, because a Jira site connects to one owner at a time. The dialog names the agents whose thread or issue is paused.
 
 ## Move a Task Out of a Team
 

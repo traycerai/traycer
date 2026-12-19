@@ -54,7 +54,8 @@ import "@/index.css";
  * agent's old copy), `copied` (a folder with no remote copied), `change`,
  * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
- * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `cancelled`, `stale` (a tab left on the old
+ * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
+ * threads and a Jira issue it paused), `cancelled`, `stale` (a tab left on the old
  * computer), `stale-copy` (that tab offering to delete the copy left there),
  * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
  * task: `person` (an Admin picks a member), `waiting` (the request's line on
@@ -507,6 +508,19 @@ const WEB_PACKED: TaskMove["folders"] = [
  * Each state as the server can answer it: before the owner changes, agents
  * reach `adopted` at most; `rekeyed` comes only after (`committed`, `done`).
  */
+const MOVE_DONE_BASE = sampleMove(
+  "done",
+  ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
+  [
+    FOLDERS_READY[0],
+    {
+      sourceHostId: LAPTOP,
+      folderPath: "/Users/anurag/code/web",
+      state: "skipped",
+    },
+  ],
+);
+
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
   Object.entries({
     moving: sampleMove(
@@ -546,18 +560,15 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
       ["rekeyed", "rekeyed", "adopted", "adopted", "adopted"],
       FOLDERS_READY,
     ),
-    done: sampleMove(
-      "done",
-      ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
-      [
-        FOLDERS_READY[0],
-        {
-          sourceHostId: LAPTOP,
-          folderPath: "/Users/anurag/code/web",
-          state: "skipped",
-        },
+    done: MOVE_DONE_BASE,
+    "done-paused": {
+      ...MOVE_DONE_BASE,
+      pausedThreads: [
+        { chatId: "a1", provider: "slack" },
+        { chatId: "a2", provider: "slack" },
+        { chatId: "a4", provider: "jira" },
       ],
-    ),
+    },
     cancelled: sampleMove(
       "cancelled",
       ["pending", "pending", "pending", "pending", "pending"],
@@ -694,7 +705,7 @@ function MovingFixture(): ReactElement {
       </SampleTask>
     );
   }
-  if (STATE === "done") {
+  if (STATE === "done" || STATE === "done-paused") {
     return (
       <SampleTask top={null} composer={OPEN_COMPOSER}>
         <TaskMoveSurfaceLayer>

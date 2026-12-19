@@ -356,6 +356,43 @@ export interface TaskMoveFinalModel {
   readonly before: string;
   readonly where: string;
   readonly after: string;
+  /** Connector threads the move paused, one line per service. */
+  readonly paused: ReadonlyArray<string>;
+}
+
+/**
+ * The agents whose Slack thread or Jira issue the move paused, by the titles
+ * the viewer sees in the task; an agent the viewer cannot see is left out.
+ */
+function pausedLines(
+  move: TaskMove,
+  surroundings: TaskMoveSurroundings,
+): ReadonlyArray<string> {
+  const byProvider = new Map<string, string[]>();
+  for (const thread of move.pausedThreads ?? []) {
+    const title = surroundings.agentTitles.get(thread.chatId);
+    if (title === undefined) continue;
+    byProvider.set(thread.provider, [
+      ...(byProvider.get(thread.provider) ?? []),
+      `“${title}”`,
+    ]);
+  }
+  const owner =
+    move.to.kind === "personal" && acceptedByViewer(move, surroundings.viewer)
+      ? "You have"
+      : `${surroundings.toName} has`;
+  return [...byProvider].map(([provider, titles]) => {
+    const one = titles.length === 1;
+    const agents = listWords(titles);
+    const isAre = one ? "is" : "are";
+    if (provider === "slack") {
+      return `The Slack ${one ? "thread" : "threads"} for ${agents} ${isAre} paused. ${owner} not connected that Slack workspace, or not that channel.`;
+    }
+    if (provider === "jira") {
+      return `The Jira ${one ? "issue" : "issues"} for ${agents} ${isAre} paused. A Jira site connects to one owner at a time.`;
+    }
+    return `${one ? "A connected thread" : "Connected threads"} for ${agents} ${isAre} paused.`;
+  });
 }
 
 export function buildTaskMoveFinalModel(
@@ -386,6 +423,7 @@ export function buildTaskMoveFinalModel(
     before: `${owns} ${agents} on `,
     where,
     after: `.${codeLine}`,
+    paused: pausedLines(move, surroundings),
   };
 }
 

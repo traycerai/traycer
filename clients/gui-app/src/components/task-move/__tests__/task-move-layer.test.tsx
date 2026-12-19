@@ -367,6 +367,67 @@ describe("TaskMoveLayer", () => {
   );
 });
 
+describe("connector threads a move paused", () => {
+  function finish(
+    to: TaskMove["to"],
+    pausedThreads: TaskMove["pausedThreads"],
+    viewerId: string,
+  ): void {
+    harness.surroundings = surroundingsOf({
+      agentTitles: new Map([
+        ["chat-1", "Find the p99 regression"],
+        ["chat-2", "Bisect deploys"],
+        ["chat-3", "Write the summary"],
+      ]),
+      viewer: { userId: viewerId, adminOfEnvironmentIds: new Set() },
+    });
+    harness.move = moveIn("preparing", { to });
+    const rerender = mount();
+    harness.move = moveIn("done", { to, pausedThreads });
+    rerender();
+  }
+
+  it("names each paused thread by its agent, joins agents of one service, and skips an agent the viewer cannot see", () => {
+    finish(
+      { kind: "team", environmentId: "env-acme" },
+      [
+        { chatId: "chat-1", provider: "slack" },
+        { chatId: "chat-2", provider: "slack" },
+        { chatId: "chat-hidden", provider: "slack" },
+        { chatId: "chat-3", provider: "jira" },
+        { chatId: "chat-2", provider: "unknown" },
+      ],
+      "user-me",
+    );
+    expect(
+      [...screen.getByTestId("task-move-paused").querySelectorAll("p")].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual([
+      "The Slack threads for “Find the p99 regression” and “Bisect deploys” are paused. Acme has not connected that Slack workspace, or not that channel.",
+      "The Jira issue for “Write the summary” is paused. A Jira site connects to one owner at a time.",
+      "A connected thread for “Bisect deploys” is paused.",
+    ]);
+  });
+
+  it("tells the person who took the task that they have not connected the workspace", () => {
+    finish(
+      { kind: "personal", userId: "user-dana" },
+      [{ chatId: "chat-1", provider: "slack" }],
+      "user-dana",
+    );
+    expect(screen.getByTestId("task-move-paused").textContent).toBe(
+      "The Slack thread for “Find the p99 regression” is paused. You have not connected that Slack workspace, or not that channel.",
+    );
+  });
+
+  it("says nothing when the server names no paused thread", () => {
+    finish({ kind: "team", environmentId: "env-acme" }, undefined, "user-me");
+    expect(screen.getByRole("dialog", { name: "Moved to Acme" })).toBeTruthy();
+    expect(screen.queryByTestId("task-move-paused")).toBeNull();
+  });
+});
+
 describe("a request waiting on the task", () => {
   const request = (): TaskMove =>
     moveIn("requested", {
