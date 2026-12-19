@@ -565,7 +565,7 @@ describe("agent conversation landing and tile context", () => {
       return mounted;
     }
 
-    it("shows the line once this app has deleted the chat the tab saw on that side, and keeps the list", () => {
+    it("shows no line even once this app has deleted the chat the tab saw held on that side, and keeps the list", () => {
       const { handle } = mountUnarchived(OWNED_CHATS);
       const listBefore = screen.getByTestId("conversation-list");
 
@@ -579,8 +579,30 @@ describe("agent conversation landing and tile context", () => {
         ],
       });
 
-      expect(screen.getByText(GONE_LINE)).toBeTruthy();
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
       expect(screen.getByTestId("conversation-list")).toBe(listBefore);
+    });
+
+    it("shows no line when a tab's side is another host's archived chat and this app deletes the same-id chat it holds", () => {
+      const { handle } = mountUnarchived(OWNED_CHATS);
+
+      act(() => {
+        handle.store.getState().applyConfirmedChatMutation({
+          kind: "remove",
+          ownerUserId: "user-a",
+          originHostId: "host-a",
+          chatId: "changelog",
+        });
+        handle.store.setState({
+          chats: {
+            allIds: ["launch"],
+            byId: { launch: OWNED_CHATS[0] },
+          },
+        });
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+      expect(graph.messages.at(-1)).toHaveLength(1);
     });
 
     it("shows no line for a bare retraction of an id another host's chat may share", () => {

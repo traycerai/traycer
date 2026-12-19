@@ -13,6 +13,7 @@ import {
   lookupFailure,
   lookupRow,
   openLookupSession,
+  requestContextFor,
   signInLookupViewer,
   type LookupHost,
   type LookupReply,
@@ -53,7 +54,7 @@ function rowFor(chatId: string, title: string): LookupReply {
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13);
+  host = createLookupHost(13, LOOKUP_VIEWER);
 });
 
 afterEach(() => {
@@ -66,7 +67,7 @@ afterEach(() => {
 });
 
 describe("a reply to a read by id", () => {
-  it("is dropped whole after the viewer changes, and its id is read again", async () => {
+  it("is dropped whole after the viewer changes, and its id goes out only once a session for the new viewer attaches", async () => {
     const late = gated();
     host.answer = late.answer;
     attach(host);
@@ -75,9 +76,49 @@ describe("a reply to a read by id", () => {
 
     signInLookupViewer("user-b");
     late.release[0](rowFor("a", "late"));
+    const switched = createLookupHost(13, "user-b");
+    switched.answer = allAbsent;
+    attach(switched);
 
-    await expect.poll(() => host.requests).toEqual([["a"], ["a"]]);
+    await expect.poll(() => switched.requests).toEqual([["a"]]);
+    expect(host.requests).toEqual([["a"]]);
     expect(session.store.getState().chats.allIds).toEqual([]);
+    switched.queryClient.clear();
+  });
+
+  it("sends nothing through a session whose host client sends as another user", async () => {
+    host.transport.client?.setRequestContext(requestContextFor("someone-else"));
+    attach(host);
+    ensureChatsHeld(session.store, ["a"]);
+    const sender = createLookupHost(13, LOOKUP_VIEWER);
+    sender.answer = allAbsent;
+    attach(sender);
+
+    await expect.poll(() => sender.requests).toEqual([["a"]]);
+    expect(host.requests).toEqual([]);
+    sender.queryClient.clear();
+  });
+
+  it("never retries through a host client that has come to send as another user, and its id goes out through the next session for the viewer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["a"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests).toEqual([["a"]]);
+
+    host.transport.client?.setRequestContext(requestContextFor("someone-else"));
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([["a"]]);
+    const sender = createLookupHost(13, LOOKUP_VIEWER);
+    sender.answer = allAbsent;
+    attach(sender);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(sender.requests).toEqual([["a"]]);
+    sender.queryClient.clear();
   });
 
   it("is dropped whole after the absent ids are forgotten, and its id is read again", async () => {
@@ -95,6 +136,78 @@ describe("a reply to a read by id", () => {
   });
 });
 
+describe("a reply to a read by id that a stream write overtook", () => {
+  /** A stream upsert for `chatId`, which moves what the task lists for it. */
+  function streamUpsert(chatId: string): void {
+    session.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "upsert",
+        epicId: session.store.getState().epicId,
+        record: lookupRow(chatId, {}),
+      },
+      LOOKUP_VIEWER,
+    );
+  }
+
+  async function answerSettled(): Promise<void> {
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+  }
+
+  it("does not record an id absent that the stream named while the read was out, and reads it again", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    streamUpsert("x");
+    late.release[0](allAbsent(["x"]));
+    await answerSettled();
+    host.answer = allAbsent;
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
+  it("does not settle an id as not a chat that the stream named while the read was out, and reads it again", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    streamUpsert("x");
+    late.release[0]({ kind: "rows", chats: [], absent: [], notChat: ["x"] });
+    await answerSettled();
+    host.answer = allAbsent;
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
+  it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {
+    host.answer = () => ({
+      kind: "rows",
+      chats: [],
+      absent: [],
+      notChat: ["x"],
+    });
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => host.requests).toEqual([["x"]]);
+    await answerSettled();
+    const other = createLookupHost(13, LOOKUP_VIEWER);
+    other.answer = allAbsent;
+    attach(other);
+
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => other.requests).toEqual([["x"]]);
+    expect(host.requests).toEqual([["x"]]);
+    other.queryClient.clear();
+  });
+});
+
 describe("a read by id when the session that sends it is replaced", () => {
   it("is not applied from the old sender's late answer, and the new sender reads the ids", async () => {
     const late = gated();
@@ -102,7 +215,7 @@ describe("a read by id when the session that sends it is replaced", () => {
     attach(host);
     ensureChatsHeld(session.store, ["a"]);
     await expect.poll(() => late.release.length).toBe(1);
-    const replacement = createLookupHost(13);
+    const replacement = createLookupHost(13, LOOKUP_VIEWER);
     replacement.answer = () => rowFor("a", "from the new sender");
 
     attach(replacement);
@@ -127,7 +240,7 @@ describe("a read by id when the session that sends it is replaced", () => {
     ensureChatsHeld(session.store, ["a"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests).toEqual([["a"]]);
-    const replacement = createLookupHost(13);
+    const replacement = createLookupHost(13, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
 
     attach(replacement);
@@ -196,7 +309,7 @@ describe("a lasting refusal of a read by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests.slice(1)).toEqual([["control"]]);
 
-    const replacement = createLookupHost(13);
+    const replacement = createLookupHost(13, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
     attach(replacement);
     ensureChatsHeld(session.store, ["refused"]);

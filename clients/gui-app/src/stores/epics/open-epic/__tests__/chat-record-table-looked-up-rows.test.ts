@@ -128,4 +128,64 @@ describe("a table applying the rows a read by id answered", () => {
 
     expect(published).toBeNull();
   });
+
+  it("shows a team host's environment-owned row before the first list answer", () => {
+    const table = tableFor({ current: VIEWER });
+
+    const published = table.applyLookedUpRows(
+      [
+        record({
+          chatId: "team-chat",
+          ownerUserId: "env_team",
+          title: "Team",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      VIEWER,
+    );
+
+    expect(published?.chatRecords.allIds).toEqual(["team-chat"]);
+    expect(published?.chatRecords.byId["team-chat"].title).toBe("Team");
+  });
+
+  it("does not admit the previous viewer's team-host rows to the next viewer before their first list answer", () => {
+    const viewer: { current: string | null } = { current: VIEWER };
+    const table = tableFor(viewer);
+    const teamRow = (chatId: string) =>
+      record({ chatId, ownerUserId: "env_team", title: chatId });
+    table.applyRecords([teamRow("chat-a")], null);
+    expect(table.current().allIds).toEqual(["chat-a"]);
+
+    viewer.current = "user-b";
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-1",
+      record: teamRow("chat-x"),
+    });
+    expect(table.current().allIds).toEqual([]);
+    table.applyLookedUpRows([teamRow("chat-b")], "user-b");
+    expect(table.current().allIds).toEqual([]);
+
+    table.applyRecords([teamRow("chat-b")], table.ingestSeq());
+
+    expect(table.current().allIds).toEqual(["chat-b"]);
+  });
+
+  it("holds a row whose chat id is __proto__ as an entry of its own, once the list has answered", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyRecords([record({ chatId: "listed", title: "Listed" })], null);
+
+    const published = table.applyLookedUpRows(
+      [record({ chatId: "__proto__", title: "Proto" })],
+      VIEWER,
+    );
+
+    const byId = published?.chatRecords.byId ?? {};
+    expect(Object.hasOwn(byId, "__proto__")).toBe(true);
+    expect(Object.entries(byId).map(([id, chat]) => [id, chat.title])).toEqual([
+      ["listed", "Listed"],
+      ["__proto__", "Proto"],
+    ]);
+  });
 });

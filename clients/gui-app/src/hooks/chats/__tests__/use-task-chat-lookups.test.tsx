@@ -86,7 +86,7 @@ function serve(rows: ReadonlyMap<string, ChatRecordSummaryV112>): void {
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13);
+  host = createLookupHost(13, LOOKUP_VIEWER);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
 });
@@ -259,6 +259,32 @@ describe("the chats a tab of the task shows", () => {
 
     expect(view.result.current).toBe(false);
   });
+
+  it.each([
+    [
+      "the list read failed",
+      { chatRecordListReaders: 1, chatRecordListFailed: true },
+    ],
+    [
+      "no tab is reading the list",
+      { chatRecordListReaders: 0, chatRecordListFailed: false },
+    ],
+  ])(
+    "leaves an unheld chat pending when %s while only unarchived chats are listed, and not once every chat is listed",
+    (_title, facts) => {
+      session.store.setState(facts);
+      const view = renderHook(() => useChatViewPending("unheld-chat", false), {
+        wrapper,
+      });
+      expect(view.result.current).toBe(true);
+
+      act(() => {
+        session.store.setState({ chatListCoverage: "whole" });
+      });
+
+      expect(view.result.current).toBe(false);
+    },
+  );
 
   it("reads a chat whose id holds a newline exactly as it is", async () => {
     serve(new Map([["a\nb", lookupRow("a\nb", {})]]));

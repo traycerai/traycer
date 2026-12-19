@@ -12,6 +12,7 @@ import {
   CHAT_RECORD_SELECT_LIST_MINOR,
   LIST_CHAT_RECORDS_MAX_IDS,
   rowsAnswerForIds,
+  type ChatRecordSummaryV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -21,6 +22,7 @@ import {
 } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 import { GUI_PROJECTS_EPIC_DOC_REPLICA } from "@/stores/epics/open-epic/projection-helpers";
@@ -110,6 +112,14 @@ interface SentBatch {
   readonly sender: ChatLookupTransport;
   readonly authority: string;
   readonly absentIdsGeneration: number;
+  /** The task's record facts when it left, to tell what changed while it was out. */
+  readonly refs: ChatRecordRefs;
+}
+
+/** A parent a read's walk still owes, at its depth, under the authority it was found under. */
+interface WalkDemand {
+  readonly depth: number;
+  readonly authority: string;
 }
 
 interface InFlightRead {
@@ -128,6 +138,12 @@ interface ChatLookupReader {
    */
   readonly depths: Map<string, number>;
   readonly settled: Map<string, Settlement>;
+  /**
+   * Parents a walk found and has not had a verdict for, asked again with
+   * every ask, so one whose read failed is not lost once it may be read
+   * again: nothing else asks for a parent only a walk names.
+   */
+  readonly walkDemand: Map<string, WalkDemand>;
   inFlight: InFlightRead | null;
   pumpScheduled: boolean;
 }
@@ -143,6 +159,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     queued: new Set(),
     depths: new Map(),
     settled: new Map(),
+    walkDemand: new Map(),
     inFlight: null,
     pumpScheduled: false,
   };
@@ -156,12 +173,37 @@ function sendingTransport(
   return reader.transports.at(-1) ?? null;
 }
 
+/** The signed-in viewer, spelled as the task's store and its list read it. */
+function currentViewerId(): string {
+  return useAuthStore.getState().contextMetadata?.userId ?? "";
+}
+
 /**
  * The viewer and the list's epoch an answer is read under. A re-pointed
  * session is another store, so another reader.
  */
 function authorityOf(state: OpenEpicState): string {
-  return `${String(currentViewerGeneration())}:${String(state.absentIdsGeneration)}`;
+  return JSON.stringify([
+    currentViewerGeneration(),
+    currentViewerId(),
+    state.absentIdsGeneration,
+  ]);
+}
+
+/**
+ * Whether `transport` may send for the viewer signed in now: it was attached
+ * for that viewer, and its host client sends with that viewer's credentials.
+ */
+function sendsForViewer(
+  transport: ChatLookupTransport,
+  readiness: ReactiveHostReadiness,
+): boolean {
+  const viewer = currentViewerId();
+  return (
+    viewer.length > 0 &&
+    transport.viewerUserId === viewer &&
+    readiness.requestContextUserId === viewer
+  );
 }
 
 const identities = new WeakMap<object, number>();
@@ -209,9 +251,15 @@ function refsStampOf(refs: ChatRecordRefs, id: string): string {
   return JSON.stringify([entries, removedAt]);
 }
 
-function notChatEvidence(state: OpenEpicState, id: string): string {
+/** What a `notChat` verdict for `id` was given under: who asked, and the id's record facts. */
+function notChatEvidence(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  id: string,
+): string {
   return JSON.stringify([
     authorityOf(state),
+    senderKeyOf(reader),
     refsStampOf(state.chatRecordRefs, id),
   ]);
 }
@@ -229,7 +277,7 @@ function settlementHolds(
         settlement.snapshotSequence === state.chatRecordSnapshotSequence
       );
     case "notChat":
-      return settlement.evidence === notChatEvidence(state, id);
+      return settlement.evidence === notChatEvidence(reader, state, id);
     case "failed":
       return (
         settlement.authority === authorityOf(state) &&
@@ -284,10 +332,8 @@ export function ensureChatsHeld(
   store: StoreApi<OpenEpicState>,
   ids: readonly string[],
 ): void {
-  enqueue(
-    readerOf(store),
-    ids.map((id) => [id, 0] as const),
-  );
+  const reader = readerOf(store);
+  enqueue(reader, [...ids.map((id) => [id, 0] as const), ...walkAsks(reader)]);
 }
 
 /**
@@ -304,13 +350,36 @@ export function ensureChatParentsHeld(
   }>,
 ): void {
   const reader = readerOf(store);
-  enqueue(
-    reader,
-    parents.map(({ chatId, parentId }) => {
+  enqueue(reader, [
+    ...parents.map(({ chatId, parentId }) => {
       const below = reader.depths.get(chatId);
       return [parentId, below === undefined ? 0 : below + 1] as const;
     }),
-  );
+    ...walkAsks(reader),
+  ]);
+}
+
+/**
+ * The parents walks still owe, dropping each one held, answered `absent`,
+ * retracted, or found under another viewer or epoch.
+ */
+function walkAsks(reader: ChatLookupReader): Array<readonly [string, number]> {
+  const state = reader.store.getState();
+  const authority = authorityOf(state);
+  const asks: Array<readonly [string, number]> = [];
+  for (const [id, demand] of reader.walkDemand) {
+    if (
+      demand.authority !== authority ||
+      Object.hasOwn(state.chats.byId, id) ||
+      state.absentIds.has(id) ||
+      Object.hasOwn(state.chatRetractions, id)
+    ) {
+      reader.walkDemand.delete(id);
+      continue;
+    }
+    asks.push([id, demand.depth]);
+  }
+  return asks;
 }
 
 function enqueue(
@@ -358,7 +427,9 @@ function pump(reader: ChatLookupReader): void {
   }
   const readiness = readHostReadiness(transport.client);
   if (transport.client === null || !readiness.canExecute) return;
-  if (transport.viewerUserId.length === 0) return;
+  // A session attached for the viewer before a switch waits for its tab to
+  // attach the new one.
+  if (!sendsForViewer(transport, readiness)) return;
   const served = servesLookups(readiness);
   // Not negotiated yet: the mount asks again once it is.
   if (served === null) return;
@@ -392,6 +463,7 @@ function send(
     sender: transport,
     authority: authorityOf(state),
     absentIdsGeneration: state.absentIdsGeneration,
+    refs: state.chatRecordRefs,
   };
   const options = hostQueryOptions<
     HostRpcRegistry,
@@ -473,6 +545,7 @@ function stillSending(reader: ChatLookupReader, sent: SentBatch): boolean {
   return (
     transport !== null &&
     sameSender(transport, sent.sender) &&
+    sendsForViewer(transport, readHostReadiness(transport.client)) &&
     state.chatListCoverage !== "whole" &&
     sent.authority === authorityOf(state)
   );
@@ -514,6 +587,12 @@ function settle(
     return;
   }
   const state = reader.store.getState();
+  // A stream write or a snapshot that named an id while the read was out is
+  // newer than the read's `absent` or `notChat` for it: neither verdict is
+  // kept, and the id is asked again.
+  const unchangedSinceSent = (id: string): boolean =>
+    sent.refs === state.chatRecordRefs ||
+    refsStampOf(sent.refs, id) === refsStampOf(state.chatRecordRefs, id);
   state.applyLookedUpChatRows(answer.chats, sent.sender.viewerUserId);
   for (const row of answer.chats) {
     reader.settled.set(row.chatId, {
@@ -521,27 +600,50 @@ function settle(
       authority: sent.authority,
       snapshotSequence: state.chatRecordSnapshotSequence,
     });
+    reader.walkDemand.delete(row.chatId);
   }
-  state.recordAbsentChatIds(answer.absent, sent.absentIdsGeneration);
+  state.recordAbsentChatIds(
+    answer.absent.filter(unchangedSinceSent),
+    sent.absentIdsGeneration,
+  );
   for (const id of answer.notChat ?? []) {
+    if (!unchangedSinceSent(id)) continue;
     reader.settled.set(id, {
       kind: "notChat",
-      evidence: notChatEvidence(state, id),
+      evidence: notChatEvidence(reader, state, id),
     });
+    reader.walkDemand.delete(id);
   }
-  // The parents a row names that the task does not hold, until a held row, a
-  // root, an id already answered (a cycle), one the viewer may not see, or
-  // the depth bound.
+  walkParents(reader, sent, answer.chats);
+}
+
+/**
+ * Asks for the parents `rows` name that the task does not hold, until a held
+ * row, a root, an id already answered (a cycle), one the viewer may not see,
+ * or the depth bound. Each is owed until it gets a verdict.
+ */
+function walkParents(
+  reader: ChatLookupReader,
+  sent: SentBatch,
+  rows: readonly ChatRecordSummaryV112[],
+): void {
+  const state = reader.store.getState();
   const parents: Array<readonly [string, number]> = [];
-  for (const row of answer.chats) {
+  for (const row of rows) {
     const depth = (reader.depths.get(row.chatId) ?? 0) + 1;
+    if (depth > CHAT_LOOKUP_PARENT_DEPTH) continue;
     for (const parent of [row.threadOf ?? null, row.parentChatId]) {
       if (
-        parent !== null &&
-        !Object.hasOwn(state.artifacts.byId, parent) &&
-        !Object.hasOwn(state.deletedArtifacts.byId, parent)
+        parent === null ||
+        Object.hasOwn(state.artifacts.byId, parent) ||
+        Object.hasOwn(state.deletedArtifacts.byId, parent)
       ) {
-        parents.push([parent, depth]);
+        continue;
+      }
+      parents.push([parent, depth]);
+      const owed = reader.walkDemand.get(parent);
+      if (owed === undefined || depth < owed.depth) {
+        reader.walkDemand.set(parent, { depth, authority: sent.authority });
       }
     }
   }

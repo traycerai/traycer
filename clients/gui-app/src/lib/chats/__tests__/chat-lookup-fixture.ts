@@ -7,10 +7,12 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { ChatLookupTransport } from "@/lib/chats/ensure-chats-held";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -73,10 +75,19 @@ export function signInLookupViewer(userId: string): void {
     );
 }
 
+/** A request context for `userId`, as a host client signed in as them sends with. */
+export function requestContextFor(userId: string): RequestContext {
+  const base = createAuthenticatedUserFixture(undefined);
+  return createRequestContextFixture({
+    user: { ...base, user: { ...base.user, id: userId } },
+  });
+}
+
 function lookupClient(
   queryClient: QueryClient,
   requests: string[][],
   hostOf: () => LookupHost,
+  viewer: string,
 ): HostClient<HostRpcRegistry> {
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -96,12 +107,12 @@ function lookupClient(
     findHostById: (hostId) =>
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
   });
-  client.setRequestContext(createRequestContextFixture({}));
+  client.setRequestContext(requestContextFor(viewer));
   return client.createRequesterForHostId(mockLocalHostEntry.hostId);
 }
 
 /** A host that serves reads by id from `answer`, at the given negotiated minor. */
-export function createLookupHost(minor: number): LookupHost {
+export function createLookupHost(minor: number, viewer: string): LookupHost {
   const queryClient = new QueryClient();
   const requests: string[][] = [];
   const host: LookupHost = {
@@ -110,10 +121,10 @@ export function createLookupHost(minor: number): LookupHost {
     queryClient,
     answer: () => ({ kind: "rows", chats: [], absent: [], notChat: [] }),
     transport: {
-      client: lookupClient(queryClient, requests, () => host),
+      client: lookupClient(queryClient, requests, () => host, viewer),
       queryClient,
       servedByCloud: false,
-      viewerUserId: LOOKUP_VIEWER,
+      viewerUserId: viewer,
     },
   };
   recordNegotiatedHostManifest(host.hostId, {

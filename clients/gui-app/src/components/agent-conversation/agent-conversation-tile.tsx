@@ -13,12 +13,6 @@ import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import {
-  chatRemovalFact,
-  chatRemovalStateOf,
-  NO_CLOUD_EVIDENCE,
-  removalOutranksPresence,
-} from "@/lib/chats/chat-removal-fact";
 import { useEpicChatRetraction } from "@/lib/epic-selectors";
 import { Button } from "@/components/ui/button";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
@@ -114,10 +108,9 @@ export function AgentConversationTile(props: {
  *
  * With every chat of the task listed, a side is gone once its record was
  * retracted while this app knew it, deleted or no longer shared. With only
- * unarchived chats listed, a missing side may be archived, and a retraction
- * names a bare id another host's chat can share, so a side is gone only when
- * this app deleted the very chat this tab saw on that side and its host
- * confirmed it.
+ * unarchived chats listed, no side is said to be gone: the tab names each
+ * side by a bare chat id, which another host's chat can share, so no row or
+ * removal it holds is known to be the side's own.
  */
 function useConversationSideGone(from: string, to: string): boolean {
   const coverage = useMaybeEpicStore(
@@ -126,54 +119,7 @@ function useConversationSideGone(from: string, to: string): boolean {
   );
   const fromRetracted = useEpicChatRetraction(from) !== null;
   const toRetracted = useEpicChatRetraction(to) !== null;
-  const fromDeleted = useSideDeletedHere(from);
-  const toDeleted = useSideDeletedHere(to);
-  return coverage === "whole"
-    ? fromRetracted || toRetracted
-    : fromDeleted || toDeleted;
-}
-
-/**
- * Whether this app deleted the chat this tab last saw held as `chatId`, by
- * its owner and host, and its host confirmed it. The tab keeps the last
- * owner and host it saw: a delete takes the row away. A tab that never saw
- * the row knows no chat to match.
- */
-function useSideDeletedHere(chatId: string): boolean {
-  const held = useMaybeEpicStore(
-    useCallback(
-      (state: OpenEpicState) => {
-        const chat = chatRow(state.chats.byId, chatId);
-        if (chat === null || chat.userId === null || chat.hostId === null) {
-          return null;
-        }
-        return `${chat.userId}${ID}${chat.hostId}`;
-      },
-      [chatId],
-    ),
-    null,
-  );
-  const [seen, setSeen] = useState<string | null>(held);
-  // Kept during render, as React documents for state that follows a value.
-  if (held !== null && held !== seen) setSeen(held);
-  const identity = held ?? seen;
-  return useMaybeEpicStore(
-    useCallback(
-      (state: OpenEpicState) => {
-        if (identity === null) return false;
-        const [ownerUserId, hostId] = identity.split(ID);
-        return removalOutranksPresence(
-          chatRemovalFact(
-            chatRemovalStateOf(state),
-            { chatId, ownerUserId, hostId },
-            NO_CLOUD_EVIDENCE,
-          ),
-        );
-      },
-      [chatId, identity],
-    ),
-    false,
-  );
+  return coverage === "whole" && (fromRetracted || toRetracted);
 }
 
 /** One quiet line over the conversation once a side has gone, with Close. */

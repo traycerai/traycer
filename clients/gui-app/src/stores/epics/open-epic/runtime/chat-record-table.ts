@@ -1171,6 +1171,10 @@ export function createChatRecordTable(
     applyLookedUpRows: (records, answeredForViewer) => {
       observeViewer();
       if (getCurrentUserId() !== answeredForViewer) return null;
+      // Rows that land stamp the viewer they were answered for, as every
+      // other ingest does, so a team host's `own` row is shown before the
+      // first list answer.
+      if (records.length > 0) stampIfUnanswered();
       let publication: RecordTablePublication<ChatsSlice> | null = null;
       for (const record of records) {
         if (confirmedDeletions.has(identityKey(record))) continue;

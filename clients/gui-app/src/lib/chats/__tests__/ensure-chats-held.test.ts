@@ -27,7 +27,7 @@ let detach: () => void;
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13);
+  host = createLookupHost(13, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
 });
 
@@ -133,6 +133,43 @@ describe("reading chats by id", () => {
     await expect
       .poll(() => host.requests)
       .toEqual([["leaf"], ["middle"], ["upper"], ["control"]]);
+  });
+
+  it("asks again for a parent whose read failed once the list answers, for any later ask", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = (ids) => {
+      if (ids.includes("thread-root")) throw lookupFailure("RPC_ERROR");
+      return {
+        kind: "rows",
+        chats: ids.map((id) =>
+          lookupRow(id, {
+            archived: true,
+            archivedAt: 5,
+            threadOf: "thread-root",
+          }),
+        ),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["thread"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([
+      ["thread"],
+      ["thread-root"],
+      ["thread-root"],
+      ["thread-root"],
+    ]);
+
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+    ensureChatsHeld(session.store, ["control"]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(host.requests[4]).toEqual(["control", "thread-root"]);
   });
 
   it("stops a walk that comes back to an id it already answered", async () => {
