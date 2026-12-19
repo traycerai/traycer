@@ -55,6 +55,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -70,6 +71,7 @@ import {
   createBotOrderEdits,
   type BotOrderEdits,
   type BotOrderSave,
+  type BotOrderShown,
 } from "./organization-bot-order-edits";
 
 const EMPTY_TASK_IDS: string[] = [];
@@ -182,7 +184,7 @@ export function OrganizationProvider({
   );
   const scope = `${viewHostId}:${userId}`;
   const lifecycle = useRef<OrganizationLifecycle | null>(null);
-  // The person's Bots-order edits belong to one computer and one person, as
+  // The person's Bots-order saves belong to one computer and one person, as
   // the view does.
   const [edits] = useState(createBotOrderEdits);
   useLayoutEffect(() => {
@@ -206,6 +208,31 @@ export function OrganizationProvider({
   const key = useMemo(
     () => organizationKeys.view(viewHostId, userId),
     [viewHostId, userId],
+  );
+  // A save the host could not save puts back, in the view, the order
+  // confirmed before it, in place of what the host projected from it; through
+  // `mergeBotOrders`, so a newer order the view holds stays.
+  useLayoutEffect(
+    () =>
+      edits.onFailed((save) => {
+        const view = queryClient.getQueryData<OrganizationView>(key);
+        if (view === undefined) return;
+        queryClient.setQueryData<OrganizationView>(key, {
+          ...view,
+          botOrders: mergeBotOrders(
+            view.botOrders,
+            [
+              {
+                taskId: save.taskId,
+                version: save.version,
+                entries: [...save.shownBefore],
+              },
+            ],
+            [save.taskId],
+          ),
+        });
+      }),
+    [edits, key, queryClient],
   );
   const [requests, setRequests] = useState<
     ReadonlyMap<string, readonly string[]>
@@ -407,9 +434,9 @@ export function OrganizationProvider({
         // host tells the same conflict, which it records as a failure.
         if (
           variables.command.action.kind === "botOrder" &&
-          error.message === BOT_ORDER_CONFLICT_MESSAGE
+          error.message.includes(BOT_ORDER_CONFLICT_MESSAGE)
         ) {
-          toastOrganizationFailure("conflict", error.message);
+          toastOrganizationFailure("conflict", BOT_ORDER_CONFLICT_MESSAGE);
           return;
         }
         toastFromHostError(error, "Couldn't save organization changes.");
@@ -437,24 +464,27 @@ export function OrganizationProvider({
     [sendCommand],
   );
   const saveBotOrder = useCallback(
-    (taskId: string, version: string, entries: ReadonlyArray<string>) => {
+    (taskId: string, shown: BotOrderShown, entries: ReadonlyArray<string>) => {
       const save: BotOrderSave = {
         taskId,
         commandId: crypto.randomUUID(),
-        version,
+        version: shown.version,
         entries,
+        shownBefore: shown.entries,
       };
       if (!edits.begin(save)) return null;
-      void sendBotOrder({
-        save,
-        edits,
-        send: sendCommand,
-        readView: () => queryClient.getQueryData<OrganizationView>(key),
-      });
+      void sendBotOrder({ save, edits, send: sendCommand });
       return save;
     },
-    [edits, key, queryClient, sendCommand],
+    [edits, sendCommand],
   );
+  // A dropped order is held only while its task is shown, and the saves'
+  // reads stop with the provider.
+  const shownTasks = useShownTaskKey();
+  useEffect(() => {
+    edits.shown(shownTasks === "" ? [] : shownTasks.split("\n"));
+  }, [edits, shownTasks]);
+  useEffect(() => () => edits.reset(), [edits]);
   const botOrderEdits = useMemo(
     () => ({ edits, save: saveBotOrder }),
     [edits, saveBotOrder],
@@ -623,19 +653,17 @@ function toastOrganizationFailure(
 }
 
 /**
- * Sends one Bots-order save and waits for its outcome. A refusal (a conflict
- * included) ends it at once, so the lists go back to the served order. A
- * command the computer took ends once the view shows its outcome
- * (`BotOrderEdits.settle`): the host shows the order it waits to save at the
- * version sent, then the saved one; the pool saved it already, and the
- * refresh brings it. Either way the order request is refreshed, so its answer
- * goes through `acceptBotOrders` like any other.
+ * Sends one Bots-order save; its answer ends the task's lock. A refusal (a
+ * conflict included) ends the save at once, so the lists go back to the
+ * served order, and refreshes it. A command the computer took keeps the
+ * dropped order shown until a served order replaces it, reading the task's
+ * order until one does (`BotOrderEdits.accept`). Every read goes through the
+ * order request, so its answer passes `acceptBotOrders` like any other.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
   readonly edits: BotOrderEdits;
   readonly send: (command: OrganizationCommand) => Promise<void>;
-  readonly readView: () => OrganizationView | undefined;
 }): Promise<void> {
   const { save, edits } = input;
   try {
@@ -648,12 +676,44 @@ async function sendBotOrder(input: {
         entries: [...save.entries],
       },
     });
-    edits.accept(save);
-    edits.settle(input.readView());
   } catch {
-    edits.end(save);
+    edits.refuse(save);
+    return;
   }
-  await edits.refresh(save.taskId).catch(() => undefined);
+  edits.accept(save);
+}
+
+/**
+ * The tasks the window shows, one per line: the active strip item's tabs, two
+ * for a split. A task in a tab that is open and not shown is not among them.
+ */
+function useShownTaskKey(): string {
+  const shownTabIds = useTabsStore((state) => {
+    const item = state.items.find(
+      (candidate) => candidate.id === state.activeItemId,
+    );
+    if (item === undefined) return "";
+    const refs =
+      item.kind === "tab"
+        ? [item.ref]
+        : [item.left, item.right].flatMap((side) =>
+            side.kind === "tab" ? [side.ref] : [],
+          );
+    return refs
+      .flatMap((ref) => (ref.kind === "epic" ? [ref.id] : []))
+      .join("\n");
+  });
+  return useEpicCanvasStore((state) =>
+    shownTabIds === ""
+      ? ""
+      : shownTabIds
+          .split("\n")
+          .flatMap((tabId) => {
+            const tab = state.tabsById[tabId];
+            return tab === undefined ? [] : [tab.epicId];
+          })
+          .join("\n"),
+  );
 }
 
 function OrganizationSubscription(props: {

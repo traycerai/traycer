@@ -12,7 +12,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { use } from "react";
+import { use, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   OrganizationCommand,
@@ -38,6 +38,7 @@ import {
 } from "@/hooks/organization/organization-bot-orders";
 import {
   BotOrderEditsContext,
+  heldBotOrder,
   type BotOrderSave,
 } from "@/hooks/organization/organization-bot-order-edits";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -47,11 +48,17 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { toast } from "sonner";
 
 const TASK_ID = "task-a";
+const TASK_B_ID = "task-b";
 const HOST_ID = "host-1";
 const USER_ID = "user-1";
 const SERVED_ENTRIES = ["me:a", "t:b"];
 const NEW_ENTRIES = ["me:b", "t:a"];
 const CLOUD_ENTRIES = ["t:c", "me:d"];
+const TASK_B_ENTRIES = ["me:b-initial"];
+const TASK_B_STREAM_ENTRIES = ["me:b-stream"];
+const TASK_B_REFRESH_ENTRIES = ["me:b-refresh"];
+const noSubscription = (): (() => void) => () => undefined;
+const openTabByTask = new Map<string, string>();
 
 interface StreamSession {
   readonly method: string;
@@ -69,11 +76,18 @@ interface CommandCall {
   readonly reject: (reason: unknown) => void;
 }
 
+interface DeferredRefresh {
+  readonly params: unknown;
+  readonly resolve: (value: unknown) => void;
+}
+
 const state = vi.hoisted(() => {
   const identity = { hostId: "host-1", userId: "user-1" };
   const hostView: { current: unknown } = { current: null };
   const sessions: StreamSession[] = [];
   const refreshes: { readonly method: string; readonly params: unknown }[] = [];
+  const deferredRefreshes: DeferredRefresh[] = [];
+  const holdNextBotOrderRefresh = { current: false };
   const commands: CommandCall[] = [];
   const lastSave: { current: BotOrderSave | null } = { current: null };
   const historyFetches = (() => {
@@ -112,6 +126,17 @@ const state = vi.hoisted(() => {
     refreshes.push({ method, params: structuredClone(params) });
     if (method !== "organization.refresh" || hostView.current === null)
       return Promise.reject(new Error(`unexpected request ${method}`));
+    if (
+      holdNextBotOrderRefresh.current &&
+      typeof params === "object" &&
+      params !== null &&
+      "botOrderTaskIds" in params
+    ) {
+      holdNextBotOrderRefresh.current = false;
+      return new Promise<unknown>((resolve) =>
+        deferredRefreshes.push({ params: structuredClone(params), resolve }),
+      );
+    }
     return Promise.resolve(structuredClone(hostView.current));
   };
   const client = {
@@ -138,6 +163,8 @@ const state = vi.hoisted(() => {
     hostView,
     sessions,
     refreshes,
+    deferredRefreshes,
+    holdNextBotOrderRefresh,
     commands,
     lastSave,
     historyFetches,
@@ -231,13 +258,29 @@ function view(
 }
 
 function order(entries: ReadonlyArray<string>, version: string) {
-  return { taskId: TASK_ID, version, entries: [...entries] };
+  return orderFor(TASK_ID, entries, version);
 }
 
-function syncTabs(): void {
+function orderFor(
+  taskId: string,
+  entries: ReadonlyArray<string>,
+  version: string,
+) {
+  return { taskId, version, entries: [...entries] };
+}
+
+function syncTabs(activeTabId: string | undefined): void {
   const refs = useEpicCanvasStore
     .getState()
     .openTabOrder.map((id) => ({ kind: "epic" as const, id }));
+  let activeItemId: string | null;
+  if (activeTabId !== undefined) {
+    activeItemId = tabItemId({ kind: "epic", id: activeTabId });
+  } else if (refs.length === 0) {
+    activeItemId = null;
+  } else {
+    activeItemId = tabItemId(refs[refs.length - 1]);
+  }
   useTabsStore.setState({
     items: refs.map((ref) => ({
       kind: "tab" as const,
@@ -245,14 +288,27 @@ function syncTabs(): void {
       ref,
     })),
     stripOrder: refs,
-    activeItemId: refs.length > 0 ? tabItemId(refs[refs.length - 1]) : null,
+    activeItemId,
     systemTabs: { history: null, settings: null },
   });
 }
 
-function openTask(): void {
-  useEpicCanvasStore.getState().openEpicTab(TASK_ID, TASK_ID);
-  syncTabs();
+function openTask(taskId: string): void {
+  const current = useEpicCanvasStore.getState();
+  const tabId =
+    openTabByTask.get(taskId) ?? current.openEpicTab(taskId, taskId);
+  openTabByTask.set(taskId, tabId);
+  current.setActiveTab(tabId);
+  syncTabs(tabId);
+}
+
+function activeEpicId(): string | null {
+  const active = useTabsStore
+    .getState()
+    .items.find((item) => item.id === useTabsStore.getState().activeItemId);
+  return active?.kind === "tab"
+    ? (useEpicCanvasStore.getState().tabsById[active.ref.id]?.epicId ?? null)
+    : null;
 }
 
 function enableGate(options: {
@@ -275,6 +331,7 @@ function enableGate(options: {
 
 function Probe() {
   const entries = useTaskBotOrder(TASK_ID);
+  const taskBEntries = useTaskBotOrder(TASK_B_ID);
   const edit = useTaskBotOrderEdit(TASK_ID);
   const pending = useTaskBotOrderPending(TASK_ID);
   const labels = useOrganizationView(
@@ -285,10 +342,16 @@ function Probe() {
     Object.is,
   );
   const edits = use(BotOrderEditsContext)?.edits ?? null;
+  const held = useSyncExternalStore(edits?.subscribe ?? noSubscription, () =>
+    edits === null ? null : heldBotOrder(edits.getSnapshot(), TASK_ID),
+  );
   return (
     <>
       <output data-testid="order">
         {entries === null ? "not served" : entries.join(",")}
+      </output>
+      <output data-testid="order-task-b">
+        {taskBEntries === null ? "not served" : taskBEntries.join(",")}
       </output>
       <output data-testid="edit">
         {edit === null
@@ -297,20 +360,17 @@ function Probe() {
       </output>
       <output data-testid="pending">{pending ?? "none"}</output>
       <output data-testid="labels">{labels}</output>
+      <output data-testid="held">{held?.join(",") ?? "none"}</output>
       <button
         onClick={() => {
-          state.lastSave.current = edit?.save("3", NEW_ENTRIES) ?? null;
+          state.lastSave.current =
+            edit?.save(
+              { version: edit.version, entries: edit.entries },
+              NEW_ENTRIES,
+            ) ?? null;
         }}
       >
         save order
-      </button>
-      <button
-        onClick={() => {
-          const saved = state.lastSave.current;
-          if (saved !== null) edits?.leave(saved);
-        }}
-      >
-        leave task
       </button>
     </>
   );
@@ -354,6 +414,23 @@ function orderSession(): StreamSession | undefined {
   );
 }
 
+function botOrderRefreshQuery() {
+  return queryClient
+    .getQueryCache()
+    .findAll()
+    .find((query) => {
+      const params = query.queryKey.at(-2);
+      return (
+        query.queryKey.includes("organization.refresh") &&
+        typeof params === "object" &&
+        params !== null &&
+        "botOrderTaskIds" in params &&
+        Array.isArray(params.botOrderTaskIds) &&
+        params.botOrderTaskIds.includes(TASK_B_ID)
+      );
+    });
+}
+
 function ordinarySession(): StreamSession | undefined {
   return state.sessions.find(
     (session) =>
@@ -387,6 +464,13 @@ function botOrderRefreshes(): ReadonlyArray<unknown> {
     );
 }
 
+function resolveNextBotOrderRefresh(answer: OrganizationView): void {
+  const deferred = state.deferredRefreshes.shift();
+  if (deferred === undefined)
+    throw new Error("expected a held bot-order refresh");
+  act(() => deferred.resolve(structuredClone(answer)));
+}
+
 async function expectOrderRefreshForTaskAfter(
   previousCount: number,
 ): Promise<void> {
@@ -415,7 +499,7 @@ function conflictToast(message: string): void {
 async function renderTask(initial: OrganizationView): Promise<void> {
   enableGate({});
   state.hostView.current = initial;
-  openTask();
+  openTask(TASK_ID);
   render(<Harness />);
   await waitFor(() =>
     expect(screen.getByTestId("order").textContent).toBe(
@@ -425,12 +509,37 @@ async function renderTask(initial: OrganizationView): Promise<void> {
   await waitFor(() => expect(orderSession()).toBeDefined());
 }
 
+async function renderTaskWithSecondTask(
+  initial: OrganizationView,
+): Promise<void> {
+  enableGate({});
+  state.hostView.current = initial;
+  openTask(TASK_ID);
+  openTask(TASK_B_ID);
+  openTask(TASK_ID);
+  render(<Harness />);
+  await waitFor(() =>
+    expect(screen.getByTestId("order").textContent).toBe(
+      SERVED_ENTRIES.join(","),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("order-task-b").textContent).toBe(
+      TASK_B_ENTRIES.join(","),
+    ),
+  );
+  await waitFor(() => expect(orderSession()).toBeDefined());
+}
+
 function resetFixture(): void {
+  openTabByTask.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   queryClient.clear();
   state.sessions.length = 0;
   state.refreshes.length = 0;
+  state.deferredRefreshes.length = 0;
+  state.holdNextBotOrderRefresh.current = false;
   state.commands.length = 0;
   state.lastSave.current = null;
   state.historyFetches.reset();
@@ -446,6 +555,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   queryClient.clear();
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
@@ -523,7 +633,12 @@ describe("organization bot-order provider saves", () => {
   });
 
   it("sends one versioned order command, holds its order until version 4, then refreshes", async () => {
-    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    await renderTaskWithSecondTask(
+      view(
+        [order(SERVED_ENTRIES, "3"), orderFor(TASK_B_ID, TASK_B_ENTRIES, "1")],
+        {},
+      ),
+    );
     const refreshCount = botOrderRefreshes().length;
     fireEvent.click(screen.getByRole("button", { name: "save order" }));
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
@@ -547,24 +662,55 @@ describe("organization bot-order provider saves", () => {
 
     const orders = orderSession();
     if (orders === undefined) throw new Error("expected bot-order stream");
-    deliver(orders, view([order(NEW_ENTRIES, "3")], {}));
+    deliver(
+      orders,
+      view(
+        [
+          order(NEW_ENTRIES, "3"),
+          orderFor(TASK_B_ID, TASK_B_STREAM_ENTRIES, "2"),
+        ],
+        {},
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("order-task-b").textContent).toBe(
+        TASK_B_STREAM_ENTRIES.join(","),
+      ),
+    );
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
     expect(screen.getByTestId("edit").textContent).toBe("disabled");
-    deliver(orders, view([order(NEW_ENTRIES, "4")], {}));
+    deliver(
+      orders,
+      view(
+        [
+          order(NEW_ENTRIES, "4"),
+          orderFor(TASK_B_ID, TASK_B_STREAM_ENTRIES, "2"),
+        ],
+        {},
+      ),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("edit").textContent).not.toBe("disabled"),
     );
   });
 
   it("uses the pool refresh answer alone to finish a saved order", async () => {
-    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    await renderTaskWithSecondTask(
+      view(
+        [order(SERVED_ENTRIES, "3"), orderFor(TASK_B_ID, TASK_B_ENTRIES, "1")],
+        {},
+      ),
+    );
     const refreshCount = botOrderRefreshes().length;
     fireEvent.click(screen.getByRole("button", { name: "save order" }));
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
     await waitFor(() => expect(state.commands).toHaveLength(1));
     const call = lastCommand();
     const command = call.params as OrganizationCommand;
-    state.hostView.current = view([order(NEW_ENTRIES, "4")], {});
+    state.hostView.current = view(
+      [order(NEW_ENTRIES, "4"), orderFor(TASK_B_ID, TASK_B_ENTRIES, "1")],
+      {},
+    );
     act(() =>
       call.resolve({
         commandId: command.commandId,
@@ -578,6 +724,27 @@ describe("organization bot-order provider saves", () => {
       ),
     );
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+    deliver(
+      orders,
+      view(
+        [
+          order(SERVED_ENTRIES, "3"),
+          orderFor(TASK_B_ID, TASK_B_STREAM_ENTRIES, "2"),
+        ],
+        {},
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("order-task-b").textContent).toBe(
+        TASK_B_STREAM_ENTRIES.join(","),
+      ),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
+    expect(screen.getByTestId("edit").textContent).toBe(
+      `4:${NEW_ENTRIES.join(",")}`,
+    );
     expect(
       state.sessions.some(
         (session) =>
@@ -587,7 +754,110 @@ describe("organization bot-order provider saves", () => {
     // No frame was delivered; the changed order came only from the refresh response.
   });
 
-  it("uses the cloud order and conflict warning when an accepted command fails", async () => {
+  it("retries a missing order answer until the quiet pool serves the saved version", async () => {
+    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    const refreshCount = botOrderRefreshes().length;
+    fireEvent.click(screen.getByRole("button", { name: "save order" }));
+    await waitFor(() => expect(state.commands).toHaveLength(1));
+    expect(screen.getByTestId("held").textContent).toBe(NEW_ENTRIES.join(","));
+    const call = lastCommand();
+    const command = call.params as OrganizationCommand;
+    state.hostView.current = view(undefined, {});
+    vi.useFakeTimers();
+    act(() =>
+      call.resolve({
+        commandId: command.commandId,
+        disposition: "durably-accepted",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(botOrderRefreshes().length).toBeGreaterThan(refreshCount),
+    );
+    expect(screen.getByTestId("held").textContent).toBe(NEW_ENTRIES.join(","));
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+    deliver(orders, view(undefined, {}));
+    state.hostView.current = view([order(NEW_ENTRIES, "4")], {});
+    const afterMissingAnswers = botOrderRefreshes().length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await vi.waitFor(() =>
+      expect(botOrderRefreshes().length).toBeGreaterThan(afterMissingAnswers),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `4:${NEW_ENTRIES.join(",")}`,
+      ),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
+  });
+
+  it("keeps a newer stream order when an earlier refresh resolves later", async () => {
+    await renderTaskWithSecondTask(
+      view(
+        [order(SERVED_ENTRIES, "3"), orderFor(TASK_B_ID, TASK_B_ENTRIES, "1")],
+        {},
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "save order" }));
+    await waitFor(() => expect(state.commands).toHaveLength(1));
+    const call = lastCommand();
+    const command = call.params as OrganizationCommand;
+    state.hostView.current = view([order(NEW_ENTRIES, "3")], {});
+    state.holdNextBotOrderRefresh.current = true;
+    act(() =>
+      call.resolve({
+        commandId: command.commandId,
+        disposition: "durably-accepted",
+      }),
+    );
+    await waitFor(() => expect(state.deferredRefreshes).toHaveLength(1));
+    const orders = orderSession();
+    if (orders === undefined) throw new Error("expected bot-order stream");
+    deliver(
+      orders,
+      view(
+        [
+          order(NEW_ENTRIES, "4"),
+          orderFor(TASK_B_ID, TASK_B_STREAM_ENTRIES, "2"),
+        ],
+        {},
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `4:${NEW_ENTRIES.join(",")}`,
+      );
+      expect(screen.getByTestId("order-task-b").textContent).toBe(
+        TASK_B_STREAM_ENTRIES.join(","),
+      );
+    });
+    const staleAnswer = view(
+      [
+        order(SERVED_ENTRIES, "3"),
+        orderFor(TASK_B_ID, TASK_B_REFRESH_ENTRIES, "3"),
+      ],
+      {},
+    );
+    resolveNextBotOrderRefresh(staleAnswer);
+    await waitFor(() => {
+      const query = botOrderRefreshQuery();
+      expect(query?.state.fetchStatus).toBe("idle");
+      expect(query?.state.data).toEqual(staleAnswer);
+      expect(screen.getByTestId("order").textContent).toBe(
+        NEW_ENTRIES.join(","),
+      );
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `4:${NEW_ENTRIES.join(",")}`,
+      );
+      expect(screen.getByTestId("order-task-b").textContent).toBe(
+        TASK_B_STREAM_ENTRIES.join(","),
+      );
+    });
+  });
+
+  it("restores the confirmed order before an accepted command's correcting frame", async () => {
     await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
     vi.spyOn(toast, "warning");
     fireEvent.click(screen.getByRole("button", { name: "save order" }));
@@ -605,6 +875,24 @@ describe("organization bot-order provider saves", () => {
     if (ordinary === undefined || orders === undefined)
       throw new Error("expected organization streams");
     const message = BOT_ORDER_CONFLICT_MESSAGE;
+    deliver(orders, view([order(NEW_ENTRIES, "3")], {}));
+    deliver(
+      ordinary,
+      view(undefined, {
+        pending: [
+          {
+            commandIds: [command.commandId],
+            scope: "botOrder:task-a",
+            status: "queued",
+          },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("pending").textContent).toBe("queued"),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
+    const refreshCount = botOrderRefreshes().length;
     deliver(
       ordinary,
       view(undefined, {
@@ -618,11 +906,78 @@ describe("organization bot-order provider saves", () => {
         ],
       }),
     );
-    deliver(orders, view([order(CLOUD_ENTRIES, "5")], {}));
     await waitFor(() =>
       expect(screen.getByTestId("order").textContent).toBe(
-        CLOUD_ENTRIES.join(","),
+        SERVED_ENTRIES.join(","),
       ),
+    );
+    expect(screen.getByTestId("edit").textContent).toBe("disabled");
+    await expectOrderRefreshForTaskAfter(refreshCount);
+    conflictToast(message);
+    deliver(orders, view([order(CLOUD_ENTRIES, "5")], {}));
+    await waitFor(() =>
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `5:${CLOUD_ENTRIES.join(",")}`,
+      ),
+    );
+  });
+
+  it("keeps a v5 order when the delayed host failure for v3 arrives", async () => {
+    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    vi.spyOn(toast, "warning");
+    fireEvent.click(screen.getByRole("button", { name: "save order" }));
+    await waitFor(() => expect(state.commands).toHaveLength(1));
+    const call = lastCommand();
+    const command = call.params as OrganizationCommand;
+    act(() =>
+      call.resolve({
+        commandId: command.commandId,
+        disposition: "durably-accepted",
+      }),
+    );
+    const ordinary = ordinarySession();
+    const orders = orderSession();
+    if (ordinary === undefined || orders === undefined)
+      throw new Error("expected organization streams");
+    deliver(orders, view([order(CLOUD_ENTRIES, "5")], {}));
+    await waitFor(() =>
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `5:${CLOUD_ENTRIES.join(",")}`,
+      ),
+    );
+    const message = BOT_ORDER_CONFLICT_MESSAGE;
+    const failureLabel: TaskLabel = {
+      ownerId: USER_ID,
+      labelId: "failure-frame",
+      kind: "custom",
+      systemKey: null,
+      name: "Failure frame delivered",
+      color: "#112233",
+      version: "1",
+      assignmentId: "failure-frame-assignment",
+    };
+    deliver(
+      ordinary,
+      view(undefined, {
+        failures: [
+          {
+            commandIds: [command.commandId],
+            scope: "botOrder:task-a",
+            reason: "conflict",
+            message,
+          },
+        ],
+        labels: [failureLabel],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("labels").textContent).toBe(failureLabel.name),
+    );
+    expect(screen.getByTestId("order").textContent).toBe(
+      CLOUD_ENTRIES.join(","),
+    );
+    expect(screen.getByTestId("edit").textContent).toBe(
+      `5:${CLOUD_ENTRIES.join(",")}`,
     );
     conflictToast(message);
   });
@@ -653,6 +1008,36 @@ describe("organization bot-order provider saves", () => {
     );
     await expectOrderRefreshForTaskAfter(refreshCount);
     conflictToast(message);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("matches a pool conflict message even when transport prefixes it", async () => {
+    await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
+    vi.spyOn(toast, "warning");
+    vi.spyOn(toast, "error");
+    const refreshCount = botOrderRefreshes().length;
+    fireEvent.click(screen.getByRole("button", { name: "save order" }));
+    await waitFor(() => expect(state.commands).toHaveLength(1));
+    const message =
+      "organization.command failed: Your bot order changed on another device; try again.";
+    act(() =>
+      lastCommand().reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "request-prefixed-conflict",
+          method: "organization.command",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("order").textContent).toBe(
+        SERVED_ENTRIES.join(","),
+      ),
+    );
+    await expectOrderRefreshForTaskAfter(refreshCount);
+    conflictToast(BOT_ORDER_CONFLICT_MESSAGE);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -687,12 +1072,21 @@ describe("organization bot-order provider saves", () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
-  it("keeps the lock after leaving until the command outcome arrives", async () => {
+  it("keeps the lock and drops the held order when another task is shown", async () => {
     await renderTask(view([order(SERVED_ENTRIES, "3")], {}));
     fireEvent.click(screen.getByRole("button", { name: "save order" }));
     await waitFor(() => expect(state.commands).toHaveLength(1));
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
-    fireEvent.click(screen.getByRole("button", { name: "leave task" }));
+    act(() => openTask("task-b"));
+    await waitFor(() => expect(activeEpicId()).toBe("task-b"));
+    await waitFor(() =>
+      expect(screen.getByTestId("order").textContent).toBe(
+        SERVED_ENTRIES.join(","),
+      ),
+    );
+    expect(screen.getByTestId("edit").textContent).toBe("disabled");
+    act(() => openTask(TASK_ID));
+    await waitFor(() => expect(activeEpicId()).toBe(TASK_ID));
     expect(screen.getByTestId("order").textContent).toBe(
       SERVED_ENTRIES.join(","),
     );
@@ -700,6 +1094,7 @@ describe("organization bot-order provider saves", () => {
     const call = lastCommand();
     const command = call.params as OrganizationCommand;
     const refreshCount = botOrderRefreshes().length;
+    state.hostView.current = view([order(NEW_ENTRIES, "4")], {});
     act(() =>
       call.resolve({
         commandId: command.commandId,
@@ -707,11 +1102,10 @@ describe("organization bot-order provider saves", () => {
       }),
     );
     await expectOrderRefreshForTaskAfter(refreshCount);
-    const orders = orderSession();
-    if (orders === undefined) throw new Error("expected bot-order stream");
-    deliver(orders, view([order(NEW_ENTRIES, "4")], {}));
     await waitFor(() =>
-      expect(screen.getByTestId("edit").textContent).not.toBe("disabled"),
+      expect(screen.getByTestId("edit").textContent).toBe(
+        `4:${NEW_ENTRIES.join(",")}`,
+      ),
     );
     expect(screen.getByTestId("order").textContent).toBe(NEW_ENTRIES.join(","));
   });

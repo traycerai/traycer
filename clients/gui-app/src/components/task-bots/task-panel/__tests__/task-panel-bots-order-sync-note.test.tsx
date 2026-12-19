@@ -45,6 +45,12 @@ describe("task panel Bots order sync note", () => {
     expect(screen.queryByText("Sign in to sync your changes")).not.toBeNull();
   });
 
+  it("asks for sign-in from the order status when the account flag is false", () => {
+    mountPending(`botOrder:${EPIC_ID}`, "authentication-required", false);
+    expect(screen.queryByText("Sign in to sync your changes")).not.toBeNull();
+    expect(screen.queryByText("Waiting to sync")).toBeNull();
+  });
+
   it.each(["queued", "delivering"] as const)(
     "shows no note while the order is %s",
     (status) => {

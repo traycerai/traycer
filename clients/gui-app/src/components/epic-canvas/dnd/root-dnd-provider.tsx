@@ -31,6 +31,7 @@ import {
   type TaskBotOrderDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
+  dragCancelled,
   readHeaderTabDragGhost,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
@@ -258,11 +259,17 @@ function restorePromotedPreview(): void {
 }
 
 /**
- * The Bots list the pointer is over while a bot row is dragged to reorder it,
- * told when the gesture is cancelled there. Cleared when the pointer leaves
- * it and when the gesture ends.
+ * The Bots list the pointer is over while a bot row is dragged to reorder it.
+ * The list it leaves, for another target or at the gesture's end, is told
+ * (`leave`).
  */
 let botOrderTarget: TaskBotOrderDropTargetData | null = null;
+
+function overBotOrderTarget(next: TaskBotOrderDropTargetData | null): void {
+  const left = botOrderTarget;
+  botOrderTarget = next;
+  if (left !== null && left !== next) left.leave();
+}
 
 /** Prevent a measurement failure from flooding the log on every pointer move. */
 let stripGeometryFailureReported = false;
@@ -536,7 +543,7 @@ function updateCanvasSourcePreview(
     updateBotOrderPreview(source, botOrder, point, refs);
     return;
   }
-  botOrderTarget = null;
+  overBotOrderTarget(null);
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
     const reparentTarget =
       over === null ? null : readSidebarReparentTarget(overData);
@@ -597,7 +604,7 @@ function updateBotOrderPreview(
 ): void {
   clearSidebarReparentPreview(refs);
   refs.lastResolved.current = null;
-  botOrderTarget = target;
+  overBotOrderTarget(target);
   const dndStore = useEpicDndStore.getState();
   dndStore.headerStripDropIndexChanged(null);
   const drop = point === null ? null : target.preview(source, point);
@@ -607,6 +614,7 @@ function updateBotOrderPreview(
       : {
           kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
           viewTabId: target.viewTabId,
+          listId: target.listId,
           ...drop,
         },
   );
@@ -641,10 +649,8 @@ function commitBotOrderDrop(drop: {
   readonly source: EpicCanvasDragSourceData;
   readonly target: TaskBotOrderDropTargetData;
 }): void {
-  const point = currentReleasePointerPoint();
   try {
-    if (point === null) drop.target.cancel();
-    else drop.target.drop(drop.source, point);
+    drop.target.drop(drop.source);
   } catch (error: unknown) {
     appLogger.error(
       "[epic-dnd] Bots list drop threw; ending the gesture anyway",
@@ -1707,7 +1713,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
     clearKeptMentionOnlyDragSource();
-    botOrderTarget = null;
+    overBotOrderTarget(null);
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
@@ -1826,9 +1832,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
       // a gesture the user abandoned.
       releasePointerDragFocus(event.activatorEvent);
       restorePromotedPreview();
-      const cancelledOver = botOrderTarget;
+      const source = readActiveDragSource(event.active);
       endGesture();
-      cancelledOver?.cancel();
+      if (source !== null) dragCancelled(source);
     },
     [endGesture],
   );

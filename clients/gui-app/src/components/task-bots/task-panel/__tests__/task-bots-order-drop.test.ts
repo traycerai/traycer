@@ -109,4 +109,44 @@ describe("botOrderDropAt", () => {
   it("returns null when there are no blocks", () => {
     expect(dropAt(20, { blocks: [] })).toBeNull();
   });
+
+  it("treats archived rows under a bot as part of that bot's block", () => {
+    const archivedRows = [
+      "bot-a",
+      "thread-a",
+      "archived-threads:bot-a",
+      "archived-thread:old-thread-a",
+      "bot-b",
+      "thread-b",
+    ];
+    const archivedMounted: ReadonlyArray<MeasuredListRow> = [
+      { key: "archived-threads:bot-a", top: 60, bottom: 80 },
+      { key: "archived-thread:old-thread-a", top: 80, bottom: 100 },
+      { key: "bot-b", top: 100, bottom: 120 },
+    ];
+    const archivedBlocks: ReadonlyArray<BotOrderListBlock> = [
+      {
+        rankKey: "bot-a",
+        rowKeys: [
+          "bot-a",
+          "thread-a",
+          "archived-threads:bot-a",
+          "archived-thread:old-thread-a",
+        ],
+      },
+      { rankKey: "bot-b", rowKeys: ["bot-b", "thread-b"] },
+    ];
+    for (const y of [65, 85]) {
+      expect(
+        botOrderDropAt({
+          blocks: archivedBlocks,
+          rowKeys: archivedRows,
+          mounted: archivedMounted,
+          viewTop: 0,
+          viewBottom: 120,
+          y,
+        }),
+      ).toEqual({ before: "bot-b", lineRowKey: "bot-b", lineEdge: "top" });
+    }
+  });
 });

@@ -10,10 +10,11 @@ import type { BotOrderSaid } from "./task-bots-order-target";
  * drop line is.
  */
 export function BotOrderDropLine(props: {
-  readonly tabId: string;
+  /** The mounted list the row is drawn in (`useBotOrderDropTarget`). */
+  readonly listId: string;
   readonly rowKey: string;
 }): ReactNode {
-  const edge = useTaskBotOrderLineEdge(props.tabId, props.rowKey);
+  const edge = useTaskBotOrderLineEdge(props.listId, props.rowKey);
   if (edge === null) return null;
   return (
     <div

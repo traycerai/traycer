@@ -21,7 +21,10 @@ import {
 } from "@/lib/host/read-negotiated-method-version";
 import {
   BotOrderEditsContext,
+  heldBotOrder,
+  newerBotOrderVersion,
   type BotOrderSave,
+  type BotOrderShown,
 } from "./organization-bot-order-edits";
 import { useOrganization, useOrganizationView } from "./organization-context";
 
@@ -76,13 +79,18 @@ export function nextBotOrderRequests(
 }
 
 /**
- * The orders a view holds after a frame that answered `requested`.
+ * The orders a view holds after an answer about `requested`: a refresh, a
+ * stream frame, or the last confirmed order a refused save puts back.
  *
- * A frame with no `botOrders` says nothing about orders (History's frames,
- * an older computer, a pool read that failed), so what was held stays. A
- * frame that carries them answers every task it was asked for: a task it
- * lists is served as listed, and a task it leaves out is not served now, so
- * its order goes. Orders of tasks the frame was not asked for stay.
+ * An answer with no `botOrders` says nothing about orders (History's frames,
+ * an older computer, a pool read that failed), so what was held stays. One
+ * that carries them answers every task it was asked for: a task it leaves
+ * out is not served now, so its order goes, and a task it lists is served as
+ * listed, unless the view already holds a newer version of it. That answer
+ * is older than what the computer has confirmed since, whichever way it came,
+ * and the newer order stays. An answer at the same version replaces it: the
+ * host shows a save it waits on at the version that save was sent at. Orders
+ * of tasks the answer was not asked about stay.
  */
 export function mergeBotOrders(
   held: OrganizationView["botOrders"],
@@ -91,9 +99,17 @@ export function mergeBotOrders(
 ): OrganizationView["botOrders"] {
   if (answered === undefined) return held;
   const asked = new Set(requested);
+  const before = new Map((held ?? []).map((order) => [order.taskId, order]));
   return [
     ...(held ?? []).filter((order) => !asked.has(order.taskId)),
-    ...answered.filter((order) => asked.has(order.taskId)),
+    ...answered.flatMap((order) => {
+      if (!asked.has(order.taskId)) return [];
+      const newer = before.get(order.taskId);
+      return newer !== undefined &&
+        newerBotOrderVersion(newer.version, order.version)
+        ? [newer]
+        : [order];
+    }),
   ];
 }
 
@@ -295,17 +311,16 @@ export function useTaskBotOrder(taskId: string): ReadonlyArray<string> | null {
 const subscribeToNothing = (): (() => void) => () => undefined;
 
 /**
- * The order a drop left for `taskId` while its save is out (see
- * `BotOrderSave`), `null` when none is held. Drawn in the served order's
- * place, so the dropped bot stays where it was dropped whether or not the
- * computer shows the save it is waiting on, until the save's outcome.
+ * The order a drop left for `taskId` (`heldBotOrder`), `null` when none is
+ * held. Drawn in the served order's place, so the dropped bot stays where it
+ * was dropped, whichever computer serves the task, until its save settles or
+ * is refused.
  */
 function useHeldBotOrder(taskId: string): ReadonlyArray<string> | null {
   const edits = use(BotOrderEditsContext)?.edits ?? null;
-  return useSyncExternalStore(edits?.subscribe ?? subscribeToNothing, () => {
-    const state = edits?.getSnapshot().saves.get(taskId);
-    return state?.holds === true ? state.save.entries : null;
-  });
+  return useSyncExternalStore(edits?.subscribe ?? subscribeToNothing, () =>
+    edits === null ? null : heldBotOrder(edits.getSnapshot(), taskId),
+  );
 }
 
 /**
@@ -316,11 +331,12 @@ export interface TaskBotOrderEdit {
   readonly version: string;
   readonly entries: ReadonlyArray<string>;
   /**
-   * Sends the task's whole new order, `version` being the one shown; the
-   * save, or `null` when one is out already.
+   * Sends the task's whole new order (`entries`) at the version of `shown`,
+   * the order the person was shown when the drag began; the save, or `null`
+   * while one is sending.
    */
   readonly save: (
-    version: string,
+    shown: BotOrderShown,
     entries: ReadonlyArray<string>,
   ) => BotOrderSave | null;
 }
@@ -351,7 +367,8 @@ export function useTaskBotOrderEdit(taskId: string): TaskBotOrderEdit | null {
       const snapshot = edits?.getSnapshot();
       return (
         snapshot === undefined ||
-        snapshot.saves.has(taskId) ||
+        snapshot.saves.get(taskId)?.phase === "sending" ||
+        heldBotOrder(snapshot, taskId) !== null ||
         snapshot.unconfirmed.has(taskId)
       );
     },
@@ -371,7 +388,7 @@ export function useTaskBotOrderEdit(taskId: string): TaskBotOrderEdit | null {
     return {
       version: served.version,
       entries: served.entries,
-      save: (version, entries) => save(taskId, version, entries),
+      save: (shown, entries) => save(taskId, shown, entries),
     };
   }, [
     editing,

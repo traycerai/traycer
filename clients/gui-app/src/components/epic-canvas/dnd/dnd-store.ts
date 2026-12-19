@@ -722,20 +722,43 @@ export function useTaskBotRowDragActive(
 }
 
 /**
- * The edge of the Bots list row `rowKey` in view tab `viewTabId` that the
+ * The edge of the row `rowKey` of the mounted Bots list `listId` that the
  * reorder line is drawn on, `null` while it is drawn elsewhere or not at all.
  * Each row reads its own, so a move of the line re-renders the row it left
- * and the row it reached.
+ * and the row it reached, and a second list of the same task draws nothing.
  */
 export function useTaskBotOrderLineEdge(
-  viewTabId: string,
+  listId: string,
   rowKey: string,
 ): "top" | "bottom" | null {
   return useEpicDndStore((s) =>
     s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
-    s.dropPreview.viewTabId === viewTabId &&
+    s.dropPreview.listId === listId &&
     s.dropPreview.lineRowKey === rowKey
       ? s.dropPreview.lineEdge
       : null,
   );
+}
+
+const dragCancelListeners = new Set<
+  (source: EpicCanvasDragSourceData) => void
+>();
+
+/**
+ * Hears every cancelled drag of a typed source (Escape), wherever the pointer
+ * was; returns the unsubscribe. A list that announces its own reorders hears
+ * its gesture cancelled here even once the pointer has left it.
+ */
+export function subscribeDragCancelled(
+  listener: (source: EpicCanvasDragSourceData) => void,
+): () => void {
+  dragCancelListeners.add(listener);
+  return () => {
+    dragCancelListeners.delete(listener);
+  };
+}
+
+/** Tells every listener the drag of `source` was cancelled. */
+export function dragCancelled(source: EpicCanvasDragSourceData): void {
+  for (const listener of [...dragCancelListeners]) listener(source);
 }

@@ -43,6 +43,7 @@ interface PanelProbe {
   ) => void;
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
+  readonly setTwoLists: (visible: boolean) => void;
   readonly mentions: () => ReadonlyArray<string>;
   readonly reset: () => void;
 }
@@ -65,6 +66,11 @@ test.beforeEach(async () => {
   const page = getPage();
   await page.mouse.up();
   await page.evaluate(() => window.__taskPanelBotReorderProbe?.reset());
+  await expect
+    .poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
+    )
+    .toBe("16px");
   await expect(botRow(page, BOT_A)).toBeVisible();
   await expect(botRow(page, BOT_B)).toBeVisible();
   await expect(botRow(page, BOT_C)).toBeVisible();
@@ -74,19 +80,20 @@ test.beforeEach(async () => {
 });
 
 function botRow(page: Page, id: string): Locator {
-  return page.locator(
-    `[data-testid="task-panel-bot-row"][data-chat-id="${id}"]`,
-  );
+  return list(page)
+    .first()
+    .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${id}"]`);
 }
 
 function threadRow(page: Page): Locator {
-  return page
+  return list(page)
+    .first()
     .getByTestId("task-panel-thread-row")
     .filter({ hasText: "Alpha thread" });
 }
 
 function teammateRow(page: Page): Locator {
-  return page.getByTestId("task-panel-teammate-bot-row");
+  return list(page).first().getByTestId("task-panel-teammate-bot-row");
 }
 
 function list(page: Page): Locator {
@@ -94,9 +101,15 @@ function list(page: Page): Locator {
 }
 
 function line(page: Page, id: string): Locator {
-  return page.locator(
-    `[data-row-key="bot:${id}"] [data-testid="task-panel-bot-order-drop-line"]`,
-  );
+  return lineInList(page, 0, `bot:${id}`);
+}
+
+function lineInList(page: Page, listIndex: number, rowKey: string): Locator {
+  return list(page)
+    .nth(listIndex)
+    .locator(
+      `[data-row-key="${rowKey}"] [data-testid="task-panel-bot-order-drop-line"]`,
+    );
 }
 
 async function expectLineEdge(
@@ -242,6 +255,33 @@ test("moves a teammate bot to the top using its t key", async () => {
   await picture(page, test.info(), "after");
 });
 
+test("keeps the held order when Bots search replaces and restores the list", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setOutcome("hold"),
+  );
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const reordered = [BOT_B, BOT_A, BOT_C, TEAM_BOT];
+  await expect.poll(() => orderRowIds(page)).toEqual(reordered);
+
+  const search = page.getByRole("textbox", {
+    name: "Search this task's bots and messages",
+  });
+  await search.fill("Bravo builder");
+  await expect(
+    page.getByTestId("task-panel-bots-search-results"),
+  ).toBeVisible();
+  await search.fill("");
+  await expect.poll(() => orderRowIds(page)).toEqual(reordered);
+  await page.evaluate(() => window.__taskPanelBotReorderProbe?.finish());
+});
+
 test("cancels a visible reorder line on Escape without saving", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
@@ -274,6 +314,62 @@ test("does not show a reorder line for a thread row", async () => {
   expect(await saves(page)).toEqual([]);
 });
 
+test("relocates the displayed gap after text layout changes under a still pointer", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, teammateRow(page), TEAM_NAME);
+  const target = await pointAtTop(botRow(page, BOT_C));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(
+    list(page).getByTestId("task-panel-bot-order-drop-line"),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "21px";
+  });
+  await nextFrames(page, 3);
+  const activeLine = list(page).getByTestId("task-panel-bot-order-drop-line");
+  await expect(activeLine).toBeVisible();
+  const dropLine = activeLine.locator("..");
+  const edge = await dropLine.getAttribute("data-bot-order-drop-edge");
+  const rowKey = await activeLine.evaluate(
+    (element) => element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey,
+  );
+  expect(rowKey).toMatch(/^bot:/);
+  expect(edge).toMatch(/^(top|bottom)$/);
+  const displayedIds = [...(await orderRowIds(page))];
+  const teammateIndex = displayedIds.indexOf(TEAM_BOT);
+  expect(teammateIndex).toBeGreaterThanOrEqual(0);
+  displayedIds.splice(teammateIndex, 1);
+  const anchorId = rowKey?.slice("bot:".length);
+  const anchorIndex = displayedIds.indexOf(anchorId ?? "");
+  expect(anchorIndex).toBeGreaterThanOrEqual(0);
+  displayedIds.splice(anchorIndex + (edge === "bottom" ? 1 : 0), 0, TEAM_BOT);
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const savedEntries = (await saves(page))[0].entries;
+  expect(savedEntries).toEqual(
+    displayedIds.map((id) => (id === TEAM_BOT ? `t:${id}` : `me:${id}`)),
+  );
+});
+
+test("clears the reorder line when eligibility is lost during a drag", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setPending("queued"),
+  );
+  await nextFrames(page, 2);
+  await expect(
+    list(page).getByTestId("task-panel-bot-order-drop-line"),
+  ).toHaveCount(0);
+  await page.mouse.up();
+  expect(await saves(page)).toEqual([]);
+});
+
 test("an own bot dropped on the message box mentions it without saving", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
@@ -286,6 +382,26 @@ test("an own bot dropped on the message box mentions it without saving", async (
       page.evaluate(() => window.__taskPanelBotReorderProbe?.mentions() ?? []),
     )
     .toEqual([BOT_B]);
+  expect(await saves(page)).toEqual([]);
+});
+
+test("announces Escape cancellation after the pointer leaves the Bots list", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, teammateRow(page), TEAM_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  const canvas = await page.getByTestId("canvas-surface").boundingBox();
+  if (canvas === null) throw new Error("canvas surface has no layout box");
+  await page.mouse.move(
+    canvas.x + canvas.width / 2,
+    canvas.y + canvas.height / 2,
+  );
+  await page.keyboard.press("Escape");
+  await expect(list(page).locator("..").getByRole("status")).toContainText(
+    "Reorder cancelled",
+  );
   expect(await saves(page)).toEqual([]);
 });
 
@@ -346,11 +462,58 @@ test("holds a served order steady through a drag, then shows it after Escape", a
   expect(await saves(page)).toEqual([]);
 });
 
-test("shows the retry note below the Bots heading", async () => {
+test("drops in the blank tail after the last bot", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
-  await page.evaluate(() =>
-    window.__taskPanelBotReorderProbe?.setPending("retrying"),
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const scrollArea = await list(page).locator("..").boundingBox();
+  const lastRow = await teammateRow(page).boundingBox();
+  if (scrollArea === null || lastRow === null)
+    throw new Error("Bots list has no layout box");
+  const y = Math.round(scrollArea.y + scrollArea.height - 8);
+  expect(y).toBeGreaterThan(lastRow.y + lastRow.height);
+  expect(y).toBeLessThan(scrollArea.y + scrollArea.height);
+  await page.mouse.move(scrollArea.x + scrollArea.width / 2, y, { steps: 10 });
+  const activeLine = list(page).getByTestId("task-panel-bot-order-drop-line");
+  await expect(activeLine).toBeVisible();
+  await expect(activeLine.locator("..")).toHaveAttribute(
+    "data-bot-order-drop-edge",
+    "bottom",
   );
-  await expect(page.getByText("Waiting to sync")).toBeVisible();
+  const lastRowKey = await teammateRow(page).evaluate(
+    (element) => element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey,
+  );
+  expect(
+    await activeLine.evaluate(
+      (element) =>
+        element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey,
+    ),
+  ).toBe(lastRowKey);
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  expect((await saves(page))[0].entries.at(-1)).toBe(`me:${BOT_B}`);
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_A, BOT_C, TEAM_BOT, BOT_B]);
+});
+
+test("scopes the drop line to the list under the pointer", async () => {
+  const page = getPage();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setTwoLists(true),
+  );
+  const secondList = list(page).nth(1);
+  await expect(secondList).toBeVisible();
+  await serveDefaultOrder(page);
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(
+    secondList.locator(
+      `[data-testid="task-panel-bot-row"][data-chat-id="${BOT_A}"]`,
+    ),
+  );
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(lineInList(page, 1, `bot:${BOT_A}`)).toBeVisible();
+  await expect(lineInList(page, 0, `bot:${BOT_A}`)).toHaveCount(0);
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
 });

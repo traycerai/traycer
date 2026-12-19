@@ -327,6 +327,11 @@ export interface TaskBotOrderDropTargetData {
   readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
   readonly viewTabId: string;
   readonly epicId: string;
+  /**
+   * The mounted list: one task's list can be drawn twice in a view tab, and
+   * only the one under the pointer draws the line.
+   */
+  readonly listId: string;
   /** Whether the list takes this drag as a reorder now. */
   readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
   /**
@@ -334,15 +339,19 @@ export interface TaskBotOrderDropTargetData {
    * not laid out: a point outside it is not over the list.
    */
   readonly viewport: () => RectLike | null;
-  /** Where a release at `point` would land; `null` where it moves nothing. */
+  /**
+   * Where a release at `point` would land, `null` where it moves nothing:
+   * the place the line is drawn at. The list keeps it, and moves it when its
+   * rows move under a still pointer, until `leave`.
+   */
   readonly preview: (
     source: EpicCanvasDragSourceData,
     point: PointLike,
   ) => TaskBotOrderDrop | null;
-  /** Releases the drag at `point`, which the list checks once more. */
-  readonly drop: (source: EpicCanvasDragSourceData, point: PointLike) => void;
-  /** The drag it was showing a place for was cancelled. */
-  readonly cancel: () => void;
+  /** Releases the drag where the line is, once the list checks it again. */
+  readonly drop: (source: EpicCanvasDragSourceData) => void;
+  /** The drag left the list, or ended. */
+  readonly leave: () => void;
 }
 
 /**
@@ -484,9 +493,10 @@ export type EpicCanvasDropPreview =
       readonly position: Exclude<LeftPanelRailDropPosition, "combine">;
     }
   | ({
-      /** A bot row over a gap in its own Bots list. */
+      /** A bot row over a gap in its own Bots list (`listId`). */
       readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
       readonly viewTabId: string;
+      readonly listId: string;
     } & TaskBotOrderDrop)
   | null;
 
@@ -961,11 +971,12 @@ function isTaskBotOrderDropTargetData(
     value.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
     isNonEmptyString(value.viewTabId) &&
     isNonEmptyString(value.epicId) &&
+    isNonEmptyString(value.listId) &&
     typeof value.accepts === "function" &&
     typeof value.viewport === "function" &&
     typeof value.preview === "function" &&
     typeof value.drop === "function" &&
-    typeof value.cancel === "function"
+    typeof value.leave === "function"
   );
 }
 

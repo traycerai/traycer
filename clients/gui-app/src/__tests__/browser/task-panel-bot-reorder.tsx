@@ -101,6 +101,7 @@ interface TaskPanelBotReorderProbe {
   ) => void;
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
+  readonly setTwoLists: (visible: boolean) => void;
   readonly mentions: () => ReadonlyArray<string>;
   readonly reset: () => void;
 }
@@ -300,6 +301,7 @@ let currentView = makeView(
   [],
   false,
 );
+edits.shown([EPIC_ID]);
 let outcome: "saved" | "hold" = "saved";
 let heldSave: BotOrderSave | null = null;
 let nextCommand = 0;
@@ -363,15 +365,23 @@ function finishSave(save: BotOrderSave): void {
 
 const botOrderEdits = {
   edits,
-  save: (taskId: string, version: string, entries: ReadonlyArray<string>) => {
+  save: (
+    taskId: string,
+    shown: {
+      readonly version: string;
+      readonly entries: ReadonlyArray<string>;
+    },
+    entries: ReadonlyArray<string>,
+  ) => {
     const save: BotOrderSave = {
       taskId,
-      version,
+      version: shown.version,
       entries: [...entries],
+      shownBefore: [...shown.entries],
       commandId: `fixture-command-${String(++nextCommand)}`,
     };
     if (!edits.begin(save)) return null;
-    savedOrders.push({ taskId, version, entries: [...entries] });
+    savedOrders.push({ taskId, version: shown.version, entries: [...entries] });
     if (outcome === "saved") finishSave(save);
     else heldSave = save;
     return save;
@@ -412,7 +422,9 @@ function setReorderPending(
   });
 }
 
-function buildProbe(): TaskPanelBotReorderProbe {
+function buildProbe(
+  setTwoLists: (visible: boolean) => void,
+): TaskPanelBotReorderProbe {
   return {
     ready: true,
     saves: () =>
@@ -429,10 +441,13 @@ function buildProbe(): TaskPanelBotReorderProbe {
     finish: () => {
       if (heldSave !== null) finishSave(heldSave);
     },
+    setTwoLists,
     mentions,
     reset: () => {
+      document.documentElement.style.fontSize = "";
       outcome = "saved";
       heldSave = null;
+      setTwoLists(false);
       nextCommand = 0;
       savedOrders.length = 0;
       edits.reset();
@@ -523,6 +538,7 @@ function CanvasHeaderTarget(): ReactNode {
 
 function FixtureApp(): ReactNode {
   const [epoch, setEpoch] = useState(0);
+  const [twoLists, setTwoLists] = useState(false);
   useLayoutEffect(() => {
     replacePanel = () => setEpoch((current) => current + 1);
     return () => {
@@ -533,7 +549,7 @@ function FixtureApp(): ReactNode {
     let frame = 0;
     const poll = (): void => {
       if (editorHandles.here?.isReady() === true) {
-        window.__taskPanelBotReorderProbe = buildProbe();
+        window.__taskPanelBotReorderProbe = buildProbe(setTwoLists);
         return;
       }
       frame = requestAnimationFrame(poll);
@@ -557,10 +573,10 @@ function FixtureApp(): ReactNode {
           <OrganizationContext value={organizationValue}>
             <BotOrderEditsContext value={botOrderEdits}>
               <RootDndProvider key={epoch}>
-                <div className="flex h-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
+                <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
                   <section
                     aria-label="Bots area"
-                    className="w-96 shrink-0 overflow-hidden"
+                    className="w-full max-w-96 shrink-0 overflow-hidden"
                   >
                     <TeammateTaskBotsContext value={TEAMMATES}>
                       <TaskPanelBotsTab
@@ -572,8 +588,28 @@ function FixtureApp(): ReactNode {
                       />
                     </TeammateTaskBotsContext>
                   </section>
-                  <div className="flex w-96 flex-col gap-4">
+                  {twoLists ? (
+                    <section
+                      aria-label="Second Bots area"
+                      className="w-full max-w-96 shrink-0 overflow-hidden"
+                    >
+                      <TeammateTaskBotsContext value={TEAMMATES}>
+                        <TaskPanelBotsTab
+                          epicId={EPIC_ID}
+                          tabId={VIEW_TAB_ID}
+                          sessionHostId={HOST_ID}
+                          bots={OWN_BOTS}
+                          frontBotId={null}
+                        />
+                      </TeammateTaskBotsContext>
+                    </section>
+                  ) : null}
+                  <div className="flex w-full max-w-96 flex-col gap-4">
                     <CanvasHeaderTarget />
+                    <div
+                      data-testid="canvas-surface"
+                      className="min-h-48 flex-1 rounded border border-dashed border-border"
+                    />
                     <MessageBox />
                   </div>
                 </div>

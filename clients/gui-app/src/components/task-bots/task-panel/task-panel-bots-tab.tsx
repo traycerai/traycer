@@ -7,6 +7,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -267,7 +268,7 @@ function TaskBotsOrderSyncNote(props: { readonly epicId: string }): ReactNode {
   const pending = useTaskBotOrderPending(props.epicId);
   if (pending !== "retrying" && pending !== "authentication-required")
     return null;
-  return <BotOrderSyncNote />;
+  return <BotOrderSyncNote status={pending} />;
 }
 
 /** Reports whether search results replace the list in the column header. */
@@ -397,9 +398,12 @@ function TaskBotsList(
       }),
     [epicId, open, tabId, teammateBots, threadFilter],
   );
+  // This mounted list: the reorder line is drawn in the list under the
+  // pointer only, though one task's list can be drawn twice in a view tab.
+  const listId = useId();
   const bots = useMemo(
-    () => botRowsInOrder(live.blocks, teammateBlocks, order, tabId),
-    [live, order, tabId, teammateBlocks],
+    () => botRowsInOrder(live.blocks, teammateBlocks, order, listId),
+    [listId, live, order, teammateBlocks],
   );
   const rows = useMemo(
     () => [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows],
@@ -409,6 +413,7 @@ function TaskBotsList(
   const target = useBotOrderDropTarget({
     epicId,
     tabId,
+    listId,
     blocks: bots.placed,
     rowKeys,
     edit,
@@ -521,7 +526,7 @@ function botRowsInOrder(
   own: ReadonlyArray<BotRowBlock>,
   teammates: ReadonlyArray<BotRowBlock>,
   order: ReadonlyArray<string> | null,
-  tabId: string,
+  listId: string,
 ): {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly placed: ReadonlyArray<BotOrderTargetBlock>;
@@ -530,7 +535,7 @@ function botRowsInOrder(
     block.rank === null ? [] : [{ ...block, rank: block.rank }],
   );
   const ordered = inBotOrder(ranked, (block) => block.rank, order).map(
-    (block) => ({ ...block, rows: withDropLines(block.rows, tabId) }),
+    (block) => ({ ...block, rows: withDropLines(block.rows, listId) }),
   );
   return {
     rows: [...own.filter((block) => block.rank === null), ...ordered].flatMap(
@@ -551,14 +556,14 @@ function botRowsInOrder(
  */
 function withDropLines(
   rows: ReadonlyArray<PanelVirtualRow>,
-  tabId: string,
+  listId: string,
 ): ReadonlyArray<PanelVirtualRow> {
   return rows.map((row) => ({
     ...row,
     content: (
       <>
         {row.content}
-        <BotOrderDropLine tabId={tabId} rowKey={row.key} />
+        <BotOrderDropLine listId={listId} rowKey={row.key} />
       </>
     ),
   }));
