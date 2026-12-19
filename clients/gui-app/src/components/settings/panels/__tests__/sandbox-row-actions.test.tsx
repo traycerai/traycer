@@ -388,6 +388,7 @@ describe("<SandboxRowActions />", () => {
       credits: { kind: "personal" } as const,
       unreachable: false,
       frozenOffersAddCredits: false,
+      now: Date.now(),
       settingsFailed: false,
     };
     renderRow(
@@ -437,6 +438,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -519,6 +521,7 @@ describe("<SandboxRowActions />", () => {
           credits={{ kind: "personal" }}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />,
       );
@@ -571,6 +574,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -617,6 +621,7 @@ describe("<SandboxRowActions />", () => {
           credits={{ kind: "personal" }}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />,
       );
@@ -650,6 +655,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -702,6 +708,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -739,6 +746,7 @@ describe("<SandboxRowActions />", () => {
           credits={{ kind: "personal" }}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />,
       );
@@ -784,6 +792,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -938,6 +947,7 @@ describe("<SandboxRowActions />", () => {
           credits={configuration}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />,
       );
@@ -1422,6 +1432,7 @@ describe("<SandboxRowActions />", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -1462,6 +1473,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         credits={{ kind: "personal" }}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={settingsFailed}
       />,
     );
@@ -1728,6 +1740,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
           credits={{ kind: "personal" }}
           unreachable
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />,
       );
@@ -1770,6 +1783,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
         credits={TEAM}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={Date.now()}
         settingsFailed={false}
       />,
     );
@@ -1810,6 +1824,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
           credits={TEAM}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={settingsFailed}
         />,
       );

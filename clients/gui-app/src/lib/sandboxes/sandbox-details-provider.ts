@@ -28,11 +28,13 @@ import {
   formatSandboxAge,
   formatSandboxDate,
   formatSandboxUtcDay,
+  sandboxIdleKind,
   sandboxFailedToStart,
   sandboxMemberName,
   sandboxPeriodLabel,
   sandboxRegionLabel,
   sandboxReportedAt,
+  sandboxRestingUnreported,
   sandboxRetentionIsWithdrawn,
   sandboxShapeLine,
   sandboxSupportReferenceLine,
@@ -42,8 +44,10 @@ import {
   KEPT_UNTIL_YOU_DESTROY_IT,
   STOPPED_UNEXPECTEDLY_VERB,
   SANDBOX_LIST_FAILED,
+  SETUP_BUILD_REMOVAL_CLAUSE,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
+  idleClause,
   sandboxAfterFailedWake,
   sandboxStoppedUnexpectedly,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -136,14 +140,15 @@ function starter(input: SandboxDetailsInput): string | null {
 }
 
 /**
- * Idle, then Resting; an agent's sandbox never rests, it destroys itself,
- * and Automations never rests either: it is released, its files kept.
+ * Idle, then Resting. A failed agent's sandbox never rests, it destroys
+ * itself; a setup build's sandbox is removed when its build ends; and
+ * Automations never rests either: it is released, its files kept.
  *
  * A withdrawn row gets no Resting row: how long it is kept is decided by its
  * own `destroyAt` where one is set and by the announced date otherwise, never
  * by its resting policy, so a resting promise here would contradict it either
  * way — and this surface carries no withdrawal notice of its own to read it
- * against.
+ * against. Nor does an agent's sandbox whose resting is unreported.
  */
 function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
   const idle = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
@@ -152,11 +157,19 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
       { label: "Idle", value: `released after ${idle} idle min · files kept` },
     ];
   }
-  if (summary.burst) {
-    return [{ label: "Idle", value: `destroys itself after ${idle} idle min` }];
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return [
+        { label: "Idle", value: `destroys itself after ${idle} idle min` },
+      ];
+    case "setup-build":
+      return [{ label: "Idle", value: SETUP_BUILD_REMOVAL_CLAUSE }];
+    case "suspends":
+      break;
   }
-  const idleRow = { label: "Idle", value: `suspends after ${idle} idle min` };
-  if (sandboxRetentionIsWithdrawn(summary)) return [idleRow];
+  const idleRow = { label: "Idle", value: idleClause(idle) };
+  if (sandboxRetentionIsWithdrawn(summary) || sandboxRestingUnreported(summary))
+    return [idleRow];
   return [
     idleRow,
     {
