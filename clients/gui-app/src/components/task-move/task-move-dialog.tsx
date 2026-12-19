@@ -2,6 +2,7 @@ import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { activateTabIntent } from "@/lib/tab-navigation";
+import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { toast } from "sonner";
 import { Dialog } from "@/components/ui/dialog";
@@ -460,7 +461,8 @@ function useStartedMoveHandOff(
 /**
  * Brings a task whose move just started to the front. Its moving view lives
  * in the task, so a move started from a list (the home page, History) would
- * otherwise go on with nothing on screen.
+ * otherwise go on with nothing on screen. History is a modal over the task:
+ * it closes, as it does when a row there opens a task.
  */
 function useOpenMovingTask(taskId: string, title: string | null): () => void {
   const navigate = useNavigate();
@@ -469,6 +471,7 @@ function useOpenMovingTask(taskId: string, title: string | null): () => void {
   });
   const showing = pathname.startsWith(`/epics/${taskId}/`);
   return useCallback(() => {
+    closeSystemOverlay();
     if (showing) return;
     activateTabIntent(
       navigate,

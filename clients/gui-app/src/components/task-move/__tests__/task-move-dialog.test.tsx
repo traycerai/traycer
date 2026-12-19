@@ -1,10 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   __resetTabNavigationControllerForTesting,
   tabNavigationController,
@@ -364,6 +373,30 @@ describe("the move overview dialog", () => {
       expect(useTaskMoveDialogStore.getState().started).not.toBeNull(),
     );
     expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it("puts History away when a move started from it, so the progress is in front", async () => {
+    const user = userEvent.setup();
+    tabNavigationController.setHydrationReady(true, router.navigate, false);
+    const closeHistory = vi.fn();
+    setSystemTabModalApi({
+      active: { kind: "history", section: null },
+      openSettings: vi.fn(),
+      openHistory: vi.fn(),
+      close: closeHistory,
+      setSection: vi.fn(),
+      isOverlayActive: (kind) => kind === "history",
+    });
+    onTestFinished(() => setSystemTabModalApi(null));
+    answers.start = { kind: "move", move: runningMove("history-move") };
+    mount();
+    await answerAllChoices(user);
+    await waitFor(() => expect(moveButton().disabled).toBe(false));
+    await user.click(moveButton());
+    await waitFor(() => expect(closeHistory).toHaveBeenCalledTimes(1));
+    expect(router.navigate.mock.calls[0]?.[0]).toMatchObject({
+      params: { epicId: "task-1" },
+    });
   });
 
   it("hands over a start that timed out when the polled move carries the dialog's id, without opening the task", async () => {
