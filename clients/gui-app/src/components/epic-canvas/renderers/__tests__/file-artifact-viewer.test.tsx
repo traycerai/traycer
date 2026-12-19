@@ -1815,6 +1815,25 @@ function joiningClient(): HostClient<HostRpcRegistry> {
   });
 }
 
+/** An address request for the test object, active first so identical ones queue behind it. */
+function activeAddressRequest(client: HostClient<HostRpcRegistry>) {
+  return client.requestWithOptions(
+    "epic.readArtifactObject",
+    {
+      epicId: "epic-1",
+      sha256: "a".repeat(64),
+      want: { kind: "url" },
+    },
+    {
+      signal: undefined,
+      dispatchSignal: new AbortController().signal,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      idempotencyKey: null,
+    },
+  );
+}
+
 function guardOver(
   client: HostClient<HostRpcRegistry>,
   initial: { maySend: boolean; waits: boolean; holds: boolean },
@@ -1823,6 +1842,9 @@ function guardOver(
   // While set, `awaitAnswer` waits for it, as a request does for an answer
   // still to come.
   let answer: Promise<void> | null = null;
+  // Settles once `awaitAnswer` is entered while an answer is pending: a press
+  // is parked on it.
+  let parked = Promise.withResolvers<void>();
   const guard: ArtifactObjectGuard = {
     scope: "guard-scope",
     client,
@@ -1834,6 +1856,7 @@ function guardOver(
           resolve();
           return;
         }
+        parked.resolve();
         void answer.then(resolve);
         signal.addEventListener("abort", () => resolve(), { once: true });
       }),
@@ -1843,12 +1866,19 @@ function guardOver(
   const awaitAnswerLater = (): (() => void) => {
     const pending = Promise.withResolvers<void>();
     answer = pending.promise;
+    parked = Promise.withResolvers<void>();
     return () => {
       answer = null;
       pending.resolve();
     };
   };
-  return { guard, state, awaitAnswerLater };
+  return {
+    guard,
+    state,
+    awaitAnswerLater,
+    /** Settles once a press waits on the answer `awaitAnswerLater` set. */
+    whenParked: () => parked.promise,
+  };
 }
 
 function switchableGuard(initial: {
@@ -2539,21 +2569,7 @@ describe("<FileArtifactViewer /> under an object guard", () => {
       const [pressA, pressB] = presses;
       // An identical address request is active, so the presses queue behind
       // it as one job of their own.
-      const active = client.requestWithOptions(
-        "epic.readArtifactObject",
-        {
-          epicId: "epic-1",
-          sha256: "a".repeat(64),
-          want: { kind: "url" },
-        },
-        {
-          signal: undefined,
-          dispatchSignal: new AbortController().signal,
-          responseTimeoutMs: null,
-          requiredHostMethodVersion: null,
-          idempotencyKey: null,
-        },
-      );
+      const active = activeAddressRequest(client);
       return {
         a,
         b,
@@ -2617,6 +2633,252 @@ describe("<FileArtifactViewer /> under an object guard", () => {
       expect(pair.downloadUrl).not.toHaveBeenCalled();
       expect(mocks.urlRequests).toHaveLength(1);
       expect(mocks.mintCalls).toHaveLength(3);
+    });
+  });
+
+  describe("a Download press whose answer moves into a wait, or whose viewer closes", () => {
+    const APP_BINARY = "application/octet-stream";
+    const urlReply = (url: string): EpicReadArtifactObjectResponse => ({
+      kind: "url",
+      url,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    interface SwitchedGuard {
+      readonly state: { maySend: boolean; waits: boolean; holds: boolean };
+      readonly awaitAnswerLater: () => () => void;
+      readonly whenParked: () => Promise<void>;
+    }
+    /** A guard whose answer moves from naming the object to one still to come. */
+    function intoWait(guarded: SwitchedGuard) {
+      guarded.state.maySend = false;
+      guarded.state.waits = true;
+      return guarded.awaitAnswerLater();
+    }
+    function answered(guarded: SwitchedGuard) {
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+    }
+
+    it("downloads the fresh address, reading no bytes, when the queued request is withdrawn at dispatch into a wait and the answer then names the object", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const client = joiningClient();
+      const guarded = guardOver(client, {
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const blocker = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? blocker.promise
+          : Promise.resolve(urlReply(SIGNED));
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      const active = activeAddressRequest(client);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+
+      const settle = intoWait(guarded);
+      blocker.resolve({
+        kind: "bytes",
+        bytesBase64: "",
+        offset: 0,
+        totalBytes: 0,
+        mediaType: APP_BINARY,
+      });
+      await active;
+      await guarded.whenParked();
+
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+      expect(spans.requests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+
+      answered(guarded);
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("hands on no address answered across the gap, and asks afresh once the answer names the object", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? minting.promise
+          : Promise.resolve(urlReply(SIGNED));
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      const settle = intoWait(guarded);
+      minting.resolve(urlReply("https://cdn.example.test/old.bin?sig=old"));
+      await guarded.whenParked();
+
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(spans.requests).toEqual([]);
+
+      answered(guarded);
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(2);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("saves nothing when the viewer closes while its press waits for the answer, though its whole preview is cached", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const text = textBytes("cached whole preview");
+      const { readSpan } = servingSpan(text);
+      const view = renderGuarded(
+        "notes.txt",
+        objectOf(text, "a".repeat(64), "text/plain"),
+        readSpan,
+        guarded.guard,
+      );
+      await screen.findByText(/cached whole preview/);
+      const settle = intoWait(guarded);
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+      view.unmount();
+      answered(guarded);
+      await act(() => {
+        settle();
+        return Promise.resolve();
+      });
+
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.urlRequests).toEqual([]);
+    });
+
+    it("hands nothing on when the viewer closes while the address is being minted", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => minting.promise;
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      view.unmount();
+      // Nothing signals that a press has ended: this flush is the one that
+      // reaches `downloadUrl` in the unguarded case below.
+      await act(() => {
+        minting.resolve(urlReply(SIGNED));
+        return Promise.resolve();
+      });
+
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("saves no cached bytes when the viewer closes at its press's last check of the answer", async () => {
+      nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const text = textBytes("cached whole preview");
+      const { readSpan } = servingSpan(text);
+      // The viewer closes at the press's own look at whether it may ask, the
+      // first one after its wait for the answer ends.
+      let closeAtNextCheck = false;
+      let view: { readonly unmount: () => void } | null = null;
+      const closing: ArtifactObjectGuard = {
+        ...guarded.guard,
+        awaitAnswer: async (sha256, signal) => {
+          await guarded.guard.awaitAnswer(sha256, signal);
+          closeAtNextCheck = true;
+        },
+        maySend: (sha256) => {
+          if (closeAtNextCheck) {
+            closeAtNextCheck = false;
+            view?.unmount();
+            return false;
+          }
+          return guarded.guard.maySend(sha256);
+        },
+      };
+      view = renderGuarded(
+        "notes.txt",
+        objectOf(text, "a".repeat(64), "text/plain"),
+        readSpan,
+        closing,
+      );
+      await screen.findByText(/cached whole preview/);
+
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await act(() => Promise.resolve());
+
+      expect(closeAtNextCheck).toBe(false);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+    });
+
+    it("still hands on the address of an unguarded press whose viewer closes while it is minted", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => minting.promise;
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        readSpan,
+        null,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      view.unmount();
+      await act(() => {
+        minting.resolve(urlReply(SIGNED));
+        return Promise.resolve();
+      });
+
+      expect(downloadUrl).toHaveBeenCalledTimes(1);
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
     });
   });
 
