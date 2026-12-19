@@ -31,11 +31,13 @@ import type {
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { fakeEnvironmentCloud } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import {
   buildEnvironmentClient,
@@ -52,6 +54,7 @@ import {
   clearHostDoorState,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -372,12 +375,30 @@ function localStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({ planes: LOCAL_PLANES });
 }
 
+const DEFAULT_PERSONAL_BINDING: EnvironmentHostReadResponseV11 = {
+  hostId: HOST_ID,
+  environment: {
+    environmentId: ENVIRONMENT_ID,
+    ownerKind: "user",
+    ownerId: "user-me",
+    roomId: "room-personal",
+    label: "Personal",
+  },
+  explicit: false,
+  canUnbind: false,
+  enrolledByUserId: null,
+  sharingGeneration: 5,
+};
+
 /** What the computer answers `environment.status` with; a test changes it to move the computer along. */
 interface StatusFeed {
   answer: EnvironmentStatusResponseV14;
   attempts: readonly SetupAttempt[];
   /** While set, a status request waits on it before the computer answers. */
   hold: Promise<void> | null;
+  binding: EnvironmentHostReadResponseV11;
+  /** While set, a binding request waits on it before the computer answers. */
+  bindingHold: Promise<void> | null;
 }
 
 interface Harness {
@@ -410,7 +431,13 @@ function mountOn(
   answer: EnvironmentStatusResponseV14,
   queryClient: QueryClient,
 ): Harness {
-  const feed: StatusFeed = { answer, attempts: [], hold: null };
+  const feed: StatusFeed = {
+    answer,
+    attempts: [],
+    hold: null,
+    binding: DEFAULT_PERSONAL_BINDING,
+    bindingHold: null,
+  };
   const statusReadTimes: number[] = [];
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -421,23 +448,10 @@ function mountOn(
           ? feed.answer
           : feed.hold.then(() => feed.answer);
       },
-      "environment.host.read": () => ({
-        hostId: HOST_ID,
-        environment: {
-          environmentId: ENVIRONMENT_ID,
-          ownerKind: "user",
-          ownerId: "user-me",
-          roomId: "room-personal",
-          label: "Personal",
-          kind: "personal",
-          effectiveRole: "owner",
-          providerHandle: "personal",
-        },
-        explicit: false,
-        canUnbind: false,
-        enrolledByUserId: null,
-        sharingGeneration: 5,
-      }),
+      "environment.host.read": () =>
+        feed.bindingHold === null
+          ? feed.binding
+          : feed.bindingHold.then(() => feed.binding),
       "environment.setup.retry": () => ({ attemptId: "retry-1" }),
       "environment.setup.attempts": () => ({ attempts: [...feed.attempts] }),
     },
@@ -445,13 +459,14 @@ function mountOn(
   const authn = fakeEnvironmentCloud((request) => {
     const path = new URL(request.url).pathname;
     if (path.includes("/move-acceptances/")) {
-      const move =
-        useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move;
+      const move = useSettingsEnvironmentPickStore
+        .getState()
+        .pendingMoves.at(0)?.move;
       if (move === undefined) return { status: 404, body: {} };
       const committed =
         feed.answer.sharingGeneration === move.commitGeneration ||
         (move.destinationKind === "local" &&
-          feed.answer.planes?.records === "local");
+          feed.answer.planes.records === "local");
       return {
         status: 200,
         body: committed
@@ -563,6 +578,7 @@ function openOnePlan(input: {
   readonly movedCount: number;
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
+  readonly targetEnvironmentId?: string | null;
   readonly commitGeneration?: number;
   readonly commitKnown?: boolean;
   readonly onLocal?: () => void;
@@ -723,6 +739,7 @@ afterEach(() => {
     keptLocalHostIds: new Set(),
     keptLocalByAccount: {},
   });
+  useHostsPageStore.getState().reset();
 });
 
 describe("<MoveProgressDialog />", () => {
@@ -2062,7 +2079,7 @@ describe("<MoveProgressDialog />", () => {
         onLocal: oldNote,
       });
       await settle();
-      const old = useSettingsEnvironmentPickStore.getState().pendingMoves[0];
+      const old = useSettingsEnvironmentPickStore.getState().pendingMoves.at(0);
       if (old === undefined) throw new Error("expected the first pending move");
       openOnePlan({
         planId: "new",
@@ -2514,6 +2531,178 @@ describe("<MoveProgressDialog />", () => {
       release();
       await settle();
       expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+    });
+  });
+
+  describe("a known team commit followed by a later team generation", () => {
+    function teamBinding(
+      environmentId: string,
+      label: string,
+      sharingGeneration: number | null,
+    ): EnvironmentHostReadResponseV11 {
+      return {
+        hostId: HOST_ID,
+        environment: {
+          environmentId,
+          ownerKind: "organization",
+          ownerId: `team-${environmentId}`,
+          roomId: `room-${environmentId}`,
+          label,
+        },
+        explicit: true,
+        canUnbind: false,
+        enrolledByUserId: "user-me",
+        sharingGeneration,
+      };
+    }
+
+    function owedTeamStatus(
+      teamName: string,
+      sharingGeneration: number,
+    ): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal: { kind: "team", teamName },
+        setup: { stage: "moving_settings", state: "running" },
+        sharingGeneration,
+        moveDestination: { kind: "team", teamName },
+      });
+    }
+
+    function settledTeamStatus(
+      teamName: string,
+      sharingGeneration: number,
+    ): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal: { kind: "team", teamName },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration,
+        moveDestination: null,
+      });
+    }
+
+    it("never latches Done, starts a close timer, or navigates to B when owed B is followed directly by settled C at a higher generation, and retires on C's confirmed binding", async () => {
+      const harness = mount(owedTeamStatus("Beta", 5));
+      let releaseBinding = (): void => undefined;
+      harness.feed.binding = teamBinding("env-team-c", "Charlie", 6);
+      harness.feed.bindingHold = new Promise<void>((resolve) => {
+        releaseBinding = resolve;
+      });
+      openOnePlan({
+        planId: "plan-known-owed-b",
+        movedCount: 2,
+        destinationLabel: "Beta",
+        destinationKind: "team",
+        targetEnvironmentId: "env-team-b",
+        commitGeneration: 5,
+        commitKnown: true,
+      });
+      const newerPick = { kind: "team", environmentId: "env-team-c" } as const;
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(newerPick);
+        useHostsPageStore.getState().reset();
+      });
+      await settle();
+      expect(screen.getByText("Moving Old laptop to Beta")).toBeTruthy();
+
+      harness.feed.answer = settledTeamStatus("Charlie", 6);
+      await deliverNextStatusRead();
+
+      // While the binding is unresolved, keep waiting: no false Done and no close timer.
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(screen.queryByText("Old laptop is on Beta")).toBeNull();
+      expect(dialogIsGone()).toBe(false);
+      await advance(DONE_CLOSE_DELAY_MS + 100);
+      expect(dialogIsGone()).toBe(false);
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      releaseBinding();
+      await settle();
+
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(true);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        newerPick,
+      );
+      expect(useHostsPageStore.getState().reveal).toBeNull();
+    });
+
+    it("ignores a stale B binding (pre-cached and lagging generation) before retiring on a fresh C binding", async () => {
+      const harness = mount(owedTeamStatus("Beta", 5));
+      const staleBinding = teamBinding("env-team-b", "Beta", 5);
+      harness.queryClient.setQueryData(
+        hostQueryKeys.method<HostRpcRegistry, "environment.host.read">(
+          HOST_ID,
+          "environment.host.read",
+          {},
+        ),
+        staleBinding,
+      );
+      harness.feed.binding = staleBinding;
+      openOnePlan({
+        planId: "plan-stale-b-then-c",
+        movedCount: 2,
+        destinationLabel: "Beta",
+        destinationKind: "team",
+        targetEnvironmentId: "env-team-b",
+        commitGeneration: 5,
+        commitKnown: true,
+      });
+      const newerPick = { kind: "team", environmentId: "env-team-c" } as const;
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(newerPick);
+        useHostsPageStore.getState().reset();
+      });
+      await settle();
+
+      // Even if team C shares the same display name, generation 6 requires a fresh generation-6 binding.
+      harness.feed.answer = settledTeamStatus("Beta", 6);
+      await deliverNextStatusRead();
+
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(false);
+
+      harness.feed.binding = teamBinding("env-team-c", "Beta", 6);
+      await deliverNextStatusRead();
+
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(true);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        newerPick,
+      );
+      expect(useHostsPageStore.getState().reveal).toBeNull();
+    });
+
+    it("waits for a fresh matching B binding at a higher generation and then latches Done", async () => {
+      const harness = mount(owedTeamStatus("Beta", 5));
+      let releaseBinding = (): void => undefined;
+      harness.feed.binding = teamBinding("env-team-b", "Beta", 6);
+      harness.feed.bindingHold = new Promise<void>((resolve) => {
+        releaseBinding = resolve;
+      });
+      openOnePlan({
+        planId: "plan-fresh-b",
+        movedCount: 2,
+        destinationLabel: "Beta",
+        destinationKind: "team",
+        targetEnvironmentId: "env-team-b",
+        commitGeneration: 5,
+        commitKnown: true,
+      });
+      await settle();
+
+      harness.feed.answer = settledTeamStatus("Beta", 6);
+      await deliverNextStatusRead();
+
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(false);
+
+      releaseBinding();
+      await settle();
+
+      expect(screen.getByText("Old laptop is on Beta")).toBeTruthy();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      await advance(DONE_CLOSE_DELAY_MS + 50);
+      expect(dialogIsGone()).toBe(true);
     });
   });
 });

@@ -484,30 +484,11 @@ function mountE2eDialog(input: {
         const listed = listedHosts(request.url, input.hostsByEnvironmentId);
         if (listed !== null) return jsonEnvironmentAnswer({ hosts: listed });
         if (pathname.endsWith("/move-acceptances/" + TEST_ACCEPTANCE_ID)) {
-          const plan = plansServed.at(-1);
-          if (
-            input.initialSnapshot.bindingKind === "personal" ||
-            acceptanceRequests.at(-1)?.direction === "team_to_local"
-          ) {
-            return jsonEnvironmentAnswer({
-              state: "consumed",
-              acceptanceId: TEST_ACCEPTANCE_ID,
-              result: {
-                targetKind: "one_plan",
-                commit: {
-                  acceptanceId: TEST_ACCEPTANCE_ID,
-                  direction: acceptanceRequests.at(-1)?.direction,
-                  sharingGeneration: (plan?.sharingGeneration ?? 0) + 1,
-                  targetEnvironmentId: null,
-                  environmentId: null,
-                },
-              },
-            });
-          }
-          return jsonEnvironmentAnswer({
-            state: "closed",
-            acceptanceId: TEST_ACCEPTANCE_ID,
-          });
+          return handleE2eAcceptanceRead(
+            input.initialSnapshot.bindingKind,
+            plansServed.at(-1)?.sharingGeneration ?? 0,
+            acceptanceRequests.at(-1)?.direction,
+          );
         }
         if (pathname.endsWith("/move-acceptances")) {
           acceptanceAttempt += 1;
@@ -646,6 +627,33 @@ function mountConfirmableLocalToPersonal(): E2eHarness {
       profileResults: [],
     }),
     extraHostHandlers: {},
+  });
+}
+
+function handleE2eAcceptanceRead(
+  bindingKind: HostEffectiveSettingsSnapshot["bindingKind"],
+  sharingGeneration: number,
+  direction: unknown,
+) {
+  if (bindingKind === "personal" || direction === "team_to_local") {
+    return jsonEnvironmentAnswer({
+      state: "consumed",
+      acceptanceId: TEST_ACCEPTANCE_ID,
+      result: {
+        targetKind: "one_plan",
+        commit: {
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          direction,
+          sharingGeneration: sharingGeneration + 1,
+          targetEnvironmentId: null,
+          environmentId: null,
+        },
+      },
+    });
+  }
+  return jsonEnvironmentAnswer({
+    state: "closed",
+    acceptanceId: TEST_ACCEPTANCE_ID,
   });
 }
 
@@ -1820,7 +1828,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         );
         expect(useStopNotesStore.getState().notes).toHaveLength(1);
         expect(harness.cancelRequests).toHaveLength(0);
-        const note = useStopNotesStore.getState().notes[0];
+        const note = useStopNotesStore.getState().notes.at(0);
         const results = [
           {
             providerId: "codex",
@@ -1967,6 +1975,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       acceptanceId: TEST_ACCEPTANCE_ID,
       destinationLabel: "Alpha",
       destinationKind: "team",
+      targetEnvironmentId: TEST_TEAM_A_ENV_ID,
       movedCount: ANY_COUNT,
       // The answer was lost, so the commit's generation is the plan's plus one.
       commitGeneration: (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,
@@ -2342,6 +2351,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           acceptanceId: TEST_ACCEPTANCE_ID,
           destinationLabel: "Personal",
           destinationKind: "personal",
+          targetEnvironmentId: TEST_PERSONAL_ENV_ID,
           movedCount: ANY_COUNT,
           commitGeneration:
             (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,

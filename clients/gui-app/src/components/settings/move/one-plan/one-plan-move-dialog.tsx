@@ -563,6 +563,7 @@ function handleLostOutcome(
     acceptanceId: outcome.acceptanceId,
     commitGeneration: outcome.commitGeneration,
     destinationKind: input.destination.kind,
+    targetEnvironmentId,
     planId: input.reading.plan.planId,
     movedCount: plannedMoveCount(input.reading.plan),
     commitKnown: outcome.commitKnown,

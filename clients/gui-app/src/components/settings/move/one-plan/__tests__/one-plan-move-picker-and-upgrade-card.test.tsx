@@ -41,6 +41,7 @@ import {
   HostOverviewSettingsCard,
   type RailFollowOwner,
 } from "@/components/settings/panels/host-overview-settings-card";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
 import {
   buildEnvironmentClient,
@@ -48,6 +49,7 @@ import {
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -213,6 +215,19 @@ function makeMemberRecord(
     invitedAddress: null,
     email: `${displayName}@example.com`,
   };
+}
+
+function membersCacheKey(
+  environmentId: string,
+  cursor: string | null,
+  viewerUserId: string,
+): QueryKey {
+  return [
+    ...hostQueryKeys.scope(ENVIRONMENT_CLOUD_QUERY_SCOPE),
+    "environment.members",
+    { environmentId, cursor },
+    viewerUserId,
+  ];
 }
 
 /** The device record the Keep-local answer is written under, once it is persisted. */
@@ -901,6 +916,10 @@ describe("<MoveDestinationPicker />", () => {
     await screen.findByTestId("member-cache-seeded");
     openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
 
+    const personalRow = await screen.findByTestId("move-destination-personal");
+    await waitFor(() =>
+      expect(personalRow.textContent).toContain("No hosts yet"),
+    );
     const teamRow = await screen.findByTestId(
       `move-destination-team:${TEST_TEAM_A_ID}`,
     );
@@ -918,6 +937,458 @@ describe("<MoveDestinationPicker />", () => {
         (query) => query.state.dataUpdatedAt === 1_700_000_000_000,
       ),
     ).toBe(true);
+  });
+
+  it("omits unknown counts on cold and partial caches without fetching, and updates live once pages complete", async () => {
+    const localHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    const harness = mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const personalRow = await screen.findByTestId("move-destination-personal");
+    await waitFor(() =>
+      expect(personalRow.textContent).toContain("No hosts yet"),
+    );
+    const teamRow = await screen.findByTestId(
+      `move-destination-team:${TEST_TEAM_A_ID}`,
+    );
+    expect(teamRow.textContent).toContain("Team · Admin · 1 host");
+    expect(teamRow.textContent).not.toContain("member");
+    expect(harness.memberRequests).toEqual([
+      `/api/v3/environments/${TEST_TEAM_A_ENV_ID}/members`,
+    ]);
+
+    // Partial first page (missing nextCursor target) must still be omitted, never rendered as partial total.
+    const pageOne: EnvironmentMembersResponseV12 = {
+      members: [
+        makeMemberRecord("u-1", "alice", "admin"),
+        makeMemberRecord("u-2", "bob", "admin"),
+      ],
+      nextCursor: "cursor-2",
+      legacyRoleNoticeSeenAt: null,
+      legacyMembers: [],
+    };
+    act(() => {
+      harness.queryClient.setQueryData(
+        membersCacheKey(TEST_TEAM_A_ENV_ID, null, TEST_USER_ID),
+        pageOne,
+      );
+    });
+    expect(teamRow.textContent).not.toContain("member");
+
+    // Completing the final page updates the open picker live without issuing any members fetch.
+    const pageTwo: EnvironmentMembersResponseV12 = {
+      members: [makeMemberRecord("u-3", "carol", "editor")],
+      nextCursor: null,
+      legacyRoleNoticeSeenAt: null,
+      legacyMembers: [],
+    };
+    act(() => {
+      harness.queryClient.setQueryData(
+        membersCacheKey(TEST_TEAM_A_ENV_ID, "cursor-2", TEST_USER_ID),
+        pageTwo,
+      );
+    });
+    await waitFor(() =>
+      expect(teamRow.textContent).toContain(
+        "Team · 3 members · Admin · 1 host",
+      ),
+    );
+    expect(harness.memberRequests).toEqual([
+      `/api/v3/environments/${TEST_TEAM_A_ENV_ID}/members`,
+    ]);
+  });
+
+  it("drops invalidated stale counts, ignores another viewer's cache, and reflects changed membership live", async () => {
+    const localHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    const harness = mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: (pageKey, queryClient) => {
+        const initial: EnvironmentMembersResponseV12 = {
+          members: [
+            makeMemberRecord("u-1", "alice", "admin"),
+            makeMemberRecord("u-2", "bob", "editor"),
+            makeMemberRecord("u-3", "carol", "viewer"),
+          ],
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        };
+        queryClient.setQueryData(pageKey(TEST_TEAM_A_ENV_ID, null), initial);
+        // Another viewer's cached page must never leak into this viewer's count.
+        const otherViewerPage: EnvironmentMembersResponseV12 = {
+          members: Array.from({ length: 9 }, (_, i) =>
+            makeMemberRecord(
+              `other-${String(i)}`,
+              `other-${String(i)}`,
+              "admin",
+            ),
+          ),
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        };
+        queryClient.setQueryData(
+          membersCacheKey(TEST_TEAM_A_ENV_ID, null, "other-viewer"),
+          otherViewerPage,
+        );
+      },
+      isLocalStatus: true,
+    });
+
+    await screen.findByTestId("member-cache-seeded");
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const personalRow = await screen.findByTestId("move-destination-personal");
+    await waitFor(() =>
+      expect(personalRow.textContent).toContain("No hosts yet"),
+    );
+    const teamRow = await screen.findByTestId(
+      `move-destination-team:${TEST_TEAM_A_ID}`,
+    );
+    expect(teamRow.textContent).toContain("Team · 3 members · Admin · 1 host");
+
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: membersCacheKey(TEST_TEAM_A_ENV_ID, null, TEST_USER_ID),
+        exact: true,
+      });
+    });
+    await waitFor(() => expect(teamRow.textContent).not.toContain("member"));
+
+    const updated: EnvironmentMembersResponseV12 = {
+      members: [
+        makeMemberRecord("u-1", "alice", "admin"),
+        makeMemberRecord("u-2", "bob", "editor"),
+      ],
+      nextCursor: null,
+      legacyRoleNoticeSeenAt: null,
+      legacyMembers: ["legacy-dan", "legacy-erin"],
+    };
+    act(() => {
+      harness.queryClient.setQueryData(
+        membersCacheKey(TEST_TEAM_A_ENV_ID, null, TEST_USER_ID),
+        updated,
+      );
+    });
+    await waitFor(() =>
+      expect(teamRow.textContent).toContain(
+        "Team · 4 members · Admin · 1 host",
+      ),
+    );
+    expect(harness.memberRequests).toEqual([
+      `/api/v3/environments/${TEST_TEAM_A_ENV_ID}/members`,
+    ]);
+  });
+
+  it("renders singular 1 member (including legacy members) and uses an authoritative descriptor count when present on cold open", async () => {
+    const deltaTeamId = "44444444-4444-4444-8444-444444444444";
+    const deltaEnvId = "env-team-delta";
+    const deltaDescriptor: EnvironmentDescriptorV11 & {
+      readonly memberCount: number;
+    } = {
+      ...makeEnvironmentDescriptor({
+        environmentId: deltaEnvId,
+        ownerId: deltaTeamId,
+        label: "Delta",
+        effectiveRole: "admin",
+      }),
+      memberCount: 6,
+    };
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [
+        makeRegisteredHostItem({
+          hostId: TEST_HOST_ID,
+          displayName: TEST_HOST_NAME,
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+      ],
+      registeredOwner: undefined,
+      scopeHosts: [
+        hostScopeOptionFixture({ hostId: TEST_HOST_ID, name: TEST_HOST_NAME }),
+      ],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_B_ENV_ID,
+          ownerId: TEST_TEAM_B_ID,
+          label: "Beta",
+          effectiveRole: "editor",
+        }),
+        deltaDescriptor,
+      ],
+      personalHosts: [],
+      seedMembers: (pageKey, queryClient) => {
+        const legacyOnlyOne: EnvironmentMembersResponseV12 = {
+          members: [],
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: ["priya"],
+        };
+        const regularOne: EnvironmentMembersResponseV12 = {
+          members: [makeMemberRecord("u-1", "alice", "editor")],
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        };
+        queryClient.setQueryData(
+          pageKey(TEST_TEAM_A_ENV_ID, null),
+          legacyOnlyOne,
+        );
+        queryClient.setQueryData(pageKey(TEST_TEAM_B_ENV_ID, null), regularOne);
+      },
+      isLocalStatus: true,
+    });
+
+    await screen.findByTestId("member-cache-seeded");
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const alphaRow = await screen.findByTestId(
+      `move-destination-team:${TEST_TEAM_A_ID}`,
+    );
+    const betaRow = screen.getByTestId(
+      `move-destination-team:${TEST_TEAM_B_ID}`,
+    );
+    const deltaRow = screen.getByTestId(`move-destination-team:${deltaTeamId}`);
+    expect(alphaRow.textContent).toContain("Team · 1 member · Admin · 1 host");
+    expect(betaRow.textContent).toContain("Team · 1 member · Editor · 1 host");
+    expect(deltaRow.textContent).toContain("Team · 6 members · Admin · 1 host");
+  });
+
+  it("keeps distinct member counts isolated per team across current-team switches", async () => {
+    const deltaTeamId = "44444444-4444-4444-8444-444444444444";
+    const deltaEnvId = "env-team-delta";
+    const alphaOwner = {
+      kind: "team" as const,
+      id: TEST_TEAM_A_ID,
+      name: "Alpha",
+    };
+    const betaOwner = {
+      kind: "team" as const,
+      id: TEST_TEAM_B_ID,
+      name: "Beta",
+    };
+
+    const harness = mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [
+        makeRegisteredHostItem({
+          hostId: TEST_HOST_ID,
+          displayName: TEST_HOST_NAME,
+          owner: alphaOwner,
+          connectivity: "connectable",
+        }),
+      ],
+      registeredOwner: alphaOwner,
+      scopeHosts: [
+        hostScopeOptionFixture({ hostId: TEST_HOST_ID, name: TEST_HOST_NAME }),
+      ],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_B_ENV_ID,
+          ownerId: TEST_TEAM_B_ID,
+          label: "Beta",
+          effectiveRole: "editor",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: deltaEnvId,
+          ownerId: deltaTeamId,
+          label: "Delta",
+          effectiveRole: "admin",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: (pageKey, queryClient) => {
+        const makePage = (count: number): EnvironmentMembersResponseV12 => ({
+          members: Array.from({ length: count }, (_, i) =>
+            makeMemberRecord(`u-${String(i)}`, `user-${String(i)}`, "admin"),
+          ),
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        });
+        queryClient.setQueryData(
+          pageKey(TEST_TEAM_A_ENV_ID, null),
+          makePage(2),
+        );
+        queryClient.setQueryData(
+          pageKey(TEST_TEAM_B_ENV_ID, null),
+          makePage(5),
+        );
+        queryClient.setQueryData(pageKey(deltaEnvId, null), makePage(1));
+      },
+      isLocalStatus: false,
+    });
+
+    await screen.findByTestId("member-cache-seeded");
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: null });
+
+    await screen.findByTestId("move-destination-picker");
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_B_ID}`).textContent,
+    ).toContain("Team · 5 members · Editor · 1 host");
+    expect(
+      screen.getByTestId(`move-destination-team:${deltaTeamId}`).textContent,
+    ).toContain("Team · 1 member · Admin · 1 host");
+
+    // Switch the computer's current team from Alpha to Beta and reopen the picker.
+    boundary.registeredHosts = [
+      makeRegisteredHostItem({
+        hostId: TEST_HOST_ID,
+        displayName: TEST_HOST_NAME,
+        owner: betaOwner,
+        connectivity: "connectable",
+      }),
+    ];
+    act(() => {
+      useOnePlanMoveStore.getState().close();
+    });
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: null });
+
+    await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_TEAM_B_ID}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_A_ID}`).textContent,
+    ).toContain("Team · 2 members · Admin · 1 host");
+    expect(
+      screen.getByTestId(`move-destination-team:${deltaTeamId}`).textContent,
+    ).toContain("Team · 1 member · Admin · 1 host");
+
+    // Live update on Delta updates Delta alone without touching Alpha.
+    act(() => {
+      harness.queryClient.setQueryData(
+        membersCacheKey(deltaEnvId, null, TEST_USER_ID),
+        {
+          members: [
+            makeMemberRecord("d-1", "d1", "admin"),
+            makeMemberRecord("d-2", "d2", "editor"),
+            makeMemberRecord("d-3", "d3", "viewer"),
+          ],
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        } satisfies EnvironmentMembersResponseV12,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId(`move-destination-team:${deltaTeamId}`).textContent,
+      ).toContain("Team · 3 members · Admin · 1 host"),
+    );
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_A_ID}`).textContent,
+    ).toContain("Team · 2 members · Admin · 1 host");
   });
 
   it("shows search input only when more than 8 destinations exist, filters options, and opens review on selection", async () => {

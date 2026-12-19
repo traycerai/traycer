@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
@@ -75,6 +76,13 @@ import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 const MOVE_DONE_REREAD_MS = 500;
 /** No re-read starts later than this after the finish, so none at or after the close. */
 const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
+const LATER_TEAM_BINDING_RETRY_MS = 2000;
+
+type LaterTeamBindingVerdict =
+  | "not_needed"
+  | "waiting"
+  | "matched"
+  | "displaced";
 
 /**
  * The accepted move's progress, from the moment the computer took the
@@ -157,11 +165,28 @@ function MoveProgressDialogBody(props: {
       destinationLabel,
       target.commitGeneration ?? null,
     );
+  const laterTeamBinding = useKnownTeamLaterBinding({
+    target,
+    destinationKind,
+    client,
+    onDestination,
+    state,
+    data,
+  });
   // An unknown execute is settled by PendingMoveWatch alone. A different
   // acceptance can move the computer to another team at the same generation.
   const moved = useFinishSeen(
-    targetMoveFinished({ target, onDestination, state, data }),
+    targetMoveFinished({
+      target,
+      onDestination,
+      laterTeamBinding,
+      state,
+      data,
+    }),
   );
+  useEffect(() => {
+    if (!moved && laterTeamBinding === "displaced") onClose();
+  }, [laterTeamBinding, moved, onClose]);
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -365,13 +390,153 @@ function resolvePendingMove(pending: PendingMove, landed: boolean): void {
   });
 }
 
+function sharingGenerationOf(binding: EnvironmentHostBinding): number | null {
+  return "sharingGeneration" in binding &&
+    typeof binding.sharingGeneration === "number"
+    ? binding.sharingGeneration
+    : null;
+}
+
+function evaluateLaterTeamBinding(input: {
+  readonly hostId: string;
+  readonly targetEnvironmentId: string;
+  readonly statusGeneration: number;
+  readonly binding: EnvironmentHostBinding;
+}): "waiting" | "matched" | "displaced" {
+  const { hostId, targetEnvironmentId, statusGeneration, binding } = input;
+  if (binding.hostId !== hostId) return "waiting";
+  if (!binding.explicit || binding.environment.ownerKind !== "organization") {
+    return "waiting";
+  }
+  const bindingGeneration = sharingGenerationOf(binding);
+  if (bindingGeneration !== null && bindingGeneration !== statusGeneration) {
+    return "waiting";
+  }
+  return binding.environment.environmentId === targetEnvironmentId
+    ? "matched"
+    : "displaced";
+}
+
+interface LaterTeamBindingSpec {
+  readonly targetEnvironmentId: string;
+  readonly statusGeneration: number;
+  readonly subject: string;
+}
+
+function laterTeamBindingSpec(input: {
+  readonly target: MoveProgressDialogTarget;
+  readonly destinationKind: "local" | "personal" | "team";
+  readonly onDestination: boolean;
+  readonly state: HostSettingsCardState | null;
+  readonly data: EnvironmentStatusResponseV14 | null;
+}): LaterTeamBindingSpec | null {
+  const { target, destinationKind, onDestination, state, data } = input;
+  const commitGeneration = target.commitGeneration ?? null;
+  const targetEnvironmentId = target.targetEnvironmentId ?? null;
+  const statusGeneration = data?.sharingGeneration ?? null;
+  if (
+    target.commitKnown === false ||
+    destinationKind !== "team" ||
+    commitGeneration === null ||
+    targetEnvironmentId === null ||
+    !onDestination ||
+    !moveSettled(state, data) ||
+    statusGeneration === null ||
+    statusGeneration <= commitGeneration
+  ) {
+    return null;
+  }
+  return {
+    targetEnvironmentId,
+    statusGeneration,
+    subject: JSON.stringify([
+      target.acceptanceId ?? target.planId ?? target.hostId,
+      targetEnvironmentId,
+      statusGeneration,
+    ]),
+  };
+}
+
+function resolveLaterTeamBindingVerdict(input: {
+  readonly spec: LaterTeamBindingSpec | null;
+  readonly hostId: string;
+  readonly answer: {
+    readonly data: EnvironmentHostBinding;
+    readonly isCurrent: () => boolean;
+  } | null;
+}): LaterTeamBindingVerdict {
+  const { spec, hostId, answer } = input;
+  if (spec === null) return "not_needed";
+  if (answer === null || !answer.isCurrent()) return "waiting";
+  return evaluateLaterTeamBinding({
+    hostId,
+    targetEnvironmentId: spec.targetEnvironmentId,
+    statusGeneration: spec.statusGeneration,
+    binding: answer.data,
+  });
+}
+
+/**
+ * On a known team commit, a status settled at a higher sharing generation may
+ * already reflect a subsequent move to a different team. Require a current
+ * binding answer for this generation before latching Done, or retire the
+ * obsolete dialog once displacement to another team is confirmed.
+ */
+function useKnownTeamLaterBinding(input: {
+  readonly target: MoveProgressDialogTarget;
+  readonly destinationKind: "local" | "personal" | "team";
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly onDestination: boolean;
+  readonly state: HostSettingsCardState | null;
+  readonly data: EnvironmentStatusResponseV14 | null;
+}): LaterTeamBindingVerdict {
+  const { target, client } = input;
+  const spec = laterTeamBindingSpec(input);
+  const userId = useAuthStore(signedInUserId);
+  const active = spec !== null && userId !== null && userId.length > 0;
+  const placement = useEnvironmentHostReadQuery(client, target.hostId, active);
+  const query = placement.kind === "binding" ? placement.query : null;
+  const answer = useInventoryAnswer(
+    hostEnvironmentBindingQueryKey(target.hostId, userId ?? ""),
+    active ? query : null,
+    active ? spec.subject : null,
+  );
+  const verdict = resolveLaterTeamBindingVerdict({
+    spec,
+    hostId: target.hostId,
+    answer,
+  });
+  const refetch = query?.refetch;
+  const shouldRetry =
+    active &&
+    verdict === "waiting" &&
+    query?.isFetching === false &&
+    (query.isError || answer !== null);
+  useEffect(() => {
+    if (!shouldRetry || refetch === undefined) return;
+    const timer = setTimeout(
+      () => void refetch({ cancelRefetch: false }),
+      LATER_TEAM_BINDING_RETRY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [shouldRetry, refetch]);
+  return verdict;
+}
+
 function targetMoveFinished(input: {
   readonly target: MoveProgressDialogTarget;
   readonly onDestination: boolean;
+  readonly laterTeamBinding: LaterTeamBindingVerdict;
   readonly state: HostSettingsCardState | null;
   readonly data: EnvironmentStatusResponseV14 | null;
 }): boolean {
   if (input.target.verified === true) return true;
+  if (
+    input.laterTeamBinding === "waiting" ||
+    input.laterTeamBinding === "displaced"
+  ) {
+    return false;
+  }
   return (
     input.target.commitKnown !== false &&
     input.onDestination &&

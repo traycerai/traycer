@@ -1,4 +1,10 @@
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   useQueryClient,
   type QueryClient,
@@ -32,14 +38,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
+import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import type {
   MoveDestination,
   OpenMoveDialogArgs,
 } from "@/stores/settings/one-plan-move-store";
 
 const SEARCH_THRESHOLD = 8;
+const EMPTY_ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [];
 
 interface PickerOption {
   readonly id: string;
@@ -54,26 +63,106 @@ function formatPersonalHostsCount(count: number): string {
   return count === 1 ? "1 host" : `${String(count)} hosts`;
 }
 
+function cachedMembersPage(
+  queryClient: QueryClient,
+  key: QueryKey,
+): EnvironmentMembersResponseV12 | undefined {
+  const state = queryClient.getQueryState<EnvironmentMembersResponseV12>(key);
+  return state?.status === "success" && !state.isInvalidated
+    ? state.data
+    : undefined;
+}
+
 function readCachedMemberCount(
   queryClient: QueryClient,
+  viewerUserId: string,
   pageKey: (environmentId: string, cursor: string | null) => QueryKey,
   environmentId: string,
 ): number | null {
+  if (viewerUserId.length === 0) return null;
   let cursor: string | null = null;
   let total = 0;
+  let legacyCount = 0;
   const seen = new Set<string | null>();
   for (;;) {
     if (seen.has(cursor)) return null;
     seen.add(cursor);
-    const page: EnvironmentMembersResponseV12 | undefined =
-      queryClient.getQueryData<EnvironmentMembersResponseV12>(
-        pageKey(environmentId, cursor),
-      );
+    const page = cachedMembersPage(queryClient, pageKey(environmentId, cursor));
     if (page === undefined) return null;
+    if (cursor === null) legacyCount = page.legacyMembers.length;
     total += page.members.length;
-    if (page.nextCursor === null) return total;
+    if (page.nextCursor === null) return total + legacyCount;
     cursor = page.nextCursor;
   }
+}
+
+function descriptorMemberCount(env: EnvironmentDescriptorV11): number | null {
+  if (!Object.hasOwn(env, "memberCount")) return null;
+  const value: unknown = Reflect.get(env, "memberCount");
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+function resolveTeamMemberCount(input: {
+  readonly queryClient: QueryClient;
+  readonly viewerUserId: string;
+  readonly pageKey: (environmentId: string, cursor: string | null) => QueryKey;
+  readonly env: EnvironmentDescriptorV11;
+  readonly listFailed: boolean;
+}): number | null {
+  const { queryClient, viewerUserId, pageKey, env, listFailed } = input;
+  const cachedCount = readCachedMemberCount(
+    queryClient,
+    viewerUserId,
+    pageKey,
+    env.environmentId,
+  );
+  if (cachedCount !== null) return cachedCount;
+  const hasMembersEntry =
+    viewerUserId.length > 0 &&
+    queryClient.getQueryState(pageKey(env.environmentId, null)) !== undefined;
+  if (hasMembersEntry || listFailed) return null;
+  return descriptorMemberCount(env);
+}
+
+function serializeTeamMemberCounts(input: {
+  readonly environments: readonly EnvironmentDescriptorV11[];
+  readonly queryClient: QueryClient;
+  readonly viewerUserId: string;
+  readonly pageKey: (environmentId: string, cursor: string | null) => QueryKey;
+  readonly listFailed: boolean;
+}): string {
+  const { environments, queryClient, viewerUserId, pageKey, listFailed } =
+    input;
+  const parts: string[] = [];
+  for (const env of environments) {
+    if (env.kind !== "team") continue;
+    const count = resolveTeamMemberCount({
+      queryClient,
+      viewerUserId,
+      pageKey,
+      env,
+      listFailed,
+    });
+    parts.push(`${env.environmentId}\t${count === null ? "" : String(count)}`);
+  }
+  return parts.join("\n");
+}
+
+function parseTeamMemberCounts(
+  serialized: string,
+): ReadonlyMap<string, number | null> {
+  const counts = new Map<string, number | null>();
+  if (serialized.length === 0) return counts;
+  for (const entry of serialized.split("\n")) {
+    const tab = entry.indexOf("\t");
+    if (tab === -1) continue;
+    const envId = entry.slice(0, tab);
+    const raw = entry.slice(tab + 1);
+    counts.set(envId, raw.length === 0 ? null : Number(raw));
+  }
+  return counts;
 }
 
 export function MoveDestinationPicker(props: {
@@ -89,9 +178,36 @@ export function MoveDestinationPicker(props: {
   const personal = useHostsRunningPersonal(from !== "personal");
   const queryClient = useQueryClient();
   // Read cached member counts only; never start a members read from the picker.
-  const { pageKey } = useEnvironmentMembersPages(null, false);
+  const { viewerUserId, pageKey } = useEnvironmentMembersPages(null, false);
+  const environments: readonly EnvironmentDescriptorV11[] =
+    envList.data?.environments ?? EMPTY_ENVIRONMENTS;
+  const subscribeMembersCache = useCallback(
+    (onChange: () => void) =>
+      subscribeToQueryFamily(
+        queryClient,
+        (key) =>
+          key[0] === "host" &&
+          key[1] === ENVIRONMENT_CLOUD_QUERY_SCOPE &&
+          key[2] === "environment.members" &&
+          key[4] === viewerUserId,
+        onChange,
+      ),
+    [queryClient, viewerUserId],
+  );
+  const serializedMemberCounts = useSyncExternalStore(
+    subscribeMembersCache,
+    () =>
+      serializeTeamMemberCounts({
+        environments,
+        queryClient,
+        viewerUserId,
+        pageKey,
+        listFailed: envList.isError,
+      }),
+  );
 
   const options = useMemo((): readonly PickerOption[] => {
+    const memberCounts = parseTeamMemberCounts(serializedMemberCounts);
     const items: PickerOption[] = [];
     if (from !== "local") {
       items.push({
@@ -111,17 +227,11 @@ export function MoveDestinationPicker(props: {
         icon: "personal",
       });
     }
-    const environments: readonly EnvironmentDescriptorV11[] =
-      envList.data?.environments ?? [];
     for (const env of environments) {
       if (env.kind !== "team") continue;
       if (!mayChangeConfiguration(configurationRoleOf(env))) continue;
       if (currentTeamId !== null && env.ownerId === currentTeamId) continue;
-      const memberCount = readCachedMemberCount(
-        queryClient,
-        pageKey,
-        env.environmentId,
-      );
+      const memberCount = memberCounts.get(env.environmentId) ?? null;
       const { envName, metaLine } = buildCloudDetailMetaLine({
         env: { kind: "team", environmentId: env.environmentId },
         team: {
@@ -144,12 +254,11 @@ export function MoveDestinationPicker(props: {
     return items;
   }, [
     currentTeamId,
-    envList.data?.environments,
+    environments,
     from,
     hostName,
-    pageKey,
     personal.hosts.length,
-    queryClient,
+    serializedMemberCounts,
   ]);
 
   const showSearch = options.length > SEARCH_THRESHOLD;

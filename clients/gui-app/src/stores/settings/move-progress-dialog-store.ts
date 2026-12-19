@@ -22,6 +22,8 @@ export interface MoveProgressDialogTarget extends MoveSheetTarget {
   readonly verified?: boolean;
   /** Destination kind for detecting completion (defaults to `"personal"`). */
   readonly destinationKind?: "local" | "personal" | "team";
+  /** Destination environment ID from the reviewed plan (`null` for Local). */
+  readonly targetEnvironmentId?: string | null;
 }
 
 /**
