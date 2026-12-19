@@ -322,6 +322,10 @@ interface PendingSteerConflict {
   // computed against no active turn (defensive; a real interrupt_restart drift
   // always has one).
   readonly originTurnId: string | null;
+  // Whether the line ended the turn for this send when the question was
+  // shown. A restart answer is honoured only while it still does, so a
+  // "runs next" question can never end the turn, nor the reverse.
+  readonly endsTurn: boolean;
 }
 
 export interface ChatComposerSubmitResult {
@@ -948,9 +952,10 @@ export function useChatComposerSubmit(
           const decision = decideSteerSettings(originTurn, settings);
           // A switch the running turn takes (`fold_in`) ends nothing: no ask.
           if (decision.kind === "interrupt_restart") {
+            const endsTurn = getSteerWithOtherSettingsEndsTurn?.() === true;
             const question = steerConflictQuestion({
               queueEdit: queueEditTargetId !== null,
-              endsTurn: getSteerWithOtherSettingsEndsTurn?.() === true,
+              endsTurn,
             });
             // Not asking ends the turn this press was made against.
             if (question === null) {
@@ -970,6 +975,7 @@ export function useChatComposerSubmit(
               restore,
               settings: decision.newSettings,
               originTurnId: originTurn?.turnId ?? null,
+              endsTurn,
             });
             return;
           }
@@ -1387,22 +1393,25 @@ export function useChatComposerSubmit(
       // interrupt-restart a successor turn on stale consent. (Re-resolving also
       // degrades to "auto" if the host reconnected/downgraded while the dialog was
       // open.) It was always a `mod-enter` chord that opened this dialog.
-      // Wait sends it as a plain queued send, whatever turn runs now.
+      // Wait sends it as a plain queued send, whatever turn runs now. A line
+      // that changed whether the send ends the turn degrades the same way.
       const currentTurn = getActiveTurnForSteer();
-      const sameTurn =
+      const consentStands =
         currentTurn !== null &&
         pendingConflict.originTurnId !== null &&
-        currentTurn.turnId === pendingConflict.originTurnId;
+        currentTurn.turnId === pendingConflict.originTurnId &&
+        (getSteerWithOtherSettingsEndsTurn?.() === true) ===
+          pendingConflict.endsTurn;
+      const restart = answer === "restart" && consentStands;
       const steerInputs = steerInputsRef.current;
-      const deliveryPolicy =
-        answer === "restart" && sameTurn
-          ? resolveSubmitDeliveryPolicy({
-              source: "mod-enter",
-              activeTurnStatus: steerInputs.activeTurnStatus,
-              steerEnabled: steerInputs.steerEnabled,
-              steerProtocolSupported: steerInputs.steerProtocolSupported,
-            })
-          : "auto";
+      const deliveryPolicy = restart
+        ? resolveSubmitDeliveryPolicy({
+            source: "mod-enter",
+            activeTurnStatus: steerInputs.activeTurnStatus,
+            steerEnabled: steerInputs.steerEnabled,
+            steerProtocolSupported: steerInputs.steerProtocolSupported,
+          })
+        : "auto";
       if (
         finalizeSend({
           content: pendingConflict.content,
@@ -1411,13 +1420,19 @@ export function useChatComposerSubmit(
           settings: pendingConflict.settings,
           deliveryPolicy,
           restore: pendingConflict.restore,
-          restartConfirmed: answer === "restart",
+          restartConfirmed: restart,
         })
       ) {
         setPendingConflict(null);
       }
     },
-    [finalizeSend, getActiveTurnForSteer, noteRefusedSubmit, submitBlocked],
+    [
+      finalizeSend,
+      getActiveTurnForSteer,
+      getSteerWithOtherSettingsEndsTurn,
+      noteRefusedSubmit,
+      submitBlocked,
+    ],
   );
 
   const answerStagedConflict = useCallback(

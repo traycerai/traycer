@@ -515,8 +515,46 @@ describe("useChatComposerSubmit steer drift gate", () => {
     });
 
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
-    expect(onSubmitMessage.mock.calls[0]?.[0]?.deliveryPolicy).toBe("auto");
+    expect(onSubmitMessage.mock.calls[0]?.[0]).toMatchObject({
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+    });
     expect(mount.result.current.steerConflict.open).toBe(false);
+  });
+
+  it("sends a run-next answer after the turn when the line starts ending the turn while the question is open", () => {
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const base: MountSubmitInput = {
+      activeTurn: MATCHING_TURN,
+      onSubmitMessage,
+      modelSlug: "claude-opus",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: true,
+    };
+    const mount = mountSubmit(base);
+
+    act(() => {
+      mount.result.current.submitDraft("mod-enter");
+    });
+    expect(mount.result.current.steerConflict).toMatchObject({
+      open: true,
+      runsNext: true,
+    });
+
+    act(() => {
+      mount.rerender({ ...base, settingsEndTurn: true });
+    });
+    act(() => {
+      mount.result.current.steerConflict.onRestart();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage.mock.calls[0]?.[0]).toMatchObject({
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+    });
   });
 
   it("dismisses the dialog without sending when activeTurnStatus becomes stopping while open", () => {
@@ -760,6 +798,7 @@ interface MountSubmitHookProps {
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean;
   readonly workspaceBlocked: boolean;
+  readonly settingsEndTurn: boolean;
 }
 
 function toHookProps(input: MountSubmitInput): MountSubmitHookProps {
@@ -776,6 +815,7 @@ function toHookProps(input: MountSubmitInput): MountSubmitHookProps {
     hasPendingApprovals: input.hasPendingApprovals === true,
     sendDisabled: input.sendDisabled === true,
     workspaceBlocked: input.workspaceBlocked === true,
+    settingsEndTurn: input.settingsEndTurn === true,
   };
 }
 
@@ -852,7 +892,7 @@ function mountSubmit(input: MountSubmitInput): {
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
         getDraftBlobBridgeSupported: () => false,
-        getSteerWithOtherSettingsEndsTurn: () => input.settingsEndTurn === true,
+        getSteerWithOtherSettingsEndsTurn: () => props.settingsEndTurn,
       }),
     {
       initialProps: toHookProps(input),
