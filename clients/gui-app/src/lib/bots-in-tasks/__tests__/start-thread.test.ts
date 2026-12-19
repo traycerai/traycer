@@ -490,12 +490,92 @@ describe("a thread forked from its bot or from a thread of it", () => {
       ),
   ];
 
+  const ADMITTED_TEAM_THREAD_ID = "env-team-thread";
+  const admittedTeamThreadAtBlock1 = (hostId: string) =>
+    chatRow(
+      ADMITTED_TEAM_THREAD_ID,
+      {
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        ownerUserId: "env_team",
+        origin: "own",
+        parentChatId: BOT_ID,
+        anchorMessageId: "block-1",
+        createdAt: 5,
+      },
+      hostId,
+    );
+
   it("opens an existing viewer thread for a plain anchored open and creates no draft", async () => {
     const app = await boot();
     const { createChatDraft } =
       await import("@/stores/task-bots/chat-draft-store");
     const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
     app.putRows(EXISTING_ANCHORED_ROWS);
+    vi.mocked(createChatDraft).mockClear();
+
+    app.startThreadFrom("block-1", "Enable caching?");
+
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[app.tabId]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual([expect.objectContaining({ type: "chat", id: THREAD_ID })]);
+  });
+
+  it("opens a draft instead of an admitted team thread at the anchor when no viewer thread exists", async () => {
+    const app = await boot();
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      admittedTeamThreadAtBlock1,
+    ]);
+    expect(
+      __getOpenEpicRegistryForTests().peek(TASK_ID)?.store.getState().chats
+        .byId[ADMITTED_TEAM_THREAD_ID]?.ownedByViewer,
+    ).toBe(true);
+
+    app.startThreadFrom("block-1", "Enable caching?");
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(app.hasChatTab()).toBe(false);
+    expect((await app.storedDraft(tab.ref.id))?.thread).toEqual({
+      botChatId: BOT_ID,
+      anchorMessageId: "block-1",
+      anchorAt: 1_000,
+    });
+  });
+
+  it("opens the viewer's later thread at the anchor rather than an earlier admitted team thread", async () => {
+    const app = await boot();
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      admittedTeamThreadAtBlock1,
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+            anchorMessageId: "block-1",
+            createdAt: 20,
+          },
+          hostId,
+        ),
+    ]);
+    expect(
+      __getOpenEpicRegistryForTests().peek(TASK_ID)?.store.getState().chats
+        .byId[ADMITTED_TEAM_THREAD_ID]?.ownedByViewer,
+    ).toBe(true);
     vi.mocked(createChatDraft).mockClear();
 
     app.startThreadFrom("block-1", "Enable caching?");

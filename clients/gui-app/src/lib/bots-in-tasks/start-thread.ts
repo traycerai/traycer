@@ -18,6 +18,7 @@ import {
   readNegotiatedMethodVersion,
 } from "@/lib/host/read-negotiated-method-version";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createChatDraft,
@@ -279,11 +280,15 @@ export function createBotThread(
  */
 export function isViewersThreadAt(
   chat: ChatProjection,
-  bot: { readonly id: string; readonly hostId: string | null },
+  bot: {
+    readonly id: string;
+    readonly hostId: string | null;
+    readonly userId: string | null;
+  },
   anchorMessageId: string,
 ): boolean {
   return (
-    chat.threadOf === bot.id &&
+    threadListedUnderBot(chat, bot) &&
     chat.anchorMessageId === anchorMessageId &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&

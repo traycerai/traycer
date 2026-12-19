@@ -2915,10 +2915,6 @@ function ComputerNewConversationModalBody(
                 }
                 return;
               }
-              // Re-read, exactly as the chat composer's annotation read does: the
-              // revision moves on every keystroke, so comparing it would drop a
-              // send for one typed character, and the pre-flight capture is not
-              // what the user is looking at by the time the modal closes.
               const inlined = inlineHashOnlyImageBytes(
                 live.getJSON(),
                 base64ByHash,

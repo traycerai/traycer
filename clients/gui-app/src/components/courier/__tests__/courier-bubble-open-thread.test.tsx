@@ -65,6 +65,8 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   resetNegotiatedManifests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 function BubbleOfBot(): React.ReactNode {
@@ -161,6 +163,24 @@ describe("a bot's bubble with the person's thread already at its message", () =>
       { type: "chat", id: "thread-earlier" },
     ]);
   });
+
+  it("opens the viewer's later thread instead of an earlier admitted team thread at the message", () => {
+    const tabId = renderBubble([
+      threadOfBot("thread-env-team", {
+        userId: "env_team",
+        ownedByViewer: true,
+        createdAt: 5,
+      }),
+      threadOfBot("thread-viewer", { createdAt: 20 }),
+    ]);
+
+    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
+
+    expect(openedTiles(tabId)).toEqual([
+      { type: "chat", id: "thread-viewer" },
+    ]);
+  });
 });
 
 describe("a bot's bubble with no thread of the person's at its message", () => {
@@ -191,5 +211,24 @@ describe("a bot's bubble with no thread of the person's at its message", () => {
       screen.getByRole("button", { name: "Create thread" }),
     ).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+  });
+
+  it("offers Create thread and opens a draft when only an admitted team thread shares the bot and message", async () => {
+    const tabId = renderBubble([
+      threadOfBot("thread-env-team", {
+        userId: "env_team",
+        ownedByViewer: true,
+        createdAt: 5,
+      }),
+    ]);
+
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
+
+    await waitFor(() => {
+      expect(openedTiles(tabId).map((tile) => tile.type)).toEqual([
+        "chat-draft",
+      ]);
+    });
   });
 });

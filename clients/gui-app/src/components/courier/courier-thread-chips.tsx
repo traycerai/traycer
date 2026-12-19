@@ -55,15 +55,24 @@ export function CourierThreadChip(props: {
 }): ReactNode {
   const { scope, anchorId } = props;
   const threads = useEpicStore(
-    useShallow((s) =>
-      Object.values(s.chats.byId).filter((chat) =>
+    useShallow((s) => {
+      const bot = Object.hasOwn(s.chats.byId, scope.botChatId)
+        ? s.chats.byId[scope.botChatId]
+        : null;
+      if (
+        bot === null ||
+        (bot.hostId !== null && bot.hostId !== scope.hostId)
+      ) {
+        return [];
+      }
+      return Object.values(s.chats.byId).filter((chat) =>
         isViewersThreadAt(
           chat,
-          { id: scope.botChatId, hostId: scope.hostId },
+          { id: scope.botChatId, hostId: scope.hostId, userId: bot.userId },
           anchorId,
         ),
-      ),
-    ),
+      );
+    }),
   );
   return threads.map((thread) => (
     <ThreadChip
