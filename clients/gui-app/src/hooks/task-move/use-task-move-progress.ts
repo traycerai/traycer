@@ -20,6 +20,9 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { displayTitle } from "@/lib/display-title";
+import { releaseMovedChatSessions } from "@/lib/registries/chat-session-registry";
+import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostBinding, useHostClient } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -237,8 +240,48 @@ export function useTaskMoveSurroundings(
 }
 
 /**
+ * Whether an open tab of a chat `move` re-owned, in `epicId`'s task tabs,
+ * still names another computer: one opened after the swap, from a
+ * notification sent before the move, a reopened closed tab or a restored
+ * layout. A boolean, so a selector over it changes only when such a tab
+ * appears or goes.
+ */
+export function movedChatTileOffTarget(
+  state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
+  epicId: string,
+  move: TaskMove,
+): boolean {
+  const targetHostId = move.targetHostId;
+  if (targetHostId === null) return false;
+  const moved = new Set(
+    move.chats
+      .filter((chat) => chat.state === "rekeyed")
+      .map((chat) => chat.chatId),
+  );
+  for (const tab of Object.values(state.tabsById)) {
+    if (tab?.epicId !== epicId) continue;
+    const canvas = state.canvasByTabId[tab.tabId];
+    if (canvas === undefined) continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (
+          tile?.type === "chat" &&
+          moved.has(tile.id) &&
+          tile.hostId !== targetHostId
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Swaps every open tab of every chat `move` re-owned onto its target
- * computer. Answers whether any tab was swapped.
+ * computer, and ends their sessions on any other computer. Answers whether
+ * any tab was swapped.
  */
 export function swapMovedTaskTabs(
   epicId: string,
@@ -259,5 +302,14 @@ export function swapMovedTaskTabs(
         name: titles.get(chat.chatId) ?? displayTitle("", "chat"),
       }) || swapped;
   }
+  releaseMovedChatSessions(
+    epicId,
+    new Set(
+      move.chats
+        .filter((chat) => chat.state === "rekeyed")
+        .map((chat) => chat.chatId),
+    ),
+    targetHostId,
+  );
   return swapped;
 }

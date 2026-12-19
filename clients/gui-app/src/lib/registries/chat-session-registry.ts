@@ -391,6 +391,25 @@ export function noteChatSessionChatHost(
 }
 
 /**
+ * Ends every session of a moved chat that reads it from a computer other than
+ * its new one: leased, warm, or kept for one tile. The old computer closed its
+ * copy when the move finished, so a warm session there would only keep asking
+ * it again until it aged out.
+ */
+export function releaseMovedChatSessions(
+  epicId: string,
+  chatIds: ReadonlySet<string>,
+  ownerHostId: string,
+): void {
+  registry.forceReleaseWhere(
+    epicId,
+    (chatId, hostId, session) =>
+      chatIds.has(chatId) &&
+      (sessionChatHostIds.get(session) ?? hostId) !== ownerHostId,
+  );
+}
+
+/**
  * A chat set aside reads nothing, so every session of it ends when the reason
  * arrives on its task's status lane: leased, warm, or kept for one tile. A
  * surface mounted then ends its own (`useSetAsideChat`); this ends the rest,

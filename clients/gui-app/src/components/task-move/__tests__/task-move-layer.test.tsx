@@ -7,6 +7,11 @@ import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
@@ -28,7 +33,6 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   useTaskMove: () => harness.move,
   useTaskMoveNudge: () => harness.nudge,
   useTaskMoveSurroundings: () => harness.surroundings,
-  swapMovedTaskTabs: () => false,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -49,6 +53,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 const { TaskMoveHiddenBar, TaskMoveLayer } =
   await import("../task-move-moving");
+const { routeNotificationForHost } =
+  await import("@/lib/notifications/payload");
 
 const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 
@@ -430,6 +436,51 @@ describe("a move step that is taking long", () => {
     );
   });
 
+  it("counts a slow finish from the last folder settling, and says nothing while a folder is being brought or waits for the person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const folder = {
+      sourceHostId: "host-laptop",
+      folderPath: "/code/checkout-api",
+    };
+    harness.move = moveIn("preparing", {
+      chats: [{ chatId: "chat-1", state: "adopted" }],
+      folders: [{ ...folder, state: "packed" }],
+    });
+    const rerender = mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    harness.move = moveIn("preparing", {
+      chats: [{ chatId: "chat-1", state: "adopted" }],
+      folders: [{ ...folder, state: "failed" }],
+    });
+    rerender();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    harness.move = moveIn("preparing", {
+      chats: [{ chatId: "chat-1", state: "adopted" }],
+      folders: [{ ...folder, state: "skipped" }],
+    });
+    rerender();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90 * 1000);
+    });
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    // The minute clock may show it up to a minute late.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90 * 1000);
+    });
+    expect(screen.getByTestId("task-move-slow").textContent).toBe(
+      "Finishing is taking longer than usual. You can wait, or cancel the move.",
+    );
+  });
+
   it("offers no cancel on a long finish once the move is committed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     harness.move = moveIn("committed", {
@@ -563,5 +614,57 @@ describe("a request waiting on the task", () => {
       taskTitle: null,
       atOverview: false,
     });
+  });
+});
+
+describe("a moved agent opened later on its old computer", () => {
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("moves a tab a notification from before the move reopened on the old computer, and ends its session there", () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab("task-1", "Task");
+    const oldTile = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "inst-old",
+      type: "chat",
+      name: "Find the p99 regression",
+      hostId: "host-laptop",
+    });
+    canvas.openTileInTab(tabId, oldTile);
+    const pane = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+    if (pane?.kind !== "pane") throw new Error("expected one pane");
+    canvas.closeCanvasTab(tabId, pane.id, oldTile.instanceId);
+    harness.move = moveIn("done", {});
+    mount();
+    warmChatSession("chat-1", "host-laptop");
+
+    act(() => {
+      routeNotificationForHost(
+        vi.fn(),
+        { kind: "chat", epicId: "task-1", chatId: "chat-1" },
+        1_000,
+        { originHostId: "host-laptop", effectiveHostId: "host-laptop" },
+      );
+    });
+
+    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (state === undefined) throw new Error("expected the task's canvas");
+    expect(
+      collectPanes(state.root).flatMap((each) =>
+        each.tabInstanceIds.map((instanceId) => {
+          const tile = state.tilesByInstanceId[instanceId];
+          return `${tile?.id}@${tile?.hostId}`;
+        }),
+      ),
+    ).toEqual(["chat-1@host-box"]);
+    expect(
+      __getChatSessionRegistryForTests().peek(
+        "task-1",
+        "chat-1",
+        "host-laptop",
+      ),
+    ).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
+  movedChatTileOffTarget,
   swapMovedTaskTabs,
   useTaskMove,
   useTaskMoveFreeze,
@@ -29,6 +30,7 @@ import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { useSampledNowWhen } from "@/lib/relative-time";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
@@ -424,13 +426,21 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
           .map((chat) => chat.chatId)
           .join("\n");
   const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  // Every agent arrived, and the move still has to finish.
+  // Every agent arrived and every folder is settled (ready or left behind), so
+  // only the owner change is left. A failed folder waits for the person and a
+  // folder still being brought has its own row, so neither counts; the step is
+  // new when the last of them settles, and the clock starts there. The owner
+  // change waits up to a minute for the server's next pass, so two minutes is
+  // past what is normal.
   const finishKey =
     move !== null &&
     move.state !== "rolling_back" &&
     move.chats.length > 0 &&
     move.chats.every(
       (chat) => chat.state === "adopted" || chat.state === "rekeyed",
+    ) &&
+    move.folders.every(
+      (folder) => folder.state === "ready" || folder.state === "skipped",
     )
       ? `finish\n${move.moveId}`
       : "";
@@ -810,8 +820,9 @@ function rereadMovedTask(
 /**
  * On `done`, every open tab of a moved chat that still points at another
  * computer is swapped for one on the move's target, and the task's lists are
- * read again so nothing shows the old owner. Idempotent: a tab already on the
- * target is left alone, so a reopened app swaps what it restored.
+ * read again so nothing shows the old owner. Runs again whenever such a tab
+ * opens later (a notification sent before the move, a reopened closed tab, a
+ * restored layout). Idempotent: a tab already on the target is left alone.
  */
 function useMovedTabSwap(
   epicId: string,
@@ -821,10 +832,14 @@ function useMovedTabSwap(
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const done = move?.state === "done" ? move : null;
+  const offTarget = useEpicCanvasStore(
+    (state) => done !== null && movedChatTileOffTarget(state, epicId, done),
+  );
   useEffect(() => {
     if (done === null) return;
     if (swapMovedTaskTabs(epicId, done, titles)) {
       rereadMovedTask(queryClient, epicId, userId);
     }
-  }, [done, epicId, queryClient, titles, userId]);
+    // `offTarget` is read only to run this again when such a tab opens.
+  }, [done, epicId, queryClient, titles, userId, offTarget]);
 }

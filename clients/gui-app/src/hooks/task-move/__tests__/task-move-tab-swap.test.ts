@@ -3,6 +3,8 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { swapMovedTaskTabs } from "@/hooks/task-move/use-task-move-progress";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { warmChatSession } from "./warm-chat-session";
 
 const MOVE: TaskMove = {
   moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
@@ -71,5 +73,19 @@ describe("swapping a moved task's tabs", () => {
     expect(chatTiles(other)).toEqual(["chat-a@host-laptop"]);
     // A second pass finds nothing left on the old computers.
     expect(swapMovedTaskTabs("task-1", MOVE, new Map())).toBe(false);
+  });
+
+  it("ends a moved chat's session left on its old computer, and keeps one on its new computer or of a chat that stayed", () => {
+    warmChatSession("chat-a", "host-laptop");
+    warmChatSession("chat-b", "host-box");
+    warmChatSession("chat-stays", "host-laptop");
+    const registry = __getChatSessionRegistryForTests();
+    expect(registry.peek("task-1", "chat-a", "host-laptop")).not.toBeNull();
+
+    swapMovedTaskTabs("task-1", MOVE, new Map());
+
+    expect(registry.peek("task-1", "chat-a", "host-laptop")).toBeNull();
+    expect(registry.peek("task-1", "chat-b", "host-box")).not.toBeNull();
+    expect(registry.peek("task-1", "chat-stays", "host-laptop")).not.toBeNull();
   });
 });
