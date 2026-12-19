@@ -23,13 +23,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -40,9 +33,11 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
+  skillDisplaySourceOf,
   skillIsCustomized,
   skillSourceOf,
   type Author,
+  type ListedSkillSource,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
@@ -53,15 +48,15 @@ import {
 import {
   authorName,
   ownerEnvironmentName,
-  skillModeLabel,
+  sourceUpdatePublisher,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { RestoreButton } from "./deleted-skills-tab";
 import {
   CUSTOMIZED_MARK,
   DERIVED_FROM_TOOLTIP,
-  LOCK_TOOLTIP_MEMBER,
   UNAVAILABLE_WHILE_WAITING,
+  customizedTooltipFor,
   derivedFromLine,
   followAgainAction,
   followAgainDescription,
@@ -69,7 +64,6 @@ import {
   removeDescription,
   removeTitle,
   removedLine,
-  skillModeOptions,
   sourceMark,
   waitingLine,
 } from "./skill-dialog-words";
@@ -77,6 +71,7 @@ import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
 import type { DeletedRow, SkillListsStatus } from "./skill-list-model";
+import { SkillModeSelect } from "./skill-mode-select";
 import { unavailableAria } from "./unavailable-aria";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
@@ -94,7 +89,7 @@ function focusPanelRatherThanAppliesTo(event: Event): void {
  * where it cannot be opened from here.
  */
 export type SkillMarks = {
-  readonly source: SkillSource | null;
+  readonly source: SkillSource | ListedSkillSource | null;
   readonly customized: boolean;
   readonly derivedFrom: {
     readonly label: string;
@@ -275,9 +270,8 @@ function copyMarks(
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
-  const skillSource = skillSourceOf(skill);
   return {
-    source: skillSource,
+    source: skillDisplaySourceOf(skill),
     customized: skillIsCustomized(skill),
     derivedFrom:
       source === null || label === null
@@ -405,13 +399,14 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       controls={
         <>
           <SkillModeSelect
-            reviewer={props.reviewer}
-            personal={props.personal}
-            mode={props.mode}
+            value={props.mode}
             source={props.source}
+            personal={props.personal}
             disabled={props.pending || !props.canAct}
+            memberReadOnly={!props.reviewer}
             pending={props.modePending}
-            onSelectMode={handleSelectMode}
+            ariaLabel="Skill setting"
+            onChange={handleSelectMode}
           />
           <SkillDialogMenu
             canRemove={props.canRemove}
@@ -620,11 +615,7 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
       {customized ? (
         <SkillMark
           label={CUSTOMIZED_MARK.label}
-          tooltip={
-            source?.kind === "repo"
-              ? `Updates from ${source.label} wait for approval.`
-              : CUSTOMIZED_MARK.tooltip
-          }
+          tooltip={customizedTooltipFor(source)}
         />
       ) : null}
       {derivedFrom === null ? null : (
@@ -672,75 +663,6 @@ function SkillMark(props: {
         {props.label}
       </Badge>
     </TooltipWrapper>
-  );
-}
-
-/**
- * Who may change this skill without approval: two choices for ordinary and
- * derived skills (`Self-evolving`, `Frozen`), three for sourced skills
- * (`Follows <source>`, `Self-evolving`, `Frozen`). Members see it disabled
- * with a tooltip saying only admins change it.
- */
-function SkillModeSelect(props: {
-  readonly reviewer: boolean;
-  readonly personal: boolean;
-  readonly mode: SkillMode;
-  readonly source: SkillSource | null;
-  readonly disabled: boolean;
-  readonly pending: boolean;
-  readonly onSelectMode: (mode: SkillMode) => void;
-}): ReactNode {
-  const options = skillModeOptions(props.source, props.personal);
-  const triggerDisabled = !props.reviewer || props.disabled;
-  return (
-    <span className="flex items-center gap-1.5">
-      <Select
-        value={props.mode}
-        disabled={triggerDisabled}
-        onValueChange={(value) => {
-          const picked = options.find((option) => option.mode === value);
-          if (picked !== undefined) props.onSelectMode(picked.mode);
-        }}
-      >
-        <TooltipWrapper
-          label={!props.reviewer ? LOCK_TOOLTIP_MEMBER : null}
-          side="bottom"
-          sideOffset={undefined}
-          align="end"
-        >
-          {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
-          <span className="inline-flex">
-            <SelectTrigger
-              size="sm"
-              aria-label="Skill setting"
-              data-testid="skill-mode-select"
-            >
-              <SelectValue>
-                {skillModeLabel(props.mode, props.source)}
-              </SelectValue>
-            </SelectTrigger>
-          </span>
-        </TooltipWrapper>
-        <SelectContent align="end" className="w-[min(90vw,24rem)]">
-          {options.map((option) => (
-            <SelectItem
-              key={option.mode}
-              value={option.mode}
-              textValue={option.label}
-              data-testid={`skill-mode-option-${option.mode}`}
-            >
-              <span className="flex min-w-0 flex-col gap-0.5 py-1">
-                <span className="font-medium">{option.label}</span>
-                <span className="text-ui-xs whitespace-normal text-muted-foreground">
-                  {option.description}
-                </span>
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {props.pending ? <MutedAgentSpinner /> : null}
-    </span>
   );
 }
 
@@ -927,7 +849,9 @@ function SkillWaitingLine(props: {
   readonly onReview: (change: WaitingChange) => void;
 }): ReactNode {
   const { waiting } = props;
-  return waiting === undefined ? null : (
+  if (waiting === undefined) return null;
+  const publisher = sourceUpdatePublisher(waiting);
+  return (
     <SkillDialogStrip
       action={
         <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
@@ -935,8 +859,8 @@ function SkillWaitingLine(props: {
         </Button>
       }
     >
-      {waiting.by.traycer
-        ? "Traycer has an update."
+      {publisher !== null
+        ? `${publisher} has an update.`
         : waitingLine(authorName(waiting.by), waiting.gone)}
     </SkillDialogStrip>
   );

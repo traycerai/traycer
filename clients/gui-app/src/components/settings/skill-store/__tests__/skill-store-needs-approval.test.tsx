@@ -22,6 +22,8 @@ import {
   byPerson,
   listedSkill,
   minutesAgo,
+  labeledModeSelectOf,
+  modeValue,
   mountSkillsPageForPick,
   needsApprovalRowButton,
   needsApprovalRowButtons,
@@ -269,16 +271,9 @@ describe("the Needs approval strip", () => {
     expect(within(review).queryByText("first line")).toBeNull();
     expect(within(review).getByText("Applies to")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
-    expect(
-      within(choice).getByRole("button", { name: "Frozen", pressed: true }),
-    ).toBeTruthy();
-    expect(
-      within(choice).getByRole("button", {
-        name: "Self-evolving",
-        pressed: false,
-      }),
-    ).toBeTruthy();
+    const choice = labeledModeSelectOf(review, "Once accepted");
+    expect(modeValue(choice)).toBe("Frozen");
+    expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline both" }),
     ).toBeTruthy();

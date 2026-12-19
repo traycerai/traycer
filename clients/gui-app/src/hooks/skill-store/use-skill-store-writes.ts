@@ -41,11 +41,15 @@ import {
   type ListedSkill,
   type SkillInUse,
   type SkillMode,
+  type SkillRepositoryImportAnswer,
+  type SkillRepositoryScanAnswer,
   type SkillSource,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  importSkillRepository,
+  scanSkillRepository,
   writeSkillStore,
   type SkillStoreCaller,
   type SkillStoreWriteAnswer,
@@ -445,6 +449,7 @@ export type SkillSettlement =
       readonly choice: "accept";
       readonly change: WaitingChange;
       readonly frozen: boolean | null;
+      readonly mode?: SkillMode | null;
     }
   | { readonly choice: "decline" };
 
@@ -469,6 +474,15 @@ export function useSkillSettle(
       prepare: (_caller, settlement: SkillSettlement) => {
         const accept = settlement.choice === "accept";
         const replaced = skill.waiting.map((waiting) => waiting.version);
+        const settledMode =
+          accept && settlement.mode !== undefined ? settlement.mode : null;
+        let settledFrozen: boolean | null = null;
+        if (accept) {
+          settledFrozen =
+            settledMode !== null
+              ? settledMode !== "self_evolving"
+              : settlement.frozen;
+        }
         return {
           settles: replaced,
           operation: {
@@ -478,7 +492,8 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
-            frozen: accept ? settlement.frozen : null,
+            frozen: settledFrozen,
+            ...(settledMode !== null ? { mode: settledMode } : {}),
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;
@@ -884,4 +899,125 @@ export function useSkillAdd(
       onWritten: null,
     },
   );
+}
+
+/** Scans a GitHub repository reference for valid skills in `environmentId`. */
+export function useSkillRepositoryScan(
+  environmentId: string,
+): UseMutationResult<SkillRepositoryScanAnswer, Error, string> {
+  const { auth, userId } = useSkillStoreViewer();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryScanAnswer,
+    Error,
+    string,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `scan:${environmentId}`,
+      "repository-scan",
+    ),
+    mutationFn: (input: string, write: WritePress) =>
+      failedOnPress(write, "skills.repository.scan", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.scan", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        return sendOnPress(write, "skills.repository.scan", null, () =>
+          scanSkillRepository({ auth, environmentId, userId }, input),
+        );
+      }),
+  });
+}
+
+export interface SkillRepositoryImportInput {
+  readonly source: {
+    readonly owner: string;
+    readonly repo: string;
+    readonly refKind: "branch" | "pinned";
+    readonly ref: string;
+    readonly commitSha: string;
+    readonly subpath: string;
+  };
+  readonly skillNames: readonly string[];
+  readonly appliesTo: AppliesTo;
+  readonly mode: SkillMode;
+}
+
+/** Imports selected skills from a scanned GitHub repository commit. */
+export function useSkillRepositoryImport(
+  environmentId: string,
+): UseMutationResult<
+  SkillRepositoryImportAnswer,
+  Error,
+  SkillRepositoryImportInput
+> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryImportAnswer,
+    Error,
+    SkillRepositoryImportInput,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `import:${environmentId}`,
+      "repository-import",
+    ),
+    mutationFn: (input: SkillRepositoryImportInput, write: WritePress) =>
+      failedOnPress(write, "skills.repository.import", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.import", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        return sendOnPress(write, "skills.repository.import", null, () =>
+          importSkillRepository(
+            { auth, environmentId, userId },
+            {
+              source: input.source,
+              skillNames: input.skillNames,
+              appliesTo: appliesToWire(input.appliesTo),
+              mode: input.mode,
+            },
+          ),
+        );
+      }),
+    onSuccess: (result) => {
+      const count = result.skills.length;
+      if (count === 0) {
+        toast.info("All selected skills are already here.");
+        return;
+      }
+      const anyWaiting = result.skills.some((s) => s.status === "waiting");
+      if (anyWaiting) {
+        toast.success("Sent for approval");
+      } else {
+        toast.success(
+          count === 1
+            ? "Imported 1 skill."
+            : `Imported ${String(count)} skills.`,
+        );
+      }
+    },
+    onError: (error) => {
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(error, "Couldn't import these skills.");
+    },
+    onSettled: async () => {
+      const isList = (query: Query): boolean =>
+        isSkillListOf(userId, query.queryKey);
+      await queryClient.cancelQueries({ predicate: isList });
+      const changing = skillStoreQueryKeys.changing(userId, environmentId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: changing }),
+        queryClient.invalidateQueries({
+          predicate: (query) =>
+            isList(query) && !matchQuery({ queryKey: changing }, query),
+        }),
+      ]);
+      const rounds = skillStoreQueryKeys.reviewRounds(userId);
+      void queryClient
+        .cancelQueries({ queryKey: rounds })
+        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+    },
+  });
 }

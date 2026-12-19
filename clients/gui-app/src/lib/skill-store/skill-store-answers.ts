@@ -11,16 +11,72 @@ import { savedBotAppearanceSchema } from "./skills-pick";
 const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
 export type SkillMode = z.infer<typeof skillModeSchema>;
 
+export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
+export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
+
 /** Where a sourced skill receives updates from: Traycer's app bundle or an imported repository. */
 export type SkillSource =
   | { readonly kind: "built_in" }
   | { readonly kind: "repo"; readonly label: string };
 
-const repoSourceSchema = z.object({
-  kind: z.literal("repo"),
-  label: z.string(),
-  customized: z.boolean().default(false),
-});
+/** Repository source metadata normalized from either the full server payload or a minimal stub. */
+export interface ListedSkillSource {
+  readonly kind: "repo";
+  readonly label: string;
+  readonly refKind: SkillSourceRefKind;
+  readonly ref: string | null;
+  readonly subpath: string;
+  readonly commitSha: string | null;
+  readonly settled: string | null;
+  readonly customized: boolean;
+}
+
+const repoSourceWireSchema = z.union([
+  z.object({
+    kind: z.literal("repo").optional(),
+    label: z.string(),
+    customized: z.boolean().optional(),
+    refKind: skillSourceRefKindSchema,
+    ref: z.string(),
+    subpath: z.string().default(""),
+    commitSha: z.string(),
+    settled: z.string(),
+  }),
+  z.object({
+    kind: z.literal("repo"),
+    label: z.string(),
+    customized: z.boolean().default(false),
+  }),
+]);
+
+function normalizeRepoSource(
+  raw: z.infer<typeof repoSourceWireSchema> | null | undefined,
+  customized: boolean | undefined,
+): ListedSkillSource | null {
+  if (raw === null || raw === undefined) return null;
+  if ("refKind" in raw) {
+    return {
+      kind: "repo",
+      label: raw.label,
+      refKind: raw.refKind,
+      ref: raw.ref,
+      subpath: raw.subpath,
+      commitSha: raw.commitSha,
+      settled: raw.settled,
+      customized: customized ?? raw.customized ?? false,
+    };
+  }
+  return {
+    kind: "repo",
+    label: raw.label,
+    refKind: "branch",
+    ref: null,
+    subpath: "",
+    commitSha: null,
+    settled: null,
+    customized: customized ?? raw.customized,
+  };
+}
 
 /**
  * The agent whose tool call made something: the task and chat it works in,
@@ -57,6 +113,8 @@ const authorSchema = z.object({
     .nullable(),
   /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
   traycer: z.boolean().default(false),
+  /** External repository publisher (`owner/repo`) for upstream updates; null for non-source versions. */
+  source: z.string().nullable().default(null),
   /**
    * Set when an agent's tool call made it; null for a person's own change,
    * Traycer's text, and anything saved before agents were recorded. A server
@@ -121,6 +179,8 @@ const waitingChangeSchema = z.object({
   changes: z
     .object({ text: z.boolean(), places: z.boolean() })
     .default({ text: true, places: false }),
+  /** Source commit SHA for an upstream repository update; null otherwise. */
+  sourceCommitSha: z.string().nullable().default(null),
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
@@ -176,8 +236,10 @@ const listedSkillFields = {
   frozen: z.boolean(),
   /** Three-value setting; older servers omit it and it is inferred from `frozen`, `builtIn` and `inUse`. */
   mode: skillModeSchema.optional(),
+  /** Whether a sourced skill carries local edits distinct from its source marker. */
+  customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
-  source: repoSourceSchema.nullable().optional(),
+  source: repoSourceWireSchema.nullable().optional(),
   /** This person may change its setting and settle what waits on it. Remove and Restore are anyone's; the store decides whether they wait. */
   reviewer: z.boolean(),
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
@@ -229,6 +291,7 @@ const listedSkillSchema = z.union([
         inUse: { usedInstead: legacyUsedInstead, ...inUse },
         usedInstead,
         mode,
+        customized,
         source,
         ...rest
       }) => ({
@@ -239,7 +302,7 @@ const listedSkillSchema = z.union([
           builtIn: rest.builtIn,
           inUse,
         }),
-        source: source ?? null,
+        source: normalizeRepoSource(source, customized),
         inUse,
         usedInstead:
           usedInstead !== undefined ? usedInstead : (legacyUsedInstead ?? null),
@@ -252,7 +315,7 @@ const listedSkillSchema = z.union([
       inUse: z.null(),
       waiting: z.tuple([waitingChangeSchema], waitingChangeSchema),
     })
-    .transform(({ mode, source, ...rest }) => ({
+    .transform(({ mode, customized, source, ...rest }) => ({
       ...rest,
       mode: resolveMode({
         mode,
@@ -260,7 +323,7 @@ const listedSkillSchema = z.union([
         builtIn: null,
         inUse: null,
       }),
-      source: source ?? null,
+      source: normalizeRepoSource(source, customized),
     })),
   z
     .object({
@@ -269,7 +332,7 @@ const listedSkillSchema = z.union([
       inUse: z.null(),
       waiting: z.array(waitingChangeSchema),
     })
-    .transform(({ mode, source, ...rest }) => ({
+    .transform(({ mode, customized, source, ...rest }) => ({
       ...rest,
       mode: resolveMode({
         mode,
@@ -277,17 +340,25 @@ const listedSkillSchema = z.union([
         builtIn: rest.builtIn,
         inUse: null,
       }),
-      source: source ?? null,
+      source: normalizeRepoSource(source, customized),
     })),
 ]);
 export type ListedSkill = z.infer<typeof listedSkillSchema>;
 
-/** The update source a listed skill can follow, or null for an ordinary or derived skill. */
+/** The update source a listed skill can follow, or null for an ordinary, derived, or pinned skill. */
 export function skillSourceOf(skill: ListedSkill): SkillSource | null {
   if (skill.builtIn !== null) return { kind: "built_in" };
-  return skill.source === null
-    ? null
-    : { kind: "repo", label: skill.source.label };
+  return skill.source !== null && skill.source.refKind === "branch"
+    ? { kind: "repo", label: skill.source.label }
+    : null;
+}
+
+/** Source badge/tooltip metadata for display, including pinned repository imports. */
+export function skillDisplaySourceOf(
+  skill: ListedSkill,
+): SkillSource | ListedSkillSource | null {
+  if (skill.builtIn !== null) return { kind: "built_in" };
+  return skill.source;
 }
 
 /** Whether a sourced skill carries local edits distinct from its update source. */
@@ -376,6 +447,10 @@ const historyVersionSchema = z.object({
    * that predates the field.
    */
   decided: z.enum(["accepted", "declined"]).nullable().default(null),
+  /** Source commit SHA when recorded from a repository source; null otherwise. */
+  sourceCommitSha: z.string().nullable().default(null),
+  /** Whether this history version carried local text edits relative to its source marker. */
+  customized: z.boolean().optional(),
 });
 export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 
@@ -533,3 +608,65 @@ export function isNewSkill(skill: ListedSkill): boolean {
     skill.shared === null && skill.inUse === null && skill.builtIn === null
   );
 }
+
+export const skillRepositorySourceSchema = z.object({
+  label: z.string(),
+  owner: z.string(),
+  repo: z.string(),
+  refKind: skillSourceRefKindSchema,
+  ref: z.string(),
+  commitSha: z.string(),
+  subpath: z.string(),
+});
+export type SkillRepositorySource = z.infer<typeof skillRepositorySourceSchema>;
+
+export const scannedRepositorySkillSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  path: z.string(),
+  alreadyHere: z.boolean(),
+  reserved: z.boolean(),
+});
+export type ScannedRepositorySkill = z.infer<
+  typeof scannedRepositorySkillSchema
+>;
+
+export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
+  z.object({
+    outcome: z.literal("ok"),
+    source: skillRepositorySourceSchema,
+    skills: z.array(scannedRepositorySkillSchema),
+    truncated: z.boolean(),
+  }),
+  z.object({
+    outcome: z.literal("unreadable"),
+    owner: z.string(),
+    repo: z.string(),
+    canConnect: z.boolean(),
+  }),
+  z.object({ outcome: z.literal("unsupported_host") }),
+  z.object({ outcome: z.literal("invalid_input") }),
+  z.object({
+    outcome: z.literal("empty"),
+    source: skillRepositorySourceSchema,
+  }),
+]);
+export type SkillRepositoryScanAnswer = z.infer<
+  typeof skillRepositoryScanAnswerSchema
+>;
+
+export const skillRepositoryImportAnswerSchema = z.object({
+  outcome: z.literal("imported"),
+  skills: z.array(
+    z.object({
+      skillId: z.string(),
+      name: z.string(),
+      version: z.string(),
+      status: z.enum(["live", "waiting"]),
+    }),
+  ),
+  skipped: z.array(z.string()),
+});
+export type SkillRepositoryImportAnswer = z.infer<
+  typeof skillRepositoryImportAnswerSchema
+>;

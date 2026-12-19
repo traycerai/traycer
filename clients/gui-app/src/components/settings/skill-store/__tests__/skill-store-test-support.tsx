@@ -70,6 +70,8 @@ export type Author = {
     readonly appearance?: ChatAppearance | null;
   } | null;
   readonly traycer?: boolean;
+  /** Repository source (`owner/repo`) on an update recorded from a branch source. */
+  readonly source?: string | null;
   /** Absent from a server that predates agents being recorded, read as null. */
   readonly agent?: SavedByAgent | null;
 };
@@ -117,15 +119,27 @@ export type WaitingChange = {
     readonly text: boolean;
     readonly places: boolean;
   };
+  readonly sourceCommitSha?: string | null;
 };
 
 export type SkillMode = "follows" | "self_evolving" | "frozen";
 
-export type SkillSource = {
-  readonly kind: "repo";
+export type SkillSourceRef = {
   readonly label: string;
-  readonly customized?: boolean;
+  readonly refKind: "branch" | "pinned";
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly subpath: string;
+  readonly settled: string;
 };
+
+export type SkillSource =
+  | {
+      readonly kind: "repo";
+      readonly label: string;
+      readonly customized?: boolean;
+    }
+  | SkillSourceRef;
 
 export type ListedSkill = {
   readonly skillId: string;
@@ -133,6 +147,7 @@ export type ListedSkill = {
   readonly frozen: boolean;
   /** Three-value setting; omitted by older servers. */
   readonly mode?: SkillMode;
+  readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
   readonly source?: SkillSource | null;
   readonly reviewer: boolean;
@@ -194,6 +209,8 @@ export type HistoryVersion = {
     | null;
   /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
   readonly decided?: "accepted" | "declined" | null;
+  readonly sourceCommitSha?: string | null;
+  readonly customized?: boolean;
 };
 
 /** What a copied skill was drafted from, as History's answer sends it. */
@@ -430,6 +447,11 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
 /** Traycer's own text of a built-in. */
 export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
 
+/** An update recorded from a GitHub repository branch source (`owner/repo`). */
+export function bySource(source: string): Author {
+  return { person: null, bot: null, traycer: false, source };
+}
+
 /** A skill with a copy in use here; override only what a case is about. */
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
@@ -588,6 +610,12 @@ export class SkillStoreShell {
     }
     return answered({ outcome: "live", skillId: "any", version: "any" });
   };
+  onRepositoryScan: (input: string) => ShellAnswer = () =>
+    answered({ outcome: "invalid_input" });
+  onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "imported", skills: [], skipped: [] });
+  onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "checked" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -756,6 +784,25 @@ export class SkillStoreShell {
     route: Exclude<SkillsRoute, "places">,
     body: Record<string, unknown>,
   ): ShellAnswer {
+    if (route === "repository/scan") {
+      const input = typeof body.input === "string" ? body.input : "";
+      return this.onRepositoryScan(input);
+    }
+    if (route === "repository/import") return this.onRepositoryImport(body);
+    if (route === "repository/check") return this.onRepositoryCheck(body);
+    if (route === "write") return this.onWrite(recordOf(body.operation));
+    if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
+    if (route === "new-skills") {
+      this.newSkillsFrozen = body.frozen === true;
+      return answered({ frozen: this.newSkillsFrozen });
+    }
+    return this.personReadAnswer(route, body);
+  }
+
+  private personReadAnswer(
+    route: "list" | "deleted" | "history" | "version" | "files" | "activity",
+    body: Record<string, unknown>,
+  ): ShellAnswer {
     switch (route) {
       case "list":
         return answered({
@@ -790,8 +837,6 @@ export class SkillStoreShell {
           })),
         });
       }
-      case "write":
-        return this.onWrite(recordOf(body.operation));
       case "activity": {
         const since = recordOf(body.since);
         const hours = since.hours;
@@ -802,11 +847,6 @@ export class SkillStoreShell {
           }),
         );
       }
-      case "seen":
-        return answered({ seenUpTo: Number(body.upTo) });
-      case "new-skills":
-        this.newSkillsFrozen = body.frozen === true;
-        return answered({ frozen: this.newSkillsFrozen });
     }
   }
 }
@@ -1021,6 +1061,24 @@ export function shippedSkillsHandlers(
   };
 }
 
+function fileTransferItem(file: File) {
+  return {
+    kind: "file",
+    webkitGetAsEntry: () => null,
+    getAsFile: () => file,
+  };
+}
+
+/** Drops `files` on an open Add skill dialog's drop area. */
+export function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
+  const dropText = within(dialog).getByText(
+    "Drop a skill folder, a .zip or a SKILL.md",
+  );
+  fireEvent.drop(dropText, {
+    dataTransfer: { items: files.map(fileTransferItem) },
+  });
+}
+
 /**
  * The words of the tooltip `trigger` opens, closed again before the next one.
  * Keyboard focus opens a tooltip at once, where a hover waits out its delay.
@@ -1164,7 +1222,7 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
   const buttons = await screen.findAllByRole("button", {
     name: new RegExp(
-      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+      `^(?:(?:A change is waiting|[^.]+ has an update)\\.\\s*)?${name}`,
     ),
     hidden: true,
   });
@@ -1288,7 +1346,7 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
-  useJustAddedSkillStore.setState({ skillId: null });
+  useJustAddedSkillStore.setState({ skillIds: new Set() });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState(
@@ -1427,4 +1485,40 @@ export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
   const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
   fireEvent.focus(option);
   fireEvent.keyDown(option, { key: "Enter" });
+}
+
+/** A mode dropdown (`Changes`, `Once accepted`, or `Skill setting`) by its accessible name. */
+export function labeledModeSelectOf(
+  container: HTMLElement,
+  ariaLabel: string,
+): HTMLElement {
+  return within(container).getByRole("combobox", { name: ariaLabel });
+}
+
+/** The setting label a mode dropdown trigger currently displays. */
+export function modeValue(trigger: HTMLElement): string {
+  return trigger.textContent.trim();
+}
+
+/** The tooltip trigger wrapping a member-read-only mode dropdown, or null when editable. */
+export function modeTooltipTriggerOf(trigger: HTMLElement): HTMLElement | null {
+  const parent = trigger.parentElement;
+  return parent !== null &&
+    parent.getAttribute("data-slot") === "tooltip-trigger"
+    ? parent
+    : null;
+}
+
+/** Opens the labeled mode dropdown and selects the option whose title starts with `label`. */
+export async function chooseMode(
+  user: UserEvent,
+  container: HTMLElement,
+  ariaLabel: string,
+  label: string,
+): Promise<void> {
+  await user.click(labeledModeSelectOf(container, ariaLabel));
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await user.click(
+    await screen.findByRole("option", { name: new RegExp(`^${escaped}`) }),
+  );
 }

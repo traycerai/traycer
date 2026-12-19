@@ -150,7 +150,11 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
           onChangeNewSkills={() => newSkillsControlRef.current?.open()}
         />
         {adding ? (
-          <AddSkillDialog pick={props.pick} onClose={() => setAddingIn(null)} />
+          <AddSkillDialog
+            pick={props.pick}
+            teamHandle={descriptor.providerHandle ?? null}
+            onClose={() => setAddingIn(null)}
+          />
         ) : null}
       </CloudPageFrame>
     </SkillsPageShell>

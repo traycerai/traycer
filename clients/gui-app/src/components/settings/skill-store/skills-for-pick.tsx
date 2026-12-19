@@ -352,10 +352,10 @@ function OpenedBuiltIn(props: {
   const rows =
     listing.list === undefined
       ? undefined
-      : // A built-in opened by name is its own row, never a team's changed
+      : // A built-in opened by name is its own row, never a store-backed
         // copy of it, which opens as a skill.
         listedRows(listing.list.groups).filter(
-          (row) => row.builtIn !== null && !row.builtIn.customized,
+          (row) => row.opens.kind === "built-in",
         );
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const openedAt =
