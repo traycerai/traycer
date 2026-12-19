@@ -531,6 +531,11 @@ class WindowedHostDouble {
   /** The running turn's reply while only its deltas have been sent. */
   private unwritten: AssistantRecord | null = null;
   private latencyMs = 120;
+  private pendingRanges = 0;
+
+  get rangeInFlight(): boolean {
+    return this.pendingRanges > 0;
+  }
   private clock = (DAY_BOUNDARY_TURN !== null ? DAY_MS : 0) + 2_000_000;
   private readonly unaccepted: PendingSend[] = [];
   private readonly startedAt = performance.now();
@@ -791,7 +796,14 @@ class WindowedHostDouble {
     this.note(
       `loadRange ${request.requestId} [${String(request.fromOrdinal)},${String(request.toOrdinal)}]`,
     );
-    const answer = (): void => this.answerRange(request);
+    this.pendingRanges += 1;
+    const answer = (): void => {
+      try {
+        this.answerRange(request);
+      } finally {
+        this.pendingRanges -= 1;
+      }
+    };
     if (this.heldRanges !== null) {
       this.heldRanges.push(answer);
       return;
@@ -1963,11 +1975,52 @@ interface ReviewJumpIssue {
 }
 
 interface ReviewJumpPlacement {
+  readonly messageId: string;
   readonly native: (options: ScrollToOptions) => void;
   readonly node: HTMLElement;
   pending: ScrollToOptions | null;
   issued: ReviewJumpIssue | null;
   resumeSettlement: (() => void) | null;
+}
+
+/**
+ * The list settled its command while the fixture was withholding the native
+ * write. Start the quiet window on delivery of that scroll. A range answer
+ * can resize earlier rows, invalidating the first frame even when the end
+ * stays put. A stationary miss must still reach the app's validator.
+ */
+function resumeAfterJumpScroll(
+  node: HTMLElement,
+  messageId: string,
+  resume: () => void,
+): void {
+  const sample = (): void => {
+    if (host.rangeInFlight) {
+      requestAnimationFrame(sample);
+      return;
+    }
+    const hydration = handle.store.getState().transcriptHydrationSequence;
+    const scroll = node.scrollTop;
+    const extent = node.scrollHeight;
+    const top = rowElement(node, messageId)?.element.getBoundingClientRect()
+      .top;
+    requestAnimationFrame(() => {
+      if (
+        host.rangeInFlight ||
+        hydration !== handle.store.getState().transcriptHydrationSequence ||
+        scroll !== node.scrollTop ||
+        extent !== node.scrollHeight ||
+        top !== rowElement(node, messageId)?.element.getBoundingClientRect().top
+      ) {
+        sample();
+        return;
+      }
+      resume();
+    });
+  };
+  node.addEventListener("scroll", () => requestAnimationFrame(sample), {
+    once: true,
+  });
 }
 
 function fixtureRenderedRowIsCurrent(
@@ -2189,6 +2242,7 @@ function WindowedFixtureBody(): ReactElement {
         const node = scrollNode();
         if (node === null) throw new Error("Missing transcript scroll node");
         const placement: ReviewJumpPlacement = {
+          messageId,
           node,
           native: node.scrollTo.bind(node),
           pending: null,
@@ -2229,14 +2283,16 @@ function WindowedFixtureBody(): ReactElement {
         if (placement === null) throw new Error("No placement to release");
         Reflect.deleteProperty(placement.node, "scrollTo");
         reviewPlacement.current = null;
-        if (apply && placement.pending !== null)
-          placement.native(placement.pending);
         const resume = placement.resumeSettlement;
-        if (resume !== null) {
-          // Releasing a native placement begins a fresh layout quiet window
-          // before the app samples it, as an ordinary scroll settle would.
-          requestAnimationFrame(() => requestAnimationFrame(resume));
+        if (!apply) {
+          if (resume !== null)
+            requestAnimationFrame(() => requestAnimationFrame(resume));
+          return;
         }
+        if (placement.pending === null || resume === null)
+          throw new Error("Jump must hold both the write and its settlement");
+        resumeAfterJumpScroll(placement.node, placement.messageId, resume);
+        placement.native(placement.pending);
       },
       follow: (): void => {
         setReviewRequest({ kind: "end", animated: false, requestId: 702 });
