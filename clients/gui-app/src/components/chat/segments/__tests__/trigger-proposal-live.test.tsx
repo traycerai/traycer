@@ -402,7 +402,7 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
-  it("renders the Focused decline in the mounted assistant bubble and records the dismissed verdict", async () => {
+  function mountFocusedAssistant(canEdit: boolean) {
     const client = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -432,7 +432,11 @@ describe("TriggerProposalLive", () => {
         <ChatExpansionTestProviders tileInstanceId="trigger-proposal-focused-test">
           <ChatStatusReadOnlyContext value={false}>
             <CourierSkinContext value>
-              <TriggerProposalProvider bot={BOT} hostId={HOST_ID} canEdit>
+              <TriggerProposalProvider
+                bot={BOT}
+                hostId={HOST_ID}
+                canEdit={canEdit}
+              >
                 <AssistantMessageBody
                   turnId={null}
                   segments={assistant.segments}
@@ -461,6 +465,10 @@ describe("TriggerProposalLive", () => {
         </ChatExpansionTestProviders>
       </QueryClientProvider>,
     );
+  }
+
+  it("renders the Focused decline in the mounted assistant bubble and records the dismissed verdict", async () => {
+    mountFocusedAssistant(true);
 
     const dismiss = await screen.findByRole("button", { name: "Dismiss" });
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
@@ -475,6 +483,22 @@ describe("TriggerProposalLive", () => {
         action: "dismiss",
       },
     ]);
+  });
+
+  it("keeps the Focused trigger neutral without edit access and performs no connector reads", () => {
+    mountFocusedAssistant(false);
+
+    const trigger = screen.getByTestId("trigger-proposal");
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(trigger.textContent).toContain("Sentry");
+    expect(trigger.textContent).toContain("checkout-web");
+    expect(trigger.textContent).toContain("Issue created");
+    expect(trigger.textContent).toContain("Level · fatal");
+    expect(
+      trigger.closest("[data-request-card]")?.querySelector("button"),
+    ).toBeNull();
+    expect(state.requests).toEqual([]);
+    expect(state.descriptorReads).toBe(0);
   });
 
   it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {

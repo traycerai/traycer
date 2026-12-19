@@ -28,6 +28,7 @@ export type RequestKindLabel =
 
 export type RenderProposalRequest = (request: {
   readonly kind: "Trigger" | "Connector";
+  readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
   readonly body: ReactNode;
@@ -60,6 +61,8 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
+  /** A proposal whose decision the viewer cannot read is informational. */
+  readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;
   readonly kind: RequestKindLabel;
@@ -89,13 +92,17 @@ export function RequestShell(props: {
       )}
     >
       <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-warning"
-        />
-        <span className="shrink-0 font-medium text-warning-foreground">
-          Needs you
-        </span>
+        {props.readOnly ? null : (
+          <>
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full bg-warning"
+            />
+            <span className="shrink-0 font-medium text-warning-foreground">
+              Needs you
+            </span>
+          </>
+        )}
         <span className="shrink-0">{props.kind}</span>
         <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
           {props.aside}

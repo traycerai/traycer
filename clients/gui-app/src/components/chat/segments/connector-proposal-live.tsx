@@ -490,20 +490,14 @@ export function ConnectorProposalLive(props: {
     connectPress.mutate(undefined);
   }
 
-  if (props.dismissed && props.renderRequest !== undefined) {
-    const name = connectorCatalogueName(catalogueId);
-    if (name === null) return null;
-    return props.renderRequest({
-      kind: "Connector",
-      subject: name,
-      verdict: "Dismissed",
-      body: <span data-testid="connector-proposal">{name}</span>,
-      footer: null,
-    });
+  if (view.kind === "hidden") {
+    return dismissed
+      ? dismissedConnector(catalogueId, props.renderRequest)
+      : null;
   }
-  if (view.kind === "hidden") return null;
   return (
     <ConnectorProposalCard
+      readOnly={readOnly || session === null}
       renderRequest={props.renderRequest}
       name={view.name}
       connected={view.kind === "connected"}
@@ -515,4 +509,20 @@ export function ConnectorProposalLive(props: {
       onDismiss={onDismiss}
     />
   );
+}
+
+function dismissedConnector(
+  catalogueId: string,
+  renderRequest: RenderProposalRequest | undefined,
+) {
+  const name = connectorCatalogueName(catalogueId);
+  if (name === null || renderRequest === undefined) return null;
+  return renderRequest({
+    kind: "Connector",
+    readOnly: true,
+    subject: name,
+    verdict: "Dismissed",
+    body: <span data-testid="connector-proposal">{name}</span>,
+    footer: null,
+  });
 }

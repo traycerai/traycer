@@ -63,6 +63,7 @@ export function TriggerProposalCard(props: {
     const verdict = proposal.dismissed ? "Dismissed" : (props.verdict ?? null);
     return props.renderRequest({
       kind: "Trigger",
+      readOnly: actions === null,
       subject: [name, proposal.scopeLabel, eventLabel].join(" · "),
       verdict,
       body: (

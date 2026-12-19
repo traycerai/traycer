@@ -1294,12 +1294,23 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
       }),
       personSend("send-after-trigger", "Final update.", 3),
     ]);
-    renderProposalBody(
+    const view = renderProposalBody(
       <CourierSkinContext value>
         <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
       </CourierSkinContext>,
     );
 
+    const blockIds = Array.from(
+      view.container.querySelectorAll<HTMLElement>("[data-block-id]"),
+      (anchor) => anchor.dataset.blockId,
+    );
+    expect(blockIds).toEqual([
+      "send-before-connector",
+      "connector-proposal",
+      "send-between-proposals",
+      "trigger-proposal",
+      "send-after-trigger",
+    ]);
     const cards = screen.getAllByTestId(/^(connector|trigger)-proposal$/);
     expect(cards.map((card) => card.getAttribute("data-testid"))).toEqual([
       "connector-proposal",
@@ -1308,7 +1319,10 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
     for (const card of cards) {
       expect(card.closest("[data-request-card]")).not.toBeNull();
     }
-    expect(screen.getAllByText("Needs you")).toHaveLength(2);
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(Connect|Dismiss|Allow)$/ }),
+    ).toBeNull();
   });
 
   it("keeps dismissed proposals visible as settled request bubbles only in Focused", () => {

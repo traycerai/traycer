@@ -10,6 +10,7 @@ const COPY = {
 } as const;
 
 interface ConnectorProposalCardProps {
+  readonly readOnly?: boolean;
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly name: string;
   readonly connected: boolean;
@@ -27,6 +28,7 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
       kind: "Connector",
+      readOnly: props.readOnly === true,
       subject: props.name,
       verdict: props.connected ? "Connected" : null,
       body: (
@@ -37,7 +39,7 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
           {props.name}
         </span>
       ),
-      footer: actions,
+      footer: props.readOnly ? null : actions,
     });
   }
   return (

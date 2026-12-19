@@ -737,6 +737,7 @@ function courierRequestItem(
   if (segment.kind === "tool") {
     const renderRequest: RenderProposalRequest = ({
       kind,
+      readOnly,
       subject,
       verdict,
       body,
@@ -754,6 +755,7 @@ function courierRequestItem(
           text={subject}
         >
           <RequestShell
+            readOnly={readOnly}
             label={
               kind === "Trigger" ? "Proposed trigger" : "Proposed connector"
             }
