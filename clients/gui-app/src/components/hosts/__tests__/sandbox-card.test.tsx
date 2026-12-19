@@ -27,6 +27,7 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import type {
   SandboxCatalogue,
   SandboxCost,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -665,9 +666,8 @@ describe("per state", () => {
     ({ frozen, destroyAt, period }) => {
       const sandbox = resolvedSandbox({
         listed: { state: "suspended", frozen },
-        summaryFrozen: false,
         sandboxListFailed: true,
-        retention: {
+        summary: {
           state: "awake",
           destroyAt,
           destroyAfterRestingMinutes: period,
@@ -695,10 +695,8 @@ describe("per state", () => {
     const destroyAt = removalDate - 86_400_000;
     const sandbox = resolvedSandbox({
       listed: "absent",
-      summaryFrozen: false,
       sandboxListFailed: true,
-      retention: {
-        state: "suspended",
+      summary: {
         destroyAt,
         destroyAfterRestingMinutes: 10_080,
       },
@@ -717,10 +715,8 @@ describe("per state", () => {
     renderCardWithMenuClosed(
       resolvedSandbox({
         listed: { state: "suspended", frozen: false },
-        summaryFrozen: false,
         sandboxListFailed: false,
-        retention: {
-          state: "suspended",
+        summary: {
           destroyAt: removalDate,
           destroyAfterRestingMinutes: 10_080,
         },
@@ -1166,13 +1162,8 @@ function resolvedSandbox(input: {
       }
     | "absent"
     | null;
-  readonly summaryFrozen: boolean;
   readonly sandboxListFailed: boolean;
-  readonly retention: {
-    readonly state: "awake" | "suspended";
-    readonly destroyAt: number | null;
-    readonly destroyAfterRestingMinutes: number | null;
-  } | null;
+  readonly summary: Partial<SandboxSummary>;
 }): HostScopeSandbox {
   const item: HostListItem = {
     hostId: "sbx-host",
@@ -1219,9 +1210,7 @@ function resolvedSandbox(input: {
         hostId: "sbx-host",
         displayName: NAME,
         state: "suspended",
-        frozen: input.summaryFrozen,
-        burst: false,
-        ...input.retention,
+        ...input.summary,
       }),
     ],
     sandboxListFailed: input.sandboxListFailed,
@@ -1237,12 +1226,106 @@ function resolvedSandbox(input: {
 }
 
 describe("facts as the scope resolves them", () => {
+  const resolvedLifecycleCases = [
+    {
+      label: "registry failure over a cached creating burst",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: false,
+      expectedIdle: "Destroyed after 12 min idle",
+    },
+    {
+      label: "registry awake over a cached failed burst",
+      listed: { state: "awake", frozen: false },
+      summaryState: "failed",
+      setupBuild: false,
+      expectedIdle: "Suspends after 12 min idle · keeps memory",
+    },
+    {
+      label: "failed setup build before ordinary burst policy",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: true,
+      expectedIdle: "Removed when the setup build ends",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly listed: {
+      readonly state: Exclude<HostScopeSandbox["state"], null>;
+      readonly frozen: boolean;
+    };
+    readonly summaryState: SandboxSummary["state"];
+    readonly setupBuild: boolean;
+    readonly expectedIdle: string;
+  }[];
+
+  it.each(resolvedLifecycleCases)(
+    "uses resolved lifecycle state for $label",
+    ({ listed, summaryState, setupBuild, expectedIdle }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          setupBuild,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox.state).toBe(listed.state);
+      expect(sandbox.lifecycleFromRegistry).toBe(true);
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        expectedIdle,
+      );
+    },
+  );
+
+  const unknownSummaryStates = [
+    { summaryState: "creating", listed: null },
+    { summaryState: "failed", listed: null },
+    { summaryState: "failed", listed: "absent" },
+  ] satisfies readonly {
+    readonly summaryState: SandboxSummary["state"];
+    readonly listed: "absent" | null;
+  }[];
+
+  it.each(unknownSummaryStates)(
+    "makes no ordinary-burst idle promise when the host state is unknown over stale $summaryState data (registry $listed)",
+    ({ summaryState, listed }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox).toMatchObject(
+        listed === "absent"
+          ? { cachedListOnly: true, state: summaryState }
+          : { lifecycleFromRegistry: true, state: null },
+      );
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-last-active")).toBeDefined();
+      expect(screen.queryByTestId("sandbox-card-idle")).toBeNull();
+    },
+  );
+
   it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },
-      summaryFrozen: true,
       sandboxListFailed: false,
-      retention: null,
+      summary: {
+        frozen: true,
+      },
     });
     // The control plane's row is the record: it says frozen.
     expect(sandbox.frozen).toBe(true);
@@ -1256,9 +1339,8 @@ describe("facts as the scope resolves them", () => {
   it("shows the control plane's thaw while the host list still says frozen", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: true },
-      summaryFrozen: false,
       sandboxListFailed: false,
-      retention: null,
+      summary: {},
     });
     expect(sandbox.frozen).toBe(false);
 
@@ -1275,9 +1357,10 @@ describe("facts as the scope resolves them", () => {
   it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
     const sandbox = resolvedSandbox({
       listed: null,
-      summaryFrozen: true,
       sandboxListFailed: false,
-      retention: null,
+      summary: {
+        frozen: true,
+      },
     });
     // The builder's fallback, not a hand-written prop.
     expect(sandbox.frozen).toBe(true);

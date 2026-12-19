@@ -222,27 +222,22 @@ export function sandboxIdleClockRuns(
  * suspends, a failed agent's sandbox destroys itself, and a setup build's is
  * removed when its build ends.
  * `idleMinutes` is the period in effect, the row's own or else its
- * configuration's default; `null` (neither is known) says nothing, since a
- * period the app made up could be wrong.
+ * configuration's default. A build's lifetime needs no period and survives
+ * a failed start even when the sandbox is kept.
  */
 export function sandboxIdleTag(
   summary: Pick<SandboxSummary, "burst" | "kind" | "state" | "setupBuild">,
   idleMinutes: number | null,
 ): string | null {
-  if (
-    summary.kind === "automation" ||
-    idleMinutes === null ||
-    !sandboxIdleClockRuns(summary)
-  )
-    return null;
-  switch (sandboxIdleKind(summary)) {
-    case "destroys":
-      return sentenceCase(burstIdleShortLine(idleMinutes));
-    case "setup-build":
-      return SETUP_BUILD_REMOVAL_LINE;
-    case "suspends":
-      return idleLine(idleMinutes);
-  }
+  if (summary.kind === "automation") return null;
+  const kind = sandboxIdleKind(summary);
+  const runs = sandboxIdleClockRuns(summary);
+  if (kind === "setup-build")
+    return runs || summary.state === "failed" ? SETUP_BUILD_REMOVAL_LINE : null;
+  if (!runs || idleMinutes === null) return null;
+  return kind === "destroys"
+    ? sentenceCase(burstIdleShortLine(idleMinutes))
+    : idleLine(idleMinutes);
 }
 
 /** A destroyed or failed sandbox reads quieter. */

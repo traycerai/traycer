@@ -40,6 +40,7 @@ import {
   type SandboxPageConfiguration,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxIdleTag } from "@/lib/sandboxes/sandbox-status-row";
 
 const NOW = 1_791_100_000_000;
 
@@ -766,6 +767,47 @@ describe("sandboxClockLine, a resting row", () => {
       );
     });
   });
+});
+
+describe("sandboxIdleTag", () => {
+  const cases = [
+    {
+      label: "failed nonburst setup build",
+      summary: { state: "failed", setupBuild: true },
+      expected: "Removed when the setup build ends",
+    },
+    {
+      label: "awake setup build",
+      summary: { state: "awake", setupBuild: true },
+      expected: "Removed when the setup build ends",
+    },
+    {
+      label: "suspended setup build",
+      summary: { state: "suspended", setupBuild: true },
+      expected: null,
+    },
+    {
+      label: "ordinary awake sandbox",
+      summary: { state: "awake", setupBuild: false },
+      expected: null,
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly summary: Pick<SandboxSummary, "state" | "setupBuild">;
+    readonly expected: string | null;
+  }[];
+
+  it.each(cases)(
+    "chooses the status tag with a null idle period for $label",
+    ({ summary, expected }) => {
+      const row = sandboxSummaryFixture({
+        ...summary,
+        burst: false,
+        idleMinutes: null,
+      });
+      expect(sandboxIdleTag(row, row.idleMinutes)).toBe(expected);
+    },
+  );
 });
 
 describe("sandboxIdlePolicyLine", () => {

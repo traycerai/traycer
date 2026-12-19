@@ -1641,6 +1641,48 @@ describe("the sandbox card of a create call", () => {
     },
   );
 
+  it("shows build lifetime only on the failed nonburst setup build", async () => {
+    serveList([
+      row("sbx-build-nonburst", {
+        state: "failed",
+        burst: false,
+        setupBuild: true,
+        idleMinutes: null,
+      }),
+      row("sbx-control-nonburst", {
+        state: "failed",
+        burst: false,
+        setupBuild: false,
+        idleMinutes: null,
+      }),
+      row("sbx-automation", {
+        kind: "automation",
+        state: "awake",
+        burst: false,
+        setupBuild: false,
+        idleMinutes: null,
+      }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-build-nonburst" />
+        <CreateCallRegion sandboxId="sbx-control-nonburst" />
+        <CreateCallRegion sandboxId="sbx-automation" />
+      </>,
+    );
+    await screen.findByRole("button", {
+      name: "View usage for sbx-build-nonburst",
+    });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(tagsOf("sbx-build-nonburst")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
+    ]);
+    expect(tagsOf("sbx-control-nonburst")).toEqual(shape);
+    expect(tagsOf("sbx-automation")).toEqual(shape);
+  });
+
   it("tags a setup build's sandbox as removed when the build ends, while its idle clock runs", async () => {
     serveList([
       row("sbx-build", {

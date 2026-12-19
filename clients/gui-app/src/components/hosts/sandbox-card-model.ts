@@ -22,6 +22,7 @@ import {
   formatSandboxDate,
   formatSandboxUtcDay,
   sandboxIdleKind,
+  type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
   sandboxPeriodLabel,
@@ -399,6 +400,16 @@ function formatMinutes(minutes: number): string {
   return Number.isInteger(hours) ? `${hours} h` : `${hours.toFixed(1)} h`;
 }
 
+/** A failed refresh can leave the summary one lifecycle behind the registry. */
+export function sandboxCardIdleKind(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+): SandboxIdleKind {
+  return sandboxIdleKind(
+    state === null || state === summary.state ? summary : { ...summary, state },
+  );
+}
+
 export function sandboxCardRestingRetentionLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
@@ -412,7 +423,7 @@ export function sandboxCardRestingRetentionLine(
     return null;
   if (
     summary.kind === "automation" ||
-    sandboxIdleKind(summary) !== "suspends" ||
+    sandboxCardIdleKind(summary, state) !== "suspends" ||
     sandboxRetentionIsWithdrawn(summary)
   )
     return null;
@@ -443,7 +454,7 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  switch (sandboxIdleKind(summary)) {
+  switch (sandboxCardIdleKind(summary, state)) {
     case "destroys":
       return `Destroyed after ${formatMinutes(minutes)} idle`;
     case "setup-build":

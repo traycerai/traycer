@@ -38,6 +38,7 @@ import {
   sandboxHostVouches,
   sandboxCardRestingRetentionLine,
   sandboxIdleLine,
+  sandboxCardIdleKind,
   sandboxOperationalLine,
   sandboxPodRoomLine,
   sandboxSecretsReadiness,
@@ -68,7 +69,6 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
-  sandboxIdleKind,
   sandboxRegionLabel,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -147,6 +147,11 @@ export function SandboxInstallationGroup(props: {
           <SandboxFacts
             summary={summary}
             frozen={frozen}
+            idleKnown={
+              !summary.burst ||
+              summary.setupBuild === true ||
+              (state !== null && props.sandbox.cachedListOnly !== true)
+            }
             summaryStale={
               props.sandbox.lifecycleFromRegistry === true ||
               props.sandbox.cachedListOnly === true
@@ -450,6 +455,7 @@ function SandboxDetailsMissing(props: {
 function SandboxFacts(props: {
   readonly summary: SandboxSummary;
   readonly frozen: boolean;
+  readonly idleKnown: boolean;
   readonly summaryStale: boolean;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
@@ -484,21 +490,25 @@ function SandboxFacts(props: {
         </>
       )}
       <SandboxOtherRate summary={summary} state={props.state} />
-      <dt className="text-muted-foreground">Idle policy</dt>
-      <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
-        {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps, on every sandbox that suspends when idle: an
+      {props.idleKnown ? (
+        <>
+          <dt className="text-muted-foreground">Idle policy</dt>
+          <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
+            {sandboxIdleLine(summary, props.state)}
+            {/* What a suspend keeps, on every sandbox that suspends when idle: an
             Automations row is never suspended, a failed agent's sandbox is
             destroyed, and a setup build's goes with its build. */}
-        {keeps === null ||
-        sandboxIdleKind(summary) !== "suspends" ||
-        summary.kind === "automation"
-          ? null
-          : ` · ${keeps}`}
-        {restingRetention === null ? null : (
-          <SandboxRestingRetentionInfo line={restingRetention} />
-        )}
-      </dd>
+            {keeps === null ||
+            sandboxCardIdleKind(summary, props.state) !== "suspends" ||
+            summary.kind === "automation"
+              ? null
+              : ` · ${keeps}`}
+            {restingRetention === null ? null : (
+              <SandboxRestingRetentionInfo line={restingRetention} />
+            )}
+          </dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Last active</dt>
       <dd data-testid="sandbox-card-last-active">
         {summary.lastActivityAt === null
