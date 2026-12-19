@@ -66,6 +66,16 @@ interface ViewableEntry {
   readonly endBuffered: number;
 }
 
+interface ScrollToOffsetResult {
+  readonly lockBeforePosition: number | null;
+  readonly commandIssued: boolean;
+  readonly shrinks: ReadonlyArray<{
+    readonly previous: number;
+    readonly size: number;
+    readonly inCommand: boolean;
+  }>;
+}
+
 interface Metrics {
   readonly scrollTop: number;
   readonly scrollHeight: number;
@@ -83,7 +93,11 @@ declare global {
     __scrollToEndOnRead?: () => void;
     __retireOnViewable?: () => void;
     __scrollToOffset?: (offset: number) => void;
-    __scrollToOffsetAsync?: (offset: number) => Promise<void>;
+    __scrollToOffsetAsync?: (
+      offset: number,
+      observedContentId: string,
+      minDrop: number,
+    ) => Promise<ScrollToOffsetResult>;
     __recheck?: () => boolean;
     __setOverflow?: (extent: number) => void;
     __reindexWithoutHeader?: () => void;
@@ -1974,8 +1988,10 @@ test.describe("a moving scrollToOffset clears an old data lock", () => {
     await place(page, "c57", 100);
 
     // Lock the tail row with a data update, immediately jump to `c10` via
-    // non-animated `scrollToOffset`, shrink `c12` (below `c10`, above the old
-    // tail) as soon as `c12` mounts during the command, and await completion.
+    // non-animated `scrollToOffset`, shrink and measure `c12` (below `c10`,
+    // above the old tail) as soon as `c12` mounts during that command, and
+    // verify the shrink ran while that exact command still owned `scrollingTo`.
+    const tailMetrics = await metrics(page);
     const shrinkInfo = await page.evaluate(async (targetOffset) => {
       const scroller = document.querySelector<HTMLElement>(
         '[data-testid="list"]',
@@ -1985,6 +2001,7 @@ test.describe("a moving scrollToOffset clears an old data lock", () => {
         window.__makePlaceholder === undefined ||
         window.__scrollToOffsetAsync === undefined ||
         window.__resizeBlock === undefined ||
+        window.__measureRow === undefined ||
         window.__log === undefined
       ) {
         throw new Error("no fixture");
@@ -2016,9 +2033,12 @@ test.describe("a moving scrollToOffset clears an old data lock", () => {
 
       window.__makePlaceholder("c58", nextHeight);
       const scrollState = { settled: false };
-      const scrollDone = window.__scrollToOffsetAsync(targetOffset).then(() => {
-        scrollState.settled = true;
-      });
+      const scrollDone = window
+        .__scrollToOffsetAsync(targetOffset, "c12", 140)
+        .then((result) => {
+          scrollState.settled = true;
+          return result;
+        });
       const tail12 = await waitForElement('[data-tail="c12"]');
       const row12 = document.querySelector<HTMLElement>('[data-content="c12"]');
       if (row12 === null) throw new Error("missing c12 row after jump");
@@ -2034,13 +2054,23 @@ test.describe("a moving scrollToOffset clears an old data lock", () => {
       const scrollHeightBefore = scroller.scrollHeight;
       const shrinkStart = window.__log.length;
       window.__resizeBlock({ contentId: "c12", block: "tail", height: 40 });
-      await scrollDone;
+      window.__measureRow("c12");
+      const commandResult = await scrollDone;
       return {
+        commandResult,
         shrinkStart,
         rowBefore,
         scrollHeightBefore,
       };
     }, destScrollTop);
+
+    expect(shrinkInfo.commandResult.commandIssued).toBe(true);
+    expect(shrinkInfo.commandResult.lockBeforePosition).not.toBeNull();
+    expect(shrinkInfo.commandResult.lockBeforePosition).toBeGreaterThanOrEqual(
+      tailMetrics.scrollTop - tailMetrics.clientHeight,
+    );
+    expect(shrinkInfo.commandResult.shrinks).toHaveLength(1);
+    expect(shrinkInfo.commandResult.shrinks[0].inCommand).toBe(true);
 
     await expect
       .poll(async () => (await metrics(page)).scrollHeight)

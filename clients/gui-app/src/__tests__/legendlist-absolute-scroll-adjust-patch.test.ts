@@ -1471,6 +1471,7 @@ function loadScrollRuntime(source: string): {
   scrollTo: (ctx: object, params: object) => void;
   onScroll: (ctx: object, report: ScrollReport) => void;
   writes: number[];
+  updateScrollLocks: unknown[];
 } {
   const functions = [
     "scrollTo",
@@ -1508,6 +1509,7 @@ function loadScrollRuntime(source: string): {
     },
   );
   const writes: number[] = [];
+  const updateScrollLocks: unknown[] = [];
   const built: unknown = runInNewContext(
     `const INITIAL_SCROLL_MIN_TARGET_OFFSET = 1;
     const INITIAL_DRAW_DISTANCE = 100;
@@ -1517,7 +1519,10 @@ function loadScrollRuntime(source: string): {
     const getAverageSizeSnapshot = () => undefined;
     const cancelScrollCompletionChecks = () => {};
     const pinScrollTargetRenderRange = () => {};
-    const updateScroll = (ctx, offset) => { ctx.state.scroll = offset; };
+    const updateScroll = (ctx, offset) => {
+      recordUpdateScrollLock(ctx.state.mvcpAnchorLock);
+      ctx.state.scroll = offset;
+    };
     const doScrollTo = (ctx, { offset }) => { recordWrite(offset); };
     const recordEdgeAnchor = () => {};
     const checkFinishedScroll = () => {};
@@ -1529,6 +1534,9 @@ function loadScrollRuntime(source: string): {
     {
       recordWrite: (offset: number): void => {
         writes.push(offset);
+      },
+      recordUpdateScrollLock: (lock: unknown): void => {
+        updateScrollLocks.push(lock);
       },
     },
   );
@@ -1545,6 +1553,7 @@ function loadScrollRuntime(source: string): {
       Reflect.apply(onScroll, undefined, [ctx, report]);
     },
     writes,
+    updateScrollLocks,
   };
 }
 
@@ -2279,7 +2288,7 @@ describe("@legendapp/list web patch", () => {
     });
 
     it(`${file} clears prior mvcpAnchorLock on a moving command before animated recalc while keeping initial, noScrollingTo, and same-offset locks`, () => {
-      const { scrollTo, writes } = loadScrollRuntime(
+      const { scrollTo, writes, updateScrollLocks } = loadScrollRuntime(
         readFileSync(join(packageDir, file), "utf8"),
       );
       const { ctx, state } = initialScrollInFlight();
@@ -2295,6 +2304,7 @@ describe("@legendapp/list web patch", () => {
       };
       state.mvcpAnchorLock = tailLock;
       scrollTo(ctx, { offset: 400, animated: false });
+      expect(updateScrollLocks).toEqual([undefined]);
       expect(state.mvcpAnchorLock).toBeUndefined();
       expect(writes).toEqual([400]);
 
