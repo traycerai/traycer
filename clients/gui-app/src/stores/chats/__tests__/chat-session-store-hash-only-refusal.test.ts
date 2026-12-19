@@ -68,6 +68,16 @@ import { RECOVERY_INLINING_TIMEOUT_MS } from "@/lib/drafts/draft-image-retry-con
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
+  BULK_QOS_BODY_THRESHOLD_BYTES,
+  OutboundChunkSource,
+} from "@traycer/protocol/host-transport/chunking";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { MuxFrameType, QosClass } from "@traycer/protocol/host-transport/mux";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import {
   readStagedWorktreeIntent,
   sessionSweptRefsForHost,
   stagedWorktreeIntentAwaitsDispatchFrom,
@@ -145,8 +155,8 @@ const IMAGE_BYTES = new Uint8Array([1, 2, 3, 4]);
 /** `LandingImageWrite.put` is content-addressed - the digest is a function of the bytes,
  * never a name this test can pick, so it is derived independently rather than
  * hard-coded. */
-async function imageHash(): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", IMAGE_BYTES);
+async function imageHash(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
@@ -433,27 +443,25 @@ function emitIdleHostEvidence(callbacks: ChatStreamCallbacks): void {
 
 /** Seeds a real, locally-stored image and a confirmed upload for it, and
  * returns its digest. */
-async function seedConfirmedImage(): Promise<string> {
-  await putAndEnd(startImageWrite(), IMAGE_BYTES);
-  const hash = await imageHash();
+async function seedConfirmedImageBytes(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<string> {
+  await putAndEnd(startImageWrite(), bytes);
+  const hash = await imageHash(bytes);
   const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
   expect(seeded).toEqual([hash]);
   expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(true);
   return hash;
 }
 
+function seedConfirmedImage(): Promise<string> {
+  return seedConfirmedImageBytes(IMAGE_BYTES);
+}
+
 /** A second, distinct image so two independent hash-only sends never share a
  * digest (and so never collide in the once-per-host upload memo). */
-async function seedSecondConfirmedImage(): Promise<string> {
-  const bytes = new Uint8Array([9, 9, 9, 9, 9]);
-  await putAndEnd(startImageWrite(), bytes);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hash = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  const seeded = await putDraftBlobs(HOST_ID, OK_CLIENT, [hash], OWNER_ID);
-  expect(seeded).toEqual([hash]);
-  return hash;
+function seedSecondConfirmedImage(): Promise<string> {
+  return seedConfirmedImageBytes(new Uint8Array([9, 9, 9, 9, 9]));
 }
 
 /**
@@ -1027,6 +1035,174 @@ describe("chat session store - hash-only refusal (T5)", () => {
       );
     },
   );
+
+  /** Sends, rejects and lets the retry go out; returns the frame the stream took. */
+  async function dispatchedRetryFrame(
+    bytes: Uint8Array<ArrayBuffer>,
+  ): Promise<Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>> {
+    const hash = await seedConfirmedImageBytes(bytes);
+    harness = createHarness();
+    emitOwnerSnapshot(harness.callbacks(), []);
+    const { clientActionId } = sendHashOnlyMessage(harness, hash);
+    rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
+    await vi.waitFor(() => {
+      expect(harness?.sent).toHaveLength(2);
+    });
+    const frame = harness.sent[1];
+    if (frame.kind !== "send") throw new Error("expected a send frame");
+    expect(hostDispatchIsCurrent(frame)).toBe(true);
+    return frame;
+  }
+
+  it.each([
+    {
+      change: "is refused on the same connection",
+      accessVerdict: { kind: "refused", code: "not-owner" } as const,
+    },
+    {
+      change: "turns pending on the same connection",
+      accessVerdict: { kind: "pending" } as const,
+    },
+  ])(
+    "F1 (2c): a retry the stream already took stays dispatchable and settles once when access $change",
+    async ({ accessVerdict }) => {
+      const frame = await dispatchedRetryFrame(
+        new Uint8Array(BULK_QOS_BODY_THRESHOLD_BYTES),
+      );
+      if (harness === null) throw new Error("expected the harness");
+      const source = new OutboundChunkSource(
+        {
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: 1,
+          qos: QosClass.INTERACTIVE,
+          json: { ...frame },
+          binary: null,
+          dispatchIsCurrent: () => hostDispatchIsCurrent(frame),
+        },
+        () => 1,
+        false,
+      );
+      expect(source.qos).toBe(QosClass.BULK);
+
+      const change = {
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chatRole: { kind: "bot" },
+        accessVerdict,
+        publication: { kind: "published" },
+      } as const;
+      harness.callbacks().onAccessPublicationChanged(change);
+
+      // The access check belongs to the moment of dispatch. Held by the
+      // transport after that, it would stall an accepted frame its own
+      // acknowledgement is still owed for.
+      expect(source.mayBegin()).toBe(true);
+
+      harness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        clientActionId: frame.clientActionId,
+        action: "send",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+      harness.callbacks().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        message: {
+          role: "user",
+          messageId: frame.messageId,
+          sender: frame.sender,
+          message: {
+            kind: "user",
+            content: frame.content,
+            browserAnnotations: frame.browserAnnotations,
+          },
+          timestamp: 4,
+          sessionAnchor: null,
+        },
+      });
+      const settled = harness.handle.store.getState();
+      expect(Object.keys(settled.pendingActions)).toEqual([]);
+      expect(settled.pendingUserMessages).toEqual([]);
+      expect(settled.failedSendRestoration).toBeNull();
+      expect(settled.errorNotices).toHaveLength(0);
+      harness.callbacks().onAccessPublicationChanged({
+        ...change,
+        accessVerdict: { kind: "allowed" },
+      });
+      expect(harness.sent).toHaveLength(2);
+    },
+  );
+
+  it("F1 (2d): a retry the stream took is dropped by its guard once the account switches", async () => {
+    const frame = await dispatchedRetryFrame(IMAGE_BYTES);
+    const previousTarget = boundAccountPreferences();
+    try {
+      bindAccountPreferences({ accountId: "account-other", legacyEmail: null });
+
+      expect(hostDispatchIsCurrent(frame)).toBe(false);
+    } finally {
+      bindAccountPreferences(previousTarget);
+    }
+  });
+
+  it("F1 (2e): a verdict that turns refused while the retry's pending row is published hands the prompt back, never submits it, and a later grant does not replay it", async () => {
+    const hash = await seedConfirmedImage();
+    harness = createHarness();
+    emitOwnerSnapshot(harness.callbacks(), []);
+    const { clientActionId } = sendHashOnlyMessage(harness, hash);
+    const callbacks = harness.callbacks();
+    let refused = false;
+    const unsubscribe = harness.handle.store.subscribe((state) => {
+      const retryPublished = Object.values(state.pendingActions).some(
+        (action) => action.hashOnlyRetry,
+      );
+      if (!retryPublished || refused) return;
+      refused = true;
+      callbacks.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+    });
+
+    rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
+    await vi.waitFor(() => {
+      expect(
+        Object.keys(harness?.handle.store.getState().hashOnlyRecoveries ?? {}),
+      ).toHaveLength(0);
+    });
+    unsubscribe();
+
+    expect(refused).toBe(true);
+    expect(harness.sent).toHaveLength(1);
+    const state = harness.handle.store.getState();
+    expect(Object.keys(state.pendingActions)).toEqual([]);
+    expect(state.pendingUserMessages).toHaveLength(0);
+    const handedBack = state.failedSendRestoration;
+    expect(handedBack?.content).toEqual(hashOnlyContent(hash));
+    expect(handedBack?.reason).toBe("Host does not hold this digest.");
+
+    emitOwnerSnapshot(callbacks, []);
+    expect(harness.sent).toHaveLength(1);
+    expect(harness.handle.store.getState().failedSendRestoration).toBe(
+      handedBack,
+    );
+  });
 
   it("R2: two concurrent refusals BOTH recover, each with its own custody", async () => {
     // The single slot forced a choice with no good side. Keeping the first

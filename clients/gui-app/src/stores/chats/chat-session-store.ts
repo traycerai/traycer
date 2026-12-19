@@ -1007,7 +1007,10 @@ type SendActionInput = {
   readonly pending: PendingChatActionSeed;
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
-  readonly dispatchIsCurrent?: () => boolean;
+  /** Requires a grant on the submitting connection before a fresh action is queued. */
+  readonly requiresConnectionGrant?: true;
+  /** Keeps queued transport work within the account and clear lifetime. */
+  readonly transportIsCurrent?: () => boolean;
   /** Settles a request whose responders the host checks; see `sendAction`. */
   readonly responderAction?: true;
 };
@@ -5087,10 +5090,18 @@ export function createChatSessionStoreWithNotificationDependencies(
       : canSendAction(input.get);
 
   const sendAction = (input: SendActionInput): string | null => {
-    if (!canSendInput(input) || input.dispatchIsCurrent?.() === false)
-      return null;
+    if (!canSendInput(input)) return null;
     const client = streamClient;
     if (client === null) return null;
+    const submissionEpoch = connectionEpoch;
+    const submissionIsCurrent = (): boolean =>
+      input.transportIsCurrent?.() !== false &&
+      (input.requiresConnectionGrant !== true ||
+        (streamClient === client &&
+          connectionEpoch === submissionEpoch &&
+          canSendInput(input) &&
+          connectionChatAccessVerdict(input.get()).kind === "allowed"));
+    if (!submissionIsCurrent()) return null;
     if (input.frame.kind === "send") {
       if (
         !trackDesktopChatDraftSend(
@@ -5148,7 +5159,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (input.frame.kind === "send" && nextPendingUser !== null) {
       sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
     }
-    if (input.dispatchIsCurrent?.() === false) {
+    if (!submissionIsCurrent()) {
       input.set((state) => ({
         pendingActions: withoutPendingAction(
           state.pendingActions,
@@ -5160,10 +5171,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       }));
       return null;
     }
+    // The stream owns the action after submission. A later access update
+    // cannot silently cancel its queued frame before the host settles it.
     const frame =
-      input.dispatchIsCurrent === undefined
+      input.transportIsCurrent === undefined
         ? input.frame
-        : guardHostDispatch({ ...input.frame }, input.dispatchIsCurrent);
+        : guardHostDispatch({ ...input.frame }, input.transportIsCurrent);
     client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
@@ -11666,9 +11679,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         retriesActionId: recovery.clientActionId,
         // The rejection settled the original action. The retry needs a grant
         // from the connection that would send it.
-        dispatchIsCurrent: () =>
-          draftWriteStillCurrent(recovery.lifetime) &&
-          connectionChatAccessVerdict(get()).kind === "allowed",
+        requiresConnectionGrant: true,
+        transportIsCurrent: () => draftWriteStillCurrent(recovery.lifetime),
         pending: {
           clientActionId,
           action: "send",
