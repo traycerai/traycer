@@ -571,10 +571,10 @@ describe("a thread asked for under a bot that cannot take it", () => {
           {
             chatKind: "thread",
             threadOf: BOT_ID,
-            ownerUserId: "another-user",
+            // An admitted team thread has a different owner key but still
+            // reaches the editable projection. Foreign rows are filtered out.
+            ownerUserId: "env_team",
             parentChatId: BOT_ID,
-            origin: "foreign",
-            visibility: "task",
           },
           hostId,
         ),

@@ -1291,7 +1291,7 @@ describe("pool status retry followed by confirmed access loss", () => {
     rig.handle.dispose();
   });
 
-  it("keeps a non-pool terminal status denial on its existing control path", async () => {
+  it("marks access lost on a non-pool status denial while the records lane stays open", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
     rig.openLanes();
     await settle(rig.handle);
@@ -1321,6 +1321,7 @@ describe("pool status retry followed by confirmed access loss", () => {
     expect(rig.handle.store.getState()).toMatchObject({
       ...admitted,
       permissionRole: null,
+      accessLost: true,
       controlTransportStatus: "closed",
       snapshotFetchError: { code: "EPIC_ACCESS_DENIED" },
     });
@@ -1500,7 +1501,7 @@ describe("the role the person acts on is the last one confirmed, across a lane r
     rig.handle.dispose();
   });
 
-  it("is null when the computer closes the reconnecting status lane as access denied, without marking access lost", async () => {
+  it("is null when the computer denies access on the reconnecting status lane", async () => {
     const rig = openLaneRig({
       unaries: absentLaneUnaries(),
       migration: null,
@@ -1521,7 +1522,7 @@ describe("the role the person acts on is the last one confirmed, across a lane r
     await settle(rig.handle);
 
     expect(role.current).toBeNull();
-    expect(rig.handle.store.getState().accessLost).toBe(false);
+    expect(rig.handle.store.getState().accessLost).toBe(true);
     rig.handle.dispose();
   });
 });
