@@ -120,7 +120,7 @@ function endsTurnCopy(input: {
   return {
     title: input.settingsOnly
       ? "End the current turn to send with new settings?"
-      : "End the current turn to send this now?",
+      : "End the current turn to send this?",
     description: input.settingsOnly
       ? `${runningTurnDiffers(input.changed)}, so this message waits for it to end. Ending the turn sends it under the new settings.`
       : `${reasonsText(input.reasons, input.changed, input.noun)} It waits for the current turn to end. Ending the turn sends it.`,

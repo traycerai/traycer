@@ -2065,6 +2065,32 @@ describe("explainWaitingSend", () => {
       expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
     });
 
+    it("offers nothing for a message already set to end the turn at its next step gap, and a tap sends nothing", () => {
+      const { tile, queueSteerNow } = setupWaiting({
+        activeTurn: runningTurn("turn-1"),
+        item: {
+          ...queuedRow(),
+          status: "steer_requested",
+          targetTurnId: "turn-1",
+          steerRequest: {
+            mode: "interrupt_restart",
+            targetTurnId: "turn-1",
+            requestedAt: 2,
+          },
+          settings: OTHER_SETTINGS,
+        },
+      });
+
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+
+      act(() => {
+        tile.result.current.waitingSend.open("queue-1");
+      });
+
+      expect(tile.result.current.steerRestart.open).toBe(false);
+      expect(queueSteerNow).not.toHaveBeenCalled();
+    });
+
     it("keeps the same waitingSend object across an unrelated streamed-token store update", () => {
       const steeringTurn: ChatActiveTurn = {
         ...runningTurn("turn-1"),
