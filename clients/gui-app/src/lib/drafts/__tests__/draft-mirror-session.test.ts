@@ -2034,51 +2034,64 @@ describe("DraftMirrorSession", () => {
     session.close();
   });
 
-  it("drops a collected write when submission fences it during preparation", async () => {
-    let finishPrepare: () => void = () => {
-      throw new Error("prepare did not start");
-    };
-    let prepareStarted = false;
-    const pendingDeletes = new Set<string>();
-    const write = landingWrite("collected-before-submit", 0);
-    let upsertCount = 0;
-    const sink = createSink({
-      dirty: new Set([write.draftId]),
-      writes: [{ write, generation: 1 }],
-      pendingDeletes,
-      prepareWrite: async (_hostId, prepared) => {
-        prepareStarted = true;
-        await new Promise<void>((resolve) => {
-          finishPrepare = resolve;
-        });
-        return prepared;
-      },
-    });
-    const session = new DraftMirrorSession({
-      hostId: HOST_ID,
-      rpc: createRpc({
-        list: () => Promise.resolve(listResponse([], 1, [])),
-        upsert: () => {
-          upsertCount += 1;
-          return Promise.resolve({
-            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
-          });
+  it.each(["submission", "sibling Clear", "interrupted Clear"])(
+    "drops a collected write on %s during preparation",
+    async (mode) => {
+      const finishPrepare = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const { phoneDraftLifetimeKey } =
+        await import("@/lib/persist/phone-draft-journal");
+      const previous = window.localStorage.getItem(phoneDraftLifetimeKey);
+      onTestFinished(() => {
+        if (previous === null)
+          window.localStorage.removeItem(phoneDraftLifetimeKey);
+        else window.localStorage.setItem(phoneDraftLifetimeKey, previous);
+      });
+      const pendingDeletes = new Set<string>();
+      const write = landingWrite("collected-before-submit", 0);
+      let upsertCount = 0;
+      const sink = createSink({
+        dirty: new Set([write.draftId]),
+        writes: [{ write, generation: 1 }],
+        pendingDeletes,
+        prepareWrite: async (_hostId, prepared) => {
+          started.resolve();
+          await finishPrepare.promise;
+          return prepared;
         },
-        delete: () => Promise.resolve({ deleted: true }),
-      }),
-      streamClient: createStreamHarness().client,
-      sink,
-      timing: { debounceMs: 0, maxWaitMs: 0 },
-      now: () => 0,
-    });
-    session.start();
-    await vi.waitFor(() => expect(prepareStarted).toBe(true));
-    pendingDeletes.add(write.draftId);
-    finishPrepare();
-    await vi.waitFor(() => expect(sink.synced).toEqual([]));
-    expect(upsertCount).toBe(0);
-    session.close();
-  });
+      });
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => Promise.resolve(listResponse([], 1, [])),
+          upsert: () => {
+            upsertCount += 1;
+            return Promise.resolve({
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            });
+          },
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: createStreamHarness().client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      const flush = session.flush([write.draftId]);
+      await started.promise;
+      if (mode === "submission") pendingDeletes.add(write.draftId);
+      else
+        window.localStorage.setItem(
+          phoneDraftLifetimeKey,
+          mode === "sibling Clear" ? "next" : "clearing:next",
+        );
+      finishPrepare.resolve();
+      await flush;
+      expect(sink.synced).toEqual([]);
+      expect(upsertCount).toBe(0);
+      session.close();
+    },
+  );
 
   it("upserts a landing draft created after bootstrap by adopting on the sync path", async () => {
     resetDraftMirrorCoordinatorForTests();

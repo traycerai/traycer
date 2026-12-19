@@ -549,7 +549,10 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       // still-pending base64 node never reaches localStorage, while a
       // hash-only node (whose bytes are durably stored) always survives.
       partialize: (state) => {
-        const owner = currentDraftOwner();
+        const owner =
+          phoneStorage === null
+            ? currentDraftOwner()
+            : phoneStorage.projectionOwner();
         if (owner === null) return { draftPatchesByEpicId: {} };
         return savedNewChatRows(state.draftPatchesByEpicId, owner);
       },

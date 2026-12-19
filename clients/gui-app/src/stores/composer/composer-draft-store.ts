@@ -989,7 +989,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
       // rebased.
       partialize: (state): PersistedComposerDrafts => {
-        const owner = currentDraftOwner();
+        const owner =
+          phoneStorage === null
+            ? currentDraftOwner()
+            : phoneStorage.projectionOwner();
         if (owner === null) {
           return {
             pendingSubmittedDraftDeletes: {},

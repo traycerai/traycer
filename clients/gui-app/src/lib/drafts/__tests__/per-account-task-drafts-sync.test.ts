@@ -1,3 +1,5 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import { savedDraftEntries } from "./draft-listing-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -140,16 +142,22 @@ function stampedKey(owner: string, key: string): string {
   return `@${encodeURIComponent(owner)}/${key}`;
 }
 
-function readZustandMap(
+function readStoredDraftRows(
   storageKey: string,
   field: string,
 ): Record<string, unknown> {
-  const raw = window.localStorage.getItem(storageKey);
-  if (raw === null) return {};
-  const parsed: unknown = JSON.parse(raw);
-  if (!isRecord(parsed) || !isRecord(parsed.state)) return {};
-  const map = parsed.state[field];
-  return isRecord(map) ? map : {};
+  const entries = new Map<string, unknown>();
+  const rows = savedDraftEntries(storageKey);
+  const legacy = window.localStorage.getItem(storageKey);
+  if (legacy !== null) rows.set(storageKey, legacy);
+  for (const raw of rows.values()) {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !isRecord(parsed.state)) continue;
+    const map = parsed.state[field];
+    if (isRecord(map))
+      for (const [key, value] of Object.entries(map)) entries.set(key, value);
+  }
+  return Object.fromEntries(entries);
 }
 
 function interviewKeysForOwner(owner: string): string[] {
@@ -469,6 +477,7 @@ function resetAllTestState(): void {
 }
 
 describe("per-account task drafts (host mirror sync & session hardening)", () => {
+  beforeEach(installDraftStorageLock);
   beforeEach(() => {
     installFreshIndexedDb();
     resetAllTestState();
@@ -664,11 +673,11 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     ).toBeUndefined();
     expect(readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)).toBeNull();
 
-    const composerMap = readZustandMap(COMPOSER_KEY, "drafts");
+    const composerMap = readStoredDraftRows(COMPOSER_KEY, "drafts");
     expect(composerMap[stampedKey(ACCT_B, CHAT_KEY)]).toBeUndefined();
     expect(composerMap[CHAT_KEY]).toBeUndefined();
 
-    const ncMap = readZustandMap(
+    const ncMap = readStoredDraftRows(
       NEW_CONVERSATION_DRAFTS_KEY,
       "draftPatchesByEpicId",
     );
@@ -756,10 +765,10 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     expect(readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)).toBeNull();
     expect(draftsCloudScopeId(HOST_ID)).toBeNull();
     expect(
-      readZustandMap(COMPOSER_KEY, "drafts")[stampedKey(ACCT_B, CHAT_KEY)],
+      readStoredDraftRows(COMPOSER_KEY, "drafts")[stampedKey(ACCT_B, CHAT_KEY)],
     ).toBeUndefined();
     expect(
-      readZustandMap(NEW_CONVERSATION_DRAFTS_KEY, "draftPatchesByEpicId")[
+      readStoredDraftRows(NEW_CONVERSATION_DRAFTS_KEY, "draftPatchesByEpicId")[
         stampedKey(ACCT_B, EPIC_ID)
       ],
     ).toBeUndefined();
@@ -941,7 +950,7 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
     ).toBeUndefined();
     expect(
-      readZustandMap(NEW_CONVERSATION_DRAFTS_KEY, "draftPatchesByEpicId")[
+      readStoredDraftRows(NEW_CONVERSATION_DRAFTS_KEY, "draftPatchesByEpicId")[
         stampedKey(ACCT_B, EPIC_ID)
       ],
     ).toBeUndefined();
@@ -1006,11 +1015,11 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]?.selected,
     ).toEqual(["A synced interview"]);
 
-    const composerMap = readZustandMap(COMPOSER_KEY, "drafts");
+    const composerMap = readStoredDraftRows(COMPOSER_KEY, "drafts");
     expect(composerMap[stampedKey(ACCT_A, CHAT_KEY)]).toBeDefined();
     expect(composerMap[CHAT_KEY]).toBeUndefined();
 
-    const ncMap = readZustandMap(
+    const ncMap = readStoredDraftRows(
       NEW_CONVERSATION_DRAFTS_KEY,
       "draftPatchesByEpicId",
     );
@@ -1028,7 +1037,7 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     ).toEqual({});
     expect(readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)).toBeNull();
     expect(
-      readZustandMap(COMPOSER_KEY, "drafts")[stampedKey(ACCT_A, CHAT_KEY)],
+      readStoredDraftRows(COMPOSER_KEY, "drafts")[stampedKey(ACCT_A, CHAT_KEY)],
     ).toBeDefined();
   });
 

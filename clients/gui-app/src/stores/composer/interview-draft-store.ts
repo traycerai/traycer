@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { retiredInterviewDraftKeyPrefix } from "@/lib/persist/keys";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
   INTERVIEW_DRAFTS_KEY as INTERVIEW_RECORD_KEY,
@@ -24,6 +25,7 @@ import {
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   ensurePhoneComposerClaim,
+  mayMigratePhoneDrafts,
   registerDraftOwnerParticipant,
   syncDraftOwnerFromAuth,
 } from "@/lib/persist/draft-owner";
@@ -374,7 +376,14 @@ function readAllStoredDraftsUnguarded(
   // On the desktop the retired rows move in the import's fold
   // (`importLegacyLocalStorage`).
   if (!draftsOnDesktop) {
-    adoptRetiredInterviewDrafts(window.localStorage);
+    const storage = window.localStorage;
+    if (
+      storageKeys(storage).some((key) =>
+        key.startsWith(retiredInterviewDraftKeyPrefix()),
+      ) &&
+      mayMigratePhoneDrafts()
+    )
+      adoptRetiredInterviewDrafts(storage);
     claimPhoneInterviewDrafts(window.localStorage, owner);
   }
   const prefix = interviewDraftKeyPrefix();

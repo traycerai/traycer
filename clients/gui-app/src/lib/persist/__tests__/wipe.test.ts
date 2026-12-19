@@ -312,6 +312,42 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     },
   );
 
+  it("keeps draft storage closed when Clear cannot publish its final token and recovers on the next Clear", async () => {
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const row = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(row, "draft before sweep");
+    const write = localStorageMock.setItem.bind(localStorageMock);
+    let refusedFinalToken = false;
+    const refuse = vi
+      .spyOn(localStorageMock, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === phoneDraftLifetimeKey && !value.startsWith("clearing:")) {
+          refusedFinalToken = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    await expect(
+      clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow();
+    expect(refusedFinalToken).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(localStorageMock.getItem(row)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toMatch(
+      /^clearing:/,
+    );
+    expect(availablePhoneDraftLifetime()).toBeNull();
+    refuse.mockRestore();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(availablePhoneDraftLifetime()).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(row)).toBeNull();
+  });
+
   it("keeps the pre-Clear writer out even when its pending lock request resumes after the sweep", async () => {
     const locks = installFakeWebLocks();
     onTestFinished(locks.restore);

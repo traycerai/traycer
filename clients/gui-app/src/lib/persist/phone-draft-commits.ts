@@ -36,15 +36,14 @@ function reportFailure(): void {
   );
 }
 
-interface Work {
-  readonly commit: () => void;
-  readonly ids: ReadonlySet<string>;
-}
-
 /** An unsaved edit stays in this document until the account grant. Never
  * acknowledge queued work, or let it outlive its sign-in or a Clear. */
 export class PhoneDraftCommits {
-  private readonly work: Work[] = [];
+  private readonly work: Array<() => void> = [];
+  // Durable work leaves the queue immediately. IDs stay held until the
+  // matching view has been installed, even if a later append or read fails.
+  private readonly heldIds = new Set<string>();
+  private needsRefresh = false;
   private running = false;
   private granted = false;
   private failed = false;
@@ -55,10 +54,10 @@ export class PhoneDraftCommits {
     private readonly drained: () => void,
   ) {}
   holds(id: string): boolean {
-    return this.work.some((item) => item.ids.has(id));
+    return this.heldIds.has(id);
   }
   get unsaved(): boolean {
-    return this.work.length > 0;
+    return this.work.length > 0 || this.needsRefresh;
   }
   afterRetry(): Promise<boolean> {
     return new Promise((resolve) => this.continuations.add(resolve));
@@ -68,7 +67,8 @@ export class PhoneDraftCommits {
     return new Promise((resolve) => this.waiters.add(resolve));
   }
   enqueue(commit: () => void, ids: ReadonlySet<string>): void {
-    this.work.push({ commit, ids });
+    this.work.push(commit);
+    for (const id of ids) this.heldIds.add(id);
     if (pending.size === 0)
       window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
@@ -78,7 +78,8 @@ export class PhoneDraftCommits {
     this.running = false;
     for (const resolve of this.waiters) resolve(saved);
     this.waiters.clear();
-    if (this.work.length !== 0) return;
+    if (this.unsaved) return;
+    this.heldIds.clear();
     for (const resolve of this.continuations) resolve(saved);
     this.continuations.clear();
     pending.delete(this);
@@ -91,10 +92,11 @@ export class PhoneDraftCommits {
   }
   cancel(): void {
     this.work.length = 0;
+    this.needsRefresh = false;
     this.finish(false);
   }
   private refuse(): void {
-    if (!this.work.length) return;
+    if (!this.unsaved) return;
     const first = !this.failed;
     this.failed = true;
     failures.add(this);
@@ -105,23 +107,28 @@ export class PhoneDraftCommits {
     if (this.granted) return;
     this.granted = true;
     try {
-      while (this.work.length) {
+      while (this.unsaved) {
         if (!this.current()) {
           this.cancel();
           return;
         }
         const next = this.work[0];
-        next.commit();
+        if (this.work.length === 0) {
+          this.drained();
+          this.needsRefresh = false;
+          continue;
+        }
+        next();
         this.work.shift();
+        this.needsRefresh = true;
       }
-      this.drained();
       this.finish(true);
     } finally {
       this.granted = false;
     }
   }
   retry(): void {
-    if (this.running || !this.work.length) return;
+    if (this.running || !this.unsaved) return;
     this.running = true;
     let inline = true;
     let refused: Error | undefined;

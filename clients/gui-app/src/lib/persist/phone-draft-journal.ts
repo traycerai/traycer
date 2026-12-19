@@ -21,6 +21,7 @@ import {
 } from "./keys";
 import { PhoneDraftCommits } from "./phone-draft-commits";
 
+const MODAL = "draftPatchesByEpicId";
 const FENCES = "pendingSubmittedDraftDeletes";
 const DRAFTS = "drafts";
 const changeSchema = z.object({
@@ -39,11 +40,21 @@ const batchSchema = z.object({
 type Batch = z.infer<typeof batchSchema>;
 
 export const phoneDraftLifetimeKey = persistKey("phone-draft-lifetime");
-export function phoneDraftLifetime(local: Storage): string {
+function phoneDraftLifetime(local: Storage): string {
   const key = local.getItem(phoneDraftLifetimeKey);
   if (key?.startsWith("clearing:"))
     throw new Error("Draft storage clear is incomplete");
   return key ?? "initial";
+}
+
+// An unfinished Clear or an unreadable token closes the account view. A
+// sign-out must still invalidate all previously bound writers in that state.
+export function availablePhoneDraftLifetime(): string | null {
+  try {
+    return phoneDraftLifetime(window.localStorage);
+  } catch {
+    return null;
+  }
 }
 
 export function phoneDraftRowKey(
@@ -169,8 +180,8 @@ export class PhoneDraftJournal {
     () => this.current(),
     () => {
       if (!this.refreshDue) return;
-      this.refreshDue = false;
       if (this.current()) this.options.refresh();
+      this.refreshDue = false;
     },
   );
   private readonly replacements = new Map<string, string>();
@@ -337,9 +348,21 @@ export class PhoneDraftJournal {
     if (name === COMPOSER_DRAFTS_KEY && field === DRAFTS) {
       const next = this.compose(change, row, current);
       if (next !== null) local.setItem(id, encode(field, key, next));
+    } else if (field === MODAL) {
+      const next = this.modalChange(change, row, current);
+      if (next !== null) local.setItem(id, encode(field, key, next));
     } else if (field !== FENCES || !this.retired(stamped.key)) {
       local.setItem(id, encode(field, key, row));
     }
+  }
+  private modalChange(
+    change: Change,
+    row: PreferenceFieldRecord,
+    current: string | null,
+  ): PreferenceFieldRecord | null {
+    if (change.authored || current === change.before) return row;
+    const saved = entry(current, change.field, change.key);
+    return saved?.draftId === row.draftId ? this.caret(row, saved, true) : null;
   }
   private detach(
     change: Change,
@@ -567,9 +590,12 @@ export function phoneDraftChange(
 ): Change {
   const { field, key } = location;
   const row = entry(value, field, key);
+  const previous = entry(projected, field, key);
   const authored =
-    field === DRAFTS &&
     row !== null &&
-    differentDocument(row, entry(projected, field, key));
+    (differentDocument(row, previous) ||
+      (field === MODAL &&
+        (row.draftId !== previous?.draftId ||
+          row.generation !== previous.generation)));
   return { field, key, value, before, authored, fresh: uuid() };
 }

@@ -1,7 +1,7 @@
 import {
   PhoneDraftJournal,
   phoneDraftLifetimeKey,
-  phoneDraftLifetime,
+  availablePhoneDraftLifetime,
   phoneDraftChange,
   phoneDraftRowKey,
 } from "./phone-draft-journal";
@@ -59,27 +59,20 @@ let activeOwner: string | null = readAuthOwner();
 let ownerTransitionEpoch = 0;
 let cachedLifetimeSnapshot: DraftOwnerLifetime | null = null;
 let transitioning = false;
-let phoneLifetime: string | null = null;
+// Undefined until phone persistence is installed. Null closes the store
+// without preventing an auth transition or invalidation of a previous owner.
+let phoneLifetime: string | null | undefined;
+const journals = new Set<PhoneDraftJournal>();
 
 function observePhoneClear(): void {
-  if (phoneLifetime !== null) return;
-  phoneLifetime = phoneDraftLifetime(window.localStorage);
+  if (phoneLifetime !== undefined) return;
+  phoneLifetime = availablePhoneDraftLifetime();
   window.addEventListener("storage", (event) => {
-    if (
-      event.key === phoneDraftLifetimeKey &&
-      !event.newValue?.startsWith("clearing:")
-    )
+    if (event.key === phoneDraftLifetimeKey || event.key === null)
       syncDraftOwnerFromAuth();
   });
 }
 
-function consumePhoneClear(): boolean {
-  if (phoneLifetime === null) return false;
-  const next = phoneDraftLifetime(window.localStorage);
-  if (next === phoneLifetime) return false;
-  phoneLifetime = next;
-  return true;
-}
 let resetting = false;
 
 function notifyLifetimeListeners(): void {
@@ -100,12 +93,15 @@ export function syncDraftOwnerFromAuth(): string | null {
   transitioning = true;
   let changed = false;
   try {
-    for (
-      let next = readAuthOwner();
-      consumePhoneClear() || next !== activeOwner;
-      next = readAuthOwner()
-    ) {
+    for (;;) {
+      const token =
+        phoneLifetime === undefined ? undefined : availablePhoneDraftLifetime();
+      const next = token === null ? null : readAuthOwner();
+      if (token === phoneLifetime && next === activeOwner) break;
+      phoneLifetime = token;
       changed = true;
+      for (const journal of journals) journal.cancel();
+      journals.clear();
       resetting = true;
       try {
         for (const participant of participants.values()) {
@@ -373,6 +369,7 @@ const queuedPhoneClaims = new Set<number>();
  */
 export function mayMigratePhoneDrafts(): boolean {
   if (claimingPhoneDrafts) return true;
+  observePhoneClear();
   const lifetime = captureDraftOwnerLifetime();
   const browser: { readonly locks?: LockManager } = navigator;
   if (lifetime === null || browser.locks === undefined) return false;
@@ -502,6 +499,7 @@ interface ComposerRecovery {
 
 export interface PhoneDraftStorage extends StateStorage {
   readonly keepUnsaved: () => boolean;
+  readonly projectionOwner: () => string | null;
   readonly hydrated: (state: object, recovery: ComposerRecovery | null) => void;
   readonly blocked: (id: string) => boolean;
   readonly replacementIfRetired: (id: string) => string | null;
@@ -531,6 +529,8 @@ export function phoneDraftStorage(
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
   let heldAtRead = false;
+  let projectionCount = 0;
+  let projectionEpoch = ownerTransitionEpoch;
 
   function bind(lifetime: DraftOwnerLifetime): PhoneDraftJournal {
     if (active === lifetime && journal !== null) return journal;
@@ -551,12 +551,21 @@ export function phoneDraftStorage(
         const prior = claimingPhoneDrafts;
         claimingPhoneDrafts = true;
         try {
+          const before = projectionCount;
           participants.get(recordKey)?.rehydrate();
+          // The persistence middleware can swallow a synchronous read error.
+          // A returned call alone does not prove that it merged the rows.
+          if (
+            projectionCount === before &&
+            readDraftOwnerLifetimeSnapshot() === lifetime
+          )
+            throw new Error("Draft recovery could not refresh the editor");
         } finally {
           claimingPhoneDrafts = prior;
         }
       },
     });
+    journals.add(journal);
     return journal;
   }
 
@@ -620,7 +629,7 @@ export function phoneDraftStorage(
   }
 
   function save(raw: string | null): void {
-    const epoch = ownerTransitionEpoch;
+    const epoch = projectionEpoch;
     const lifetime = readDraftOwnerLifetimeSnapshot();
     if (
       lifetime === null ||
@@ -647,6 +656,14 @@ export function phoneDraftStorage(
   }
 
   return {
+    // A storage event can arrive after serialization starts. If the owner
+    // read resets the store, the caller still holds the pre-reset snapshot.
+    projectionOwner: () => {
+      const epoch = ownerTransitionEpoch;
+      const owner = currentDraftOwner();
+      projectionEpoch = epoch;
+      return epoch === ownerTransitionEpoch ? owner : null;
+    },
     // An ungranted read must not replace an in-memory edit with older bytes.
     keepUnsaved: () =>
       heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
@@ -690,6 +707,7 @@ export function phoneDraftStorage(
       if (lifetime === null) return;
       const owner = lifetime.owner;
       bind(lifetime);
+      projectionCount++;
       observed = lastRead;
       projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
       aliases.clear();
