@@ -1911,21 +1911,31 @@ test.describe("a reader anchor waiting for container height to commit", () => {
   }) => {
     await placeClippedC51(page);
     const start = await logLength(page);
-    await page.evaluate(() => {
+    const retireEntries = await page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>(
         '[data-testid="list"]',
       );
       if (scroller === null) throw new Error("no scroller");
+      let retireViewableStart = -1;
       scroller.addEventListener(
         "legend-list-reader-anchor-held",
         () => {
           window.__retire?.();
           window.__scrollToEnd?.();
+          retireViewableStart = window.__viewableLog?.length ?? 0;
         },
         { once: true },
       );
       window.__prependRows?.();
+      if (retireViewableStart < 0) {
+        throw new Error("held listener did not run before prepend returned");
+      }
+      return (window.__viewableLog ?? []).slice(retireViewableStart);
     });
+    expect(retireEntries.length).toBeGreaterThan(0);
+    const firstRangeAfterRetire = retireEntries[0];
+    expect(firstRangeAfterRetire.start).toBeLessThan(MIN_EXPECTED_INDEX);
+    expect(firstRangeAfterRetire.endBuffered).toBeLessThan(PREPENDED_C51_INDEX);
     await expect
       .poll(async () => {
         const current = await metrics(page);

@@ -5893,28 +5893,31 @@ recheckReaderAnchor(ctx);`,
         committedTotalSize: 32844,
         writeLands: true,
         retireOnWrite: false,
-        expectPendingHold: false,
+        expectPendingHold: true,
         expectAwaitingCommit: true as boolean | undefined,
         expectReport: { pending: true, refused: false } as
           | { pending: boolean; refused: boolean }
           | undefined,
       };
       for (const delta of [
+        {},
         {
           touchOwed: { generation: 1 },
-          expectPendingHold: true,
         },
         {
           committedTotalSize: 50000,
+          expectPendingHold: false,
           expectAwaitingCommit: undefined,
           expectReport: { pending: false, refused: false },
         },
         {
           writeLands: false,
+          expectPendingHold: false,
           expectReport: { pending: true, refused: true },
         },
         {
           retireOnWrite: true,
+          expectPendingHold: false,
           expectAwaitingCommit: undefined,
           expectReport: undefined,
         },
