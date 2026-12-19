@@ -890,6 +890,157 @@ describe("chat-session-store - held transcript ordinals", () => {
     }
   });
 
+  it("anchors pending-cap pressure to viewport sends only (including time 0 and overtaken viewport reads) and uses 100 ms when no viewport read is pending", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const timeZeroHarness = createHarness();
+    const overtakenHarness = createHarness();
+    const noViewportHarness = createHarness();
+    try {
+      // 1. One viewport read at t = 0 plus 5 later required reads (pending = 6):
+      //    deadline anchors to 0 + 750 = 750 (not slid to 500 + 750 = 1250, and t = 0 is preserved).
+      primeIndexedBotAtTail(timeZeroHarness, 500, 480, 1);
+      const timeZeroStore = timeZeroHarness.handle.store.getState();
+      timeZeroStore.reportVisibleTranscriptRange({
+        fromOrdinal: 379,
+        toOrdinal: 397,
+      });
+      expect(timeZeroHarness.rangeRequests).toHaveLength(1);
+      vi.advanceTimersByTime(160);
+      for (const ordinal of [1, 2, 3, 4]) {
+        timeZeroStore.requestTranscriptOrdinal(ordinal);
+      }
+      vi.advanceTimersByTime(340);
+      timeZeroStore.requestTranscriptOrdinal(5);
+      // Clear jumpTargetOrdinal so required hydration does not shadow the next visible gap.
+      timeZeroStore.requestTranscriptOrdinal(null);
+      expect(timeZeroHarness.rangeRequests).toHaveLength(6);
+
+      vi.advanceTimersByTime(100);
+      timeZeroStore.reportVisibleTranscriptRange({
+        fromOrdinal: 355,
+        toOrdinal: 373,
+      });
+      vi.advanceTimersByTime(149);
+      expect(timeZeroHarness.rangeRequests).toHaveLength(6);
+      vi.advanceTimersByTime(1);
+      expect(timeZeroHarness.rangeRequests).toHaveLength(7);
+      expect(timeZeroHarness.rangeRequests[6]).toMatchObject({
+        fromOrdinal: 355,
+        toOrdinal: 374,
+      });
+
+      // 2. Six overtaken viewport reads occupying ledger slots (latest at t = 300)
+      //    stay bounded to 300 + 750 = 1050 without sliding on a t = 500 required read.
+      vi.setSystemTime(0);
+      const tStart = performance.now();
+      primeIndexedBotAtTail(overtakenHarness, 500, 480, 1);
+      const overtakenStore = overtakenHarness.handle.store.getState();
+      const supersedeBatch = (
+        firstTop: number,
+        secondTop: number,
+        indexRevision: number,
+      ): void => {
+        overtakenStore.reportVisibleTranscriptRange({
+          fromOrdinal: firstTop,
+          toOrdinal: firstTop + 18,
+        });
+        overtakenStore.reportVisibleTranscriptRange({
+          fromOrdinal: secondTop,
+          toOrdinal: secondTop + 18,
+        });
+        overtakenStore.reportVisibleTranscriptRange({
+          fromOrdinal: 482,
+          toOrdinal: 500,
+        });
+        overtakenHarness.callbacks().onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount: 500,
+          indexRevision,
+          changes: [
+            {
+              type: "updated",
+              entries: [
+                {
+                  ordinal: firstTop,
+                  entry: {
+                    ...skeletonEntry(firstTop),
+                    bodyDigest: `rev-${indexRevision}-a`,
+                  },
+                },
+                {
+                  ordinal: secondTop,
+                  entry: {
+                    ...skeletonEntry(secondTop),
+                    bodyDigest: `rev-${indexRevision}-b`,
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      };
+      supersedeBatch(379, 355, 1);
+      vi.advanceTimersByTime(120);
+      supersedeBatch(331, 307, 2);
+      vi.advanceTimersByTime(180);
+      supersedeBatch(283, 259, 3);
+      expect(performance.now() - tStart).toBe(300);
+      expect(overtakenHarness.rangeRequests).toHaveLength(6);
+
+      vi.advanceTimersByTime(200);
+      overtakenStore.requestTranscriptOrdinal(5);
+      overtakenStore.requestTranscriptOrdinal(null);
+      expect(overtakenHarness.rangeRequests).toHaveLength(7);
+
+      vi.advanceTimersByTime(100);
+      overtakenStore.reportVisibleTranscriptRange({
+        fromOrdinal: 235,
+        toOrdinal: 253,
+      });
+      vi.advanceTimersByTime(449);
+      expect(overtakenHarness.rangeRequests).toHaveLength(7);
+      vi.advanceTimersByTime(1);
+      expect(overtakenHarness.rangeRequests).toHaveLength(8);
+      expect(overtakenHarness.rangeRequests[7]).toMatchObject({
+        fromOrdinal: 235,
+        toOrdinal: 254,
+      });
+
+      // 3. Six pending non-viewport reads with zero pending viewport reads use the usual 100 ms settle.
+      primeIndexedBotAtTail(noViewportHarness, 500, 480, 1);
+      const noViewportStore = noViewportHarness.handle.store.getState();
+      for (const ordinal of [1, 2, 3, 4, 5, 6]) {
+        noViewportStore.requestTranscriptOrdinal(ordinal);
+        vi.advanceTimersByTime(80);
+      }
+      noViewportStore.requestTranscriptOrdinal(null);
+      expect(noViewportHarness.rangeRequests).toHaveLength(6);
+
+      noViewportStore.reportVisibleTranscriptRange({
+        fromOrdinal: 355,
+        toOrdinal: 373,
+      });
+      vi.advanceTimersByTime(99);
+      expect(noViewportHarness.rangeRequests).toHaveLength(6);
+      vi.advanceTimersByTime(1);
+      expect(noViewportHarness.rangeRequests).toHaveLength(7);
+      expect(noViewportHarness.rangeRequests[6]).toMatchObject({
+        fromOrdinal: 355,
+        toOrdinal: 374,
+      });
+    } finally {
+      timeZeroHarness.handle.dispose();
+      overtakenHarness.handle.dispose();
+      noViewportHarness.handle.dispose();
+    }
+  });
+
   it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
     "keeps blocking %s ahead of settled visible gaps and passive holds while viewport reads are busy",
     (requestMethod) => {

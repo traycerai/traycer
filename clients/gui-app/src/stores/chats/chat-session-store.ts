@@ -7894,32 +7894,29 @@ export function createChatSessionStoreWithNotificationDependencies(
       let pending = 0;
       let current = 0;
       let viewportCurrent = 0;
-      let latestPendingSentAt = 0;
-      let latestViewportSentAt = 0;
+      let latestViewportSentAt: number | null = null;
       for (const [id, mark] of hydrationRequestMarks) {
         const entry = liveHydrationEntry(id, mark, now);
         if (entry === undefined) continue;
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
         pending += 1;
-        latestPendingSentAt = Math.max(latestPendingSentAt, mark.sentAt);
+        if (mark.viewportRead) {
+          latestViewportSentAt =
+            latestViewportSentAt === null
+              ? mark.sentAt
+              : Math.max(latestViewportSentAt, mark.sentAt);
+        }
         if (entry.superseded === "all" || entry.superseded.size !== 0) continue;
         current += 1;
-        if (!mark.viewportRead) continue;
-        viewportCurrent += 1;
-        latestViewportSentAt = Math.max(latestViewportSentAt, mark.sentAt);
+        if (mark.viewportRead) viewportCurrent += 1;
       }
       const pendingFull = pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2;
       if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY) return 0;
       const settleAt = viewportDemandAt + VIEWPORT_SETTLE_MS;
-      if (viewportCurrent > VIEWPORT_READ_CONCURRENCY) {
-        return Math.max(
-          settleAt,
-          latestViewportSentAt + VIEWPORT_PRESSURE_SETTLE_MS,
-        );
-      }
-      return pendingFull
-        ? Math.max(settleAt, latestPendingSentAt + VIEWPORT_PRESSURE_SETTLE_MS)
+      return latestViewportSentAt !== null &&
+        (pendingFull || viewportCurrent > VIEWPORT_READ_CONCURRENCY)
+        ? Math.max(settleAt, latestViewportSentAt + VIEWPORT_PRESSURE_SETTLE_MS)
         : settleAt;
     };
 
