@@ -211,7 +211,7 @@ export function hostOverrideSummaryOf(
           ],
           entry: {
             kind: entry.kind,
-            key: entry.key,
+            key: overrideKeyName(entry.kind, entry.key),
             harnessId,
             tab: place.tab,
             segment: place.segment,

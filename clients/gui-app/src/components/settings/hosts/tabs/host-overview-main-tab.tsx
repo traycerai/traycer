@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
+import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   ChevronRight,
@@ -361,8 +362,14 @@ function HostOverviewDiffersSection(props: {
       entry.harnessId !== null &&
       entry.segment !== null
     ) {
-      selectProvider(entry.harnessId, entry.segment);
-      useHostsPageStore.setState({ tab: "providers", focusKey: entry.key });
+      const providerId =
+        providerIdOfHarness(entry.harnessId) ?? entry.harnessId;
+      const focusKey =
+        entry.kind === "cli_path" || entry.kind === "provider_options"
+          ? entry.kind
+          : entry.key;
+      selectProvider(providerId, entry.segment);
+      useHostsPageStore.setState({ tab: "providers", focusKey });
       return;
     }
     selectTab(entry.tab);

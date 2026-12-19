@@ -1,6 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useQueryClient, type QueryKey } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ListFilter, Search } from "lucide-react";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import type { ModelProviderAuthResult } from "@traycer/protocol/host/provider-native-schemas";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderId,
@@ -9,7 +21,9 @@ import type {
   HostOverrideRow,
   HostOverrideSummaryHostRead,
 } from "@traycer-clients/shared/environment/host-overrides";
+import type { ModelProviderKeyRead } from "@traycer-clients/shared/environment/model-provider-keys";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,6 +36,8 @@ import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import {
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
@@ -35,7 +51,12 @@ import {
   readModelProviderHidden,
   usePutProviderEnvironmentItemMutation,
 } from "@/hooks/environment/use-provider-environment-items";
+import { invalidateAfterModelProviderMutation } from "@/hooks/providers/model-provider-invalidations";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import type { HostRpcRegistry } from "@/lib/host";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { redactLogText } from "@/lib/logger";
+import { modelProviderAuthErrorMessage } from "@/lib/providers/model-provider-error-copy";
 import { cn } from "@/lib/utils";
 import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { DiffersOnLink } from "./environment-host-controls";
@@ -73,6 +94,8 @@ export interface HostNativeModelProvider {
   readonly id: string;
   readonly name: string;
   readonly sourceLabel: string;
+  readonly canDisconnect: boolean;
+  readonly configDeclaredCustom: boolean;
 }
 
 export type CloudModelProvidersMode =
@@ -88,11 +111,55 @@ export type CloudModelProvidersMode =
       readonly hostDisplayName: string;
       readonly environmentName: string;
       readonly overrides: readonly HostOverrideRow[];
-      /** Live local-native OpenCode providers (OAuth / env vars) when host is online. */
+      readonly focusKey: string | null;
+      readonly overridesReady: boolean;
+      /** Live local-native OpenCode providers (OAuth / API / env vars) when host is online. */
       readonly nativeProviders: readonly HostNativeModelProvider[];
+      /** Live host client when online/awake; null when offline or suspended (never dials/wakes). */
+      readonly liveClient: HostClient<HostRpcRegistry> | null;
       /** Non-null when the host is offline or suspended and native discovery is skipped. */
       readonly offlineNote: string | null;
     };
+
+interface NativeRowError {
+  readonly modelProviderId: string;
+  readonly message: string;
+}
+
+function nativeDisconnectDescription(
+  target: HostNativeModelProvider | null,
+  providerLabel: string,
+): string {
+  if (target === null) return "";
+  if (target.configDeclaredCustom) {
+    return `Disconnect ${target.name}? Its declaration stays in ${providerLabel}'s config file, so you can turn it back on later.`;
+  }
+  return `Remove the stored ${target.name} credential from ${providerLabel}? If an environment variable or config file also provides it, ${target.name} keeps working from that source.`;
+}
+
+function nativeDisconnectRowError(
+  modelProviderId: string,
+  result: ModelProviderAuthResult,
+): NativeRowError | null {
+  if (result.kind === "error") {
+    return {
+      modelProviderId,
+      message: redactLogText(
+        modelProviderAuthErrorMessage(result.code, result.detail),
+      ),
+    };
+  }
+  if (result.kind === "unsupported") {
+    return {
+      modelProviderId,
+      message: redactLogText(
+        result.reason ??
+          "Removing this credential isn't available on this host.",
+      ),
+    };
+  }
+  return null;
+}
 
 function resolveHostModelProviderHidden(
   overrideRow: HostOverrideRow | null,
@@ -107,11 +174,22 @@ function ConnectedRowTrailingAction(props: {
   readonly entryName: string;
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly nativeRemoving: boolean;
   readonly hasHostOverride: boolean;
+  readonly removableNative: HostNativeModelProvider | null;
   readonly onDisconnect: () => void;
   readonly onResetHostOverride: () => void;
+  readonly onRequestNativeRemove: (target: HostNativeModelProvider) => void;
 }): ReactNode {
-  const { mode, entryName, canEdit, pending, hasHostOverride } = props;
+  const {
+    mode,
+    entryName,
+    canEdit,
+    pending,
+    nativeRemoving,
+    hasHostOverride,
+    removableNative,
+  } = props;
   if (mode.kind === "environment") {
     return (
       <Button
@@ -126,20 +204,48 @@ function ConnectedRowTrailingAction(props: {
       </Button>
     );
   }
-  if (hasHostOverride && canEdit) {
-    return (
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={pending}
-        onClick={props.onResetHostOverride}
-      >
-        Use {mode.environmentName}&apos;s value
-      </Button>
-    );
+  if (!canEdit) return null;
+  if (!hasHostOverride && removableNative === null) return null;
+  return (
+    <>
+      {hasHostOverride ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={pending}
+          onClick={props.onResetHostOverride}
+        >
+          Use {mode.environmentName}&apos;s value
+        </Button>
+      ) : null}
+      {removableNative !== null ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={pending || nativeRemoving}
+          aria-label={`Remove ${entryName}`}
+          onClick={() => props.onRequestNativeRemove(removableNative)}
+        >
+          {nativeRemoving ? <MutedAgentSpinner /> : null}
+          Remove
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+function resolveConfirmedNativeOnly(args: {
+  readonly entryId: string;
+  readonly sharedKeysReady: boolean;
+  readonly connectedKeyIds: ReadonlySet<string>;
+  readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
+}): HostNativeModelProvider | null {
+  if (!args.sharedKeysReady || args.connectedKeyIds.has(args.entryId)) {
+    return null;
   }
-  return null;
+  return args.nativeById.get(args.entryId) ?? null;
 }
 
 function resolveConnectedRowView(args: {
@@ -147,6 +253,7 @@ function resolveConnectedRowView(args: {
   readonly providerId: ProviderId;
   readonly harnessId: string;
   readonly items: readonly ConfigurationItem[];
+  readonly sharedKeysReady: boolean;
   readonly connectedKeyIds: ReadonlySet<string>;
   readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
   readonly overrideRow: HostOverrideRow | null;
@@ -160,14 +267,27 @@ function resolveConnectedRowView(args: {
   );
   const hostHidden = resolveHostModelProviderHidden(args.overrideRow);
   const shown = !(hostHidden ?? envRead.hidden);
-  const isNativeOnly =
-    !args.connectedKeyIds.has(args.entryId) && args.nativeById.has(args.entryId);
-  const sourceLabel = isNativeOnly
-    ? (args.nativeById.get(args.entryId)?.sourceLabel ?? "Local")
-    : "API key";
+  const unconfirmedNative = args.connectedKeyIds.has(args.entryId)
+    ? null
+    : (args.nativeById.get(args.entryId) ?? null);
+  const confirmedNativeOnly = resolveConfirmedNativeOnly({
+    entryId: args.entryId,
+    sharedKeysReady: args.sharedKeysReady,
+    connectedKeyIds: args.connectedKeyIds,
+    nativeById: args.nativeById,
+  });
+  const sourceLabel =
+    unconfirmedNative !== null ? unconfirmedNative.sourceLabel : "API key";
+  const removableNative =
+    args.mode.kind === "host" &&
+    args.mode.liveClient !== null &&
+    confirmedNativeOnly !== null &&
+    confirmedNativeOnly.canDisconnect
+      ? confirmedNativeOnly
+      : null;
   const isOverridden = args.mode.kind === "host" && hostHidden !== null;
   const hasHostOverride = isOverridden && args.overrideRow !== null;
-  const showHostAccent = isOverridden || isNativeOnly;
+  const showHostAccent = isOverridden || confirmedNativeOnly !== null;
   const diffingIds =
     args.mode.kind === "environment"
       ? diffingHostIdsFor(args.mode.summary, {
@@ -183,6 +303,7 @@ function resolveConnectedRowView(args: {
     shown,
     sourceLabel,
     hasHostOverride,
+    removableNative,
     showHostAccent,
     diffingIds,
   };
@@ -194,23 +315,38 @@ function ConnectedModelProviderRow(props: {
   readonly providerName: string;
   readonly harnessId: string;
   readonly items: readonly ConfigurationItem[];
+  readonly sharedKeysReady: boolean;
   readonly connectedKeyIds: ReadonlySet<string>;
   readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
   readonly overrideRow: HostOverrideRow | null;
   readonly mode: CloudModelProvidersMode;
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly nativeRemoving: boolean;
+  readonly rowErrorMessage: string | null;
+  readonly onRegisterRow: (id: string, node: HTMLLIElement | null) => void;
   readonly onToggleVisibility: (id: string, shown: boolean) => void;
   readonly onDisconnect: (id: string) => void;
   readonly onResetOverride: (key: string, revision: string) => void;
+  readonly onRequestNativeRemove: (target: HostNativeModelProvider) => void;
 }): ReactNode {
-  const { entry, providerId, providerName, overrideRow, mode, canEdit, pending } =
-    props;
+  const {
+    entry,
+    providerId,
+    providerName,
+    overrideRow,
+    mode,
+    canEdit,
+    pending,
+    nativeRemoving,
+    rowErrorMessage,
+  } = props;
   const {
     key,
     shown,
     sourceLabel,
     hasHostOverride,
+    removableNative,
     showHostAccent,
     diffingIds,
   } = resolveConnectedRowView({
@@ -218,6 +354,7 @@ function ConnectedModelProviderRow(props: {
     providerId,
     harnessId: props.harnessId,
     items: props.items,
+    sharedKeysReady: props.sharedKeysReady,
     connectedKeyIds: props.connectedKeyIds,
     nativeById: props.nativeById,
     overrideRow,
@@ -226,6 +363,8 @@ function ConnectedModelProviderRow(props: {
 
   return (
     <li
+      ref={(node) => props.onRegisterRow(entry.id, node)}
+      tabIndex={-1}
       data-host-override-row={showHostAccent ? "" : undefined}
       className={cn(
         "flex flex-col gap-1.5 px-3 py-2.5",
@@ -260,13 +399,16 @@ function ConnectedModelProviderRow(props: {
             entryName={entry.name}
             canEdit={canEdit}
             pending={pending}
+            nativeRemoving={nativeRemoving}
             hasHostOverride={hasHostOverride}
+            removableNative={removableNative}
             onDisconnect={() => props.onDisconnect(entry.id)}
             onResetHostOverride={() => {
               if (overrideRow !== null) {
                 props.onResetOverride(key, overrideRow.revision);
               }
             }}
+            onRequestNativeRemove={props.onRequestNativeRemove}
           />
         </div>
       </div>
@@ -289,6 +431,11 @@ function ConnectedModelProviderRow(props: {
         <span data-host-override-only-tag="">
           {providerName} on {mode.hostDisplayName} only
         </span>
+      ) : null}
+      {rowErrorMessage !== null ? (
+        <p role="alert" className="text-ui-xs text-destructive">
+          {rowErrorMessage}
+        </p>
       ) : null}
     </li>
   );
@@ -342,6 +489,7 @@ function AvailableConnectInlineForm(props: {
     </div>
   );
 }
+
 function AvailableModelProviderRow(props: {
   readonly entry: KnownModelProvider;
   readonly isEnvironmentMode: boolean;
@@ -401,6 +549,334 @@ function AvailableModelProviderRow(props: {
   );
 }
 
+function ModelProvidersSearchFilterToolbar(props: {
+  readonly query: string;
+  readonly filter: ModelProvidersFilterMode;
+  readonly onQueryChange: (value: string) => void;
+  readonly onFilterChange: (next: ModelProvidersFilterMode) => void;
+}): ReactNode {
+  const filterLabel =
+    props.filter === "all"
+      ? "Filter model providers"
+      : `Filter model providers, showing ${props.filter}`;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="relative min-w-0 flex-1">
+        <Search
+          className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          aria-hidden
+        />
+        <Input
+          type="text"
+          value={props.query}
+          onChange={(event) => props.onQueryChange(event.target.value)}
+          placeholder="Search"
+          aria-label="Search model providers"
+          autoComplete="off"
+          spellCheck={false}
+          size="sm"
+          className="pl-8"
+          data-testid="model-providers-search-input"
+        />
+      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            aria-label={filterLabel}
+            data-testid="model-providers-filter-button"
+          >
+            <ListFilter className="size-3.5" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuLabel>Show</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={props.filter}
+            onValueChange={(next) => {
+              if (
+                next === "all" ||
+                next === "connected" ||
+                next === "available"
+              ) {
+                props.onFilterChange(next);
+              }
+            }}
+          >
+            <DropdownMenuRadioItem value="all">All</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="connected">
+              Connected
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="available">
+              Available
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+interface NativeModelProviderRemoveGate {
+  readonly harnessId: string;
+  readonly canEdit: boolean;
+  readonly sharedKeysReady: boolean;
+  readonly keysQueryKey: QueryKey;
+  readonly renderedKeysData: readonly ModelProviderKeyRead[] | undefined;
+  readonly mode: CloudModelProvidersMode;
+  readonly connectedKeyIds: ReadonlySet<string>;
+  readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
+}
+
+function hasLiveSharedModelProviderKey(
+  rows: readonly ModelProviderKeyRead[],
+  harnessId: string,
+  modelProviderId: string,
+): boolean {
+  return rows.some(
+    (row) =>
+      row.harnessId === harnessId && row.modelProviderId === modelProviderId,
+  );
+}
+
+function isNativeModelProviderRemovableNow(
+  gate: NativeModelProviderRemoveGate,
+  targetId: string,
+): boolean {
+  if (
+    !gate.canEdit ||
+    !gate.sharedKeysReady ||
+    gate.mode.kind !== "host" ||
+    gate.mode.liveClient === null
+  ) {
+    return false;
+  }
+  const confirmed = resolveConfirmedNativeOnly({
+    entryId: targetId,
+    sharedKeysReady: gate.sharedKeysReady,
+    connectedKeyIds: gate.connectedKeyIds,
+    nativeById: gate.nativeById,
+  });
+  return confirmed !== null && confirmed.canDisconnect;
+}
+
+function useNativeModelProviderRemove(args: {
+  readonly providerId: ProviderId;
+  readonly harnessId: string;
+  readonly canEdit: boolean;
+  readonly sharedKeysReady: boolean;
+  readonly keysQueryKey: QueryKey;
+  readonly renderedKeysData: readonly ModelProviderKeyRead[] | undefined;
+  readonly mode: CloudModelProvidersMode;
+  readonly connectedKeyIds: ReadonlySet<string>;
+  readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
+}) {
+  const {
+    providerId,
+    harnessId,
+    canEdit,
+    sharedKeysReady,
+    keysQueryKey,
+    renderedKeysData,
+    mode,
+    connectedKeyIds,
+    nativeById,
+  } = args;
+  const queryClient = useQueryClient();
+  const [nativeRemoveTarget, setNativeRemoveTarget] =
+    useState<HostNativeModelProvider | null>(null);
+  const [nativeRemovingId, setNativeRemovingId] = useState<string | null>(null);
+  const [nativeRowError, setNativeRowError] = useState<NativeRowError | null>(
+    null,
+  );
+  const nativeRemoveInFlightRef = useRef(false);
+
+  const liveGateRef = useRef<NativeModelProviderRemoveGate>({
+    harnessId,
+    canEdit,
+    sharedKeysReady,
+    keysQueryKey,
+    renderedKeysData,
+    mode,
+    connectedKeyIds,
+    nativeById,
+  });
+  useLayoutEffect(() => {
+    liveGateRef.current = {
+      harnessId,
+      canEdit,
+      sharedKeysReady,
+      keysQueryKey,
+      renderedKeysData,
+      mode,
+      connectedKeyIds,
+      nativeById,
+    };
+    return () => {
+      liveGateRef.current = {
+        harnessId,
+        canEdit: false,
+        sharedKeysReady: false,
+        keysQueryKey,
+        renderedKeysData: undefined,
+        mode,
+        connectedKeyIds,
+        nativeById,
+      };
+    };
+  });
+
+  const confirmNativeRemove = (): void => {
+    if (nativeRemoveTarget === null || nativeRemoveInFlightRef.current) {
+      return;
+    }
+    const gate = liveGateRef.current;
+    const liveKeysState = queryClient.getQueryState<
+      readonly ModelProviderKeyRead[]
+    >(gate.keysQueryKey);
+    const liveKeysData = liveKeysState?.data;
+    const keysSettledNow =
+      liveKeysState !== undefined &&
+      liveKeysState.status === "success" &&
+      liveKeysState.fetchStatus !== "fetching" &&
+      !liveKeysState.isInvalidated &&
+      liveKeysData !== undefined &&
+      liveKeysData === gate.renderedKeysData &&
+      !hasLiveSharedModelProviderKey(
+        liveKeysData,
+        gate.harnessId,
+        nativeRemoveTarget.id,
+      );
+    if (
+      !keysSettledNow ||
+      !isNativeModelProviderRemovableNow(gate, nativeRemoveTarget.id) ||
+      gate.mode.kind !== "host" ||
+      gate.mode.liveClient === null
+    ) {
+      setNativeRemoveTarget(null);
+      return;
+    }
+    const client = gate.mode.liveClient;
+    const target = nativeRemoveTarget;
+    const targetHostId = client.getActiveHostId() ?? gate.mode.hostId;
+    nativeRemoveInFlightRef.current = true;
+    setNativeRemovingId(target.id);
+    setNativeRowError(null);
+    void client
+      .request("providers.modelProviderAuth", {
+        providerId,
+        action: { action: "disconnect", modelProviderId: target.id },
+      })
+      .then(async (data) => {
+        if (data.result.kind === "done" || target.configDeclaredCustom) {
+          await invalidateAfterModelProviderMutation({
+            queryClient,
+            hostId: targetHostId,
+            providerId,
+          });
+        }
+        setNativeRowError(nativeDisconnectRowError(target.id, data.result));
+      })
+      .catch((error: HostRpcError) => {
+        toastFromHostError(error, "Couldn't remove model provider.");
+      })
+      .finally(() => {
+        nativeRemoveInFlightRef.current = false;
+        setNativeRemovingId(null);
+        setNativeRemoveTarget(null);
+      });
+  };
+
+  const currentGate: NativeModelProviderRemoveGate = {
+    harnessId,
+    canEdit,
+    sharedKeysReady,
+    keysQueryKey,
+    renderedKeysData,
+    mode,
+    connectedKeyIds,
+    nativeById,
+  };
+  const activeDialogTarget =
+    nativeRemoveTarget !== null &&
+    isNativeModelProviderRemovableNow(currentGate, nativeRemoveTarget.id)
+      ? nativeRemoveTarget
+      : null;
+
+  return {
+    activeDialogTarget,
+    nativeRemovingId,
+    nativeRowError,
+    setNativeRowError,
+    setNativeRemoveTarget,
+    confirmNativeRemove,
+  };
+}
+
+function resolveTargetModelProviderId(
+  mode: CloudModelProvidersMode,
+  prefix: string,
+): string | null {
+  if (mode.kind !== "host" || mode.focusKey === null) return null;
+  return mode.focusKey.startsWith(prefix)
+    ? mode.focusKey.slice(prefix.length)
+    : mode.focusKey;
+}
+
+function useModelProviderFocusEffect(args: {
+  readonly mode: CloudModelProvidersMode;
+  readonly providerId: ProviderId;
+  readonly prefix: string;
+  readonly connected: readonly KnownModelProvider[];
+  readonly rowRefs: React.RefObject<Map<string, HTMLLIElement>>;
+}): void {
+  const { mode, providerId, prefix, connected, rowRefs } = args;
+  const lastFocusedSignatureRef = useRef<string | null>(null);
+  const targetId = resolveTargetModelProviderId(mode, prefix);
+  const hostId = mode.kind === "host" ? mode.hostId : null;
+  const overridesReady = mode.kind === "host" && mode.overridesReady;
+
+  useEffect(() => {
+    if (targetId === null || hostId === null) {
+      lastFocusedSignatureRef.current = null;
+      return;
+    }
+    if (!overridesReady) return;
+    const signature = `${hostId}\0${providerId}\0${targetId}`;
+    if (lastFocusedSignatureRef.current === signature) return;
+    const rowNode = rowRefs.current.get(targetId);
+    if (rowNode !== undefined) {
+      lastFocusedSignatureRef.current = signature;
+      rowNode.scrollIntoView({ block: "nearest" });
+      const control =
+        rowNode.querySelector<HTMLElement>("[role='switch']:not(:disabled)") ??
+        rowNode;
+      control.focus();
+    }
+  }, [connected, hostId, overridesReady, providerId, rowRefs, targetId]);
+}
+
+function buildModelProviderCatalog(
+  connectedKeyIds: ReadonlySet<string>,
+  nativeById: ReadonlyMap<string, HostNativeModelProvider>,
+): readonly KnownModelProvider[] {
+  const byId = new Map<string, KnownModelProvider>();
+  for (const entry of KNOWN_OPENCODE_MODEL_PROVIDERS) {
+    byId.set(entry.id, entry);
+  }
+  for (const id of connectedKeyIds) {
+    if (!byId.has(id)) byId.set(id, { id, name: id });
+  }
+  for (const native of nativeById.values()) {
+    if (!byId.has(native.id)) {
+      byId.set(native.id, { id: native.id, name: native.name });
+    }
+  }
+  return [...byId.values()];
+}
+
 export function CloudModelProvidersSection(props: {
   readonly environmentId: string;
   readonly providerId: ProviderId;
@@ -420,14 +896,33 @@ export function CloudModelProvidersSection(props: {
     "Couldn't save the API key.",
   );
 
+  const queryClient = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  const keysQueryKey = hostOverrideQueryKeys.modelProviderKeys(
+    environmentId,
+    viewerId,
+  );
   const keysQuery = useModelProviderKeysQuery({
     environmentId,
     enabled: true,
   });
+  const keysCacheState = queryClient.getQueryState(keysQueryKey);
+  const sharedKeysReady =
+    keysQuery.isSuccess &&
+    !keysQuery.isFetching &&
+    keysCacheState?.isInvalidated !== true;
   const keyMutation = useModelProviderKeyMutation();
   const putEnv = usePutProviderEnvironmentItemMutation();
   const putHost = usePutHostOverrideMutation();
   const deleteHost = useDeleteHostOverrideMutation();
+  const rowRefs = useRef(new Map<string, HTMLLIElement>());
+  const registerRow = useCallback(
+    (id: string, node: HTMLLIElement | null): void => {
+      if (node !== null) rowRefs.current.set(id, node);
+      else rowRefs.current.delete(id);
+    },
+    [],
+  );
 
   const connectedKeyIds = useMemo(
     () =>
@@ -456,21 +951,22 @@ export function CloudModelProvidersSection(props: {
     return map;
   }, [mode]);
 
-  const catalog = useMemo(() => {
-    const byId = new Map<string, KnownModelProvider>();
-    for (const entry of KNOWN_OPENCODE_MODEL_PROVIDERS) {
-      byId.set(entry.id, entry);
-    }
-    for (const id of connectedKeyIds) {
-      if (!byId.has(id)) byId.set(id, { id, name: id });
-    }
-    for (const native of nativeById.values()) {
-      if (!byId.has(native.id)) {
-        byId.set(native.id, { id: native.id, name: native.name });
-      }
-    }
-    return [...byId.values()];
-  }, [connectedKeyIds, nativeById]);
+  const nativeRemove = useNativeModelProviderRemove({
+    providerId,
+    harnessId,
+    canEdit,
+    sharedKeysReady,
+    keysQueryKey,
+    renderedKeysData: keysQuery.data,
+    mode,
+    connectedKeyIds,
+    nativeById,
+  });
+
+  const catalog = useMemo(
+    () => buildModelProviderCatalog(connectedKeyIds, nativeById),
+    [connectedKeyIds, nativeById],
+  );
 
   const normalizedQuery = query.trim().toLowerCase();
   const matchesQuery = (entry: KnownModelProvider): boolean =>
@@ -490,12 +986,16 @@ export function CloudModelProvidersSection(props: {
       matchesQuery(entry),
   );
 
+  useModelProviderFocusEffect({
+    mode,
+    providerId,
+    prefix: `${harnessId}:`,
+    connected,
+    rowRefs,
+  });
+
   const showConnected = filter !== "available" && connected.length > 0;
   const showAvailable = filter !== "connected" && available.length > 0;
-  const filterLabel =
-    filter === "all"
-      ? "Filter model providers"
-      : `Filter model providers, showing ${filter}`;
   const pending =
     keyMutation.isPending ||
     putEnv.isPending ||
@@ -547,6 +1047,12 @@ export function CloudModelProvidersSection(props: {
     });
   };
 
+  // Hoisted out of JSX so `react/jsx-no-leaked-render` never widens booleans to `boolean | null`.
+  const dialogOpen = nativeRemove.activeDialogTarget !== null;
+  const dialogPending =
+    nativeRemove.activeDialogTarget !== null &&
+    nativeRemove.nativeRemovingId === nativeRemove.activeDialogTarget.id;
+
   return (
     <div
       className="flex flex-col gap-4"
@@ -567,62 +1073,12 @@ export function CloudModelProvidersSection(props: {
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <Input
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search"
-            aria-label="Search model providers"
-            autoComplete="off"
-            spellCheck={false}
-            size="sm"
-            className="pl-8"
-            data-testid="model-providers-search-input"
-          />
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              aria-label={filterLabel}
-              data-testid="model-providers-filter-button"
-            >
-              <ListFilter className="size-3.5" aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuLabel>Show</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={filter}
-              onValueChange={(next) => {
-                if (
-                  next === "all" ||
-                  next === "connected" ||
-                  next === "available"
-                ) {
-                  setFilter(next);
-                }
-              }}
-            >
-              <DropdownMenuRadioItem value="all">All</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="connected">
-                Connected
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="available">
-                Available
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+      <ModelProvidersSearchFilterToolbar
+        query={query}
+        filter={filter}
+        onQueryChange={setQuery}
+        onFilterChange={setFilter}
+      />
 
       {showConnected ? (
         <section className="flex flex-col gap-2">
@@ -639,6 +1095,7 @@ export function CloudModelProvidersSection(props: {
                 providerName={providerName}
                 harnessId={harnessId}
                 items={items}
+                sharedKeysReady={sharedKeysReady}
                 connectedKeyIds={connectedKeyIds}
                 nativeById={nativeById}
                 overrideRow={
@@ -647,6 +1104,13 @@ export function CloudModelProvidersSection(props: {
                 mode={mode}
                 canEdit={canEdit}
                 pending={pending}
+                nativeRemoving={nativeRemove.nativeRemovingId === entry.id}
+                rowErrorMessage={
+                  nativeRemove.nativeRowError?.modelProviderId === entry.id
+                    ? nativeRemove.nativeRowError.message
+                    : null
+                }
+                onRegisterRow={registerRow}
                 onToggleVisibility={toggleVisibility}
                 onDisconnect={(id) =>
                   keyMutation.mutate({
@@ -663,6 +1127,10 @@ export function CloudModelProvidersSection(props: {
                     key,
                     revision,
                   });
+                }}
+                onRequestNativeRemove={(target) => {
+                  nativeRemove.setNativeRowError(null);
+                  nativeRemove.setNativeRemoveTarget(target);
                 }}
               />
             ))}
@@ -705,11 +1173,22 @@ export function CloudModelProvidersSection(props: {
         </section>
       ) : null}
 
-      {!showConnected && !showAvailable ? (
-        <p className="py-4 text-center text-ui-xs text-muted-foreground">
-          No model providers match.
-        </p>
-      ) : null}
+      <ConfirmDestructiveDialog
+        blockedReason={null}
+        open={dialogOpen}
+        onOpenChange={(open) => {
+          if (!open) nativeRemove.setNativeRemoveTarget(null);
+        }}
+        title="Remove provider"
+        description={nativeDisconnectDescription(
+          nativeRemove.activeDialogTarget,
+          providerName,
+        )}
+        cascadeSummary={null}
+        actionLabel="Remove"
+        isPending={dialogPending}
+        onConfirm={nativeRemove.confirmNativeRemove}
+      />
     </div>
   );
 }

@@ -1,27 +1,42 @@
 import "../../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
-import {
-  SetForOneHostButton,
-} from "@/components/settings/environment/environment-host-controls";
+import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
+import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
 import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
+import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
+import { hostOverrideSummaryOf } from "@/hooks/environment/use-host-overrides-summary-query";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
-import type {
-  HostPageTarget,
-  HostProviderSegment,
+import {
+  useHostsPageStore,
+  type HostPageTarget,
+  type HostProviderSegment,
 } from "@/stores/settings/hosts-page-store";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
 import {
@@ -278,50 +293,57 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", (req) => {
-      if (new URL(req.url).searchParams.get("include") === "inventory") {
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/hosts",
+      (req) => {
+        if (new URL(req.url).searchParams.get("include") === "inventory") {
+          return jsonEnvironmentAnswer({
+            hosts: [
+              {
+                hostId: "host-offline",
+                purgePending: false,
+                sandboxState: null,
+              },
+              {
+                hostId: "sb-suspended",
+                purgePending: false,
+                sandboxState: "suspended",
+              },
+            ],
+          });
+        }
         return jsonEnvironmentAnswer({
           hosts: [
-            { hostId: "host-offline", purgePending: false, sandboxState: null },
+            {
+              hostId: "host-offline",
+              hostName: "Offline Mac",
+              hostPlatform: "darwin",
+              enrolledByUserId: "u-1",
+              hostKind: "personal",
+              boundAt: 1,
+              reportedAt: 1,
+              online: false,
+              purgePending: false,
+              hasLocalRow: false,
+              items: [],
+            },
             {
               hostId: "sb-suspended",
+              hostName: "Sleeping Sandbox",
+              hostPlatform: "linux",
+              enrolledByUserId: "u-1",
+              hostKind: "sandbox",
+              boundAt: 1,
+              reportedAt: 1,
+              online: true,
               purgePending: false,
-              sandboxState: "suspended",
+              hasLocalRow: false,
+              items: [],
             },
           ],
         });
-      }
-      return jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: "host-offline",
-            hostName: "Offline Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: false,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-          {
-            hostId: "sb-suspended",
-            hostName: "Sleeping Sandbox",
-            hostPlatform: "linux",
-            enrolledByUserId: "u-1",
-            hostKind: "sandbox",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      });
-    });
+      },
+    );
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/mcp-servers",
       () => jsonEnvironmentAnswer({ servers: [] }),
@@ -392,9 +414,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
 
     expect(await screen.findByTestId("host-cli-offline-note")).toBeTruthy();
-    expect(
-      screen.getByTestId("host-cli-offline-note").textContent,
-    ).toContain("Host is offline");
+    expect(screen.getByTestId("host-cli-offline-note").textContent).toContain(
+      "Host is offline",
+    );
 
     // OpenCode is on via the environment's provider_enabled item. The segment
     // row follows that item, which arrives after the offline note. Offline,
@@ -423,9 +445,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(rpcCalls).toBe(0);
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(
-        screen.queryByRole("menuitem", { name: /^OpenCode/ }),
-      ).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: /^OpenCode/ })).toBeNull();
     });
 
     // Adding a custom CLI path offline shows "Version check runs when online" without calling providers.detectVersion.
@@ -455,7 +475,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await user.click(
       screen.getByTestId("host-provider-segment-model-providers"),
     );
-    expect(screen.getByTestId("host-model-providers-offline-note")).toBeTruthy();
+    expect(
+      screen.getByTestId("host-model-providers-offline-note"),
+    ).toBeTruthy();
     expect(rpcCalls).toBe(0);
 
     // Suspended sandbox also never dials/wakes and renders cloud overrides + suspended note.
@@ -470,7 +492,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
     await user.click(screen.getByTestId("host-provider-segment-env"));
     expect(await screen.findByDisplayValue("SB_VAR")).toBeTruthy();
-    expect(document.querySelector("[data-host-override-only-tag]")).not.toBeNull();
+    expect(
+      document.querySelector("[data-host-override-only-tag]"),
+    ).not.toBeNull();
     expect(rpcCalls).toBe(0);
   });
 
@@ -594,30 +618,35 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       }),
     );
 
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", (req) => {
-      if (new URL(req.url).searchParams.get("include") === "inventory") {
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/hosts",
+      (req) => {
+        if (new URL(req.url).searchParams.get("include") === "inventory") {
+          return jsonEnvironmentAnswer({
+            hosts: [
+              { hostId: localHostId, purgePending: false, sandboxState: null },
+            ],
+          });
+        }
         return jsonEnvironmentAnswer({
-          hosts: [{ hostId: localHostId, purgePending: false, sandboxState: null }],
+          hosts: [
+            {
+              hostId: localHostId,
+              hostName: "Local Mac",
+              hostPlatform: "darwin",
+              enrolledByUserId: "u-1",
+              hostKind: "personal",
+              boundAt: 1,
+              reportedAt: 1,
+              online: true,
+              purgePending: false,
+              hasLocalRow: false,
+              items: [],
+            },
+          ],
         });
-      }
-      return jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: localHostId,
-            hostName: "Local Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      });
-    });
+      },
+    );
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/mcp-servers",
       () => jsonEnvironmentAnswer({ servers: [] }),
@@ -716,9 +745,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "Skills",
     ]);
     expect(
-      screen.getByTestId("host-provider-segment-cli").querySelector(
-        "[data-host-override-count-badge]",
-      )?.textContent,
+      screen
+        .getByTestId("host-provider-segment-cli")
+        .querySelector("[data-host-override-count-badge]")?.textContent,
     ).toBe("1");
 
     // Provider menu search appears when > 8 providers are enabled.
@@ -733,9 +762,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await user.click(screen.getByTestId("host-provider-segment-skills"));
     await waitFor(() => {
       expect(
-        screen.getByTestId("host-provider-segment-skills").getAttribute(
-          "aria-selected",
-        ),
+        screen
+          .getByTestId("host-provider-segment-skills")
+          .getAttribute("aria-selected"),
       ).toBe("true");
     });
     expect(
@@ -792,9 +821,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     // Cloud Connectors uses "Add connector", while Local mode renders "Add MCP server" / "No MCP servers" and "Local" badge.
     await user.click(screen.getByTestId("host-provider-segment-connectors"));
-    expect(
-      screen.getByRole("button", { name: "Add connector" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add connector" })).toBeTruthy();
 
     cleanup();
     render(
@@ -806,6 +833,8 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           environmentName="Personal"
           providerId="claude-code"
           canEdit
+          focusKey={null}
+          overridesReady
           envItems={[]}
           overrides={[]}
           antigravityContext={null}
@@ -818,15 +847,19 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           environmentName="Personal"
           providerId="claude-code"
           canEdit
+          focusKey={null}
+          overridesReady
           envItems={[]}
           overrides={[]}
           readiness={{
             liveReadable: true,
-            client: requireTeamHostClient().createRequesterForHostId(localHostId),
+            client:
+              requireTeamHostClient().createRequesterForHostId(localHostId),
             isSandbox: false,
             sandboxState: null,
             offlineNote: null,
           }}
+          liveState={null}
           antigravityContext={null}
           antigravitySelection={null}
         />
@@ -846,7 +879,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const fewHarness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
       "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" }],
+        hosts: [
+          { ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" },
+        ],
       }),
     });
     await teamPageSignedIn();
@@ -882,7 +917,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => items),
       "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" }],
+        hosts: [
+          { ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" },
+        ],
       }),
     });
     await teamPageSignedIn();
@@ -935,9 +972,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await waitFor(() => {
       const shellCard = screen.getByTestId("host-shell-card");
       expect(shellCard.hasAttribute("data-host-override-row")).toBe(true);
-      expect(
-        within(shellCard).getByText("Local Mac only"),
-      ).toBeTruthy();
+      expect(within(shellCard).getByText("Local Mac only")).toBeTruthy();
       expect(
         within(shellCard).getByRole("button", { name: "Use Acme's value" }),
       ).toBeTruthy();
@@ -1032,5 +1067,2385 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(document.activeElement).toBe(externalFocus);
     expect(document.activeElement).not.toBe(hostTrigger);
     externalFocus.remove();
+  });
+});
+
+function createDeferredAnswer<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolveFn: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolveFn = resolve;
+  });
+  return {
+    promise,
+    resolve: (value: T) => {
+      resolveFn(value);
+    },
+  };
+}
+
+async function holdingNotifications(run: () => Promise<void>): Promise<void> {
+  const held: Array<() => void> = [];
+  notifyManager.setScheduler((callback) => {
+    held.push(callback);
+  });
+  try {
+    await run();
+  } finally {
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+    for (const callback of held) callback();
+  }
+}
+
+function minimalHostScope(hostId: string, hostLabel: string): HostScope {
+  return {
+    hosts: [],
+    readHostAtDispatch: () => null,
+    host: null,
+    hostId,
+    hostLabel,
+    vanishedHostId: null,
+    vanishedSelection: null,
+    returnToActive: () => undefined,
+    readOnly: true,
+    activeHostId: hostId,
+    activeHost: null,
+    isViewingActive: true,
+    status: "ready",
+    client: null,
+    setHostId: () => undefined,
+    isLoading: false,
+    listsFailed: false,
+    retryLists: () => undefined,
+    accountHasRegisteredHost: true,
+    retryEntryStatus: null,
+    nowMs: 1_700_000_000_000,
+  };
+}
+
+describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, P33)", () => {
+  it("P02: switching provider A -> B on Connectors or Skills resets open drafts and keeps late A writes off B", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const enabledItems: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "codex",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 2,
+      }),
+    ];
+    const currentOverrides: readonly HostOverrideRow[] = [];
+    const putConnectorBodies: { readonly key: string }[] = [];
+    const putSkillBodies: { readonly key: string }[] = [];
+    let heldConnectorPut = createDeferredAnswer<HostOverrideRow>();
+    let holdConnectorPut = false;
+    let heldSkillPut = createDeferredAnswer<HostOverrideRow>();
+    let holdSkillPut = false;
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => enabledItems),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => currentOverrides);
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => jsonEnvironmentAnswer({ servers: [] }),
+    );
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/host_mcp_server`,
+      async (req) => {
+        const parsed = z.object({ key: z.string() }).parse(req.body);
+        putConnectorBodies.push(parsed);
+        if (holdConnectorPut) {
+          const row = await heldConnectorPut.promise;
+          return jsonEnvironmentAnswer({ override: row });
+        }
+        return jsonEnvironmentAnswer({
+          override: overrideRow({
+            hostId: localHostId,
+            kind: "host_mcp_server",
+            key: parsed.key,
+            value: { transport: "stdio", command: "cmd", enabled: true },
+            revision: "2",
+          }),
+        });
+      },
+    );
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/host_skill`,
+      async (req) => {
+        const parsed = z.object({ key: z.string() }).parse(req.body);
+        putSkillBodies.push(parsed);
+        if (holdSkillPut) {
+          const row = await heldSkillPut.promise;
+          return jsonEnvironmentAnswer({ override: row });
+        }
+        return jsonEnvironmentAnswer({
+          override: overrideRow({
+            hostId: localHostId,
+            kind: "host_skill",
+            key: parsed.key,
+            value: { enabled: true },
+            revision: "2",
+          }),
+        });
+      },
+    );
+
+    function Harness() {
+      const [providerId, setProviderId] = useState("codex");
+      const [segment, setSegment] = useState<HostProviderSegment>("connectors");
+      return (
+        <HostProvidersTab
+          environmentId="env-a"
+          hostId={localHostId}
+          canEdit
+          providerId={providerId}
+          segment={segment}
+          focusKey={null}
+          onSelect={(nextP, nextS) => {
+            setProviderId(nextP);
+            setSegment(nextS);
+          }}
+        />
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />, { wrapper: harness.Wrapper });
+
+    // Open Add connector on Codex, type a draft, then switch to Claude Code.
+    await user.click(await screen.findByTestId("host-add-connector-button"));
+    await user.type(screen.getByLabelText("Connector name"), "codex-draft");
+    await user.type(
+      screen.getByLabelText("Connector command or URL"),
+      "npx codex-mcp",
+    );
+
+    await user.click(screen.getByTestId("host-provider-menu-trigger"));
+    await user.click(
+      await within(document.body).findByRole("menuitem", {
+        name: /^Claude Code/,
+      }),
+    );
+
+    expect(screen.queryByLabelText("Connector name")).toBeNull();
+    await user.click(screen.getByTestId("host-add-connector-button"));
+    expect(screen.getByLabelText("Connector name")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Connector command or URL")).toHaveProperty(
+      "value",
+      "",
+    );
+
+    // Hold a Codex connector write in flight, switch to Claude Code and start a new Claude draft, then release Codex.
+    await user.click(screen.getByTestId("host-provider-menu-trigger"));
+    await user.click(
+      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
+    );
+    holdConnectorPut = true;
+    heldConnectorPut = createDeferredAnswer<HostOverrideRow>();
+    await user.click(screen.getByTestId("host-add-connector-button"));
+    await user.type(screen.getByLabelText("Connector name"), "codex-inflight");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(putConnectorBodies).toEqual([{ key: "codex:codex-inflight" }]);
+    });
+
+    await user.click(screen.getByTestId("host-provider-menu-trigger"));
+    await user.click(
+      await within(document.body).findByRole("menuitem", {
+        name: /^Claude Code/,
+      }),
+    );
+    await user.click(screen.getByTestId("host-add-connector-button"));
+    await user.type(screen.getByLabelText("Connector name"), "claude-draft");
+
+    heldConnectorPut.resolve(
+      overrideRow({
+        hostId: localHostId,
+        kind: "host_mcp_server",
+        key: "codex:codex-inflight",
+        value: { transport: "stdio", command: "codex-inflight", enabled: true },
+        revision: "3",
+      }),
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(screen.getByLabelText("Connector name")).toHaveProperty(
+      "value",
+      "claude-draft",
+    );
+    expect(putConnectorBodies).toEqual([{ key: "codex:codex-inflight" }]);
+
+    // Repeat on Skills: open draft crossover + late A write while B draft is open.
+    await user.click(screen.getByTestId("host-provider-menu-trigger"));
+    await user.click(
+      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
+    );
+    await user.click(screen.getByTestId("host-provider-segment-skills"));
+    holdSkillPut = true;
+    heldSkillPut = createDeferredAnswer<HostOverrideRow>();
+    await user.click(screen.getByTestId("host-add-skill-button"));
+    await user.type(screen.getByLabelText("Skill name"), "codex-skill");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(putSkillBodies).toEqual([{ key: "codex:codex-skill" }]);
+    });
+
+    await user.click(screen.getByTestId("host-provider-menu-trigger"));
+    await user.click(
+      await within(document.body).findByRole("menuitem", {
+        name: /^Claude Code/,
+      }),
+    );
+    expect(screen.queryByLabelText("Skill name")).toBeNull();
+    await user.click(screen.getByTestId("host-add-skill-button"));
+    expect(screen.getByLabelText("Skill name")).toHaveProperty("value", "");
+    await user.type(screen.getByLabelText("Skill name"), "claude-skill");
+
+    heldSkillPut.resolve(
+      overrideRow({
+        hostId: localHostId,
+        kind: "host_skill",
+        key: "codex:codex-skill",
+        value: { enabled: true },
+        revision: "4",
+      }),
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(screen.getByLabelText("Skill name")).toHaveProperty(
+      "value",
+      "claude-skill",
+    );
+    expect(putSkillBodies).toEqual([{ key: "codex:codex-skill" }]);
+  });
+
+  it("T03 + E26: navigates from Overview differences (prefixed repeated env key, CLI path, offscreen connector) and null-provider connector focusKey without stealing later focus", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    useHostsPageStore.getState().reset();
+    let extraRev = 10;
+    const buildItems = (): EnvironmentConfigurationItem[] => [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "codex",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 2,
+      }),
+      configurationItem({
+        kind: "env_override",
+        key: "codex:DEBUG",
+        os: "any",
+        value: { value: "0" },
+        revision: 3,
+      }),
+      configurationItem({
+        kind: "env_override",
+        key: "claude:DEBUG",
+        os: "any",
+        value: { value: "0" },
+        revision: 4,
+      }),
+      configurationItem({
+        kind: "env_override",
+        key: "claude:OTHER",
+        os: "any",
+        value: { value: "keep" },
+        revision: extraRev,
+      }),
+    ];
+    let items = buildItems();
+    const overrides: readonly HostOverrideRow[] = [
+      overrideRow({
+        hostId: localHostId,
+        kind: "env_override",
+        key: "codex:DEBUG",
+        value: { value: "1" },
+        revision: "1",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "env_override",
+        key: "claude:DEBUG",
+        value: { value: "2" },
+        revision: "2",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "cli_path",
+        key: "claude",
+        value: {
+          selection: "custom",
+          path: "/custom/claude",
+          customPaths: ["/custom/claude"],
+        },
+        revision: "3",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "mcp_server_toggle",
+        key: "claude:srv-2",
+        value: { enabled: false },
+        revision: "4",
+      }),
+    ];
+
+    const summaryEntries =
+      hostOverrideSummaryOf(
+        [
+          {
+            hostId: localHostId,
+            overrideRevision: "4",
+            entries: [
+              {
+                kind: "env_override",
+                key: "codex:DEBUG",
+                effectiveEnvOs: "any",
+              },
+              {
+                kind: "env_override",
+                key: "claude:DEBUG",
+                effectiveEnvOs: "any",
+              },
+              { kind: "cli_path", key: "claude", effectiveEnvOs: null },
+              {
+                kind: "mcp_server_toggle",
+                key: "claude:srv-2",
+                effectiveEnvOs: null,
+              },
+            ],
+          },
+        ],
+        {
+          connectorName: (id) => (id === "srv-2" ? "Linear" : null),
+          skillName: () => null,
+        },
+      )[0]?.entries ?? [];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => overrides);
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () =>
+        jsonEnvironmentAnswer({
+          servers: [
+            { id: "srv-1", name: "GitHub" },
+            { id: "srv-2", name: "Linear" },
+          ],
+        }),
+    );
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+
+    function OverviewAndProvidersHarness() {
+      const tab = useHostsPageStore((s) => s.tab);
+      const providerId = useHostsPageStore((s) => s.providerId);
+      const segment = useHostsPageStore((s) => s.segment);
+      const focusKey = useHostsPageStore((s) => s.focusKey);
+      const selectProvider = useHostsPageStore((s) => s.selectProvider);
+      return (
+        <div>
+          <HostOverviewMainTab
+            nameRow={null}
+            scope={minimalHostScope(localHostId, "Local Mac")}
+            hostId={localHostId}
+            hostName="Local Mac"
+            hostHealthState="online"
+            usable
+            connecting={false}
+            shownFromRow
+            hasPageContext
+            canEdit
+            environmentId="env-a"
+            environmentName="Acme"
+            isTeamEnvironment
+            isLocalSettingsHost={false}
+            overrideEntries={summaryEntries}
+            retryInventory={null}
+            answerCard={null}
+            updateRow={null}
+            autoUpdate={null}
+            versions={null}
+            inFlight={false}
+            versionFallback={null}
+            sandbox={null}
+            inventoryBinding={null}
+            about={null}
+            installInfoDegrade={null}
+            record={null}
+            recordLoading={false}
+            recordReadFailed={false}
+            service={null}
+            showPackageManagerHint={false}
+          />
+          {tab === "providers" ? (
+            <HostProvidersTab
+              environmentId="env-a"
+              hostId={localHostId}
+              canEdit
+              providerId={providerId}
+              segment={segment}
+              focusKey={focusKey}
+              onSelect={(nextP, nextS) => selectProvider(nextP, nextS)}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    const view = render(<OverviewAndProvidersHarness />, {
+      wrapper: harness.Wrapper,
+    });
+
+    // Overview lists 4 differences; clicking Claude Code · DEBUG selects Claude Code (not Codex!) and focuses DEBUG once.
+    expect(
+      screen.getByTestId("host-overview-differs-count").textContent,
+    ).toContain("4");
+    scrollSpy.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · DEBUG/ }),
+    );
+
+    const debugInput = await screen.findByLabelText(
+      "Value for DEBUG on Local Mac",
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-provider-menu-trigger").textContent,
+      ).toContain("Claude Code");
+      expect(document.activeElement).toBe(debugInput);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+
+    // Moving user focus to OTHER and triggering a query refresh must NOT steal focus back to DEBUG.
+    const otherInput = screen.getByLabelText("Value for OTHER on Local Mac");
+    await user.click(otherInput);
+    expect(document.activeElement).toBe(otherInput);
+    extraRev = 11;
+    items = buildItems();
+    await harness.queryClient.invalidateQueries();
+    view.rerender(<OverviewAndProvidersHarness />);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(document.activeElement).toBe(
+      screen.getByLabelText("Value for OTHER on Local Mac"),
+    );
+
+    // Clicking Claude Code · CLI path lands on Claude Code -> CLI & Args and focuses the selected CLI radio.
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
+    );
+    const cliRadio = await screen.findByLabelText("Use /custom/claude");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(cliRadio);
+    });
+
+    // Clicking Claude Code · Linear (offscreen connector) lands on Claude Code -> Connectors and scrolls + focuses Linear's switch.
+    scrollSpy.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · Linear/ }),
+    );
+    const linearSwitch = await screen.findByRole("switch", {
+      name: "Linear for Claude Code on Local Mac",
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(linearSwitch);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(
+      screen.getByTestId("host-overview-differs-count").textContent,
+    ).toContain("4");
+
+    // E26 consumer side: opening HostProvidersTab with providerId=null, segment="connectors", focusKey="srv-2"
+    // selects Claude Code (where srv-2 differs) rather than defaulting to first enabled provider Codex.
+    cleanup();
+    render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId={null}
+        segment="connectors"
+        focusKey="srv-2"
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const directLinearSwitch = await screen.findByRole("switch", {
+      name: "Linear for Claude Code on Local Mac",
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-provider-menu-trigger").textContent,
+      ).toContain("Claude Code");
+      expect(document.activeElement).toBe(directLinearSwitch);
+    });
+    scrollSpy.mockRestore();
+    useHostsPageStore.getState().reset();
+  });
+
+  it("P16: inline connector and skill forms autofocus on open, consume Escape without closing Settings, reset draft, and return focus to trigger", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => jsonEnvironmentAnswer({ servers: [] }),
+    );
+
+    function Harness() {
+      const [segment, setSegment] = useState<HostProviderSegment>("connectors");
+      return (
+        <HostProvidersTab
+          environmentId="env-a"
+          hostId={localHostId}
+          canEdit
+          providerId="claude-code"
+          segment={segment}
+          focusKey={null}
+          onSelect={(_p, nextS) => setSegment(nextS)}
+        />
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />, { wrapper: harness.Wrapper });
+
+    // Connectors inline form: open -> autofocus -> modal Escape consumer -> refocus trigger & reset draft.
+    const addConnectorBtn = await screen.findByTestId(
+      "host-add-connector-button",
+    );
+    await user.click(addConnectorBtn);
+    const connInput = await screen.findByLabelText("Connector name");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(connInput);
+    });
+    await user.type(connInput, "temp-connector");
+    expect(consumeSettingsEscape()).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Connector name")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-connector-button"),
+      );
+    });
+
+    // Re-open -> empty draft -> tab-mode Escape keydown -> closes & refocuses trigger.
+    await user.click(screen.getByTestId("host-add-connector-button"));
+    const reopenedConn = await screen.findByLabelText("Connector name");
+    expect(reopenedConn).toHaveProperty("value", "");
+    await user.type(reopenedConn, "temp-2");
+    fireEvent.keyDown(reopenedConn, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Connector name")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-connector-button"),
+      );
+    });
+
+    // Re-open -> Cancel button -> resets draft & refocuses trigger.
+    await user.click(screen.getByTestId("host-add-connector-button"));
+    await user.type(screen.getByLabelText("Connector name"), "temp-3");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-connector-button"),
+      );
+    });
+
+    // Skills inline form: open -> autofocus -> modal Escape consumer & keydown Escape & Cancel.
+    await user.click(screen.getByTestId("host-provider-segment-skills"));
+    const addSkillBtn = await screen.findByTestId("host-add-skill-button");
+    await user.click(addSkillBtn);
+    const skillInput = await screen.findByLabelText("Skill name");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(skillInput);
+    });
+    await user.type(skillInput, "draft-skill");
+    expect(consumeSettingsEscape()).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Skill name")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-skill-button"),
+      );
+    });
+
+    await user.click(screen.getByTestId("host-add-skill-button"));
+    const reopenedSkill = await screen.findByLabelText("Skill name");
+    expect(reopenedSkill).toHaveProperty("value", "");
+    await user.type(reopenedSkill, "draft-skill-2");
+    fireEvent.keyDown(reopenedSkill, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Skill name")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-skill-button"),
+      );
+    });
+  });
+
+  it("P33: distinguishes unprobed offline CLI paths from known-missing online paths, updates returning candidates, and omits Managed when unsupported", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const savedMissingOverride = overrideRow({
+      hostId: localHostId,
+      kind: "cli_path",
+      key: "claude",
+      value: {
+        selection: "custom",
+        path: "/opt/missing-claude",
+        customPaths: ["/opt/missing-claude"],
+      },
+      revision: "1",
+    });
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => [savedMissingOverride]);
+
+    const offlineReadiness = {
+      liveReadable: false,
+      client: null,
+      isSandbox: false,
+      sandboxState: null,
+      offlineNote: "Host is offline.",
+    };
+    const onlineReadiness = {
+      liveReadable: true,
+      client: requireTeamHostClient().createRequesterForHostId(localHostId),
+      isSandbox: false,
+      sandboxState: null,
+      offlineNote: null,
+    };
+
+    // 1. Offline: saved path stays selected and shows unprobed "—", never "Not found".
+    const view = render(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        envItems={[]}
+        overrides={[savedMissingOverride]}
+        readiness={offlineReadiness}
+        liveState={null}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(screen.getByLabelText("Use /opt/missing-claude")).toHaveProperty(
+      "checked",
+      true,
+    );
+    expect(screen.queryByText("Not found")).toBeNull();
+    expect(screen.getByText("—")).toBeTruthy();
+
+    // 2. Online with saved path missing and a real fallback binary present:
+    // keeps saved selection, marks missing row "Not found", and shows fallback "v1.2.0".
+    const claudeMissingState = {
+      ...providerState("claude-code", null),
+      packId: "claude" as const,
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "/managed/claude",
+          available: true,
+          version: "1.3.0",
+          versionPending: false,
+        },
+        {
+          kind: "path" as const,
+          path: "/usr/local/bin/claude",
+          available: true,
+          version: "1.2.0",
+          versionPending: false,
+        },
+        {
+          kind: "custom" as const,
+          path: "/opt/missing-claude",
+          available: false,
+          version: null,
+          versionPending: false,
+        },
+      ],
+    };
+    view.rerender(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        envItems={[]}
+        overrides={[savedMissingOverride]}
+        readiness={onlineReadiness}
+        liveState={claudeMissingState}
+      />,
+    );
+    expect(screen.getByLabelText("Use /opt/missing-claude")).toHaveProperty(
+      "checked",
+      true,
+    );
+    expect(screen.getByText("Not found")).toBeTruthy();
+    expect(screen.getByText("v1.2.0")).toBeTruthy();
+
+    // 3. Returning candidate clears "Not found" and shows "v1.4.0".
+    const claudeReturnedState = {
+      ...claudeMissingState,
+      candidates: [
+        ...claudeMissingState.candidates.slice(0, 2),
+        {
+          kind: "custom" as const,
+          path: "/opt/missing-claude",
+          available: true,
+          version: "1.4.0",
+          versionPending: false,
+        },
+      ],
+    };
+    view.rerender(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        envItems={[]}
+        overrides={[savedMissingOverride]}
+        readiness={onlineReadiness}
+        liveState={claudeReturnedState}
+      />,
+    );
+    expect(screen.queryByText("Not found")).toBeNull();
+    expect(screen.getByText("v1.4.0")).toBeTruthy();
+
+    // 4. Unbundled provider (cursor, packId=null) never manufactures Managed or Latest.
+    const cursorLiveState = {
+      ...providerState("cursor", null),
+      packId: null,
+      candidates: [
+        {
+          kind: "path" as const,
+          path: "/usr/local/bin/cursor-agent",
+          available: true,
+          version: "0.48.2",
+          versionPending: false,
+        },
+      ],
+    };
+    view.rerender(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="cursor"
+        canEdit
+        envItems={[]}
+        overrides={[]}
+        readiness={onlineReadiness}
+        liveState={cursorLiveState}
+      />,
+    );
+    expect(screen.queryByTestId("host-cli-row-managed")).toBeNull();
+    expect(screen.queryByText("Managed")).toBeNull();
+    expect(screen.getByText("v0.48.2")).toBeTruthy();
+  });
+
+  it("P10: offers host-only Remove with confirmation only for disconnectable local-native model providers, never for shared keys, shell vars, Viewer, or offline", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const authCalls: unknown[] = [];
+    let deepseekConnected = true;
+    const opencodeItems: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => opencodeItems),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+          {
+            ...reachableHost,
+            hostId: "host-off",
+            hostLabel: "Offline Box",
+            reachable: false,
+          },
+        ],
+      }),
+      "providers.list": (): ProvidersListResponse => ({
+        providers: [
+          {
+            ...providerState("opencode", null),
+            nativeCapabilities: {
+              ...providerState("opencode", null).nativeCapabilities,
+              modelProviders: {
+                actions: ["connect", "oauth", "disconnect"],
+              },
+            },
+          },
+        ],
+        native: null,
+      }),
+      "providers.listModelProviders": () => ({
+        result: {
+          ok: true,
+          providers: [
+            ...(deepseekConnected
+              ? [
+                  {
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    source: "api" as const,
+                    hasStoredCredential: true,
+                    canDisconnect: true,
+                    connected: true,
+                    methods: [],
+                    configDeclaredCustom: false,
+                    custom: null,
+                    origin: "local_native" as const,
+                  },
+                ]
+              : []),
+            {
+              id: "openrouter",
+              name: "OpenRouter",
+              source: "env" as const,
+              hasStoredCredential: false,
+              canDisconnect: false,
+              connected: true,
+              methods: [],
+              configDeclaredCustom: false,
+              custom: null,
+              origin: "local_native" as const,
+            },
+            {
+              id: "mistral",
+              name: "Mistral",
+              source: "api" as const,
+              hasStoredCredential: true,
+              canDisconnect: true,
+              connected: true,
+              methods: [],
+              configDeclaredCustom: false,
+              custom: null,
+              origin: "traycer_cloud" as const,
+            },
+          ],
+        },
+      }),
+      "providers.modelProviderAuth": (raw) => {
+        authCalls.push(raw);
+        deepseekConnected = false;
+        return { result: { kind: "done" as const } };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+          {
+            hostId: "host-off",
+            hostName: "Offline Box",
+            hostPlatform: "linux",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: false,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () =>
+        jsonEnvironmentAnswer({
+          modelProviderKeys: [
+            { harnessId: "opencode", modelProviderId: "openai", state: "live" },
+          ],
+        }),
+    );
+
+    const user = userEvent.setup();
+    const view = render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit={false}
+        providerId="opencode"
+        segment="model-providers"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    // Viewer sees native row but zero Remove actions.
+    expect(await screen.findByText("deepseek · API key")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Remove DeepSeek" }),
+    ).toBeNull();
+
+    // Writable editor sees Remove ONLY on removable native-only DeepSeek, never on OpenAI (shared), OpenRouter (env), or Mistral (cloud origin).
+    view.rerender(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="opencode"
+        segment="model-providers"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+    );
+    const removeDeepSeek = await screen.findByRole("button", {
+      name: "Remove DeepSeek",
+    });
+    expect(removeDeepSeek).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Remove OpenRouter" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove OpenAI" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove Mistral" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Disconnect/ })).toBeNull();
+
+    // Confirm removal -> dispatches native providers.modelProviderAuth disconnect and 0 cloud key deletes.
+    await user.click(removeDeepSeek);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/DeepSeek/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(authCalls).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Remove DeepSeek" }));
+    const confirmDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Remove" }),
+    );
+
+    await waitFor(() => {
+      expect(authCalls).toEqual([
+        {
+          providerId: "opencode",
+          action: { action: "disconnect", modelProviderId: "deepseek" },
+        },
+      ]);
+      expect(screen.queryByText("deepseek · API key")).toBeNull();
+    });
+    expect(
+      harness.cloudRequests.filter(
+        (req) =>
+          req.method === "DELETE" && req.url.includes("model-provider-keys"),
+      ),
+    ).toHaveLength(0);
+
+    // Offline host shows offline note and no Remove buttons.
+    view.rerender(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId="host-off"
+        canEdit
+        providerId="opencode"
+        segment="model-providers"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+    );
+    expect(
+      await screen.findByTestId("host-model-providers-offline-note"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+  });
+
+  it("P13, P14, P16: wires scoped native plugins (install, Escape/Cancel, marketplace badge, toggle, remove confirmation, read-only & Viewer gates)", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    negotiateMethodsOn(localHostId, {
+      "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      "providers.nativeMutate":
+        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+    });
+    let pluginsReadOnly = false;
+    let installedPlugins = [
+      {
+        id: "figma",
+        name: "figma",
+        version: "1.4.0",
+        enabled: true,
+        source: "marketplace",
+        readOnly: false,
+        description: "Design files and frames",
+      },
+    ];
+    const pluginMutations: unknown[] = [];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+      "providers.list": (raw): ProvidersListResponse => {
+        if (raw.native !== null && raw.native.kind === "plugins") {
+          return {
+            providers: [],
+            native: {
+              ok: true as const,
+              kind: "plugins" as const,
+              plugins: installedPlugins,
+            },
+          };
+        }
+        return {
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              nativeCapabilities: {
+                ...providerState("claude-code", null).nativeCapabilities,
+                plugins: pluginsReadOnly
+                  ? {
+                      addModes: ["read-only" as const],
+                      marketplaceBrowse: false,
+                      actionScopes: {
+                        list: ["global" as const],
+                        add: [],
+                        remove: [],
+                        setEnabled: [],
+                      },
+                      traycerSessionToolsNotice: false,
+                    }
+                  : {
+                      addModes: ["cli-source" as const, "marketplace" as const],
+                      marketplaceBrowse: true,
+                      actionScopes: {
+                        list: ["global" as const],
+                        add: ["global" as const],
+                        remove: ["global" as const],
+                        setEnabled: ["global" as const],
+                      },
+                      traycerSessionToolsNotice: false,
+                    },
+              },
+            },
+          ],
+          native: null,
+        };
+      },
+      "providers.nativeMutate": (raw) => {
+        pluginMutations.push(raw);
+        if (raw.mutation.kind === "plugins") {
+          const act = raw.mutation.mutation;
+          if (act.action === "add") {
+            installedPlugins = [
+              ...installedPlugins,
+              {
+                id: "playwright",
+                name: "playwright",
+                version: "0.9.2",
+                enabled: true,
+                source: "marketplace",
+                readOnly: false,
+                description: "Drive a browser",
+              },
+            ];
+          } else if (act.action === "setEnabled") {
+            installedPlugins = installedPlugins.map((p) =>
+              p.id === act.id ? { ...p, enabled: act.enabled } : p,
+            );
+          } else {
+            installedPlugins = installedPlugins.filter((p) => p.id !== act.id);
+          }
+        }
+        return {
+          result: {
+            ok: true as const,
+            kind: "plugins" as const,
+            plugins: installedPlugins,
+          },
+        };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+
+    const user = userEvent.setup();
+    const view = render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="claude-code"
+        segment="plugins"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    // Installed plugin renders marketplace badge, toggle Switch, and Remove button.
+    expect(await screen.findByText("figma")).toBeTruthy();
+    expect(screen.getByText("marketplace")).toBeTruthy();
+
+    // Open Add plugin -> autofocus -> Escape consumes & refocuses trigger -> re-open -> Install one plugin.
+    const addBtn = await screen.findByTestId("host-add-plugin-button");
+    await user.click(addBtn);
+    const sourceInput = await screen.findByLabelText("Plugin source");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(sourceInput);
+    });
+    await user.type(sourceInput, "temp@marketplace");
+    expect(consumeSettingsEscape()).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Plugin source")).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByTestId("host-add-plugin-button"),
+      );
+    });
+
+    await user.click(screen.getByTestId("host-add-plugin-button"));
+    const freshInput = await screen.findByLabelText("Plugin source");
+    expect(freshInput).toHaveProperty("value", "");
+    await user.type(freshInput, "playwright@marketplace");
+    await user.click(screen.getByRole("button", { name: "Install" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("playwright")).toBeTruthy();
+    });
+    expect(pluginMutations).toHaveLength(1);
+
+    // Toggle plugin enabled state -> setEnabled false.
+    await user.click(screen.getByRole("switch", { name: "Disable figma" }));
+    await waitFor(() => {
+      expect(screen.getByRole("switch", { name: "Enable figma" })).toBeTruthy();
+    });
+
+    // Remove plugin with confirmation.
+    await user.click(screen.getByRole("button", { name: "Remove figma" }));
+    const confirm = await screen.findByRole("dialog");
+    await user.click(within(confirm).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(screen.queryByText("figma")).toBeNull();
+    });
+    expect(pluginMutations).toHaveLength(3);
+
+    // Viewer gates add, toggle, and remove controls.
+    view.rerender(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit={false}
+        providerId="claude-code"
+        segment="plugins"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("switch", { name: /playwright/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Remove playwright" }),
+    ).toBeNull();
+
+    // Read-only capability hides Add plugin, toggle, and Remove even for an editor.
+    pluginsReadOnly = true;
+    await harness.queryClient.invalidateQueries();
+    view.rerender(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="claude-code"
+        segment="plugins"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-add-plugin-button")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Remove playwright" }),
+      ).toBeNull();
+    });
+  });
+
+  it("P15: removes eligible live provider-folder skills via native confirmation while protecting shared-folder/plugin/conflict rows and preserving same-named shared skills", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    negotiateMethodsOn(localHostId, {
+      "environment.status": { major: 1, minor: 0 },
+      "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      "providers.nativeMutate":
+        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+    });
+    let liveSkills = [
+      {
+        name: "triage-bugs",
+        description: "Provider folder copy",
+        path: "/Users/dev/.claude/skills/triage-bugs",
+        source: "provider" as const,
+      },
+      {
+        name: "shared-disk-skill",
+        description: "Shared .agents folder",
+        path: "/Users/dev/.agents/skills/shared-disk-skill",
+        source: "shared" as const,
+      },
+      {
+        name: "plugin-provided",
+        description: "From plugin",
+        path: "/Users/dev/.claude/plugins/p/skills/plugin-provided",
+        source: "plugin" as const,
+      },
+      {
+        name: "conflict-skill",
+        description: "Occupied link",
+        path: "/Users/dev/.claude/skills/conflict-skill",
+        source: "provider" as const,
+        conflict: true,
+      },
+    ];
+    const skillMutations: unknown[] = [];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+      "providers.list": (raw): ProvidersListResponse => {
+        if (raw.native !== null && raw.native.kind === "skills") {
+          return {
+            providers: [],
+            native: {
+              ok: true as const,
+              kind: "skills" as const,
+              skills: liveSkills,
+            },
+          };
+        }
+        return {
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              nativeCapabilities: {
+                ...providerState("claude-code", null).nativeCapabilities,
+                skills: {
+                  actionScopes: {
+                    list: ["global" as const],
+                    add: ["global" as const],
+                    create: ["global" as const],
+                    import: ["global" as const],
+                    remove: ["global" as const],
+                  },
+                },
+              },
+            },
+          ],
+          native: null,
+        };
+      },
+      "providers.nativeMutate": (raw) => {
+        skillMutations.push(raw);
+        if (
+          raw.mutation.kind === "skills" &&
+          raw.mutation.mutation.action === "remove"
+        ) {
+          const targetPath = raw.mutation.mutation.path;
+          liveSkills = liveSkills.filter((s) => s.path !== targetPath);
+        }
+        return {
+          result: {
+            ok: true as const,
+            kind: "skills" as const,
+            skills: liveSkills,
+          },
+        };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    vi.spyOn(harness.auth, "skillsRequest").mockImplementation((route) =>
+      Promise.resolve({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify(
+          route === "list" ? storeSkillList() : { skills: [] },
+        ),
+      }),
+    );
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+
+    const user = userEvent.setup();
+    const view = render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit={false}
+        providerId="claude-code"
+        segment="skills"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    // Viewer sees local folder row with local-only marker, zero Remove buttons.
+    const viewerRow = await screen.findByTestId("host-local-skill-triage-bugs");
+    expect(
+      within(viewerRow).getByText("Claude Code on Local Mac only"),
+    ).toBeTruthy();
+    expect(
+      within(viewerRow).queryByRole("button", { name: "Remove triage-bugs" }),
+    ).toBeNull();
+
+    // Editor sees Remove ONLY on removable provider-folder row, never on shared-folder, plugin, or conflict rows.
+    view.rerender(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="claude-code"
+        segment="skills"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+    );
+    const removableRow = await screen.findByTestId(
+      "host-local-skill-triage-bugs",
+    );
+    const removeBtn = await within(removableRow).findByRole("button", {
+      name: "Remove triage-bugs",
+    });
+    expect(removeBtn).toBeTruthy();
+    expect(
+      within(
+        screen.getByTestId("host-local-skill-shared-disk-skill"),
+      ).queryByRole("button", { name: /Remove/ }),
+    ).toBeNull();
+    expect(
+      within(
+        screen.getByTestId("host-local-skill-plugin-provided"),
+      ).queryByRole("button", { name: /Remove/ }),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("host-local-skill-conflict-skill")).queryByRole(
+        "button",
+        { name: /Remove/ },
+      ),
+    ).toBeNull();
+
+    // Cancel confirmation sends nothing; Confirm deletes folder skill natively and leaves same-named shared skill card intact.
+    await user.click(removeBtn);
+    const cancelDialog = await screen.findByRole("dialog");
+    expect(
+      within(cancelDialog).getByText(
+        /\/Users\/dev\/\.claude\/skills\/triage-bugs/,
+      ),
+    ).toBeTruthy();
+    await user.click(
+      within(cancelDialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(skillMutations).toHaveLength(0);
+
+    await user.click(
+      within(screen.getByTestId("host-local-skill-triage-bugs")).getByRole(
+        "button",
+        { name: "Remove triage-bugs" },
+      ),
+    );
+    const confirmDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Remove" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-local-skill-triage-bugs")).toBeNull();
+    });
+    expect(skillMutations).toHaveLength(1);
+    // Same-named shared environment skill card ("triage-bugs", skill-1) remains untouched!
+    expect(screen.getByTestId("host-skill-card-skill-1")).toBeTruthy();
+    expect(
+      harness.cloudRequests.filter(
+        (req) => req.method === "DELETE" && req.url.includes("host-overrides"),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("T03 review regression: waits for cold host-overrides before focusing CLI path and lands focusKey on skill_provider_toggle and model_provider_config rows once", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    useHostsPageStore.setState({
+      selectedHostId: localHostId,
+      tab: "overview",
+      providerId: null,
+      segment: null,
+      focusKey: null,
+      hostFilter: null,
+      returnTo: null,
+    });
+
+    const items = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+      "providers.list": (): ProvidersListResponse => ({
+        providers: [
+          {
+            ...providerState("claude-code", null),
+            packId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/managed/claude",
+                available: true,
+                version: "1.0.24",
+                versionPending: false,
+              },
+            ],
+          },
+          providerState("opencode", null),
+        ],
+        native: null,
+      }),
+      "providers.listModelProviders": () => ({
+        result: { ok: true, providers: [] },
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+
+    const baseSkillList = storeSkillList();
+    const firstSkill = baseSkillList.skills[0];
+    if (firstSkill.inUse === null) {
+      throw new Error("Expected storeSkillList fixture with active inUse");
+    }
+    const firstInUse = firstSkill.inUse;
+    const twoSkillList: SkillList = {
+      ...baseSkillList,
+      skills: [
+        ...baseSkillList.skills,
+        {
+          ...firstSkill,
+          skillId: "skill-2",
+          inUse: {
+            ...firstInUse,
+            name: "deploy-checks",
+            description: "Pre-deploy checks",
+          },
+          waiting: [],
+        },
+      ],
+    };
+    vi.spyOn(harness.auth, "skillsRequest").mockImplementation((route) =>
+      Promise.resolve({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify(route === "list" ? twoSkillList : { skills: [] }),
+      }),
+    );
+
+    const overrides: HostOverrideRow[] = [
+      overrideRow({
+        hostId: localHostId,
+        kind: "cli_path",
+        key: "claude",
+        value: {
+          selection: "custom",
+          path: "/custom/claude",
+          customPaths: ["/custom/claude"],
+        },
+        revision: "1",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "skill_provider_toggle",
+        key: "claude:store:skill-2",
+        value: { enabled: false },
+        revision: "2",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "model_provider_config",
+        key: "opencode:deepseek",
+        value: { hidden: true },
+        revision: "3",
+      }),
+    ];
+
+    const heldColdOverrides =
+      createDeferredAnswer<EnvironmentTransportAnswer>();
+    let coldOverridesRequested = false;
+    let heldWarmOverrides = createDeferredAnswer<EnvironmentTransportAnswer>();
+    let warmOverridesRequested = false;
+    let overridesMode:
+      | "cold_deferred"
+      | "populated"
+      | "empty"
+      | "warm_deferred" = "cold_deferred";
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => {
+        if (overridesMode === "cold_deferred") {
+          coldOverridesRequested = true;
+          return heldColdOverrides.promise;
+        }
+        if (overridesMode === "warm_deferred") {
+          warmOverridesRequested = true;
+          return heldWarmOverrides.promise;
+        }
+        if (overridesMode === "empty") {
+          return jsonEnvironmentAnswer({ overrides: [] });
+        }
+        return jsonEnvironmentAnswer({ overrides });
+      },
+    );
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () =>
+        jsonEnvironmentAnswer({
+          modelProviderKeys: [
+            { harnessId: "opencode", modelProviderId: "openai", state: "live" },
+            {
+              harnessId: "opencode",
+              modelProviderId: "deepseek",
+              state: "live",
+            },
+          ],
+        }),
+    );
+
+    const summaryEntries =
+      hostOverrideSummaryOf(
+        [
+          {
+            hostId: localHostId,
+            overrideRevision: "3",
+            entries: [
+              { kind: "cli_path", key: "claude", effectiveEnvOs: null },
+              {
+                kind: "skill_provider_toggle",
+                key: "claude:store:skill-2",
+                effectiveEnvOs: null,
+              },
+              {
+                kind: "model_provider_config",
+                key: "opencode:deepseek",
+                effectiveEnvOs: null,
+              },
+            ],
+          },
+        ],
+        {
+          connectorName: () => null,
+          skillName: (id) => (id === "skill-2" ? "deploy-checks" : id),
+        },
+      )[0]?.entries ?? [];
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+
+    function ColdOverviewAndProvidersHarness() {
+      const tab = useHostsPageStore((s) => s.tab);
+      const providerId = useHostsPageStore((s) => s.providerId);
+      const segment = useHostsPageStore((s) => s.segment);
+      const focusKey = useHostsPageStore((s) => s.focusKey);
+      const selectProvider = useHostsPageStore((s) => s.selectProvider);
+      return (
+        <div>
+          <HostOverviewMainTab
+            nameRow={null}
+            scope={minimalHostScope(localHostId, "Local Mac")}
+            hostId={localHostId}
+            hostName="Local Mac"
+            hostHealthState="online"
+            usable
+            connecting={false}
+            shownFromRow
+            hasPageContext
+            canEdit
+            environmentId="env-a"
+            environmentName="Acme"
+            isTeamEnvironment
+            isLocalSettingsHost={false}
+            overrideEntries={summaryEntries}
+            retryInventory={null}
+            answerCard={null}
+            updateRow={null}
+            autoUpdate={null}
+            versions={null}
+            inFlight={false}
+            versionFallback={null}
+            sandbox={null}
+            inventoryBinding={null}
+            about={null}
+            installInfoDegrade={null}
+            record={null}
+            recordLoading={false}
+            recordReadFailed={false}
+            service={null}
+            showPackageManagerHint={false}
+          />
+          {tab === "providers" ? (
+            <HostProvidersTab
+              environmentId="env-a"
+              hostId={localHostId}
+              canEdit
+              providerId={providerId}
+              segment={segment}
+              focusKey={focusKey}
+              onSelect={(nextP, nextS) => selectProvider(nextP, nextS)}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<ColdOverviewAndProvidersHarness />, {
+      wrapper: harness.Wrapper,
+    });
+
+    // 1. Click Claude Code · CLI path FIRST while host-overrides is still cold/deferred.
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
+    );
+    const managedRadio = await screen.findByLabelText(
+      "Managed Claude Code CLI",
+    );
+    expect(document.activeElement).not.toBe(managedRadio);
+
+    await waitFor(() => {
+      expect(coldOverridesRequested).toBe(true);
+    });
+    overridesMode = "populated";
+    heldColdOverrides.resolve(jsonEnvironmentAnswer({ overrides }));
+
+    const customRadio = await screen.findByLabelText("Use /custom/claude");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(customRadio);
+    });
+
+    const addCustomBtn = screen.getByRole("button", {
+      name: "Add custom path",
+    });
+    await user.click(addCustomBtn);
+    const customPathInput = screen.getByLabelText("Custom path");
+    expect(document.activeElement).toBe(customPathInput);
+    await harness.queryClient.invalidateQueries();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
+
+    // 2. Click offscreen skill_provider_toggle difference -> scrolls & focuses deploy-checks switch once.
+    scrollSpy.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · deploy-checks/ }),
+    );
+    const deployChecksSwitch = await screen.findByRole("switch", {
+      name: "deploy-checks for Claude Code on Local Mac",
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(deployChecksSwitch);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+
+    const addSkillBtn = screen.getByTestId("host-add-skill-button");
+    addSkillBtn.focus();
+    expect(document.activeElement).toBe(addSkillBtn);
+    await harness.queryClient.invalidateQueries();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(document.activeElement).toBe(addSkillBtn);
+
+    // 3. Click offscreen model_provider_config difference -> scrolls & focuses Show DeepSeek in Traycer switch once.
+    scrollSpy.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: /OpenCode · deepseek/ }),
+    );
+    const deepseekSwitch = await screen.findByRole("switch", {
+      name: "Show DeepSeek in Traycer",
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(deepseekSwitch);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+
+    const searchInput = screen.getByTestId("model-providers-search-input");
+    await user.click(searchInput);
+    expect(document.activeElement).toBe(searchInput);
+    await harness.queryClient.invalidateQueries();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(document.activeElement).toBe(searchInput);
+
+    // 4. Warm invalidated [] on return from Overview: seed [] in cache, unmount Providers tab, invalidate inactive host query, then click CLI path with refetch deferred.
+    overridesMode = "empty";
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    useHostsPageStore.setState({ tab: "overview", focusKey: null });
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-providers-tab")).toBeNull();
+    });
+
+    heldWarmOverrides = createDeferredAnswer<EnvironmentTransportAnswer>();
+    warmOverridesRequested = false;
+    overridesMode = "warm_deferred";
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
+    );
+    const warmManagedRadio = await screen.findByLabelText(
+      "Managed Claude Code CLI",
+    );
+    await waitFor(() => {
+      expect(warmOverridesRequested).toBe(true);
+    });
+    expect(document.activeElement).not.toBe(warmManagedRadio);
+
+    overridesMode = "populated";
+    heldWarmOverrides.resolve(jsonEnvironmentAnswer({ overrides }));
+
+    const warmCustomRadio = await screen.findByLabelText("Use /custom/claude");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(warmCustomRadio);
+    });
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add custom path",
+      }),
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
+  });
+
+  it("P15 review regression: respects Antigravity readOnly skills list and drops or refuses open Remove confirmation on account switch or readOnly refresh with zero writes", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    negotiateMethodsOn(localHostId, {
+      "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      "providers.nativeMutate":
+        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+    });
+
+    const agyProfileA = teamProviderProfile({
+      profileId: "agy-a",
+      label: "Work Agy A",
+      authStatus: "authenticated",
+      personNotice: null,
+      apiKeyConfigured: false,
+    });
+    const agyProfileB = teamProviderProfile({
+      profileId: "agy-b",
+      label: "Work Agy B",
+      authStatus: "authenticated",
+      personNotice: null,
+      apiKeyConfigured: false,
+    });
+
+    let activeProfiles = [agyProfileA];
+    let listReadOnly = true;
+    const skillMutations: unknown[] = [];
+    const folderSkill = {
+      name: "agy-local-helper",
+      description: "Antigravity folder skill",
+      path: "/Users/dev/.gemini/antigravity/skills/agy-local-helper/SKILL.md",
+      source: "provider" as const,
+    };
+
+    const items = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "antigravity",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+      "providers.list": (raw): ProvidersListResponse => {
+        if (raw.native !== null && raw.native.kind === "skills") {
+          return {
+            providers: [],
+            native: {
+              ok: true as const,
+              kind: "skills" as const,
+              skills: [folderSkill],
+              readOnly: listReadOnly,
+            },
+          };
+        }
+        return {
+          providers: [
+            {
+              ...providerState("antigravity", null),
+              profiles: activeProfiles,
+              nativeCapabilities: {
+                ...providerState("antigravity", null).nativeCapabilities,
+                skills: {
+                  actionScopes: {
+                    list: ["global" as const],
+                    add: ["global" as const],
+                    create: ["global" as const],
+                    import: ["global" as const],
+                    remove: ["global" as const],
+                  },
+                },
+              },
+            },
+          ],
+          native: null,
+        };
+      },
+      "providers.nativeMutate": (raw) => {
+        skillMutations.push(raw);
+        return {
+          result: {
+            ok: true as const,
+            kind: "skills" as const,
+            skills: [],
+          },
+        };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    vi.spyOn(harness.auth, "skillsRequest").mockResolvedValue({
+      kind: "answered",
+      status: 200,
+      text: JSON.stringify({
+        reviewer: false,
+        newSkillsFrozen: false,
+        skills: [],
+      }),
+    });
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="antigravity"
+        segment="skills"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    // 1. Server-runtime readOnly Antigravity account lists the folder skill with NO Remove button.
+    const readOnlyRow = await screen.findByTestId(
+      "host-local-skill-agy-local-helper",
+    );
+    expect(
+      within(readOnlyRow).queryByRole("button", {
+        name: "Remove agy-local-helper",
+      }),
+    ).toBeNull();
+
+    // 2. Writable account agy-a offers Remove; refreshing providers.list so default resolves to agy-b closes agy-a's confirmation with 0 writes.
+    listReadOnly = false;
+    await harness.queryClient.invalidateQueries();
+    const removeOnA = await screen.findByRole("button", {
+      name: "Remove agy-local-helper",
+    });
+    await user.click(removeOnA);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    activeProfiles = [agyProfileB];
+    await harness.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(skillMutations).toHaveLength(0);
+
+    // 3. Opening Remove on agy-b and refreshing its skills list to readOnly: true before confirming refuses with 0 writes.
+    const removeOnB = await screen.findByRole("button", {
+      name: "Remove agy-local-helper",
+    });
+    await user.click(removeOnB);
+    const dialogOnB = await screen.findByRole("dialog");
+
+    listReadOnly = true;
+    await harness.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(
+        within(
+          screen.getByTestId("host-local-skill-agy-local-helper"),
+        ).queryByRole("button", { name: "Remove agy-local-helper" }),
+      ).toBeNull();
+    });
+    await user.click(within(dialogOnB).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "legacy Antigravity server runtime",
+      );
+    });
+    expect(skillMutations).toHaveLength(0);
+  });
+
+  it("P10 review regression: gates native model-provider Remove on authoritative shared-key metadata across delayed overlap and cloud read errors", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const authCalls: unknown[] = [];
+    const items = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: localHostId,
+            hostLabel: "Local Mac",
+          },
+        ],
+      }),
+      "providers.list": (): ProvidersListResponse => ({
+        providers: [
+          {
+            ...providerState("opencode", null),
+            nativeCapabilities: {
+              ...providerState("opencode", null).nativeCapabilities,
+              modelProviders: {
+                actions: ["connect", "oauth", "disconnect"],
+              },
+            },
+          },
+        ],
+        native: null,
+      }),
+      "providers.listModelProviders": () => ({
+        result: {
+          ok: true,
+          providers: [
+            {
+              id: "openai",
+              name: "OpenAI",
+              source: "api" as const,
+              hasStoredCredential: true,
+              canDisconnect: true,
+              connected: true,
+              methods: [],
+              configDeclaredCustom: false,
+              custom: null,
+              origin: "local_native" as const,
+            },
+            {
+              id: "deepseek",
+              name: "DeepSeek",
+              source: "api" as const,
+              hasStoredCredential: true,
+              canDisconnect: true,
+              connected: true,
+              methods: [],
+              configDeclaredCustom: false,
+              custom: null,
+              origin: "local_native" as const,
+            },
+          ],
+        },
+      }),
+      "providers.modelProviderAuth": (raw) => {
+        authCalls.push(raw);
+        return { result: { kind: "done" as const } };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => []);
+    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+      jsonEnvironmentAnswer({
+        hosts: [
+          {
+            hostId: localHostId,
+            hostName: "Local Mac",
+            hostPlatform: "darwin",
+            enrolledByUserId: "u-1",
+            hostKind: "personal",
+            boundAt: 1,
+            reportedAt: 1,
+            online: true,
+            purgePending: false,
+            hasLocalRow: false,
+            items: [],
+          },
+        ],
+      }),
+    );
+
+    const heldColdKeys = createDeferredAnswer<EnvironmentTransportAnswer>();
+    let coldKeysRequested = false;
+    const heldWarmEmptyKeys =
+      createDeferredAnswer<EnvironmentTransportAnswer>();
+    let warmEmptyKeysRequested = false;
+    let keysMode:
+      | "cold_deferred"
+      | "empty"
+      | "warm_deferred_empty"
+      | "overlap"
+      | "error" = "cold_deferred";
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () => {
+        if (keysMode === "error") {
+          return {
+            status: 500,
+            text: JSON.stringify({
+              error: { code: "INTERNAL", message: "authn down" },
+            }),
+          };
+        }
+        if (keysMode === "empty") {
+          return jsonEnvironmentAnswer({ modelProviderKeys: [] });
+        }
+        if (keysMode === "overlap") {
+          return jsonEnvironmentAnswer({
+            modelProviderKeys: [
+              {
+                harnessId: "opencode",
+                modelProviderId: "openai",
+                state: "live",
+              },
+            ],
+          });
+        }
+        if (keysMode === "warm_deferred_empty") {
+          warmEmptyKeysRequested = true;
+          return heldWarmEmptyKeys.promise;
+        }
+        coldKeysRequested = true;
+        return heldColdKeys.promise;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        providerId="opencode"
+        segment="model-providers"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    // 1. While shared model-provider-keys is still cold/pending, NO native Remove is offered even though native list already arrived.
+    expect(await screen.findByText("openai · API key")).toBeTruthy();
+    expect(screen.getByText("deepseek · API key")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+
+    // 2. Warm [] settles: both OpenAI and DeepSeek are confirmed native-only and offer Remove.
+    await waitFor(() => {
+      expect(coldKeysRequested).toBe(true);
+    });
+    keysMode = "empty";
+    heldColdKeys.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
+
+    const removeOpenAi = await screen.findByRole("button", {
+      name: "Remove OpenAI",
+    });
+    expect(
+      screen.getByRole("button", { name: "Remove DeepSeek" }),
+    ).toBeTruthy();
+
+    // 3a. Open Remove OpenAI, then invalidate environment shared keys with refresh held pending -> confirm dispatch & display both block with 0 auth RPCs.
+    await user.click(removeOpenAi);
+    const warmPendingDialog = await screen.findByRole("dialog");
+    const warmPendingConfirm = within(warmPendingDialog).getByRole("button", {
+      name: "Remove",
+    });
+
+    keysMode = "warm_deferred_empty";
+    void harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    fireEvent.click(warmPendingConfirm);
+    expect(authCalls).toHaveLength(0);
+
+    await waitFor(() => {
+      expect(warmEmptyKeysRequested).toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+    });
+    expect(authCalls).toHaveLength(0);
+
+    keysMode = "empty";
+    heldWarmEmptyKeys.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
+    const removeOpenAiAgain = await screen.findByRole("button", {
+      name: "Remove OpenAI",
+    });
+
+    // 3b. Open Remove OpenAI, hold TanStack observer notifications, invalidate and let overlapping opencode/openai finish BEFORE clicking the still-rendered Confirm -> 0 auth RPCs.
+    await user.click(removeOpenAiAgain);
+    const fastDialog = await screen.findByRole("dialog");
+    const fastConfirmButton = within(fastDialog).getByRole("button", {
+      name: "Remove",
+    });
+
+    await holdingNotifications(async () => {
+      keysMode = "overlap";
+      await harness.queryClient.invalidateQueries({
+        queryKey: hostOverrideQueryKeys.environment("env-a"),
+      });
+      fireEvent.click(fastConfirmButton);
+    });
+    expect(authCalls).toHaveLength(0);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Remove OpenAI" }),
+      ).toBeNull();
+    });
+    const removeDeepSeek = await screen.findByRole("button", {
+      name: "Remove DeepSeek",
+    });
+    expect(removeDeepSeek).toBeTruthy();
+    expect(authCalls).toHaveLength(0);
+
+    // 4. Open Remove DeepSeek confirmation, then fail shared model-provider-keys on refresh -> confirmation closes and Remove is withheld on error with 0 auth RPCs.
+    await user.click(removeDeepSeek);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    keysMode = "error";
+    await harness.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+    });
+    expect(authCalls).toHaveLength(0);
   });
 });

@@ -83,7 +83,8 @@ export function HostEnvSegment(props: {
     () =>
       overrides
         .filter(
-          (row) => row.kind === "host_env_override" && row.key.startsWith(prefix),
+          (row) =>
+            row.kind === "host_env_override" && row.key.startsWith(prefix),
         )
         .sort((a, b) => a.key.localeCompare(b.key)),
     [overrides, prefix],
@@ -108,15 +109,24 @@ export function HostEnvSegment(props: {
   });
   const addNameRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
+  const lastFocusedSignatureRef = useRef<string | null>(null);
+  const targetFocusName =
+    focusKey === null ? null : stripPrefix(focusKey, prefix);
 
   useEffect(() => {
-    if (focusKey === null) return;
-    const node = rowRefs.current.get(focusKey);
+    if (targetFocusName === null) {
+      lastFocusedSignatureRef.current = null;
+      return;
+    }
+    const signature = `${hostId}\0${providerId}\0${targetFocusName}`;
+    if (lastFocusedSignatureRef.current === signature) return;
+    const node = rowRefs.current.get(targetFocusName);
     if (node !== undefined) {
+      lastFocusedSignatureRef.current = signature;
       node.scrollIntoView({ block: "nearest" });
       node.focus();
     }
-  }, [focusKey, envRows, addedRows]);
+  }, [addedRows, envRows, hostId, providerId, targetFocusName]);
 
   const clearDraftIfHere = (pressed: string, draftKey: string): void => {
     if (!scope.matches(pressed)) return;

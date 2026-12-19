@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { z } from "zod";
 import {
   listMcpServerNames,
   type HostOverrideRow,
+  type McpServerName,
 } from "@traycer-clients/shared/environment/host-overrides";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
@@ -28,7 +29,16 @@ import type {
   AntigravityAccountSelection,
   AntigravityAccountTabContext,
 } from "@/components/settings/panels/antigravity-account-selection";
+import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { cn } from "@/lib/utils";
+import {
+  closeIfSameScope,
+  resetHostFormOnSwitch,
+  useHostFormScope,
+  writeLocksScope,
+} from "./use-host-form-scope";
+
+const EMPTY_SERVERS: readonly McpServerName[] = [];
 
 const mcpToggleValueSchema = z.object({
   enabled: z.boolean(),
@@ -46,6 +56,113 @@ const envMcpItemSchema = z.object({
   offFor: z.array(z.string()).optional(),
 });
 
+function resolveTargetConnectorKey(
+  focusKey: string | null,
+  prefix: string,
+): string | null {
+  if (focusKey === null) return null;
+  if (focusKey.startsWith(prefix)) return focusKey.slice(prefix.length);
+  return focusKey;
+}
+
+function HostConnectorInlineAddForm(props: {
+  readonly addName: string;
+  readonly addTarget: string;
+  readonly pending: boolean;
+  readonly onNameChange: (value: string) => void;
+  readonly onTargetChange: (value: string) => void;
+  readonly onCommit: () => void;
+  readonly onCancel: () => void;
+}): ReactNode {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelRef = useRef(props.onCancel);
+  useEffect(() => {
+    cancelRef.current = props.onCancel;
+  }, [props.onCancel]);
+  useEffect(() => {
+    nameInputRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    const unregister = registerSettingsEscapeConsumer(() => {
+      const panel = containerRef.current;
+      if (panel === null || !panel.contains(document.activeElement)) {
+        return false;
+      }
+      cancelRef.current();
+      return true;
+    });
+    const panel = containerRef.current;
+    if (panel === null) return unregister;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelRef.current();
+      }
+    };
+    panel.addEventListener("keydown", handleKeyDown);
+    return () => {
+      panel.removeEventListener("keydown", handleKeyDown);
+      unregister();
+    };
+  }, []);
+
+  return (
+    <div
+      ref={containerRef}
+      className="flex flex-col gap-2 rounded-lg border border-border/60 p-3"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          ref={nameInputRef}
+          value={props.addName}
+          onChange={(event) => props.onNameChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") props.onCommit();
+          }}
+          placeholder="Name"
+          aria-label="Connector name"
+          size="sm"
+          autoComplete="off"
+          spellCheck={false}
+          className="min-w-0 flex-1"
+        />
+        <Input
+          value={props.addTarget}
+          onChange={(event) => props.onTargetChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") props.onCommit();
+          }}
+          placeholder="Command or URL"
+          aria-label="Connector command or URL"
+          font="mono"
+          size="sm"
+          autoComplete="off"
+          spellCheck={false}
+          className="min-w-0 flex-1"
+        />
+        <Button
+          type="button"
+          size="sm"
+          disabled={props.pending || props.addName.trim().length === 0}
+          onClick={props.onCommit}
+        >
+          Add
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function HostConnectorsSegment(props: {
   readonly environmentId: string | null;
   readonly hostId: string;
@@ -53,6 +170,8 @@ export function HostConnectorsSegment(props: {
   readonly environmentName: string;
   readonly providerId: ProviderId;
   readonly canEdit: boolean;
+  readonly focusKey: string | null;
+  readonly overridesReady: boolean;
   readonly envItems: readonly ConfigurationItem[];
   readonly overrides: readonly HostOverrideRow[];
   readonly antigravityContext: AntigravityAccountTabContext | null;
@@ -65,6 +184,8 @@ export function HostConnectorsSegment(props: {
     environmentName,
     providerId,
     canEdit,
+    focusKey,
+    overridesReady,
     envItems,
     overrides,
     antigravityContext,
@@ -93,7 +214,20 @@ export function HostConnectorsSegment(props: {
   const [adding, setAdding] = useState(false);
   const [addName, setAddName] = useState("");
   const [addTarget, setAddTarget] = useState("");
-  const addInputRef = useRef<HTMLInputElement | null>(null);
+  const addTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLLIElement>());
+  const lastFocusedSignatureRef = useRef<string | null>(null);
+
+  const scope = useHostFormScope(
+    `${environmentId ?? ""}\0${hostId}\0${providerId}`,
+  );
+  const [writeScope, setWriteScope] = useState<string | null>(null);
+  const locked = writeLocksScope(scope, pending, writeScope);
+  resetHostFormOnSwitch(scope, () => {
+    setAdding(false);
+    setAddName("");
+    setAddTarget("");
+  });
 
   const toggleOverrideByServerId = useMemo(() => {
     const map = new Map<string, HostOverrideRow>();
@@ -118,7 +252,7 @@ export function HostConnectorsSegment(props: {
     return map;
   }, [envItems, harnessId]);
 
-  const envServers = serversQuery.data ?? [];
+  const envServers = serversQuery.data ?? EMPTY_SERVERS;
   const addedServers = useMemo(
     () =>
       overrides
@@ -129,12 +263,48 @@ export function HostConnectorsSegment(props: {
     [overrides, prefix],
   );
 
+  const targetConnectorKey = resolveTargetConnectorKey(focusKey, prefix);
+
+  useEffect(() => {
+    if (targetConnectorKey === null) {
+      lastFocusedSignatureRef.current = null;
+      return;
+    }
+    if (!overridesReady) return;
+    const signature = `${hostId}\0${providerId}\0${targetConnectorKey}`;
+    if (lastFocusedSignatureRef.current === signature) return;
+    const rowNode = rowRefs.current.get(targetConnectorKey);
+    if (rowNode !== undefined) {
+      lastFocusedSignatureRef.current = signature;
+      rowNode.scrollIntoView({ block: "nearest" });
+      const control =
+        rowNode.querySelector<HTMLElement>("[role='switch']:not(:disabled)") ??
+        rowNode;
+      control.focus();
+    }
+  }, [
+    addedServers,
+    envServers,
+    hostId,
+    overridesReady,
+    providerId,
+    targetConnectorKey,
+  ]);
+
+  const cancelAdd = (): void => {
+    setAdding(false);
+    setAddName("");
+    setAddTarget("");
+    queueMicrotask(() => addTriggerRef.current?.focus());
+  };
+
   const commitAdd = (): void => {
     const trimmed = addName.trim();
     if (!canEdit || environmentId === null || trimmed.length === 0) return;
+    const pressed = scope.capture();
+    setWriteScope(pressed);
     const target = addTarget.trim();
-    const isUrl =
-      target.startsWith("http://") || target.startsWith("https://");
+    const isUrl = target.startsWith("http://") || target.startsWith("https://");
     putOverride.mutate(
       {
         environmentId,
@@ -153,9 +323,11 @@ export function HostConnectorsSegment(props: {
       {
         onSuccess: (answer) => {
           if (answer.outcome === "saved") {
-            setAdding(false);
-            setAddName("");
-            setAddTarget("");
+            closeIfSameScope(scope, pressed, () => {
+              setAdding(false);
+              setAddName("");
+              setAddTarget("");
+            });
           }
         },
       },
@@ -165,10 +337,7 @@ export function HostConnectorsSegment(props: {
   const totalCount = envServers.length + addedServers.length;
 
   return (
-    <div
-      className="flex flex-col gap-3"
-      data-testid="host-connectors-segment"
-    >
+    <div className="flex flex-col gap-3" data-testid="host-connectors-segment">
       {antigravityContext !== null && antigravitySelection !== null ? (
         <AntigravityAccountScopeBar
           context={antigravityContext}
@@ -183,14 +352,14 @@ export function HostConnectorsSegment(props: {
           Applies to every folder on this host.
         </p>
         <Button
+          ref={addTriggerRef}
           type="button"
           variant={isCloudHost ? "outline" : "default"}
           size="sm"
-          disabled={!canEdit || pending}
+          disabled={!canEdit || locked}
           data-testid="host-add-connector-button"
           onClick={() => {
             setAdding(true);
-            queueMicrotask(() => addInputRef.current?.focus());
           }}
         >
           <Plus className="size-3.5" aria-hidden />
@@ -199,55 +368,15 @@ export function HostConnectorsSegment(props: {
       </div>
 
       {adding ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              ref={addInputRef}
-              value={addName}
-              onChange={(event) => setAddName(event.target.value)}
-              placeholder="Name"
-              aria-label="Connector name"
-              size="sm"
-              autoComplete="off"
-              spellCheck={false}
-              className="min-w-0 flex-1"
-            />
-            <Input
-              value={addTarget}
-              onChange={(event) => setAddTarget(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") commitAdd();
-              }}
-              placeholder="Command or URL"
-              aria-label="Connector command or URL"
-              font="mono"
-              size="sm"
-              autoComplete="off"
-              spellCheck={false}
-              className="min-w-0 flex-1"
-            />
-            <Button
-              type="button"
-              size="sm"
-              disabled={pending || addName.trim().length === 0}
-              onClick={commitAdd}
-            >
-              Add
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setAdding(false);
-                setAddName("");
-                setAddTarget("");
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        </div>
+        <HostConnectorInlineAddForm
+          addName={addName}
+          addTarget={addTarget}
+          pending={locked}
+          onNameChange={setAddName}
+          onTargetChange={setAddTarget}
+          onCommit={commitAdd}
+          onCancel={cancelAdd}
+        />
       ) : null}
 
       {totalCount === 0 ? (
@@ -270,6 +399,16 @@ export function HostConnectorsSegment(props: {
             return (
               <li
                 key={server.id}
+                ref={(node) => {
+                  if (node !== null) {
+                    rowRefs.current.set(server.id, node);
+                    rowRefs.current.set(server.name, node);
+                  } else {
+                    rowRefs.current.delete(server.id);
+                    rowRefs.current.delete(server.name);
+                  }
+                }}
+                tabIndex={-1}
                 data-host-override-row={overrideRow !== null ? "" : undefined}
                 className={cn(
                   "flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5",
@@ -337,13 +476,20 @@ export function HostConnectorsSegment(props: {
           {addedServers.map((row) => {
             const name = row.key.slice(prefix.length);
             const parsed = hostMcpServerValueSchema.safeParse(row.value);
-            const enabled = parsed.success ? (parsed.data.enabled ?? true) : true;
+            const enabled = parsed.success
+              ? (parsed.data.enabled ?? true)
+              : true;
             const detail = parsed.success
               ? (parsed.data.url ?? parsed.data.command ?? "")
               : "";
             return (
               <li
                 key={`added:${row.key}`}
+                ref={(node) => {
+                  if (node !== null) rowRefs.current.set(name, node);
+                  else rowRefs.current.delete(name);
+                }}
+                tabIndex={-1}
                 data-host-override-row=""
                 className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >

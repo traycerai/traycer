@@ -86,7 +86,11 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           { kind: "shell", key: "shell", effectiveEnvOs: "linux" },
           { kind: "host_variable", key: "LOCAL_PORT", effectiveEnvOs: null },
           { kind: "variable", key: "API_URL", effectiveEnvOs: "any" },
-          { kind: "host_skill", key: "codex:docs-search", effectiveEnvOs: null },
+          {
+            kind: "host_skill",
+            key: "codex:docs-search",
+            effectiveEnvOs: null,
+          },
           {
             kind: "skill_provider_toggle",
             key: "claude:store:skill-1",
@@ -117,7 +121,11 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
             key: "claude",
             effectiveEnvOs: null,
           },
-          { kind: "host_env_override", key: "codex:EXTRA", effectiveEnvOs: null },
+          {
+            kind: "host_env_override",
+            key: "codex:EXTRA",
+            effectiveEnvOs: null,
+          },
           {
             kind: "env_override",
             key: "claude:DEBUG",
@@ -138,7 +146,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
     expect(mapped[0]?.entries).toEqual([
       {
         kind: "host_env_override",
-        key: "codex:EXTRA",
+        key: "EXTRA",
         harnessId: "codex",
         tab: "providers",
         segment: "env",
@@ -146,7 +154,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "mcp_server_toggle",
-        key: "codex:srv-1",
+        key: "srv-1",
         harnessId: "codex",
         tab: "providers",
         segment: "connectors",
@@ -154,7 +162,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "host_skill",
-        key: "codex:docs-search",
+        key: "docs-search",
         harnessId: "codex",
         tab: "providers",
         segment: "skills",
@@ -178,7 +186,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "env_override",
-        key: "claude:DEBUG",
+        key: "DEBUG",
         harnessId: "claude",
         tab: "providers",
         segment: "env",
@@ -194,7 +202,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "skill_provider_toggle",
-        key: "claude:builtin:code-review",
+        key: "builtin:code-review",
         harnessId: "claude",
         tab: "providers",
         segment: "skills",
@@ -202,7 +210,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "skill_provider_toggle",
-        key: "claude:store:skill-1",
+        key: "store:skill-1",
         harnessId: "claude",
         tab: "providers",
         segment: "skills",
@@ -210,7 +218,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "model_provider_config",
-        key: "opencode:openai",
+        key: "openai",
         harnessId: "opencode",
         tab: "providers",
         segment: "model-providers",
@@ -218,7 +226,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
       {
         kind: "host_mcp_server",
-        key: "opencode:local-db",
+        key: "local-db",
         harnessId: "opencode",
         tab: "providers",
         segment: "connectors",
@@ -342,15 +350,14 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
 
-    vi.spyOn(withRefs.auth, "skillsRequest").mockImplementation(
-      (route) =>
-        Promise.resolve({
-          kind: "answered",
-          status: 200,
-          text: JSON.stringify(
-            route === "list" ? skillListFixture() : { skills: [] },
-          ),
-        }),
+    vi.spyOn(withRefs.auth, "skillsRequest").mockImplementation((route) =>
+      Promise.resolve({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify(
+          route === "list" ? skillListFixture() : { skills: [] },
+        ),
+      }),
     );
 
     withRefs.cloudResponses.set(
@@ -395,7 +402,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       expect(second.result.current.data?.[0]?.entries).toEqual([
         {
           kind: "mcp_server_toggle",
-          key: "codex:srv-1",
+          key: "srv-1",
           harnessId: "codex",
           tab: "providers",
           segment: "connectors",
@@ -403,7 +410,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
         },
         {
           kind: "skill_provider_toggle",
-          key: "claude:store:skill-1",
+          key: "store:skill-1",
           harnessId: "claude",
           tab: "providers",
           segment: "skills",

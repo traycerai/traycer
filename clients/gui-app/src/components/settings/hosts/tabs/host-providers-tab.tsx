@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import {
   harnessIdOfOverride,
+  overrideKeyName,
   type HostOverrideKind,
   type HostOverrideRow,
 } from "@traycer-clients/shared/environment/host-overrides";
@@ -38,8 +40,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import {
   resolveCloudProviderEnabled,
   useEnvironmentItemsByIdQuery,
@@ -54,7 +58,10 @@ import {
 import { cn } from "@/lib/utils";
 import type { HostProviderSegment } from "@/stores/settings/hosts-page-store";
 import "@/components/settings/environment/host-overrides.css";
-import { HostCliSegment } from "./providers/host-cli-segment";
+import {
+  HostCliSegment,
+  HostProviderFocusKeyProvider,
+} from "./providers/host-cli-segment";
 import { HostConnectorsSegment } from "./providers/host-connectors-segment";
 import { HostEnvSegment } from "./providers/host-env-segment";
 import { HostPluginsSegment } from "./providers/host-plugins-segment";
@@ -116,12 +123,57 @@ function segmentsForProvider(
   );
 }
 
-function resolveActiveProvider(
-  requested: string | null,
-  enabledProviders: readonly ProviderId[],
-): ProviderId {
-  if (requested === null) return enabledProviders[0];
-  return enabledProviders.find((id) => id === requested) ?? enabledProviders[0];
+function matchesOverrideFocusKey(
+  row: HostOverrideRow,
+  focusKey: string,
+): boolean {
+  const normalized = overrideKeyName(row.kind, row.key);
+  return (
+    normalized === focusKey ||
+    row.key === focusKey ||
+    (row.kind === "skill_provider_toggle" &&
+      (normalized === `store:${focusKey}` ||
+        normalized === `builtin:${focusKey}`))
+  );
+}
+
+function resolveActiveProvider(args: {
+  readonly requested: string | null;
+  readonly requestedSegment: HostProviderSegment | null;
+  readonly focusKey: string | null;
+  readonly enabledProviders: readonly ProviderId[];
+  readonly overrides: readonly HostOverrideRow[];
+}): ProviderId {
+  const { requested, requestedSegment, focusKey, enabledProviders, overrides } =
+    args;
+  if (requested !== null) {
+    const mapped = providerIdOfHarness(requested) ?? requested;
+    return enabledProviders.find((id) => id === mapped) ?? enabledProviders[0];
+  }
+  if (requestedSegment !== null && overrides.length > 0) {
+    if (focusKey !== null) {
+      const byFocus = enabledProviders.find((pid) => {
+        const hid = harnessIdOfProvider(pid);
+        return overrides.some(
+          (row) =>
+            SEGMENT_BY_KIND[row.kind] === requestedSegment &&
+            harnessIdOfOverride(row.kind, row.key) === hid &&
+            matchesOverrideFocusKey(row, focusKey),
+        );
+      });
+      if (byFocus !== undefined) return byFocus;
+    }
+    const bySegment = enabledProviders.find((pid) => {
+      const hid = harnessIdOfProvider(pid);
+      return overrides.some(
+        (row) =>
+          SEGMENT_BY_KIND[row.kind] === requestedSegment &&
+          harnessIdOfOverride(row.kind, row.key) === hid,
+      );
+    });
+    if (bySegment !== undefined) return bySegment;
+  }
+  return enabledProviders[0];
 }
 
 function resolveActiveSegment(
@@ -346,13 +398,15 @@ function HostProviderActiveSegment(props: {
   readonly hostId: string;
   readonly canEdit: boolean;
   readonly focusKey: string | null;
+  readonly overridesReady: boolean;
   readonly activeProvider: ProviderId;
   readonly activeHarnessId: string;
-  readonly meta: ReturnTypeOfUseHostTabMeta;
+  readonly meta: HostTabMetaView;
   readonly envItems: readonly ConfigurationItem[];
   readonly overrides: readonly HostOverrideRow[];
   readonly readiness: HostLiveReadiness;
   readonly liveState: ProviderCliState | null;
+  readonly liveStateLoading: boolean;
   readonly nativeModelProviders: readonly HostNativeModelProvider[];
   readonly antigravityContext: AntigravityAccountTabContext | null;
   readonly antigravitySelection: AntigravityAccountSelection | null;
@@ -422,7 +476,12 @@ function HostProviderActiveSegment(props: {
             hostDisplayName: props.meta.hostDisplayName,
             environmentName: props.meta.environmentName,
             overrides: props.overrides,
+            focusKey: props.focusKey,
+            overridesReady: props.overridesReady,
             nativeProviders: props.nativeModelProviders,
+            liveClient: props.readiness.liveReadable
+              ? props.readiness.client
+              : null,
             offlineNote: props.readiness.offlineNote,
           }}
         />
@@ -436,6 +495,8 @@ function HostProviderActiveSegment(props: {
           environmentName={props.meta.environmentName}
           providerId={props.activeProvider}
           canEdit={props.canEdit}
+          focusKey={props.focusKey}
+          overridesReady={props.overridesReady}
           envItems={props.envItems}
           overrides={props.overrides}
           antigravityContext={props.antigravityContext}
@@ -446,9 +507,13 @@ function HostProviderActiveSegment(props: {
       return (
         <HostPluginsSegment
           isCloudHost
+          environmentId={props.environmentId}
+          hostId={props.hostId}
           providerId={props.activeProvider}
           canEdit={props.canEdit}
           readiness={props.readiness}
+          liveState={props.liveState}
+          liveStateLoading={props.liveStateLoading}
           antigravityContext={props.antigravityContext}
           antigravitySelection={props.antigravitySelection}
         />
@@ -462,9 +527,12 @@ function HostProviderActiveSegment(props: {
           environmentName={props.meta.environmentName}
           providerId={props.activeProvider}
           canEdit={props.canEdit}
+          focusKey={props.focusKey}
+          overridesReady={props.overridesReady}
           envItems={props.envItems}
           overrides={props.overrides}
           readiness={props.readiness}
+          liveState={props.liveState}
           antigravityContext={props.antigravityContext}
           antigravitySelection={props.antigravitySelection}
         />
@@ -472,7 +540,7 @@ function HostProviderActiveSegment(props: {
   }
 }
 
-interface ReturnTypeOfUseHostTabMeta {
+interface HostTabMetaView {
   readonly hostName: string;
   readonly hostDisplayName: string;
   readonly hostOs: "linux" | "macos" | "windows" | null;
@@ -486,8 +554,17 @@ interface ReturnTypeOfUseHostTabMeta {
  * (works offline and on suspended sandboxes with zero wakes) and host-live
  * reads (only when the host is already online/awake).
  */
+function isCloudQuerySettled(
+  query: { readonly isSuccess: boolean; readonly isFetching: boolean },
+  isInvalidated: boolean | undefined,
+): boolean {
+  return query.isSuccess && !query.isFetching && isInvalidated !== true;
+}
+
 export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const { environmentId, hostId, canEdit, focusKey, onSelect } = props;
+  const queryClient = useQueryClient();
+  const viewerId = useCloudChatViewerId();
   const meta = useHostTabMeta({ environmentId, hostId });
   const readiness = useHostLiveReadiness({ environmentId, hostId });
   const envItemsQuery = useEnvironmentItemsByIdQuery({
@@ -537,12 +614,22 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     return list.length > 0 ? list : (["claude-code"] as const);
   }, [envItems, hasExistingAuth]);
 
-  const activeProvider = resolveActiveProvider(
-    props.providerId,
+  const activeProvider = resolveActiveProvider({
+    requested: props.providerId,
+    requestedSegment: props.segment,
+    focusKey,
     enabledProviders,
-  );
+    overrides,
+  });
   const availableSegments = segmentsForProvider(activeProvider);
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
+
+  const liveState = resolveLiveProviderState({
+    liveReadable: readiness.liveReadable,
+    data: liveProvidersQuery.data,
+    activeProvider,
+    antigravityTabsAllowed,
+  });
 
   // Strictly host-live native OpenCode model-provider discovery (zero dials/wakes).
   const liveModelProvidersQuery = useHostQuery<
@@ -563,7 +650,15 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     },
   });
 
-  const nativeModelProviders = useMemo<readonly HostNativeModelProvider[]>(() => {
+  const hostSupportsModelProviderDisconnect =
+    liveState !== null &&
+    liveState.nativeCapabilities.modelProviders?.actions.includes(
+      "disconnect",
+    ) === true;
+
+  const nativeModelProviders = useMemo<
+    readonly HostNativeModelProvider[]
+  >(() => {
     const result = liveModelProvidersQuery.data?.result;
     if (!readiness.liveReadable || result === undefined || !result.ok) {
       return [];
@@ -577,21 +672,23 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
           entry.source !== null
             ? sourceBadgeLabel(entry.source, entry.configDeclaredCustom)
             : "OAuth",
+        canDisconnect:
+          hostSupportsModelProviderDisconnect &&
+          entry.source !== "env" &&
+          entry.canDisconnect,
+        configDeclaredCustom: entry.configDeclaredCustom,
       }));
-  }, [liveModelProvidersQuery.data, readiness.liveReadable]);
+  }, [
+    hostSupportsModelProviderDisconnect,
+    liveModelProvidersQuery.data,
+    readiness.liveReadable,
+  ]);
 
   const activeHarnessId = harnessIdOfProvider(activeProvider);
   const { countsByProvider, countsBySegment } = computeOverrideCounts(
     overrides,
     activeHarnessId,
   );
-
-  const liveState = resolveLiveProviderState({
-    liveReadable: readiness.liveReadable,
-    data: liveProvidersQuery.data,
-    activeProvider,
-    antigravityTabsAllowed,
-  });
 
   const antigravityContext = buildAntigravityContext({
     liveReadable: readiness.liveReadable,
@@ -604,9 +701,23 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     hostName: meta.hostName,
   });
 
-  const antigravitySelection = antigravityAccountSelectionFor(antigravityContext);
+  const antigravitySelection =
+    antigravityAccountSelectionFor(antigravityContext);
 
   if (environmentId === null) return null;
+
+  const overridesCacheState = queryClient.getQueryState(
+    hostOverrideQueryKeys.host(environmentId, hostId, viewerId),
+  );
+  const overridesReady = isCloudQuerySettled(
+    overridesQuery,
+    overridesCacheState?.isInvalidated,
+  );
+  const envItemsReady = isCloudQuerySettled(envItemsQuery, false);
+  // Hoisted out of JSX so `react/jsx-no-leaked-render` never rewrites `&&` to `... ? ... : null`.
+  const liveStateLoading =
+    liveProvidersActive &&
+    (liveProvidersQuery.isLoading || liveProvidersQuery.isPending);
 
   return (
     <div className="flex flex-col gap-4" data-testid="host-providers-tab">
@@ -659,23 +770,32 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
       </div>
 
       <div>
-        <HostProviderActiveSegment
-          activeSegment={activeSegment}
-          environmentId={environmentId}
-          hostId={hostId}
-          canEdit={canEdit}
+        <HostProviderFocusKeyProvider
           focusKey={focusKey}
-          activeProvider={activeProvider}
-          activeHarnessId={activeHarnessId}
-          meta={meta}
-          envItems={envItems}
-          overrides={overrides}
-          readiness={readiness}
-          liveState={liveState}
-          nativeModelProviders={nativeModelProviders}
-          antigravityContext={antigravityContext}
-          antigravitySelection={antigravitySelection}
-        />
+          overridesReady={overridesReady}
+          envItemsReady={envItemsReady}
+        >
+          <HostProviderActiveSegment
+            key={`${environmentId}\0${hostId}\0${activeProvider}\0${activeSegment}`}
+            activeSegment={activeSegment}
+            environmentId={environmentId}
+            hostId={hostId}
+            canEdit={canEdit}
+            focusKey={focusKey}
+            overridesReady={overridesReady}
+            activeProvider={activeProvider}
+            activeHarnessId={activeHarnessId}
+            meta={meta}
+            envItems={envItems}
+            overrides={overrides}
+            readiness={readiness}
+            liveState={liveState}
+            liveStateLoading={liveStateLoading}
+            nativeModelProviders={nativeModelProviders}
+            antigravityContext={antigravityContext}
+            antigravitySelection={antigravitySelection}
+          />
+        </HostProviderFocusKeyProvider>
       </div>
     </div>
   );
