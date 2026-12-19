@@ -147,7 +147,7 @@ test("a folder that failed asks what to do", async ({ page }, testInfo) => {
   await openTask(page, "problem");
   const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
   await expect(dialog.getByTestId("task-move-problem")).toHaveText(
-    "acme/web could not be brought to build-box-01.",
+    "web could not be brought to build-box-01.",
   );
   await expect(
     dialog.getByRole("button", { name: "Move it without code" }),
@@ -221,7 +221,7 @@ test("a finished move says where it went", async ({ page }, testInfo) => {
   const dialog = page.getByRole("dialog", { name: "Moved to Acme Platform" });
   await expect(dialog).toContainText("Moved to Acme Platform");
   await expect(dialog).toContainText(
-    "Acme Platform owns this task and pays for it from now on. 5 agents now run on build-box-01. acme/web moved without its code.",
+    "Acme Platform owns this task and pays for it from now on. 5 agents now run on build-box-01. web moved without its code.",
   );
   await expect(dialog).not.toContainText("Lost access");
   await expect(page.getByTestId("sample-composer")).toContainText(
@@ -428,6 +428,42 @@ test("a move to Personal names a computer that is on but not in Personal, and th
   await expect(change).toContainText("Its own copy, if it has one");
   await expect(change).not.toContainText("Clone");
   await picture(page, testInfo, "person-local-change");
+});
+
+test("two agents in two copies of one repository read as one folder, told apart by branch in Change", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "copies");
+  await expect(dialog).toContainText("5 agents and their 2 folders");
+  await expect(dialog.getByTestId("task-move-unpushed")).toContainText(
+    "3 commits and 7 files in checkout-api",
+  );
+  await picture(page, testInfo, "copies");
+
+  const change = await open(page, "copies-change");
+  const rows = change.getByTestId("task-move-folder");
+  await expect(rows.nth(0)).toContainText("checkout-api · fix/p99-latency");
+  await expect(rows.nth(1)).toContainText("checkout-api · bisect-deploys");
+  await picture(page, testInfo, "copies-change");
+
+  // A long repository name gives way; each copy's branch stays whole.
+  const long = await open(page, "copies-long-change");
+  const longRows = long.getByTestId("task-move-folder");
+  for (const [index, branch] of [
+    "fix/p99-latency",
+    "bisect-deploys",
+  ].entries()) {
+    const copy = longRows.nth(index).getByTestId("task-move-folder-copy");
+    await expect(copy).toHaveText(` · ${branch}`);
+    const box = await copy.boundingBox();
+    const row = await longRows.nth(index).boundingBox();
+    if (box === null || row === null) throw new Error("expected the row");
+    expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width);
+    expect(
+      await copy.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+  }
+  await picture(page, testInfo, "copies-long-change");
 });
 
 test("the two notices: a request waits for an answer, an end opens the task", async ({

@@ -10,6 +10,7 @@ import { ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   DialogContent,
   DialogDescription,
@@ -637,9 +638,28 @@ export function TaskMoveChangeView(props: {
                   data-testid="task-move-folder"
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">
-                      {folder.name}
-                    </span>
+                    {/* A long repository name shrinks; the copy's branch,
+                        which tells two copies apart, never does. */}
+                    <TooltipWrapper
+                      label={folder.name}
+                      side="top"
+                      sideOffset={undefined}
+                      align="start"
+                    >
+                      <span className="flex min-w-0 font-medium">
+                        <span className="truncate">
+                          {folder.repositoryName}
+                        </span>
+                        {folder.copyName === null ? null : (
+                          <span
+                            className="shrink-0 whitespace-pre"
+                            data-testid="task-move-folder-copy"
+                          >
+                            {` · ${folder.copyName}`}
+                          </span>
+                        )}
+                      </span>
+                    </TooltipWrapper>
                     <Sub>{folder.sub}</Sub>
                   </span>
                   <span className="flex w-full max-w-60 justify-end">
@@ -658,7 +678,7 @@ export function TaskMoveChangeView(props: {
                         value={folder.answer ?? ""}
                         onValueChange={(value) => {
                           if (value === "bring" || value === "leave") {
-                            props.onFolderAnswer(folder.folderKey, value);
+                            props.onFolderAnswer(folder.answerKey, value);
                           }
                         }}
                       >

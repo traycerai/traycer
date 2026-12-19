@@ -201,7 +201,10 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
  * - `cloudCopyChatIds`: chats that move from their last synced copy, because
  *   their computer is off or cannot take part in a move.
  * - `folders`: one answer per source folder, by its computer and its path
- *   there; `repo`: the repo its remote names, `null` when it has none;
+ *   there (`folderPath`: the directory its agents work in, a worktree or the
+ *   workspace itself); `workspacePath`: the task's workspace it belongs to,
+ *   as the computer reported it, which proves the folder is the task's;
+ *   `repo`: the repo its remote names, `null` when it has none;
  *   `bring: false` moves its agents without its code.
  * - `bringUnpushedWork`: commits, edits and new files no remote holds travel.
  */
@@ -220,6 +223,7 @@ export const taskMovePlanSchema = lazySchema(() =>
         z.object({
           sourceHostId: idSchema,
           folderPath: pathSchema,
+          workspacePath: pathSchema,
           repo: taskRepoIdentifierSchema.nullable(),
           bring: z.boolean(),
         }),
@@ -397,6 +401,13 @@ export const taskMoveSchema = lazySchema(() =>
         z.object({
           sourceHostId: idSchema,
           folderPath: pathSchema,
+          // The task's workspace the folder belongs to, the repo its remote
+          // names (`null` for none) and the branch its source had checked
+          // out when it packed it (`null` before, or detached): the names
+          // the folder is shown by.
+          workspacePath: pathSchema,
+          repo: taskRepoIdentifierSchema.nullable(),
+          branch: z.string().min(1).max(255).nullable(),
           state: lenient(TASK_MOVE_FOLDER_STATES, "unknown"),
         }),
       )

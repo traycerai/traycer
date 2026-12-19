@@ -181,6 +181,7 @@ const INPUTS: MoveInputs = {
         folders: [
           {
             folderPath: "/Users/anurag/code/checkout-api",
+            workspacePath: "/Users/anurag/code/checkout-api",
             repo: { owner: "acme", repo: "checkout-api" },
             branch: "fix/p99-latency",
             unpushedCommits: 3,
@@ -190,6 +191,7 @@ const INPUTS: MoveInputs = {
           },
           {
             folderPath: "/Users/anurag/code/web",
+            workspacePath: "/Users/anurag/code/web",
             repo: { owner: "acme", repo: "web" },
             branch: "main",
             unpushedCommits: 0,
@@ -199,6 +201,7 @@ const INPUTS: MoveInputs = {
           },
           {
             folderPath: "/Users/anurag/code/latency-notes",
+            workspacePath: "/Users/anurag/code/latency-notes",
             repo: null,
             branch: null,
             unpushedCommits: 0,
@@ -372,6 +375,75 @@ const NOT_BROUGHT_INPUTS: MoveInputs = {
         },
 };
 
+const COPY_FIX =
+  "/Users/anurag/.traycer/worktrees/checkout-api/fix-p99-latency";
+const COPY_BISECT =
+  "/Users/anurag/.traycer/worktrees/checkout-api/bisect-deploys";
+
+/**
+ * Two agents each in its own copy of checkout-api (one per branch): one
+ * repository to the person, told apart by branch in Change.
+ */
+const COPIES_INPUTS: MoveInputs = {
+  ...INPUTS,
+  sources: INPUTS.sources.map((source) =>
+    source.state !== "ok"
+      ? source
+      : {
+          ...source,
+          facts: {
+            chats: source.facts.chats.map((chat) => {
+              if (chat.chatId === "a1")
+                return { ...chat, folderPaths: [COPY_FIX] };
+              if (chat.chatId === "a2") {
+                return { ...chat, folderPaths: [COPY_BISECT] };
+              }
+              return chat;
+            }),
+            folders: source.facts.folders.flatMap((folder) =>
+              folder.folderPath !== "/Users/anurag/code/checkout-api"
+                ? [folder]
+                : [
+                    { ...folder, folderPath: COPY_FIX },
+                    {
+                      ...folder,
+                      folderPath: COPY_BISECT,
+                      branch: "bisect-deploys",
+                      editedFiles: 1,
+                      newFiles: 0,
+                    },
+                  ],
+            ),
+          },
+        },
+  ),
+};
+
+/** The same two copies of a repository with a 62-character name. */
+const LONG_COPIES_INPUTS: MoveInputs = {
+  ...COPIES_INPUTS,
+  sources: COPIES_INPUTS.sources.map((source) =>
+    source.state !== "ok"
+      ? source
+      : {
+          ...source,
+          facts: {
+            ...source.facts,
+            folders: source.facts.folders.map((folder) =>
+              folder.folderPath === COPY_FIX ||
+              folder.folderPath === COPY_BISECT
+                ? {
+                    ...folder,
+                    workspacePath:
+                      "/Users/anurag/code/checkout-api-service-for-the-payments-team-in-the-eu-region-01",
+                  }
+                : folder,
+            ),
+          },
+        },
+  ),
+};
+
 /**
  * A folder whose computer cannot send code to the target: a repository's
  * unpushed work stays, a folder with no remote stays whole.
@@ -478,12 +550,18 @@ function sampleMove(
 const FOLDERS_READY: TaskMove["folders"] = [
   {
     sourceHostId: LAPTOP,
-    folderPath: "/Users/anurag/code/checkout-api",
+    folderPath: COPY_FIX,
+    workspacePath: "/Users/anurag/code/checkout-api",
+    repo: { owner: "acme", repo: "checkout-api" },
+    branch: "fix/p99-latency",
     state: "ready",
   },
   {
     sourceHostId: LAPTOP,
     folderPath: "/Users/anurag/code/web",
+    workspacePath: "/Users/anurag/code/web",
+    repo: { owner: "acme", repo: "web" },
+    branch: "main",
     state: "ready",
   },
 ];
@@ -499,12 +577,14 @@ const PLAN: TaskMovePlan = {
     {
       sourceHostId: LAPTOP,
       folderPath: "/Users/anurag/code/checkout-api",
+      workspacePath: "/Users/anurag/code/checkout-api",
       repo: { owner: "acme", repo: "checkout-api" },
       bring: true,
     },
     {
       sourceHostId: LAPTOP,
       folderPath: "/Users/anurag/code/web",
+      workspacePath: "/Users/anurag/code/web",
       repo: { owner: "acme", repo: "web" },
       bring: true,
     },
@@ -532,6 +612,9 @@ const WEB_PACKED: TaskMove["folders"] = [
   {
     sourceHostId: LAPTOP,
     folderPath: "/Users/anurag/code/web",
+    workspacePath: "/Users/anurag/code/web",
+    repo: { owner: "acme", repo: "web" },
+    branch: "main",
     state: "packed",
   },
 ];
@@ -548,6 +631,9 @@ const MOVE_DONE_BASE = sampleMove(
     {
       sourceHostId: LAPTOP,
       folderPath: "/Users/anurag/code/web",
+      workspacePath: "/Users/anurag/code/web",
+      repo: { owner: "acme", repo: "web" },
+      branch: "main",
       state: "skipped",
     },
   ],
@@ -573,6 +659,9 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
         {
           sourceHostId: LAPTOP,
           folderPath: "/Users/anurag/code/web",
+          workspacePath: "/Users/anurag/code/web",
+          repo: { owner: "acme", repo: "web" },
+          branch: "main",
           state: "failed",
         },
       ],
@@ -970,26 +1059,35 @@ export function Fixture(): ReactElement {
   return <OverviewFixture />;
 }
 
+/** The overview states whose facts differ from `INPUTS`. */
+const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
+  ["to-person", PERSON_INPUTS],
+  ["team-source", TEAM_INPUTS],
+  ["sub-agents", SUB_AGENT_INPUTS],
+  ["not-brought", NOT_BROUGHT_INPUTS],
+  ["person-repos", PERSON_REPOS_INPUTS],
+  ["no-common-owner", NO_COMMON_OWNER_INPUTS],
+  ["copies", COPIES_INPUTS],
+  ["copies-change", COPIES_INPUTS],
+  ["copies-long-change", LONG_COPIES_INPUTS],
+  ["person-local", PERSON_LOCAL_INPUTS],
+  ["person-local-change", PERSON_LOCAL_INPUTS],
+]);
+
 function OverviewFixture(): ReactElement {
   const [choices, setChoices] = useState<MoveChoices>(
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );
-  let inputs = INPUTS;
-  if (STATE === "to-person") inputs = PERSON_INPUTS;
-  if (STATE === "team-source") inputs = TEAM_INPUTS;
-  if (STATE === "sub-agents") inputs = SUB_AGENT_INPUTS;
-  if (STATE === "not-brought") inputs = NOT_BROUGHT_INPUTS;
-  if (STATE === "person-repos") inputs = PERSON_REPOS_INPUTS;
-  if (STATE === "no-common-owner") inputs = NO_COMMON_OWNER_INPUTS;
-  if (STATE === "person-local" || STATE === "person-local-change") {
-    inputs = PERSON_LOCAL_INPUTS;
-  }
+  const inputs = OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
   const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>
       <Dialog open>
         <TaskMoveDialogContent closeDisabled={false}>
-          {STATE === "change" || STATE === "person-local-change" ? (
+          {STATE === "change" ||
+          STATE === "person-local-change" ||
+          STATE === "copies-change" ||
+          STATE === "copies-long-change" ? (
             <TaskMoveChangeView
               teamName={inputs.teamName}
               overview={overview}

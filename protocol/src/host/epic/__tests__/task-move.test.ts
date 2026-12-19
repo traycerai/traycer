@@ -30,12 +30,13 @@ describe("task move host methods", () => {
     },
   );
 
-  it("carries a folder whose unpushed work could not be counted", () => {
+  it("carries a worktree folder with the workspace it belongs to, and one whose unpushed work could not be counted", () => {
     const facts = epicMoveSourceFactsResponseSchema.parse({
       chats: [],
       folders: [
         {
-          folderPath: "/code/web",
+          folderPath: "/worktrees/web/fix-login",
+          workspacePath: "/code/web",
           repo: { owner: "acme", repo: "web" },
           branch: "main",
           unpushedCommits: 0,
@@ -45,7 +46,11 @@ describe("task move host methods", () => {
         },
       ],
     });
-    expect(facts.folders[0]?.limits).toEqual(["not-checked"]);
+    expect(facts.folders[0]).toMatchObject({
+      folderPath: "/worktrees/web/fix-login",
+      workspacePath: "/code/web",
+      limits: ["not-checked"],
+    });
   });
 });
 
@@ -62,13 +67,15 @@ describe("task move cloud routes", () => {
         folders: [
           {
             sourceHostId: "host-1",
-            folderPath: "/code/web",
+            folderPath: "/worktrees/web/fix-login",
+            workspacePath: "/code/web",
             repo: { owner: "acme", repo: "web" },
             bring: true,
           },
           {
             sourceHostId: "host-1",
             folderPath: "/code/notes",
+            workspacePath: "/code/notes",
             repo: null,
             bring: false,
           },
@@ -84,6 +91,24 @@ describe("task move cloud routes", () => {
       taskMoveStartRequestSchema.safeParse({ ...start, moveId: "move-1" })
         .success,
     ).toBe(false);
+    // A folder must name the task's workspace it belongs to.
+    expect(
+      taskMoveStartRequestSchema.safeParse({
+        ...start,
+        moveId: MOVE_ID,
+        plan: {
+          ...start.plan,
+          folders: [
+            {
+              sourceHostId: "host-1",
+              folderPath: "/code/web",
+              repo: null,
+              bring: true,
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it("refuses a move request aimed at a team instead of a person", () => {
@@ -92,6 +117,44 @@ describe("task move cloud routes", () => {
         taskId: "task-1",
         moveId: MOVE_ID,
         to: { kind: "team", environmentId: "env-2" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("names each folder of a move by its workspace, repo and branch, and refuses one without them", () => {
+    const move = {
+      moveId: MOVE_ID,
+      from: { kind: "personal", userId: "user-1" },
+      to: { kind: "team", environmentId: "env-1" },
+      targetHostId: "host-2",
+      state: "preparing",
+      endReason: null,
+      chats: [],
+    };
+    const folder = {
+      sourceHostId: "host-1",
+      folderPath: "/worktrees/web/fix-login",
+      workspacePath: "/code/web",
+      repo: { owner: "acme", repo: "web" },
+      branch: null,
+      state: "pending",
+    };
+    expect(
+      taskMoveResponseSchema.parse({ move: { ...move, folders: [folder] } })
+        .move?.folders,
+    ).toEqual([folder]);
+    expect(
+      taskMoveResponseSchema.safeParse({
+        move: {
+          ...move,
+          folders: [
+            {
+              sourceHostId: "host-1",
+              folderPath: "/code/web",
+              state: "pending",
+            },
+          ],
+        },
       }).success,
     ).toBe(false);
   });

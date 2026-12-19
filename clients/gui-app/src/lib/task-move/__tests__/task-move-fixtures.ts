@@ -63,6 +63,7 @@ export const INPUTS: MoveInputs = {
         folders: [
           {
             folderPath: "/code/checkout-api",
+            workspacePath: "/code/checkout-api",
             repo: { owner: "acme", repo: "checkout-api" },
             branch: "fix/p99",
             unpushedCommits: 3,
@@ -72,6 +73,7 @@ export const INPUTS: MoveInputs = {
           },
           {
             folderPath: "/code/latency-notes",
+            workspacePath: "/code/latency-notes",
             repo: null,
             branch: null,
             unpushedCommits: 0,

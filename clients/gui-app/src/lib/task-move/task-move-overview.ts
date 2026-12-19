@@ -8,7 +8,7 @@ import type {
   TaskMovePreviewResponse,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
-import { basenameOfPath } from "@/lib/path";
+import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 
 /**
  * The move overview, worked out from what the app read: the task's chats,
@@ -169,6 +169,15 @@ export interface PrivateAgentRow {
 
 export interface FolderRow {
   readonly folderKey: string;
+  /** Its repository's name; with `copyName`, the parts of `name`. */
+  readonly repositoryName: string;
+  /** The copy it is of its repository (its branch), or `null`. */
+  readonly copyName: string | null;
+  /**
+   * What an answer on this row is filed under: its workspace's key for a
+   * question about the whole repository, else `folderKey`.
+   */
+  readonly answerKey: string;
   readonly name: string;
   readonly sub: string;
   /** What happens to it on the target, or `null` while it waits for a choice. */
@@ -232,6 +241,34 @@ export interface MoveOverview {
 
 export function folderKeyOf(hostId: string, folderPath: string): string {
   return `${hostId}\n${folderPath}`;
+}
+
+/** Where a folder is, as every move screen names it. */
+interface MoveFolderPlace {
+  readonly folderPath: string;
+  readonly workspacePath: string;
+  readonly branch: string | null;
+}
+
+/**
+ * For an agent that works in a separate copy of its workspace, that copy as
+ * the composer names it: its branch, or its own folder name when no branch is
+ * known. `null` for an agent that works in the workspace itself.
+ */
+function copyNameOf(folder: MoveFolderPlace): string | null {
+  if (folder.folderPath === folder.workspacePath) return null;
+  return folder.branch ?? workspaceFolderName(folder.folderPath);
+}
+
+/**
+ * A move folder's one name, on every move screen and in every window, as the
+ * composer shows it: its workspace's name, and the copy for an agent that
+ * works in a separate copy ("tripRepo · main").
+ */
+export function moveFolderName(folder: MoveFolderPlace): string {
+  const copy = copyNameOf(folder);
+  const workspace = workspaceFolderName(folder.workspacePath);
+  return copy === null ? workspace : `${workspace} · ${copy}`;
 }
 
 function repoKey(repo: { readonly owner: string; readonly repo: string }) {
@@ -383,10 +420,25 @@ const LIMIT_WORDS: Readonly<Partial<Record<EpicMoveFolderLimit, string>>> = {
 
 interface SourceFolder {
   readonly key: string;
+  /**
+   * Its workspace on its computer: every copy an agent works in of one
+   * repository shares it, and one answer about the repository covers them.
+   */
+  readonly workspaceKey: string;
   readonly hostId: string;
   readonly sourceLabel: string;
   readonly folder: EpicMoveSourceFolder;
+  /**
+   * As the composer names it: its workspace's name, and the copy it is when
+   * an agent works in a separate copy ("tripRepo · main").
+   */
+  readonly name: string;
+  readonly copyName: string | null;
+  /** Its workspace's name, for what is said once per repository. */
+  readonly workspaceName: string;
   readonly agentCount: number;
+  /** Agents of every folder of its workspace, for a question asked once. */
+  readonly workspaceAgentCount: number;
 }
 
 function pickTarget(
@@ -566,18 +618,32 @@ function collectFolders(
     const chats = source.facts.chats.filter((chat) =>
       movingIds.has(chat.chatId),
     );
+    const agentsIn = (folderPath: string) =>
+      chats.filter((chat) => chat.folderPaths.includes(folderPath)).length;
     return source.facts.folders.flatMap((folder) => {
-      const agentCount = chats.filter((chat) =>
-        chat.folderPaths.includes(folder.folderPath),
-      ).length;
+      const agentCount = agentsIn(folder.folderPath);
       if (agentCount === 0) return [];
+      const workspaceName = workspaceFolderName(folder.workspacePath);
+      const copyName = copyNameOf(folder);
+      const workspaceAgentCount = chats.filter((chat) =>
+        source.facts.folders.some(
+          (other) =>
+            other.workspacePath === folder.workspacePath &&
+            chat.folderPaths.includes(other.folderPath),
+        ),
+      ).length;
       return [
         {
           key: folderKeyOf(source.hostId, folder.folderPath),
+          workspaceKey: folderKeyOf(source.hostId, folder.workspacePath),
           hostId: source.hostId,
           sourceLabel: source.label,
           folder,
+          name: moveFolderName(folder),
+          copyName,
+          workspaceName,
           agentCount,
+          workspaceAgentCount,
         },
       ];
     });
@@ -593,7 +659,7 @@ interface FolderOutcome {
    */
   readonly draftBring: boolean;
   readonly choices: ReadonlyArray<MoveChoiceRow>;
-  readonly row: FolderRow;
+  readonly row: Omit<FolderRow, "repositoryName" | "copyName">;
   /** Its name when the target already holds it. */
   readonly matched: string | null;
   /** Its repo when the target clones it. */
@@ -621,11 +687,16 @@ function travelWords(agentCount: number): string {
     : `Its ${String(agentCount)} agents move with their history`;
 }
 
+/**
+ * A folder with no remote. Copying it is a question about its repository:
+ * asked once (`asks`, its first folder), and the one answer, filed under the
+ * workspace, applies to every folder of it.
+ */
 function noRemoteFolder(
   entry: SourceFolder,
   context: FolderContext,
+  asks: boolean,
 ): FolderOutcome {
-  const name = basenameOfPath(entry.folder.folderPath);
   const answer = context.answer ?? null;
   const copy = `Copy to ${context.targetName}`;
   const stay = `Stays on ${entry.sourceLabel}`;
@@ -636,23 +707,25 @@ function noRemoteFolder(
     bring: answer === "bring",
     // Offered to every preview, so the server says whether it may come.
     draftBring: true,
-    choices: !context.previewed
-      ? []
-      : [
-          {
-            kind: "no-remote",
-            folderKey: entry.key,
-            question: `${name} is not on GitHub. Should it come along?`,
-            copyLabel: `Copy it to ${context.targetName}`,
-            copySub: context.destination.readers,
-            leaveLabel: `Leave it on ${entry.sourceLabel}`,
-            leaveSub: `${travelWords(entry.agentCount)}, without the folder.`,
-            answer,
-          },
-        ],
+    choices:
+      !context.previewed || !asks
+        ? []
+        : [
+            {
+              kind: "no-remote",
+              folderKey: entry.workspaceKey,
+              question: `${entry.workspaceName} is not on GitHub. Should it come along?`,
+              copyLabel: `Copy it to ${context.targetName}`,
+              copySub: context.destination.readers,
+              leaveLabel: `Leave it on ${entry.sourceLabel}`,
+              leaveSub: `${travelWords(entry.workspaceAgentCount)}, without the folder.`,
+              answer,
+            },
+          ],
     row: {
       folderKey: entry.key,
-      name,
+      answerKey: entry.workspaceKey,
+      name: entry.name,
       sub: `${plural(entry.agentCount, "agent", "agents")} · not on GitHub`,
       value,
       isPath: false,
@@ -678,7 +751,8 @@ function notBroughtFolder(entry: SourceFolder): FolderOutcome {
     choices: [],
     row: {
       folderKey: entry.key,
-      name: basenameOfPath(entry.folder.folderPath),
+      answerKey: entry.key,
+      name: entry.name,
       sub: `${plural(entry.agentCount, "agent", "agents")} · ${repo === null ? "not on GitHub" : repoKey(repo)}`,
       value: "Without its code",
       isPath: false,
@@ -712,18 +786,74 @@ function clonedRepo(
   return target?.sandbox === true ? repo : null;
 }
 
+/**
+ * A repository the chosen computer does not have: asked about once per
+ * repository (`asks`), its answer filed under the workspace.
+ */
+function missingRepoFolder(
+  entry: SourceFolder,
+  repo: string,
+  context: FolderContext,
+  asks: boolean,
+): FolderOutcome {
+  const { name } = entry;
+  const sub = `${plural(entry.agentCount, "agent", "agents")} · ${repo}`;
+  const leave = context.answer === "leave" ? "leave" : null;
+  return {
+    bring: false,
+    draftBring: true,
+    choices: !asks
+      ? []
+      : [
+          {
+            kind: "repo-missing",
+            folderKey: entry.workspaceKey,
+            question: `${context.targetName} does not have ${repo}.`,
+            sandbox:
+              context.sandbox === null
+                ? null
+                : {
+                    hostId: context.sandbox.hostId,
+                    label: context.sandbox.label,
+                    sub: `It clones the repo, and uses ${context.destination.credits} while awake.`,
+                  },
+            withoutCodeSub: `${travelWords(entry.workspaceAgentCount)}, without the code.`,
+            addFirst: `Or add ${repo} to ${context.targetName}, then check again.`,
+            answer: leave,
+          },
+        ],
+    row: {
+      folderKey: entry.key,
+      answerKey: entry.workspaceKey,
+      name,
+      sub,
+      value: leave === null ? null : "Without its code",
+      isPath: false,
+      answer: leave,
+      options: [{ answer: "leave", label: "Without its code" }],
+    },
+    matched: null,
+    cloned: null,
+  };
+}
+
+/**
+ * A folder of a repository on GitHub. A target without the repository is
+ * asked about once per repository (`asks`), its answer filed under the
+ * workspace.
+ */
 function repoFolder(
   entry: SourceFolder,
   repo: string,
   context: FolderContext,
+  asks: boolean,
 ): FolderOutcome {
-  const name = basenameOfPath(entry.folder.folderPath);
+  const { name } = entry;
   const { target } = context;
   const physical = target !== null && !target.sandbox ? target : null;
   const path = physical?.clonePaths?.get(repo) ?? null;
   const missing =
     physical !== null && physical.clonePaths !== null && path === null;
-  const leave = context.answer === "leave" ? "leave" : null;
   const sub = `${plural(entry.agentCount, "agent", "agents")} · ${repo}`;
   // A repo the team's connection does not cover, or one the preview did not
   // answer for, moves without its code (P09).
@@ -734,6 +864,7 @@ function repoFolder(
       choices: [],
       row: {
         folderKey: entry.key,
+        answerKey: entry.key,
         name,
         sub,
         value: "Without its code",
@@ -745,47 +876,14 @@ function repoFolder(
       cloned: null,
     };
   }
-  if (missing) {
-    return {
-      bring: false,
-      draftBring: true,
-      choices: [
-        {
-          kind: "repo-missing",
-          folderKey: entry.key,
-          question: `${context.targetName} does not have ${repo}.`,
-          sandbox:
-            context.sandbox === null
-              ? null
-              : {
-                  hostId: context.sandbox.hostId,
-                  label: context.sandbox.label,
-                  sub: `It clones the repo, and uses ${context.destination.credits} while awake.`,
-                },
-          withoutCodeSub: `${travelWords(entry.agentCount)}, without the code.`,
-          addFirst: `Or add ${repo} to ${context.targetName}, then check again.`,
-          answer: leave,
-        },
-      ],
-      row: {
-        folderKey: entry.key,
-        name,
-        sub,
-        value: leave === null ? null : "Without its code",
-        isPath: false,
-        answer: leave,
-        options: [{ answer: "leave", label: "Without its code" }],
-      },
-      matched: null,
-      cloned: null,
-    };
-  }
+  if (missing) return missingRepoFolder(entry, repo, context, asks);
   return {
     bring: true,
     draftBring: true,
     choices: [],
     row: {
       folderKey: entry.key,
+      answerKey: entry.key,
       name,
       sub,
       value: path ?? unmatchedRepoValue(repo, target),
@@ -793,7 +891,7 @@ function repoFolder(
       answer: null,
       options: [],
     },
-    matched: path === null ? null : name,
+    matched: path === null ? null : entry.workspaceName,
     cloned: path === null ? clonedRepo(repo, target) : null,
   };
 }
@@ -811,7 +909,7 @@ function busyFolderChoice(
   return {
     kind: "folder-busy",
     folderKey: entry.key,
-    question: `${basenameOfPath(entry.folder.folderPath)} has a merge, rebase or conflict that is not finished.`,
+    question: `${entry.name} has a merge, rebase or conflict that is not finished.`,
     finishFirst: `Or finish it on ${entry.sourceLabel}, then check again.`,
     answer: answer === "leave" ? "leave" : null,
   };
@@ -837,12 +935,13 @@ function folderOutcome(
   entry: SourceFolder,
   context: FolderContext,
   notBrought: ReadonlySet<string>,
+  asks: boolean,
 ): FolderOutcome {
   const repo = entry.folder.repo;
   if (notBrought.has(entry.key)) return notBroughtFolder(entry);
   return repo === null
-    ? noRemoteFolder(entry, context)
-    : repoFolder(entry, repoKey(repo), context);
+    ? noRemoteFolder(entry, context, asks)
+    : repoFolder(entry, repoKey(repo), context, asks);
 }
 
 function planFolders(
@@ -869,12 +968,27 @@ function planFolders(
     notCarried,
     withWork,
   };
+  // A question about a repository is asked once, by its first folder that
+  // asks anything: a copy that is not brought asks nothing.
+  const askedWorkspaces = new Set<string>();
   for (const entry of folders) {
-    const answer = choices.folders[entry.key];
+    const asks = !askedWorkspaces.has(entry.workspaceKey);
+    // The repository's answer; a copy's own (its unfinished merge) is apart.
+    const answer = choices.folders[entry.workspaceKey];
     const repo = entry.folder.repo;
-    const outcome = folderOutcome(entry, { ...context, answer }, notBrought);
+    const outcome = folderOutcome(
+      entry,
+      { ...context, answer },
+      notBrought,
+      asks,
+    );
+    if (outcome.choices.length > 0) askedWorkspaces.add(entry.workspaceKey);
     let bring = outcome.bring;
-    out.rows.push(outcome.row);
+    let row: FolderRow = {
+      ...outcome.row,
+      repositoryName: entry.workspaceName,
+      copyName: entry.copyName,
+    };
     out.choices.push(...outcome.choices);
     if (outcome.matched !== null) out.matched.push(outcome.matched);
     if (outcome.cloned !== null) out.cloned.push(outcome.cloned);
@@ -883,28 +997,38 @@ function planFolders(
       bring &&
       (repo === null || choices.bringUnpushedWork) &&
       unpushedWork(entry.folder) > 0;
-    const busy = packs ? busyFolderChoice(entry, answer) : null;
+    const busy = packs
+      ? busyFolderChoice(entry, choices.folders[entry.key])
+      : null;
     if (busy !== null) {
       out.choices.push(busy);
-      if (busy.answer === "leave") bring = false;
+      if (busy.answer === "leave") {
+        bring = false;
+        // Left by its own question: no choice on its row could take effect.
+        row = { ...row, value: "Without its code", answer: null, options: [] };
+      }
     }
+    out.rows.push(row);
     if (packs) {
-      const name = basenameOfPath(entry.folder.folderPath);
       for (const limit of entry.folder.limits) {
         const words = LIMIT_WORDS[limit];
-        if (words !== undefined) out.notCarried.push(`${words} in ${name}`);
+        if (words !== undefined) {
+          out.notCarried.push(`${words} in ${entry.name}`);
+        }
       }
     }
     if (bring && unpushedWork(entry.folder) > 0) out.withWork.push(entry);
     out.plan.push({
       sourceHostId: entry.hostId,
       folderPath: entry.folder.folderPath,
+      workspacePath: entry.folder.workspacePath,
       repo: entry.folder.repo,
       bring,
     });
     out.draftPlan.push({
       sourceHostId: entry.hostId,
       folderPath: entry.folder.folderPath,
+      workspacePath: entry.folder.workspacePath,
       repo: entry.folder.repo,
       bring: outcome.draftBring,
     });
@@ -1164,7 +1288,12 @@ function comesAlongOf(
   agentWords: string,
   plan: TaskMovePlan["folders"],
 ): string {
-  const comes = plan.filter((folder) => folder.bring).length;
+  // Folders of one repository are one folder to the person.
+  const comes = new Set(
+    plan
+      .filter((folder) => folder.bring)
+      .map((folder) => folderKeyOf(folder.sourceHostId, folder.workspacePath)),
+  ).size;
   return comes === 0
     ? agentWords
     : `${agentWords} and their ${plural(comes, "folder", "folders")}`;
@@ -1176,13 +1305,15 @@ function comesAlongSubOf(
   attachmentBytes: number,
 ): string {
   const lines: string[] = [];
-  if (folders.matched.length > 0) {
+  const matched = [...new Set(folders.matched)];
+  const cloned = [...new Set(folders.cloned)];
+  if (matched.length > 0) {
     lines.push(
-      `${listWords(folders.matched)} ${isAre(folders.matched)} already on ${targetName}.`,
+      `${listWords(matched)} ${isAre(matched)} already on ${targetName}.`,
     );
   }
-  if (folders.cloned.length > 0) {
-    lines.push(`${listWords(folders.cloned)} ${isAre(folders.cloned)} cloned.`);
+  if (cloned.length > 0) {
+    lines.push(`${listWords(cloned)} ${isAre(cloned)} cloned.`);
   }
   if (attachmentBytes > 0) {
     lines.push(`Their images and files take ${formatSize(attachmentBytes)}.`);
@@ -1223,8 +1354,21 @@ function unpushedSentence(
   unchecked: ReadonlyArray<SourceFolder>,
   comes: boolean,
 ): string {
-  const commits = withWork.reduce(
-    (sum, entry) => sum + entry.folder.unpushedCommits,
+  // A computer counts a repository's unpushed commits across all its
+  // branches, so every copy of one repository reports the same commits:
+  // counted once per repository. Edited and new files are each copy's own.
+  const commitsByWorkspace = new Map<string, number>();
+  for (const entry of withWork) {
+    commitsByWorkspace.set(
+      entry.workspaceKey,
+      Math.max(
+        commitsByWorkspace.get(entry.workspaceKey) ?? 0,
+        entry.folder.unpushedCommits,
+      ),
+    );
+  }
+  const commits = [...commitsByWorkspace.values()].reduce(
+    (sum, count) => sum + count,
     0,
   );
   const files = withWork.reduce(
@@ -1235,16 +1379,14 @@ function unpushedSentence(
     ...(commits > 0 ? [plural(commits, "commit", "commits")] : []),
     ...(files > 0 ? [plural(files, "file", "files")] : []),
   ].join(" and ");
-  const nameOf = (entry: SourceFolder) =>
-    basenameOfPath(entry.folder.folderPath);
+  const namesOf = (entries: ReadonlyArray<SourceFolder>) =>
+    listWords([...new Set(entries.map((entry) => entry.workspaceName))]);
   // A folder that could not be counted is named apart: it may hold work too.
   const what = [
-    ...(withWork.length === 0
-      ? []
-      : [`${work} in ${listWords(withWork.map(nameOf))}`]),
+    ...(withWork.length === 0 ? [] : [`${work} in ${namesOf(withWork)}`]),
     ...(unchecked.length === 0
       ? []
-      : [`anything unpushed in ${listWords(unchecked.map(nameOf))}`]),
+      : [`anything unpushed in ${namesOf(unchecked)}`]),
   ].join(", and ");
   const sentence = `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
   const sources = [
@@ -1342,10 +1484,11 @@ function notBroughtLines(
       reason = "work-stays";
     }
     const key = `${reason}\n${where}`;
-    groups.set(key, [
-      ...(groups.get(key) ?? []),
-      basenameOfPath(folder.folderPath),
-    ]);
+    // A repository stays as a whole, named once whichever of its copies the
+    // agents work in.
+    const name = entry?.workspaceName ?? workspaceFolderName(folder.folderPath);
+    const named = groups.get(key) ?? [];
+    if (!named.includes(name)) groups.set(key, [...named, name]);
   }
   return [...groups].map(([key, names]) => {
     const [reason, where] = key.split("\n");
@@ -1398,7 +1541,7 @@ function copyLeavesBehind(
   copied: ReadonlyArray<SourceFolder>,
 ): ReadonlyArray<string> {
   if (copied.length === 0) return [];
-  const names = copied.map((entry) => basenameOfPath(entry.folder.folderPath));
+  const names = [...new Set(copied.map((entry) => entry.workspaceName))];
   const sources = [...new Set(copied.map((entry) => entry.sourceLabel))];
   const home = sources.length === 1 ? sources[0] : "your computers";
   return [
@@ -1458,9 +1601,7 @@ function uncheckedNotes(
   unchecked: ReadonlyArray<SourceFolder>,
 ): ReadonlyArray<string> {
   if (unchecked.length === 0) return [];
-  const names = unchecked.map((entry) =>
-    basenameOfPath(entry.folder.folderPath),
-  );
+  const names = unchecked.map((entry) => entry.name);
   return [`${listWords(names)} could not be checked for unpushed work.`];
 }
 

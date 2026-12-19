@@ -69,8 +69,11 @@ const epicMoveFolderLimitSchema = lazySchema(() =>
 export type EpicMoveFolderLimit = z.infer<typeof epicMoveFolderLimitSchema>;
 
 /**
- * One folder those chats use. `folderPath` is its path on this computer, the
- * key the move plan names it by. `repo`: the repo its remote names, `null`
+ * One folder those chats use. `folderPath` is the directory an agent works
+ * in on this computer (its worktree, or the workspace itself), the key the
+ * move plan names it by; two worktrees of one workspace are two folders.
+ * `workspacePath`: the workspace the task registered that it belongs to,
+ * equal to `folderPath` when the agent works in the workspace itself. `repo`: the repo its remote names, `null`
  * when it has no remote (the person copies it or leaves it). `branch`: the
  * checked-out branch, `null` when detached.
  *
@@ -81,6 +84,7 @@ export type EpicMoveFolderLimit = z.infer<typeof epicMoveFolderLimitSchema>;
 const epicMoveSourceFolderSchema = lazySchema(() =>
   z.object({
     folderPath: pathSchema,
+    workspacePath: pathSchema,
     repo: taskRepoIdentifierSchema.nullable(),
     branch: z.string().min(1).max(255).nullable(),
     unpushedCommits: countSchema,

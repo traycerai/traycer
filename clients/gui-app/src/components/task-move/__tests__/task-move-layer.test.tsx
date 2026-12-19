@@ -352,6 +352,9 @@ describe("TaskMoveLayer", () => {
           {
             sourceHostId: "host-laptop",
             folderPath: "/code/checkout-api",
+            workspacePath: "/code/checkout-api",
+            repo: null,
+            branch: null,
             state: "failed",
           },
         ],
@@ -441,6 +444,9 @@ describe("a move step that is taking long", () => {
     const folder = {
       sourceHostId: "host-laptop",
       folderPath: "/code/checkout-api",
+      workspacePath: "/code/checkout-api",
+      repo: null,
+      branch: null,
     };
     harness.move = moveIn("preparing", {
       chats: [{ chatId: "chat-1", state: "adopted" }],

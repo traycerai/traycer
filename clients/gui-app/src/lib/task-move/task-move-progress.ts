@@ -1,5 +1,6 @@
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { displayTitle } from "@/lib/display-title";
+import { moveFolderName } from "@/lib/task-move/task-move-overview";
 import type {
   TaskMove,
   TaskMovePlace,
@@ -144,11 +145,6 @@ export interface TaskMoveMovingModel {
   readonly finishing: boolean;
 }
 
-function folderName(path: string): string {
-  const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
-  return parts[parts.length - 1] ?? path;
-}
-
 function listWords(words: ReadonlyArray<string>): string {
   if (words.length <= 1) return words.join("");
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -192,28 +188,12 @@ function arrived(chat: TaskMove["chats"][number]): boolean {
   return chat.state === "adopted" || chat.state === "rekeyed";
 }
 
-/** A folder's repo as the plan named it, else the folder's own name. */
-function folderLabel(
-  folder: TaskMove["folders"][number],
-  plan: TaskMovePlan | null,
-): string {
-  const planned = plan?.folders.find(
-    (entry) =>
-      entry.sourceHostId === folder.sourceHostId &&
-      entry.folderPath === folder.folderPath,
-  );
-  const repo = planned?.repo ?? null;
-  return repo === null
-    ? folderName(folder.folderPath)
-    : `${repo.owner}/${repo.repo}`;
-}
-
-/** "Setting up acme/web and bringing your unpushed work". */
+/** "Setting up web and bringing your unpushed work". */
 function prepSub(
   folders: TaskMove["folders"],
   plan: TaskMovePlan | null,
 ): string {
-  const names = listWords(folders.map((folder) => folderLabel(folder, plan)));
+  const names = listWords(folders.map(moveFolderName));
   return plan?.bringUnpushedWork === true
     ? `Setting up ${names} and bringing your unpushed work`
     : `Setting up ${names}`;
@@ -275,8 +255,8 @@ export function buildTaskMoveMovingModel(
         .map((folder) => ({
           sourceHostId: folder.sourceHostId,
           folderPath: folder.folderPath,
-          title: folderName(folder.folderPath),
-          line: `${folderLabel(folder, surroundings.plan)} could not be brought to ${targetName}.`,
+          title: moveFolderName(folder),
+          line: `${moveFolderName(folder)} could not be brought to ${targetName}.`,
         }));
   const prepWorking =
     !undoing &&
@@ -470,7 +450,7 @@ export function buildTaskMoveFinalModel(
   const agents = `${String(count)} ${count === 1 ? "agent now runs" : "agents now run"}`;
   const withoutCode = move.folders
     .filter((folder) => folder.state === "skipped")
-    .map((folder) => folderLabel(folder, surroundings.plan));
+    .map(moveFolderName);
   let owns = `${surroundings.toName} owns this task from now on.`;
   if (move.to.kind === "team") {
     owns = `${surroundings.toName} owns this task and pays for it from now on.`;

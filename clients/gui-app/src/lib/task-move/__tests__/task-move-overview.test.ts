@@ -39,12 +39,14 @@ describe("buildMoveOverview", () => {
         {
           sourceHostId: LAPTOP,
           folderPath: "/code/checkout-api",
+          workspacePath: "/code/checkout-api",
           repo: { owner: "acme", repo: "checkout-api" },
           bring: true,
         },
         {
           sourceHostId: LAPTOP,
           folderPath: "/code/latency-notes",
+          workspacePath: "/code/latency-notes",
           repo: null,
           bring: true,
         },
@@ -856,5 +858,365 @@ describe("buildMoveOverview trees, as the server decides them by their top agent
     const left = buildMoveOverview(inputs, ANSWERED);
     expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
     expect(left.comesAlong).toBe("2 agents and their 2 folders");
+  });
+});
+
+describe("buildMoveOverview for agents working in separate copies of one repository", () => {
+  type Folder = Extract<
+    SourceComputer,
+    { state: "ok" }
+  >["facts"]["folders"][number];
+
+  /** A copy of `workspacePath` an agent works in, with its unpushed work. */
+  function copyOf(
+    copy: Pick<Folder, "workspacePath" | "folderPath" | "branch" | "repo">,
+    work: { readonly commits: number; readonly files: number },
+  ): Folder {
+    return {
+      ...copy,
+      unpushedCommits: work.commits,
+      editedFiles: work.files,
+      newFiles: 0,
+      limits: [],
+    };
+  }
+
+  /** Two agents, each in its own copy of one repository on the laptop. */
+  function twoCopies(
+    folders: readonly [Folder, Folder],
+    overrides: Partial<MoveInputs>,
+  ): MoveInputs {
+    return {
+      ...INPUTS,
+      chats: INPUTS.chats.filter(
+        (chat) => chat.chatId === "c-api" || chat.chatId === "c-notes",
+      ),
+      sources: [
+        {
+          ...laptopOk(),
+          facts: {
+            chats: [
+              {
+                chatId: "c-api",
+                busy: false,
+                folderPaths: [folders[0].folderPath],
+              },
+              {
+                chatId: "c-notes",
+                busy: false,
+                folderPaths: [folders[1].folderPath],
+              },
+            ],
+            folders: [...folders],
+          },
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("moving to a person, keeps a copy of a repository not on GitHub where it is, named as the app names it, and asks nothing", () => {
+    const worktree =
+      "/home/me/.traycer/worktrees/local__triprepo__65366a9378/main";
+    const inputs = twoCopies(
+      [
+        copyOf(
+          {
+            workspacePath: "/srv/task-moves/65366a937834d071/tripRepo",
+            folderPath: worktree,
+            branch: "main",
+            repo: null,
+          },
+          { commits: 2, files: 1 },
+        ),
+        copyOf(
+          {
+            workspacePath: "/srv/task-moves/65366a937834d071/tripRepo",
+            folderPath:
+              "/home/me/.traycer/worktrees/local__triprepo__65366a9378/notes",
+            branch: "notes",
+            repo: null,
+          },
+          { commits: 2, files: 0 },
+        ),
+      ],
+      { direction: "team-to-person", teamName: "Personal" },
+    );
+    if (inputs.preview === null) throw new Error("expected a preview");
+    const overview = buildMoveOverview(
+      {
+        ...inputs,
+        preview: {
+          ...inputs.preview,
+          repos: [],
+          foldersNotBrought: inputs.sources.flatMap((source) =>
+            source.state === "ok"
+              ? source.facts.folders.map((folder) => ({
+                  sourceHostId: source.hostId,
+                  folderPath: folder.folderPath,
+                  reason: "no-remote-to-person" as const,
+                }))
+              : [],
+          ),
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(overview.choices).toEqual([]);
+    expect(overview.staysBehind).toEqual([
+      "tripRepo stays on MacBook Pro. Only repositories on GitHub come to your computer, so its agents move without its code.",
+    ]);
+    expect(overview.folders.map((row) => [row.name, row.value])).toEqual([
+      ["tripRepo · main", "Without its code"],
+      ["tripRepo · notes", "Without its code"],
+    ]);
+    expect(overview.plan?.folders[0]).toEqual({
+      sourceHostId: LAPTOP,
+      folderPath: worktree,
+      workspacePath: "/srv/task-moves/65366a937834d071/tripRepo",
+      repo: null,
+      bring: false,
+    });
+  });
+
+  it("names each copy of a GitHub repository by its branch, asks about the repository once, and counts its commits once", () => {
+    const web = { owner: "acme", repo: "web" };
+    const covered = withPreview({
+      repos: [{ repo: web, covered: true }],
+    }).preview;
+    const overview = buildMoveOverview(
+      twoCopies(
+        [
+          copyOf(
+            {
+              workspacePath: "/code/web",
+              folderPath: "/code/.worktrees/web-main",
+              branch: "main",
+              repo: web,
+            },
+            {
+              commits: 3,
+              files: 1,
+            },
+          ),
+          copyOf(
+            {
+              workspacePath: "/code/web",
+              folderPath: "/code/.worktrees/web-search",
+              branch: "search",
+              repo: web,
+            },
+            {
+              commits: 3,
+              files: 2,
+            },
+          ),
+        ],
+        { preview: covered },
+      ),
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(overview.folders.map((row) => row.name)).toEqual([
+      "web · main",
+      "web · search",
+    ]);
+    // build-box-01 has no copy of acme/web: one question for the repository.
+    expect(overview.choices.map((row) => row.kind)).toEqual(["repo-missing"]);
+    expect(overview.unpushed).toBeNull();
+    expect(overview.comesAlong).toBe("2 agents");
+
+    const answered = buildMoveOverview(
+      twoCopies(
+        [
+          copyOf(
+            {
+              workspacePath: "/code/web",
+              folderPath: "/code/.worktrees/web-main",
+              branch: "main",
+              repo: web,
+            },
+            {
+              commits: 3,
+              files: 1,
+            },
+          ),
+          copyOf(
+            {
+              workspacePath: "/code/web",
+              folderPath: "/code/.worktrees/web-search",
+              branch: "search",
+              repo: web,
+            },
+            {
+              commits: 3,
+              files: 2,
+            },
+          ),
+        ],
+        {
+          preview: covered,
+          targets: [
+            {
+              ...INPUTS.targets[0],
+              clonePaths: new Map([["acme/web", "/srv/code/web"]]),
+            },
+          ],
+        },
+      ),
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(answered.comesAlong).toBe("2 agents and their 1 folder");
+    expect(answered.unpushed?.sub).toBe(
+      "3 commits and 3 files in web. Only build-box-01 can open it. Deleted once applied.",
+    );
+    expect(
+      answered.plan?.folders.map((folder) => [
+        folder.folderPath,
+        folder.workspacePath,
+      ]),
+    ).toEqual([
+      ["/code/.worktrees/web-main", "/code/web"],
+      ["/code/.worktrees/web-search", "/code/web"],
+    ]);
+  });
+
+  it("asks once whether a repository not on GitHub should come along, and the answer covers every copy of it", () => {
+    const inputs = twoCopies(
+      [
+        copyOf(
+          {
+            workspacePath: "/code/notes",
+            folderPath: "/code/.worktrees/notes-a",
+            branch: "a",
+            repo: null,
+          },
+          {
+            commits: 0,
+            files: 0,
+          },
+        ),
+        copyOf(
+          {
+            workspacePath: "/code/notes",
+            folderPath: "/code/.worktrees/notes-b",
+            branch: "b",
+            repo: null,
+          },
+          {
+            commits: 0,
+            files: 0,
+          },
+        ),
+      ],
+      {},
+    );
+    const asked = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    const questions = asked.choices.filter((row) => row.kind === "no-remote");
+    expect(questions.map((row) => row.question)).toEqual([
+      "notes is not on GitHub. Should it come along?",
+    ]);
+    const answered = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: { [questions[0].folderKey]: "bring" },
+    });
+    expect(answered.choicesLeft).toBe(0);
+    expect(answered.plan?.folders.map((folder) => folder.bring)).toEqual([
+      true,
+      true,
+    ]);
+    expect(answered.folders.map((row) => row.answerKey)).toEqual([
+      questions[0].folderKey,
+      questions[0].folderKey,
+    ]);
+  });
+
+  it("asks a repository's question at the first copy that can be asked, not at one that is not brought", () => {
+    const inputs = twoCopies(
+      [
+        copyOf(
+          {
+            workspacePath: "/code/notes",
+            folderPath: "/code/.worktrees/notes-a",
+            branch: "a",
+            repo: null,
+          },
+          { commits: 0, files: 0 },
+        ),
+        copyOf(
+          {
+            workspacePath: "/code/notes",
+            folderPath: "/code/.worktrees/notes-b",
+            branch: "b",
+            repo: null,
+          },
+          { commits: 0, files: 0 },
+        ),
+      ],
+      {},
+    );
+    if (inputs.preview === null) throw new Error("expected a preview");
+    const overview = buildMoveOverview(
+      {
+        ...inputs,
+        preview: {
+          ...inputs.preview,
+          foldersNotBrought: [
+            {
+              sourceHostId: LAPTOP,
+              folderPath: "/code/.worktrees/notes-a",
+              reason: "unknown",
+            },
+          ],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(
+      overview.choices.flatMap((row) =>
+        row.kind === "no-remote" ? [row.question] : [],
+      ),
+    ).toEqual(["notes is not on GitHub. Should it come along?"]);
+    expect(overview.folders.map((row) => row.options.length)).toEqual([0, 2]);
+  });
+
+  it("offers no choice on a copy's row once its own unfinished merge left it behind", () => {
+    const web = { owner: "acme", repo: "web" };
+    const inputs = twoCopies(
+      [
+        {
+          ...copyOf(
+            {
+              workspacePath: "/code/notes",
+              folderPath: "/code/.worktrees/notes-a",
+              branch: "a",
+              repo: null,
+            },
+            { commits: 1, files: 1 },
+          ),
+          limits: ["operation-in-progress"],
+        },
+        copyOf(
+          {
+            workspacePath: "/code/web",
+            folderPath: "/code/.worktrees/web-b",
+            branch: "b",
+            repo: web,
+          },
+          { commits: 0, files: 0 },
+        ),
+      ],
+      {},
+    );
+    const copyKey = folderKeyOf(LAPTOP, "/code/.worktrees/notes-a");
+    const overview = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: {
+        [folderKeyOf(LAPTOP, "/code/notes")]: "bring",
+        [copyKey]: "leave",
+      },
+    });
+    const row = overview.folders.find((each) => each.folderKey === copyKey);
+    expect(row).toMatchObject({ value: "Without its code", options: [] });
+    expect(overview.plan?.folders[0]?.bring).toBe(false);
   });
 });

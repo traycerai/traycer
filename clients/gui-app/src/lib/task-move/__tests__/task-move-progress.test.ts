@@ -199,11 +199,80 @@ describe("a request that lapses today", () => {
   });
 });
 
+describe("two agents in separate copies of one repository", () => {
+  function copy(
+    folderPath: string,
+    branch: string | null,
+    state: TaskMove["folders"][number]["state"],
+  ): TaskMove["folders"][number] {
+    return {
+      sourceHostId: "host-a",
+      folderPath,
+      workspacePath: "/code/web",
+      repo: { owner: "acme", repo: "web" },
+      branch,
+      state,
+    };
+  }
+
+  it("are named from the move itself, with no plan in this window, in progress, a failure and the done view", () => {
+    const moving = buildTaskMoveMovingModel(
+      move({
+        folders: [
+          copy("/wt/web/main", "main", "ready"),
+          copy("/wt/web/search", "search", "failed"),
+        ],
+      }),
+      SURROUNDINGS,
+    );
+    expect(moving.prep?.sub).toBe("Setting up web · main and web · search");
+    expect(moving.problems.map((problem) => problem.line)).toEqual([
+      "web · search could not be brought to build-box-01.",
+    ]);
+    const done = buildTaskMoveFinalModel(
+      move({
+        state: "done",
+        endReason: "moved",
+        folders: [
+          copy("/wt/web/main", "main", "ready"),
+          copy("/wt/web/search", "search", "skipped"),
+        ],
+      }),
+      SURROUNDINGS,
+    );
+    expect(done.after).toBe(". web · search moved without its code.");
+  });
+
+  it("keep their name when the branch arrives, a copy named for its branch before it is packed", () => {
+    const named = (branch: string | null) =>
+      buildTaskMoveMovingModel(
+        move({ folders: [copy("/wt/web/search", branch, "pending")] }),
+        SURROUNDINGS,
+      ).prep?.sub;
+    expect(named(null)).toBe("Setting up web · search");
+    expect(named("search")).toBe(named(null));
+  });
+});
+
 describe("a folder the move does not bring", () => {
   it("is not set up, and the prep line names only the folders that come", () => {
     const folders: TaskMove["folders"] = [
-      { sourceHostId: "host-a", folderPath: "/code/web", state: "ready" },
-      { sourceHostId: "host-a", folderPath: "/code/notes", state: "skipped" },
+      {
+        sourceHostId: "host-a",
+        folderPath: "/code/web",
+        workspacePath: "/code/web",
+        repo: null,
+        branch: null,
+        state: "ready",
+      },
+      {
+        sourceHostId: "host-a",
+        folderPath: "/code/notes",
+        workspacePath: "/code/notes",
+        repo: null,
+        branch: null,
+        state: "skipped",
+      },
     ];
     const prep = buildTaskMoveMovingModel(move({ folders }), SURROUNDINGS).prep;
     expect(prep?.sub).toBe("Setting up web");
