@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PushBindingPlugin.class);
         registerPlugin(SandboxArtifactsPlugin.class);
         registerPlugin(SystemGestureInsetsPlugin.class);
+        registerPlugin(TouchFeedbackPlugin.class);
         registerPlugin(VoiceAudioPlugin.class);
         registerPlugin(WindowBackgroundPlugin.class);
         super.onCreate(savedInstanceState);

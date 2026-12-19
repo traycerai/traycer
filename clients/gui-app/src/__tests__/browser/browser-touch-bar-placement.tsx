@@ -1,0 +1,98 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserTouchLayer } from "@/components/browser-tile/browser-touch-selection";
+import type { TouchUiPlatform } from "@/components/browser-tile/browser-touch-labels";
+import type {
+  ScreencastClientPoint,
+  ScreencastSelectionHandle,
+  ScreencastTouchGestures,
+} from "@/lib/browser-view/sessions/screencast-controller";
+import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * The page in view, in frame coordinates: 520 by 800 fills the 390 by 600
+ * tile at a scale of 0.75, so a frame point is three quarters of a CSS pixel
+ * from the tile's corner.
+ */
+const FRAME = { width: 520, height: 800 } as const;
+
+/** One long press's touch UI, as the tile would hand it to the layer. */
+interface TouchBarScene {
+  readonly platform: TouchUiPlatform;
+  readonly frameSize?: { readonly width: number; readonly height: number };
+  readonly gestures: ScreencastTouchGestures;
+  readonly fieldCaret: FrameRegion | null;
+}
+
+interface HandleBeginRecord {
+  readonly which: ScreencastSelectionHandle;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
+declare global {
+  interface Window {
+    /** Draws `scene` in the tile, replacing the last one. */
+    __touchBarScene?: (scene: TouchBarScene | null) => void;
+    /** Recorded `onBeginHandle` calls for the active scene. */
+    __touchBarHandleBegins?: HandleBeginRecord[];
+  }
+}
+
+const noop = (): void => undefined;
+
+export function TouchBarFixture() {
+  const [scene, setScene] = useState<TouchBarScene | null>(null);
+  useEffect(() => {
+    window.__touchBarHandleBegins = [];
+    window.__touchBarScene = (next) => {
+      window.__touchBarHandleBegins = [];
+      setScene(next);
+    };
+    return () => {
+      window.__touchBarScene = undefined;
+      window.__touchBarHandleBegins = undefined;
+    };
+  }, []);
+  return (
+    <div
+      data-testid="tile"
+      className="relative overflow-hidden bg-canvas text-foreground"
+      style={{ width: 390, height: 600 }}
+    >
+      {scene === null ? null : (
+        <BrowserTouchLayer
+          key={JSON.stringify(scene)}
+          gestures={scene.gestures}
+          frameSize={scene.frameSize ?? FRAME}
+          platform={scene.platform}
+          interactive
+          fieldCaret={scene.fieldCaret}
+          onBeginHandle={(
+            which: ScreencastSelectionHandle,
+            _pointerId: number,
+            point: ScreencastClientPoint,
+          ) => {
+            window.__touchBarHandleBegins?.push({
+              which,
+              clientX: point.clientX,
+              clientY: point.clientY,
+            });
+          }}
+          onMoveHandle={noop}
+          onEndHandle={noop}
+          onAction={noop}
+          onDismissMenu={noop}
+          onDismissSelection={noop}
+          cropShownFrame={() => null}
+        />
+      )}
+    </div>
+  );
+}
+
+const root = document.querySelector("#root");
+if (root === null) throw new Error("fixture root missing");
+createRoot(root).render(<TouchBarFixture />);

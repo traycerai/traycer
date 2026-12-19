@@ -30,6 +30,9 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { touchUiPlatform } from "./browser-touch-labels";
+import { BrowserTouchLayer } from "./browser-touch-selection";
+import { cropFrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import {
   BrowserContinueHereButton,
   BrowserNativeElsewhereSurface,
@@ -1226,6 +1229,10 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   // During a recoverable hold the same IME must keep the keyboard and focus.
   const controlsDisabled = props.agentHoldsInput || props.unavailable;
   const pageDisabled = session.inputAccess !== "all";
+  // The touch UI draws, and claims Back, only on a tile that is on screen and
+  // takes this viewer's input.
+  const touchUiInteractive =
+    props.visible && !controlsDisabled && !pageDisabled;
   return (
     <>
       <button
@@ -1258,6 +1265,31 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
           </div>
         ) : null}
       </button>
+      {props.showStartPage ? null : (
+        // Beside the overlay button, not in it: the handles, bar and menu are
+        // controls of their own, and a press on them is not a page touch.
+        <BrowserTouchLayer
+          gestures={session.touchGestures}
+          frameSize={frameSize}
+          platform={touchUiPlatform()}
+          interactive={touchUiInteractive}
+          fieldCaret={session.textFieldCaret}
+          onBeginHandle={session.beginTouchSelectionHandle}
+          onMoveHandle={session.moveTouchSelectionHandle}
+          onEndHandle={session.endTouchSelectionHandle}
+          onAction={session.chooseTouchMenuAction}
+          onDismissMenu={session.dismissTouchMenu}
+          onDismissSelection={session.dismissTouchSelection}
+          cropShownFrame={(region) => {
+            const source = session.video.active
+              ? session.refs.videoRef.current
+              : session.refs.imageRef.current;
+            return source === null || frameSize === null
+              ? null
+              : cropFrameRegion(source, frameSize, region);
+          }}
+        />
+      )}
       {opening.loader ? (
         <span role="status" className="sr-only">
           Connecting

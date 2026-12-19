@@ -206,6 +206,7 @@ function host(options: {
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
