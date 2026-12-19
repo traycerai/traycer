@@ -12241,7 +12241,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           current.accessVerdictEpoch !== connectionEpoch &&
           (current.accessVerdictEpoch === null ||
-            frame.accessVerdict.kind === "allowed")
+            frame.accessVerdict.kind !== "refused")
         ) {
           return;
         }

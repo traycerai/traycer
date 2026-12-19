@@ -456,19 +456,43 @@ describe("ChatSessionStore access & publication verdicts", () => {
         kind: "bot",
       });
 
-      // A grant on the new connection waits for its snapshot...
-      callbacks.onAccessPublicationChanged({
-        kind: "accessPublicationChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        chatRole: { kind: "thread" },
-        accessVerdict: { kind: "allowed" },
-        publication: { kind: "published" },
-      });
-      expect(effectiveChatRole(harness.handle.store.getState())).toEqual({
-        kind: "bot",
-      });
+      // Non-refusal frames (grants, pending, unavailable) on the new
+      // connection wait for its snapshot...
+      const preSnapshotIgnored: ReadonlyArray<VerdictFields> = [
+        {
+          chatRole: { kind: "thread" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+        },
+        {
+          chatRole: { kind: "pending" },
+          accessVerdict: { kind: "pending" },
+          publication: {
+            kind: "owed",
+            reason: "unlabelled",
+            disposition: "retryable",
+          },
+        },
+        {
+          chatRole: { kind: "unavailable", reason: "read-error" },
+          accessVerdict: { kind: "unavailable", reason: "read-error" },
+          publication: { kind: "unavailable", reason: "read-error" },
+        },
+      ];
+      for (const frame of preSnapshotIgnored) {
+        callbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          ...frame,
+        });
+        const state = harness.handle.store.getState();
+        expect(effectiveChatAccessVerdict(state)).toEqual({ kind: "allowed" });
+        expect(effectiveChatRole(state)).toEqual({ kind: "bot" });
+        expect(state.publication).toEqual({ kind: "published" });
+        expect(state.subscriberMayAct).toBe(true);
+      }
 
       // ...while a removed access wins as soon as the computer says so.
       callbacks.onAccessPublicationChanged({
@@ -480,9 +504,12 @@ describe("ChatSessionStore access & publication verdicts", () => {
         accessVerdict: { kind: "refused", code: "not-owner" },
         publication: { kind: "published" },
       });
-      expect(
-        effectiveChatAccessVerdict(harness.handle.store.getState()),
-      ).toEqual({ kind: "refused", code: "not-owner" });
+      const refused = harness.handle.store.getState();
+      expect(effectiveChatAccessVerdict(refused)).toEqual({
+        kind: "refused",
+        code: "not-owner",
+      });
+      expect(refused.subscriberMayAct).toBe(false);
 
       emit(
         callbacks,

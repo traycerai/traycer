@@ -56,6 +56,7 @@ import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -2745,9 +2746,10 @@ describe("useLandingComposerActions", () => {
   });
 
   it("opens the created task when the draft's model changes between Send and the create's answer", async () => {
+    const initialSettings = buildChatRunSettings(defaultToolbar());
     const draftId = useLandingDraftStore
       .getState()
-      .createDraftWithId("draft-model-changed", null);
+      .createDraftWithId("draft-model-changed", initialSettings);
     const draftRef = { kind: "draft" as const, id: draftId };
     useTabsStore.setState({
       items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
@@ -2786,14 +2788,8 @@ describe("useLandingComposerActions", () => {
     });
     act(() => {
       useLandingDraftStore.getState().setDraftSettings(draftId, {
-        ultracode: false,
-        harnessId: "codex",
-        model: "gpt-5-codex",
-        permissionMode: "supervised",
-        reasoningEffort: "high",
-        serviceTier: null,
-        agentMode: "regular",
-        profileId: null,
+        ...initialSettings,
+        model: "gpt-5",
       });
     });
     createGate.resolve({ roomInfo: null });

@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
@@ -30,6 +30,7 @@ import {
   draftOf,
   hydrates,
   mountOnThePool,
+  mountOnThePoolBoundTo,
   observeSentMessages,
   openStream,
   openStreamInTurn,
@@ -260,5 +261,100 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(sendFramesOf(streams[1])).toHaveLength(1);
     });
     expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+  });
+
+  async function parkOnReconnectedLiveHost(): Promise<void> {
+    await mountOnThePoolBoundTo(
+      HOST_ID,
+      { ownerHostId: HOST_ID, state: "live", catchingUp: null },
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(sendFramesOf(streams[0])).toHaveLength(1);
+    });
+    const failedFrame = sendFramesOf(streams[0])[0];
+    act(() => {
+      streams[0].callbacks.onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId: failedFrame.clientActionId,
+        action: "send",
+        status: "rejected",
+        reason: "Chat was evicted",
+        code: "CHAT_EVICTED_UNREACHABLE",
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+
+    putInComposer(SECOND_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(1);
+      expect(hydrates).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+      streams[0].callbacks.onConnectionStatus("open", null, null, null);
+    });
+    await answerHydrate(0);
+    await settleLegendList();
+
+    expect(pendingRows()).toHaveLength(1);
+    expect(rowsWithText(SECOND_TEXT)).toHaveLength(1);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+  }
+
+  it("holds a parked send across a reconnect until a snapshot confirms access, and hands it back immediately on a pre-snapshot refusal", async () => {
+    await parkOnReconnectedLiveHost();
+
+    act(() => {
+      streams[0].callbacks.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(draftOf(SECOND_TEXT));
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+  });
+
+  it("dispatches a parked send held across a reconnect once the new connection's allowed snapshot arrives", async () => {
+    await parkOnReconnectedLiveHost();
+
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+
+    await waitFor(() => {
+      expect(sendFramesOf(streams[0])).toHaveLength(2);
+    });
+    const dispatched = sendFramesOf(streams[0])[1];
+    expect(textInContent(dispatched.content)).toBe(SECOND_TEXT);
+
+    acceptMessage(streams[0], dispatched);
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
   });
 });

@@ -313,9 +313,9 @@ export function viewersThreadAt(
 }
 
 /**
- * Open the person's thread from `anchor` when the app knows of one, with its
- * box as it is; otherwise open a draft of a new one, created at its first
- * Send. `null` makes a fresh thread.
+ * For a plain anchored open, open the person's thread from `anchor` when the
+ * app knows of one, with its box as it is; otherwise open a draft of a new
+ * one, created at its first Send. `null` makes a fresh thread.
  */
 export function createBotThreadWithDraft(
   taskId: string,
@@ -326,7 +326,7 @@ export function createBotThreadWithDraft(
     readonly fork: ThreadFork | null;
   },
 ): void {
-  if (anchor !== null) {
+  if (anchor !== null && start.fork === null && start.draft === null) {
     const chats = getOpenEpicRegistry().peek(taskId)?.store.getState()
       .chats.byId;
     const existing =

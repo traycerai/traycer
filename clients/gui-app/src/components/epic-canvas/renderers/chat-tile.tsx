@@ -328,6 +328,7 @@ import {
   projectQueueWithPendingCancellations,
   seededWorktreeIntentForDisplay,
   unansweredActionIds,
+  connectionChatAccessVerdict,
   effectiveChatAccessVerdict,
   unconfirmedSendActionIdsOf,
   startedMessageDeliveryId,
@@ -2070,8 +2071,11 @@ function SandboxEndActionButtons(props: {
 }
 
 function evictedSendAccessDisposition(
-  verdict: ChatAccessVerdict,
+  effectiveVerdict: ChatAccessVerdict,
+  connectionVerdict: ChatAccessVerdict,
 ): "allow" | "wait" | "refuse" {
+  const verdict =
+    effectiveVerdict.kind === "refused" ? effectiveVerdict : connectionVerdict;
   if (verdict.kind === "allowed") return "allow";
   if (
     verdict.kind === "pending" ||
@@ -3996,6 +4000,10 @@ function useChatTileSessionViewModel(
   const laneHostId = useEpicSessionHostId();
   const openEpic = useMaybeOpenEpicHandle();
   const accessVerdict = useStore(handle.store, effectiveChatAccessVerdict);
+  const connectionAccessVerdict = useStore(
+    handle.store,
+    connectionChatAccessVerdict,
+  );
   const closedInput = useMemo(
     () =>
       closedInputFromAccessVerdict(accessVerdict, {
@@ -5885,7 +5893,10 @@ function useChatTileSessionViewModel(
       handle.userId !== profile?.userId
     )
       return;
-    const disposition = evictedSendAccessDisposition(accessVerdict);
+    const disposition = evictedSendAccessDisposition(
+      accessVerdict,
+      connectionAccessVerdict,
+    );
     if (disposition === "wait") return;
     if (disposition === "refuse") {
       for (;;) {
@@ -5916,6 +5927,7 @@ function useChatTileSessionViewModel(
   }, [
     evictedSend,
     accessVerdict,
+    connectionAccessVerdict,
     canAct,
     submitLiveMessage,
     handle.userId,
@@ -6482,7 +6494,7 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     profile !== null &&
     state.subscriberMayAct !== true;
-  const sandboxesReadOnly = servedByPool || ownerAnswer === false;
+  const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,

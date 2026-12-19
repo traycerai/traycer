@@ -474,6 +474,91 @@ describe("a thread forked from its bot or from a thread of it", () => {
     );
     expect(drafts.map((draft) => draft?.fork)).toEqual([null, null]);
   });
+
+  const EXISTING_ANCHORED_ROWS = [
+    (hostId: string) => chatRow(BOT_ID, {}, hostId),
+    (hostId: string) =>
+      chatRow(
+        THREAD_ID,
+        {
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          parentChatId: BOT_ID,
+          anchorMessageId: "block-1",
+        },
+        hostId,
+      ),
+  ];
+
+  it("opens an existing viewer thread for a plain anchored open and creates no draft", async () => {
+    const app = await boot();
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    app.putRows(EXISTING_ANCHORED_ROWS);
+    vi.mocked(createChatDraft).mockClear();
+
+    app.startThreadFrom("block-1", "Enable caching?");
+
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[app.tabId]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual([expect.objectContaining({ type: "chat", id: THREAD_ID })]);
+  });
+
+  const ANCHORED_QUOTE = buildQuoteBlockquote({
+    text: "Enable caching?",
+    fenceLanguage: null,
+  });
+
+  it.each([
+    {
+      label: "a fork and a draft",
+      fork: BOT_FORK,
+      draft: ANCHORED_QUOTE,
+    },
+    {
+      label: "a fork without a draft",
+      fork: BOT_FORK,
+      draft: null,
+    },
+    {
+      label: "a draft without a fork",
+      fork: null,
+      draft: ANCHORED_QUOTE,
+    },
+  ])(
+    "opens a draft tab instead of the existing anchored thread when given $label",
+    async ({ fork, draft }) => {
+      const app = await boot();
+      app.putRows(EXISTING_ANCHORED_ROWS);
+
+      app.startThreadWithDraft(
+        { messageId: "block-1", text: "Enable caching?" },
+        { draft, fork },
+      );
+      const [tab] = await app.draftTabsOpen(1);
+
+      expect(app.hasChatTab()).toBe(false);
+      const stored = await app.storedDraft(tab.ref.id);
+      expect(stored).toMatchObject({
+        thread: {
+          botChatId: BOT_ID,
+          anchorMessageId: "block-1",
+          anchorAt: 1_000,
+        },
+        fork,
+      });
+      expect(stored?.content.content).toEqual(
+        draft === null
+          ? [expect.objectContaining({ type: "paragraph" })]
+          : [draft, expect.objectContaining({ type: "paragraph" })],
+      );
+    },
+  );
 });
 
 describe("a thread preview's cut", () => {
