@@ -936,6 +936,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.notifications.list": "target-host",
   "host.notifications.markAllRead": "target-host",
   "host.notifications.markRead": "target-host",
+  "host.notifications.taskIndicatorChats": "target-host",
   "host.oneOffShell.run": "target-host",
   "host.portForward.acquireLease": "target-host",
   "host.portForward.leaseEnded": "target-host",
