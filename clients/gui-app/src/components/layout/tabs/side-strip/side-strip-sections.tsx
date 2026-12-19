@@ -311,7 +311,7 @@ function StripPromptRow(props: {
 }): ReactNode {
   const { entry } = props;
   const onActivate = useNeedsYouActivation();
-  const wait = twoLineStatusOf(entry.row, null);
+  const wait = twoLineStatusOf(entry.row);
   return (
     <button
       type="button"

@@ -192,6 +192,7 @@ function resetSharedState(): void {
   __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
+  resetSkillBell();
   useKeybindingStore.getState().resetAll();
   window.localStorage.clear();
 }
@@ -549,47 +550,47 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications");
     });
 
-    describe("over skill decisions and changed-without-approval notices", () => {
-      afterEach(() => {
-        resetSkillBell();
-      });
-
+    describe("over waiting skill rows and changed-without-approval lines", () => {
       it.each([
         {
-          mix: "decisions only",
+          mix: "waiting rows only",
           decisions: 1,
           notices: 0,
           failures: 0,
-          label: "Notifications, 1 needs attention",
-          count: "1",
-          tone: "attention",
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
         },
         {
-          mix: "decisions and failures",
+          mix: "waiting rows and failures",
           decisions: 1,
           notices: 0,
           failures: 2,
-          label: "Notifications, 3 need attention",
-          count: "3",
+          label: "Notifications, 2 need attention",
+          count: "2",
           tone: "attention",
+          quietDot: false,
         },
         {
-          mix: "notices only",
+          mix: "lines only",
           decisions: 0,
           notices: 2,
           failures: 0,
-          label: "Notifications, 2 changed without approval",
-          count: "2",
-          tone: "needs-you",
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
         },
         {
-          mix: "decisions, notices and a failure",
+          mix: "waiting rows, lines and a failure",
           decisions: 1,
           notices: 2,
           failures: 1,
-          label: "Notifications, 2 changed without approval",
-          count: "2",
-          tone: "needs-you",
+          label: "Notifications, 1 needs attention",
+          count: "1",
+          tone: "attention",
+          quietDot: false,
         },
         {
           mix: "none",
@@ -599,10 +600,19 @@ describe("SideStripNavRows", () => {
           label: "Notifications",
           count: null,
           tone: null,
+          quietDot: false,
         },
       ])(
-        "$mix: says $label, with the count $count in $tone",
-        async ({ decisions, notices, failures, label, count, tone }) => {
+        "$mix: says $label, with the count $count in $tone and a quiet dot $quietDot",
+        async ({
+          decisions,
+          notices,
+          failures,
+          label,
+          count,
+          tone,
+          quietDot,
+        }) => {
           // A known summary: an unknown one adds "status unavailable" to the label.
           act(() => {
             useHostNotificationsStore.getState().applySnapshot({
@@ -619,8 +629,27 @@ describe("SideStripNavRows", () => {
           const pill = within(row).queryByTestId("side-strip-inbox-count");
           expect(pill?.textContent ?? null).toBe(count);
           expect(pill?.dataset.tone ?? null).toBe(tone);
+          expect(
+            within(row).queryByTestId("side-strip-inbox-quiet-dot") !== null,
+          ).toBe(quietDot);
         },
       );
+
+      it("counts only the tasks in amber when lines wait beside them", async () => {
+        renderStrip("left");
+        await screen.findByTestId("side-tab-strip");
+        seedApprovals(3);
+        act(() => {
+          seedSkillBell("test-user", { decisions: 0, notices: 2 });
+        });
+
+        const row = screen.getByRole("button", {
+          name: "Notifications, 3 need you",
+        });
+        const pill = within(row).getByTestId("side-strip-inbox-count");
+        expect(pill.textContent).toBe("3");
+        expect(pill.dataset.tone).toBe("needs-you");
+      });
     });
 
     it("shows the All tasks shortcut only when a binding exists", async () => {
@@ -689,6 +718,34 @@ describe("SideStripNavRows", () => {
       expect(
         screen.queryByTestId("side-strip-inbox-attention-badge"),
       ).toBeNull();
+    });
+
+    it("collapsed: waiting skill rows are a dot in the corner and no count, and beside failures the badge counts the failures alone", async () => {
+      useSideTabStripStore.setState({ collapsed: true });
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+      seedFeed(0, 0);
+
+      act(() => {
+        seedSkillBell("test-user", { decisions: 1, notices: 0 });
+      });
+
+      expect(screen.getByTestId("side-strip-inbox-quiet-dot")).toBeTruthy();
+      expect(
+        screen.queryByTestId("side-strip-inbox-attention-badge"),
+      ).toBeNull();
+
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount: 2 },
+        });
+      });
+
+      expect(
+        screen.getByTestId("side-strip-inbox-attention-badge").textContent,
+      ).toBe("2");
     });
 
     it("collapsed: shows no badge with nothing waiting", async () => {

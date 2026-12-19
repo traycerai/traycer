@@ -306,7 +306,8 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.chatKind === b.chatKind &&
     externalFactsEq(a.external, b.external) &&
     chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory) &&
-    a.description === b.description
+    a.description === b.description &&
+    a.firstMessageAt === b.firstMessageAt
   );
 }
 
@@ -511,6 +512,7 @@ export function chatProjectionFromRecord(
     chatKind: record.chatKind,
     oldHistory: record.oldHistory,
     description: record.description,
+    firstMessageAt: record.firstMessageAt,
   };
 }
 

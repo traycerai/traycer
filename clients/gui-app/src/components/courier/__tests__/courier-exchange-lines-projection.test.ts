@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  accumulateTurnContent,
+  createTurnContentState,
+  type TurnContentState,
+} from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import {
+  runtimeEventSchema,
+  type RuntimeEvent,
+} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   courierExchangeOf,
+  exchangeLineFailure,
   exchangeLineWords,
 } from "@/components/courier/courier-bot-exchanges";
 import { askingRow } from "@/components/chat/__tests__/request-answer-fixtures";
@@ -72,6 +82,91 @@ function send({
     durationMs: null,
     parentId: null,
   };
+}
+
+function withDelivery(
+  segment: ToolSegment,
+  state: "queued" | "failed" | "expired",
+  targetHostOffline: boolean,
+): ToolSegment {
+  return {
+    ...segment,
+    agentMessageDelivery: {
+      targetHostId: "host-b",
+      eventId: `${segment.id}-event`,
+      state,
+      targetHostOffline,
+    },
+  };
+}
+
+function parseRuntimeEvent(event: unknown): RuntimeEvent {
+  return runtimeEventSchema.parse(event);
+}
+
+function sendStarted(blockId: string, timestamp: number): RuntimeEvent {
+  return parseRuntimeEvent({
+    type: "tool_call.started",
+    blockId,
+    timestamp,
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    agentMessageSend: {
+      receiverAgentId: "agent-a",
+      message: "hello",
+      responseId: `${blockId}-response`,
+      expectReply: false,
+    },
+  });
+}
+
+function accumulateEvents(events: ReadonlyArray<RuntimeEvent>) {
+  return events.reduce(
+    (state, event) => accumulateTurnContent(state, event),
+    createTurnContentState(),
+  );
+}
+
+function sendSegmentsFromEvents(
+  events: ReadonlyArray<RuntimeEvent>,
+): ReadonlyArray<ToolSegment> {
+  return sendSegmentsFromState(accumulateEvents(events));
+}
+
+function sendSegmentsFromState(
+  state: TurnContentState,
+): ReadonlyArray<ToolSegment> {
+  return state.blocks.flatMap((block) => {
+    if (block.type !== "tool_call" || block.agentMessageSend === null) {
+      return [];
+    }
+    return [
+      {
+        ...send({
+          id: block.blockId,
+          receiver: block.agentMessageSend.receiverAgentId,
+          status: block.status,
+          receipt: null,
+          startedAt: block.startedAt ?? block.timestamp,
+        }),
+        error: block.error,
+        agentMessageSend: block.agentMessageSend,
+        agentMessageReceipt: block.agentMessageReceipt,
+        agentMessageDelivery: block.agentMessageDelivery,
+        stopped: block.stopped,
+      },
+    ];
+  });
+}
+
+function exchangeOfProjectedSend(segment: ToolSegment) {
+  const line = project(row(segment), peers).at(0);
+  if (line?.role !== "assistant")
+    throw new Error("settled peer send was not projected");
+  const projected = line.segments.at(0);
+  if (projected === undefined) throw new Error("projected send is missing");
+  const exchange = courierExchangeOf(projected);
+  if (exchange === null) throw new Error("projected exchange is missing");
+  return exchange;
 }
 function row(...segments: MessageSegment[]): ChatMessage {
   return { ...makeMessage(1, "assistant"), segments, completedAt: 2 };
@@ -184,7 +279,7 @@ function firstTurnAndWorker(): readonly [ChatMessage, ChatMessage] {
 }
 
 describe("Focused bot exchange line projection", () => {
-  it("keeps only clean peer sends and drops workers, errors and running sends", () => {
+  it("keeps clean peer sends and drops workers and running sends", () => {
     const clean = project(
       row(
         send({
@@ -218,20 +313,6 @@ describe("Focused bot exchange line projection", () => {
       project(
         row(
           send({
-            id: "error",
-            receiver: "agent-a",
-            status: "errored",
-            receipt: null,
-            startedAt: 1,
-          }),
-        ),
-        peers,
-      ),
-    ).toEqual([]);
-    expect(
-      project(
-        row(
-          send({
             id: "running",
             receiver: "agent-a",
             status: "streaming",
@@ -243,6 +324,348 @@ describe("Focused bot exchange line projection", () => {
       ),
     ).toEqual([]);
   });
+  it.each([
+    [
+      send({
+        id: "errored",
+        receiver: "agent-a",
+        status: "errored",
+        receipt: null,
+        startedAt: 1,
+      }),
+      ["chat-a"],
+    ],
+    [
+      {
+        ...send({
+          id: "refused",
+          receiver: "agent-a",
+          status: "completed",
+          receipt: null,
+          startedAt: 1,
+        }),
+        error:
+          "traycer_send_message failed: not reachable from this host: owner mismatch",
+      },
+      ["chat-a"],
+    ],
+    [
+      withDelivery(
+        send({
+          id: "failed-delivery",
+          receiver: "agent-a",
+          status: "completed",
+          receipt: null,
+          startedAt: 1,
+        }),
+        "failed",
+        false,
+      ),
+      ["chat-a"],
+    ],
+    [
+      withDelivery(
+        send({
+          id: "expired-delivery",
+          receiver: "agent-a",
+          status: "completed",
+          receipt: null,
+          startedAt: 1,
+        }),
+        "expired",
+        false,
+      ),
+      ["chat-a"],
+    ],
+  ] as const)("marks a failed send to its peer: %o", (segment, failedPeers) => {
+    expect(exchangeOfProjectedSend(segment)).toMatchObject({
+      messages: 1,
+      failed: 1,
+      failedPeers,
+    });
+  });
+
+  it("keeps queued sends unfailed and still drops a streaming send", () => {
+    expect(
+      exchangeOfProjectedSend(
+        withDelivery(
+          send({
+            id: "queued",
+            receiver: "agent-a",
+            status: "completed",
+            receipt: null,
+            startedAt: 1,
+          }),
+          "queued",
+          false,
+        ),
+      ),
+    ).toMatchObject({ messages: 1, failed: 0, failedPeers: [] });
+    expect(
+      exchangeOfProjectedSend(
+        withDelivery(
+          send({
+            id: "queued-offline",
+            receiver: "agent-a",
+            status: "completed",
+            receipt: null,
+            startedAt: 1,
+          }),
+          "queued",
+          true,
+        ),
+      ),
+    ).toMatchObject({ messages: 1, failed: 0, failedPeers: [] });
+    expect(
+      project(
+        row(
+          send({
+            id: "streaming",
+            receiver: "agent-a",
+            status: "streaming",
+            receipt: null,
+            startedAt: 1,
+          }),
+        ),
+        peers,
+      ),
+    ).toEqual([]);
+  });
+
+  it("drops a send cut off by turn.stopped without a tool result", () => {
+    const segments = sendSegmentsFromEvents([
+      sendStarted("stopped-send", 1),
+      parseRuntimeEvent({
+        type: "turn.stopped",
+        blockId: "stop-event",
+        timestamp: 2,
+        turnId: "turn-1",
+      }),
+    ]);
+    expect(segments.map((segment) => segment.status)).toEqual(["interrupted"]);
+    expect(project(row(...segments), peers)).toEqual([]);
+  });
+
+  it("drops a send superseded by a steer restart without a tool result", () => {
+    const segments = sendSegmentsFromEvents([
+      sendStarted("steered-send", 1),
+      parseRuntimeEvent({
+        type: "turn.interrupted",
+        blockId: "steer-event",
+        timestamp: 2,
+        turnId: "turn-1",
+        reason: "A new instruction replaced the turn.",
+        code: "STEER_RESTART",
+      }),
+    ]);
+    expect(segments.map((segment) => segment.status)).toEqual(["superseded"]);
+    expect(project(row(...segments), peers)).toEqual([]);
+  });
+
+  it("counts only a completed retry after an interrupted attempt", () => {
+    const segments = sendSegmentsFromEvents([
+      sendStarted("attempt-1", 1),
+      parseRuntimeEvent({
+        type: "turn.interrupted",
+        blockId: "steer-event",
+        timestamp: 2,
+        turnId: "turn-1",
+        reason: "A new instruction replaced the turn.",
+        code: "STEER_RESTART",
+      }),
+      parseRuntimeEvent({
+        type: "turn.started",
+        blockId: "turn-2-start",
+        timestamp: 3,
+        turnId: "turn-2",
+      }),
+      sendStarted("attempt-2", 4),
+      parseRuntimeEvent({
+        type: "tool_call.completed",
+        blockId: "attempt-2",
+        timestamp: 5,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageReceipt: {
+          receiverAgentId: "agent-a",
+          messageId: "retry-receipt",
+        },
+      }),
+    ]);
+    const projected = project(row(...segments), peers);
+    expect(projected).toHaveLength(1);
+    const projectedRow = projected.at(0);
+    if (projectedRow?.role !== "assistant")
+      throw new Error("completed retry line is missing");
+    const projectedSegment = projectedRow.segments.at(0);
+    if (projectedSegment === undefined)
+      throw new Error("completed retry segment is missing");
+    const exchange = courierExchangeOf(projectedSegment);
+    if (exchange === null)
+      throw new Error("completed retry exchange is missing");
+    expect(exchange).toMatchObject({
+      direction: "sent",
+      peers: ["chat-a"],
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      messageId: "retry-receipt",
+    });
+    expect(exchangeLineWords(exchange)).toEqual({
+      before: "Messaged",
+      after: null,
+    });
+  });
+
+  it("counts a completed send with a receipt as reached despite its stale error", () => {
+    const events = [
+      sendStarted("same-send", 1),
+      parseRuntimeEvent({
+        type: "tool_call.errored",
+        blockId: "same-send",
+        timestamp: 2,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        error: "A replayed terminal error.",
+      }),
+      parseRuntimeEvent({
+        type: "tool_call.completed",
+        blockId: "same-send",
+        timestamp: 3,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageReceipt: {
+          receiverAgentId: "agent-a",
+          messageId: "replayed-receipt",
+        },
+      }),
+    ];
+    const state = accumulateEvents(events);
+    const block = state.blocks.find(
+      (candidate) => candidate.blockId === "same-send",
+    );
+    if (block?.type !== "tool_call")
+      throw new Error("accumulated send block is missing");
+    expect(block.error).toBe("A replayed terminal error.");
+    const segments = sendSegmentsFromState(state);
+    const projected = project(row(...segments), peers);
+    expect(projected).toHaveLength(1);
+    const projectedRow = projected.at(0);
+    if (projectedRow?.role !== "assistant")
+      throw new Error("replayed completion line is missing");
+    const projectedSegment = projectedRow.segments.at(0);
+    if (projectedSegment === undefined)
+      throw new Error("replayed completion segment is missing");
+    const exchange = courierExchangeOf(projectedSegment);
+    if (exchange === null)
+      throw new Error("replayed completion exchange is missing");
+    expect(exchange).toMatchObject({
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      messageId: "replayed-receipt",
+    });
+  });
+
+  it("does not draw an errored send whose termination reason is stopped", () => {
+    const segments = sendSegmentsFromEvents([
+      sendStarted("stopped-error", 1),
+      parseRuntimeEvent({
+        type: "tool_call.errored",
+        blockId: "stopped-error",
+        timestamp: 2,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        error: "The send was stopped.",
+        terminationReason: "stopped",
+      }),
+    ]);
+    expect(segments).toHaveLength(1);
+    expect(project(row(...segments), peers)).toEqual([]);
+  });
+
+  it.each([
+    [
+      [
+        send({
+          id: "first",
+          receiver: "agent-a",
+          status: "completed",
+          receipt: null,
+          startedAt: 1,
+        }),
+        withDelivery(
+          send({
+            id: "second",
+            receiver: "agent-a",
+            status: "completed",
+            receipt: null,
+            startedAt: 2,
+          }),
+          "failed",
+          false,
+        ),
+        send({
+          id: "third",
+          receiver: "agent-a",
+          status: "completed",
+          receipt: null,
+          startedAt: 3,
+        }),
+      ],
+      1,
+      "1 not delivered",
+    ],
+    [
+      [
+        withDelivery(
+          send({
+            id: "first",
+            receiver: "agent-a",
+            status: "completed",
+            receipt: null,
+            startedAt: 1,
+          }),
+          "failed",
+          false,
+        ),
+        withDelivery(
+          send({
+            id: "second",
+            receiver: "agent-a",
+            status: "completed",
+            receipt: null,
+            startedAt: 2,
+          }),
+          "expired",
+          false,
+        ),
+        send({
+          id: "third",
+          receiver: "agent-a",
+          status: "errored",
+          receipt: null,
+          startedAt: 3,
+        }),
+      ],
+      3,
+      "3 not delivered",
+    ],
+  ] as const)(
+    "joins a run with its failed sends",
+    (segments, failed, wording) => {
+      const line = project(row(...segments), peers).at(0);
+      if (line?.role !== "assistant")
+        throw new Error("exchange row is missing");
+      const projected = line.segments.at(0);
+      if (projected === undefined)
+        throw new Error("exchange segment is missing");
+      const exchange = courierExchangeOf(projected);
+      if (exchange === null) throw new Error("exchange is missing");
+      expect(exchange).toMatchObject({
+        messages: 3,
+        failed,
+        failedPeers: ["chat-a"],
+      });
+      expect(exchangeLineFailure(exchange)).toEqual(wording);
+    },
+  );
   it("joins adjacent peer sends in order, dedupes and splits at a person bubble", () => {
     const joined = project(
       row(
@@ -771,6 +1194,8 @@ describe("Focused bot exchange line projection", () => {
       direction: "both",
       peers: ["chat-a"],
       messages: 4,
+      failed: 0,
+      failedPeers: [],
       messageId: first.id,
     });
   });

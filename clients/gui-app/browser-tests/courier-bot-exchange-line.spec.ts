@@ -2,6 +2,13 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
+interface LayoutBounds {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
 declare global {
   interface Window {
     __exchangeProbe?: {
@@ -40,6 +47,26 @@ async function open(page: Page, caseName: string): Promise<Locator> {
     )
     .toBe(true);
   return line;
+}
+
+async function expectDestructiveFailureWords(line: Locator): Promise<void> {
+  const failure = line
+    .locator("span.text-destructive")
+    .filter({ hasText: "not delivered" });
+  await expect(failure).toBeVisible();
+  await expect(failure).toHaveAttribute("aria-hidden", "true");
+  const actualColor = await failure.evaluate(
+    (node) => getComputedStyle(node).color,
+  );
+  const destructiveColor = await line.evaluate((element) => {
+    const reference = document.createElement("span");
+    reference.className = "text-destructive";
+    element.append(reference);
+    const color = getComputedStyle(reference).color;
+    reference.remove();
+    return color;
+  });
+  expect(actualColor).toBe(destructiveColor);
 }
 
 async function textTopFrames(
@@ -389,6 +416,22 @@ test.describe("Focused bot exchange line layout", () => {
     );
   });
 
+  test("shows one message that was not delivered", async ({ page }) => {
+    const line = await open(page, "failed");
+    await expect(line.locator("p")).toContainText(
+      /Messaged.*Docs keeper.*not delivered/,
+    );
+    await expectDestructiveFailureWords(line);
+  });
+
+  test("counts a failed message in a three message run", async ({ page }) => {
+    const line = await open(page, "failed-in-three");
+    await expect(line.locator("p")).toContainText(
+      /Messaged.*Changelog bot.*3 times.*1 not delivered/,
+    );
+    await expectDestructiveFailureWords(line);
+  });
+
   test("keeps the bubble anchored when paging joins one older message", async ({
     page,
   }) => {
@@ -463,6 +506,105 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
     hasTouch: true,
     deviceScaleFactor: 1,
   });
+
+  // One test per case and width: each loads its own page, so the nine
+  // stay well inside the per-test budget instead of adding up in one.
+  for (const [caseName, expectedSuffix] of [
+    ["three-two-failed", "· 2 not delivered"],
+    ["three-one-failed", "· 1 not delivered"],
+    ["many-failed", "· 4 not delivered"],
+  ] as const) {
+    for (const width of [320, 360, 390]) {
+      test(`keeps failure words, marks, and caret inside one ${String(width)}px phone line: ${caseName}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 800 });
+        const line = await open(page, caseName);
+        const session = await page.context().newCDPSession(page);
+        await session.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "pointer", value: "coarse" },
+            { name: "hover", value: "none" },
+          ],
+        });
+        await expectDestructiveFailureWords(line);
+
+        const layout = await line.evaluate((node) => {
+          const paragraph = node.querySelector("p");
+          if (paragraph === null) throw new Error("exchange line has no text");
+          const suffix = Array.from(
+            paragraph.querySelectorAll("span.text-destructive"),
+          ).find((span) => span.textContent.includes("not delivered"));
+          const caret = Array.from(
+            paragraph.querySelectorAll(":scope > svg"),
+          ).at(-1);
+          if (suffix === undefined || caret === undefined) {
+            throw new Error("failure suffix or caret is missing");
+          }
+          const rect = (element: Element): LayoutBounds => {
+            const bounds = element.getBoundingClientRect();
+            return {
+              left: bounds.left,
+              right: bounds.right,
+              top: bounds.top,
+              bottom: bounds.bottom,
+            };
+          };
+          const intersects = (first: LayoutBounds, second: LayoutBounds) =>
+            first.left < second.right &&
+            first.right > second.left &&
+            first.top < second.bottom &&
+            first.bottom > second.top;
+          const marks = Array.from(
+            paragraph.querySelectorAll('[data-testid^="bot-mascot-"]'),
+            rect,
+          );
+          const suffixRect = rect(suffix);
+          const caretRect = rect(caret);
+          const centres = Array.from(paragraph.children, (child) => {
+            const bounds = child.getBoundingClientRect();
+            return bounds.top + bounds.height / 2;
+          });
+          return {
+            line: rect(node),
+            suffix: suffixRect,
+            suffixText: suffix.textContent,
+            suffixFits: suffix.scrollWidth <= suffix.clientWidth,
+            caret: caretRect,
+            marks,
+            markPairOverlaps: marks.flatMap((mark, index) =>
+              marks
+                .slice(index + 1)
+                .map(
+                  (other) => mark.left < other.right && other.left < mark.right,
+                ),
+            ),
+            markSuffixOverlaps: marks.map((mark) =>
+              intersects(mark, suffixRect),
+            ),
+            markCaretOverlaps: marks.map((mark) => intersects(mark, caretRect)),
+            centres,
+            scrollWidthFits: paragraph.scrollWidth <= paragraph.clientWidth,
+          };
+        });
+
+        expect(layout.line.left).toBeGreaterThanOrEqual(0);
+        expect(layout.line.right).toBeLessThanOrEqual(width);
+        expect(layout.scrollWidthFits).toBe(true);
+        expect(layout.suffixText).toBe(expectedSuffix);
+        expect(layout.suffixFits).toBe(true);
+        expect(layout.suffix.right).toBeLessThanOrEqual(layout.caret.left);
+        expect(layout.markPairOverlaps).not.toContain(true);
+        expect(layout.markSuffixOverlaps).not.toContain(true);
+        expect(layout.markCaretOverlaps).not.toContain(true);
+        expect(layout.centres.length).toBeGreaterThan(0);
+        expect(
+          Math.max(...layout.centres) - Math.min(...layout.centres),
+        ).toBeLessThanOrEqual(2);
+        await session.detach();
+      });
+    }
+  }
 
   test("four answered peers keep separate marks and open their own chats on touch", async ({
     page,

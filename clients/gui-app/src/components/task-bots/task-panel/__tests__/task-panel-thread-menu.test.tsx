@@ -975,7 +975,10 @@ describe("Show archived in the Bots tab", () => {
       "menu.itemSelect",
       () => {
         selected = true;
-        handle.store.setState({ permissionRole: null });
+        handle.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+        });
       },
       { once: true },
     );

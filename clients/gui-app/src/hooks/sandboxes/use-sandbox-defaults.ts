@@ -1,12 +1,17 @@
 import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { readConfigurationItemKind } from "@traycer-clients/shared/environment/configuration-settings";
 import {
+  EnvironmentCloudError,
+  NEEDS_CONNECTION_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  SANDBOX_DEFAULTS_KIND,
+  SANDBOX_DEFAULTS_KEY,
   sandboxDefaultsOf,
   type ConfigurationSandboxDefaults,
 } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
-export {
-  SANDBOX_DEFAULTS_KIND,
-  SANDBOX_DEFAULTS_KEY,
-} from "@traycer-clients/shared/sandboxes/sandbox-defaults";
+export { SANDBOX_DEFAULTS_KIND, SANDBOX_DEFAULTS_KEY };
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -22,10 +27,9 @@ import {
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
+  beginEnvironmentCloudRead,
   environmentCloudQuery,
-  beginEnvironmentCloudOperation,
   useEnvironmentCloud,
-  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import {
   authorizesCloudCapability,
@@ -54,7 +58,6 @@ export function useSandboxDefaults(
     authorizesCloudCapability(state.status),
   );
   const cloud = useEnvironmentCloud();
-  const handOver = useEnvironmentHandOver();
   const idsKey = environmentIds.join("\n");
   const ids = useMemo(
     () => idsKey.split("\n").filter((id) => id.length > 0),
@@ -96,15 +99,29 @@ export function useSandboxDefaults(
       // would refetch on its identity alone.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions<ConfigurationSandboxDefaults, HostRpcError>({
-        ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
-        queryFn: async (): Promise<ConfigurationSandboxDefaults> =>
-          sandboxDefaultsOf(
-            (
-              await beginEnvironmentCloudOperation(cloud, handOver)(METHOD, {
-                environmentId,
-              })
-            ).items,
-          ),
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerId, [
+          SANDBOX_DEFAULTS_KIND,
+        ]),
+        queryFn: (query): Promise<ConfigurationSandboxDefaults> => {
+          // Touched first, so a cancellation by TanStack aborts this read.
+          const { signal } = query;
+          return beginEnvironmentCloudRead(cloud, METHOD, async (bound) => {
+            const response = await readConfigurationItemKind(
+              bound,
+              environmentId,
+              SANDBOX_DEFAULTS_KIND,
+              [MANAGED_PROFILE_IDENTITY_CAPABILITY],
+              signal,
+            );
+            if (!bound.onOriginSignIn()) {
+              throw new EnvironmentCloudError(
+                "no_response",
+                NEEDS_CONNECTION_MESSAGE.settings,
+              );
+            }
+            return sandboxDefaultsOf(response.items);
+          });
+        },
         enabled: cloud !== null && viewerId.length > 0 && authorized,
       }),
     ),

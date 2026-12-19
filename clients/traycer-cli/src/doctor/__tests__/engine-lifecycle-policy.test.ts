@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DoctorResult } from "../issues";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 /**
  * `traycer host doctor`'s host-lifecycle-policy issues:

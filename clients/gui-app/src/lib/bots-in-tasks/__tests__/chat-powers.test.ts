@@ -114,6 +114,14 @@ describe("chatPowers", () => {
       expect(powers({})).toBe("updating");
     });
 
+    it("opens an existing chat on a held file unless the host is updating it", () => {
+      const result = { chatCreateReadiness: "file-converting" } as const;
+      expect(powers({ result })).toBe("full");
+      expect(powers({ result: { ...result, kindlessAreUpdating: true } })).toBe(
+        "updating",
+      );
+    });
+
     it("could not be checked after a run that could not finish", () => {
       expect(
         powers({ result: { outcome: "could-not-finish", reason: "storage" } }),

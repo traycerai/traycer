@@ -20,10 +20,7 @@ import {
 } from "@/lib/keybindings/chord";
 import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import {
-  useChangedWithoutApprovalCount,
-  useNotificationsNeedsYouCount,
-} from "@/stores/notifications/needs-you-task-count-store";
+import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import {
@@ -201,11 +198,9 @@ function InboxNavRow(props: {
     contentHandlers,
     popoverProps,
   } = useNotificationCenter();
-  // Tasks, as the Needs you header counts them, and the changed-without-
-  // approval lines. Skill decisions are among Needs attention's rows, so
-  // they count in `bellState`'s red count.
+  // Tasks, as the Needs you header counts them. The skill news reaches the row
+  // through `bellState` (`useBellState`).
   const needsYouCount = useNotificationsNeedsYouCount();
-  const changedWithoutApproval = useChangedWithoutApprovalCount();
   const attentionCount = bellState.kind === "attention" ? bellState.count : 0;
   const pill = inboxPillOf({
     needsYou: needsYouCount,
@@ -232,7 +227,6 @@ function InboxNavRow(props: {
             active={open}
             aria-label={inboxAccessibleLabel({
               count: needsYouCount,
-              changedWithoutApproval,
               attention: pill?.tone === "attention" ? pill.count : 0,
               quiet,
               unavailable,
@@ -340,8 +334,7 @@ interface InboxPill {
 
 /**
  * The Notifications row's one count, as the header's bell picks its mark:
- * tasks and changed-without-approval lines, else what needs attention, skill
- * decisions and failures among it. `null` with nothing to count.
+ * tasks, else what needs attention. `null` with nothing to count.
  */
 function inboxPillOf(input: {
   readonly needsYou: number;
@@ -481,25 +474,17 @@ function inboxTooltip(unavailable: boolean, chord: ChordString | null): string {
 }
 
 /** Names the marks the row draws, so a kind switched off in Settings → Alerts
- * is no more announced than it is drawn. Its amber `count` is said in two
- * parts: what needs the person, and the changed-without-approval lines among
- * it, which need no decision. */
+ * is no more announced than it is drawn. */
 function inboxAccessibleLabel(marks: {
   readonly count: number;
-  readonly changedWithoutApproval: number;
   readonly attention: number;
   readonly quiet: boolean;
   readonly unavailable: boolean;
 }): string {
-  const { count, changedWithoutApproval, attention, quiet, unavailable } =
-    marks;
-  const needsYou = count - changedWithoutApproval;
+  const { count, attention, quiet, unavailable } = marks;
   const parts = [
-    needsYou === 1 ? "1 needs you" : null,
-    needsYou > 1 ? `${needsYou} need you` : null,
-    changedWithoutApproval > 0
-      ? `${changedWithoutApproval} changed without approval`
-      : null,
+    count === 1 ? "1 needs you" : null,
+    count > 1 ? `${count} need you` : null,
     attention === 1 ? "1 needs attention" : null,
     attention > 1 ? `${attention} need attention` : null,
     quiet ? "unread activity" : null,

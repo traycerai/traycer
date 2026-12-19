@@ -2,18 +2,13 @@ import { useStore } from "zustand";
 import { pendingTasks, type PendingTask } from "@/stores/home/pending-task";
 import {
   useId,
-  useLayoutEffect,
-  useRef,
   useState,
   type ComponentPropsWithRef,
-  type CSSProperties,
   type ReactElement,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { LayoutList, Users, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   HoverCard,
@@ -23,18 +18,13 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import {
-  nameFloorFor,
-  useMarksFit,
-  useNameFloor,
-  type MarksSlack,
-} from "@/components/task-bots/task-panel/marks-fit";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
+import { TaskCountPings } from "./count-ping";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
@@ -42,7 +32,6 @@ import {
   SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_SESSION_ACTIVE_CLASS,
   SIDE_TAB_TITLE_CLASS,
-  SIDE_TAB_TRAILING_CLASS,
   TASK_ROW_CONTAINER_CLASS,
 } from "./side-strip-tokens";
 import {
@@ -54,6 +43,7 @@ import {
   type SideRowFrame,
   type SideTabRowClose,
 } from "./side-tab-row";
+import type { TaskFailures } from "./task-failures";
 import { UnreadWord } from "./unread-word";
 
 /**
@@ -87,15 +77,17 @@ export function TaskListRow(props: {
    * the person, where no environment heading says so.
    */
   readonly peopleMark: boolean;
-  /** `null` while someone waits but the task's chats do not say how many. */
-  readonly needsYouCount: number | null;
+  /** How many conversations wait on the person; `0` for none. */
+  readonly needsYouCount: number;
   /** The task's live agents by tier, which its meter draws. */
   readonly agents: SideTabLiveAgents;
   /**
    * Reads whether anything in the task shows an unread failure and draws
    * with it: the row's marks sit inside what it returns.
    */
-  readonly withFailed: (draw: (failed: boolean) => ReactNode) => ReactNode;
+  readonly withFailed: (
+    draw: (failed: TaskFailures | null) => ReactNode,
+  ) => ReactNode;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /**
@@ -121,8 +113,11 @@ export function TaskListRow(props: {
   readonly pairPreview: ReactNode | null;
   /** The row is being dragged; its overlay draws it meanwhile. */
   readonly dragSource: boolean;
-  /** What the row's hover card shows; mounted only while the card is open. */
-  readonly card: ReactNode;
+  /**
+   * What the row's hover card shows, given the row's one failure reading, so
+   * the card and the pills always agree; mounted only while the card is open.
+   */
+  readonly card: (failed: TaskFailures | null) => ReactNode;
   readonly cardEnabled: boolean;
 }): ReactNode {
   const { frame } = props;
@@ -132,91 +127,101 @@ export function TaskListRow(props: {
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const card = useRowCard();
-  // The least width the marks hold, which the cell around them keeps;
-  // `null` while no label shows, when the marks keep their own width.
-  const [marksMin, setMarksMin] = useState<number | null>(null);
-  const markNode = props.withFailed((failed) => (
-    <RowState
-      onMarksMin={setMarksMin}
-      named={typeof props.title === "string"}
-      contentId={contentId}
-      selected={props.selected}
-      agents={props.agents}
-      needsYouCount={props.needsYouCount}
-      failed={failed}
-      recentAt={props.row.recentAt}
-      draftId={props.draft ? props.row.id : null}
-      idleLine={props.idleLine}
-    />
-  ));
-  const body = (
-    <div
-      {...props.shell}
-      onPointerLeave={card.clearPressShut}
-      data-task-list-row={props.row.id}
-      data-selected={props.selected ? true : undefined}
-      className={cn(
-        "group/side-tab relative flex items-center rounded-lg select-none",
-        TASK_ROW_CONTAINER_CLASS,
-        box.row,
-        rowFill(props.selected, props.session),
-        !props.selected && card.open && SIDE_TAB_CARD_OPEN_CLASS,
-        props.dragSource && "opacity-0",
-      )}
-    >
-      <RowEdgeMark session={props.session} colors={props.colors} />
+  const bodyFor = (failed: TaskFailures | null): ReactElement => {
+    const markNode = (
+      <RowState
+        contentId={contentId}
+        selected={props.selected}
+        agents={props.agents}
+        needsYouCount={props.needsYouCount}
+        failed={failed}
+        recentAt={props.row.recentAt}
+        draftId={props.draft ? props.row.id : null}
+        idleLine={props.idleLine}
+      />
+    );
+    return (
       <div
-        {...frame}
+        {...props.shell}
+        onPointerLeave={card.clearPressShut}
+        data-task-list-row={props.row.id}
+        data-selected={props.selected ? true : undefined}
         className={cn(
-          "flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-          box.frame,
-          frame.className,
+          "group/side-tab relative flex items-center rounded-lg select-none",
+          TASK_ROW_CONTAINER_CLASS,
+          box.row,
+          rowFill(props.selected, props.session),
+          !props.selected && card.open && SIDE_TAB_CARD_OPEN_CLASS,
+          props.dragSource && "opacity-0",
         )}
       >
-        {props.pairPreview ?? (
-          <>
-            <RowTitle
-              draft={props.draft}
-              unread={props.unread}
-              row={props.row}
-              title={props.title}
-              peopleMark={props.peopleMark}
-              className={box.title}
-            />
-            <RowTrailing
-              marksMin={marksMin}
-              leaderBadge={props.leaderBadge}
-              // In the drawer the close is in the card.
-              close={inDrawer ? null : props.close}
-              mark={
-                inDrawer ? (
-                  <CardOpener
-                    selected={props.selected}
-                    marksMin={marksMin}
-                    open={card.open}
-                    describedBy={contentId}
-                    onOpen={card.openFromOpener}
-                  >
-                    {markNode}
-                  </CardOpener>
-                ) : (
-                  markNode
-                )
-              }
-            />
-          </>
+        <RowEdgeMark session={props.session} colors={props.colors} />
+        <div
+          {...frame}
+          className={cn(
+            // A size container: the name's floor is a share of its width.
+            "@container flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            box.frame,
+            frame.className,
+          )}
+        >
+          {props.pairPreview ?? (
+            <>
+              <RowTitle
+                unread={props.unread}
+                row={props.row}
+                title={props.title}
+                peopleMark={props.peopleMark}
+                className={box.title}
+              />
+              <RowTrailing
+                leaderBadge={props.leaderBadge}
+                // In the drawer the close is in the card.
+                close={inDrawer ? null : props.close}
+                meter={
+                  hasLiveAgents(props.agents) ? (
+                    <SideTabMeter
+                      agents={props.agents}
+                      attention={null}
+                      size="row"
+                    />
+                  ) : null
+                }
+                // A live task with no pill says its state by the meter alone.
+                markShown={
+                  !hasLiveAgents(props.agents) ||
+                  props.needsYouCount > 0 ||
+                  failed !== null
+                }
+                mark={
+                  inDrawer ? (
+                    <CardOpener
+                      selected={props.selected}
+                      open={card.open}
+                      describedBy={contentId}
+                      onOpen={card.openFromOpener}
+                    >
+                      {markNode}
+                    </CardOpener>
+                  ) : (
+                    markNode
+                  )
+                }
+              />
+            </>
+          )}
+        </div>
+        {toggle === null ? null : (
+          <PanelToggle
+            expanded={props.panelExpanded}
+            inDrawer={inDrawer}
+            onToggle={toggle}
+          />
         )}
+        <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
       </div>
-      {toggle === null ? null : (
-        <PanelToggle
-          expanded={props.panelExpanded}
-          inDrawer={inDrawer}
-          onToggle={toggle}
-        />
-      )}
-      <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
-    </div>
-  );
+    );
+  };
   // The card stays shut on a row a drag is from or over, or one just pressed.
   const cardEnabled =
     props.cardEnabled &&
@@ -224,17 +229,18 @@ export function TaskListRow(props: {
     props.dropIndicator === null &&
     props.pairPreview === null &&
     !card.pressShut;
-  return (
+  // One failure reading for the pills and the card alike.
+  return props.withFailed((failed) => (
     <TaskRowHoverCard
-      trigger={body}
-      card={props.card}
+      trigger={bodyFor(failed)}
+      card={props.card(failed)}
       inDrawer={inDrawer}
       enabled={cardEnabled}
       open={card.open}
       onOpenChange={card.onOpenChange}
       onClose={card.close}
     />
-  );
+  ));
 }
 
 /**
@@ -242,32 +248,12 @@ export function TaskListRow(props: {
  * the strip is cut, and the people icon after it.
  */
 function RowTitle(props: {
-  readonly draft: boolean;
   readonly unread: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
   readonly peopleMark: boolean;
   readonly className: string;
 }): ReactNode {
-  // The name's own text, whose full width the floor is read from: the outer
-  // span is only ever as wide as the row lets it be.
-  const ref = useRef<HTMLSpanElement | null>(null);
-  // The name keeps a readable floor beside the marks, which fold to their
-  // glyphs before it gives any of it up; a rename input keeps none.
-  const slotRef = useRef<HTMLSpanElement | null>(null);
-  const draft = props.draft && typeof props.title === "string";
-  const floor = useNameFloor(
-    ref,
-    typeof props.title === "string" ? props.title : "",
-    draft ? slotRef : null,
-  );
-  const kept = floor !== null && typeof props.title === "string";
-  const measuredStyle = kept
-    ? ({
-        "--task-name-floor": String(floor) + "px",
-        "--task-name-shrink": NAME_FLOOR_SHRINK,
-      } as CSSProperties)
-    : undefined;
   // The icon is inside the name's box and its floor, so a row with it is no
   // wider than one without: at its floor the name shows a little less text,
   // and the icon never pushes the marks out of a narrow row.
@@ -278,22 +264,21 @@ function RowTitle(props: {
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
       <span
-        ref={slotRef}
         data-testid="task-list-row-name"
-        style={draft ? DRAFT_NAME_STYLE : measuredStyle}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
-          "flex min-w-0 flex-1 items-center truncate",
-          (draft || kept) && NAME_FLOOR_CLASS,
+          // Its basis is its floor, 4rem or a narrow row's 30%: short of
+          // room the meter gives way first, then the name narrows, so the
+          // pills and the close never overlap.
+          "@container/name flex min-w-0 grow basis-[min(4rem,30cqw)] items-center truncate",
           props.unread && "font-semibold",
           props.className,
         )}
       >
         {typeof props.title === "string" ? (
           <span className="header-tab-title-text min-w-0 flex-1">
-            {/* As wide as the text alone, whatever room the name is given:
-                the floor and the room the name gives up are read from it. */}
-            <span ref={ref} data-task-row-name-text className="inline-block">
+            {/* The name in its own element, apart from the unread word. */}
+            <span data-task-row-name-text className="inline-block">
               {props.title}
             </span>
             {props.unread ? <UnreadWord /> : null}
@@ -305,29 +290,14 @@ function RowTitle(props: {
           <Users
             aria-hidden
             data-testid="task-list-row-people"
-            className="ms-1.5 size-3.5 shrink-0 text-muted-foreground"
+            // Squeezed below 2.5rem, the name keeps its room for its text.
+            className="ms-1.5 size-3.5 shrink-0 text-muted-foreground @max-[2.5rem]/name:hidden"
           />
         ) : null}
       </span>
     </>
   );
 }
-
-/**
- * The name's floor as its flex basis (`--task-name-floor`), which it gives up
- * only after the marks beside it have shrunk to their least width: its share
- * of any shrinking is a thousandth of theirs, so while they can still fold,
- * they fold. Where the line holds neither the floor nor the marks' least
- * width (the selected row of a 192px list, with the meter and both labels),
- * the name narrows rather than the meter being cut. `grow` restates
- * `flex-1`'s, which a basis beside it must not drop.
- */
-const NAME_FLOOR_CLASS =
-  "grow basis-[var(--task-name-floor,0%)] shrink-(--task-name-shrink)";
-const NAME_FLOOR_SHRINK = "0.001";
-const DRAFT_NAME_STYLE = {
-  "--task-name-shrink": NAME_FLOOR_SHRINK,
-} as CSSProperties;
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
 type RowCardState = "shut" | "hover" | "opener";
@@ -377,59 +347,82 @@ function useRowCard(): {
 }
 
 /**
- * The tab element's trailing edge: the row's mark, or the selected row's
- * words, which yield their cell to the close while the row is hovered or
- * focused, or the leader badge in its place.
+ * The tab element's trailing edge: the agent meter, then the row's mark (its
+ * pills, or the selected row's words, or a time), which yield to the close
+ * while the row is hovered or focused, or the leader badge in their place.
+ * The close lies over the cell's end and takes no room of its own.
+ *
+ * Short of room the cell gives way before the name does (a thousand times
+ * its share), and only down to what its mark holds: the meter's column clips
+ * from its leading edge to nothing, the mark's never shrinks. So the pills
+ * and the close stay whole, and only then does the name narrow.
  */
 function RowTrailing(props: {
-  /** The marks' least width, or `null` for a mark that keeps its own. */
-  readonly marksMin: number | null;
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
+  /** The agent meter; `null` with no live agent. */
+  readonly meter: ReactNode;
+  /** The mark draws something beside the meter: pills, words or a time. */
+  readonly markShown: boolean;
   readonly mark: ReactNode;
 }): ReactNode {
   if (props.leaderBadge !== null) return props.leaderBadge;
-  const { close, mark, marksMin } = props;
-  if (close === null) return mark;
+  const { close, meter, markShown, mark } = props;
+  if (close === null && meter === null) return mark;
+  const yields = close !== null && YIELD_TO_CLOSE_CLASS;
   return (
     <span
       className={cn(
-        "grid grid-cols-[minmax(0,auto)] items-center justify-items-stretch",
-        // Marks with a label narrow down to their least width, so the labels
-        // fold; any other mark keeps its own width.
-        marksMin === null ? "shrink-0" : "min-w-0",
-        SIDE_TAB_TRAILING_CLASS,
+        "relative grid h-5 shrink-1000 grid-cols-[minmax(0,max-content)_auto] items-center justify-end",
+        meter !== null && markShown && "gap-x-1.5",
+        // Room for the close where nothing else holds it.
+        close !== null && !markShown && "min-w-5",
       )}
-      style={marksMin === null ? undefined : { minWidth: marksMin }}
     >
+      {meter === null ? null : (
+        <span
+          className={cn(
+            "col-start-1 row-start-1 flex min-w-0 justify-end overflow-hidden",
+            yields,
+          )}
+        >
+          <span className="flex shrink-0">{meter}</span>
+        </span>
+      )}
       <span
         className={cn(
-          "col-start-1 row-start-1 flex min-w-0 items-center justify-end",
-          YIELD_TO_CLOSE_CLASS,
+          "col-start-2 row-start-1 flex items-center justify-end",
+          close !== null && markShown && "min-w-5",
+          yields,
         )}
       >
         {mark}
       </span>
-      <span
-        className={cn("col-start-1 row-start-1 flex justify-end", REVEAL_CLASS)}
-      >
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="muted"
-          aria-label={close.label}
-          data-testid={close.testId}
-          disabled={close.disabled}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            close.onClose();
-          }}
-          className="size-5"
+      {close === null ? null : (
+        <span
+          className={cn(
+            "absolute inset-y-0 right-0 flex items-center",
+            REVEAL_CLASS,
+          )}
         >
-          <X className="size-3" />
-        </Button>
-      </span>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="muted"
+            aria-label={close.label}
+            data-testid={close.testId}
+            disabled={close.disabled}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              close.onClose();
+            }}
+            className="size-5"
+          >
+            <X className="size-3" />
+          </Button>
+        </span>
+      )}
     </span>
   );
 }
@@ -507,8 +500,6 @@ const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
  */
 function CardOpener(props: {
   readonly selected: boolean;
-  /** The marks' least width, or `null` for a mark that keeps its own. */
-  readonly marksMin: number | null;
   readonly open: boolean;
   /** The id of what it holds: the row's marks or the selected row's words. */
   readonly describedBy: string;
@@ -523,21 +514,12 @@ function CardOpener(props: {
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
       className={cn(
-        "flex h-8.5 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-        props.marksMin === null ? "shrink-0" : "min-w-0",
+        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
         // The selected row's opener holds its state words, and every other
         // row's the mark alone; each is at least 34px wide so a finger can
         // take it, words or none.
         props.selected ? "min-w-8.5 px-1" : "min-w-8.5 pr-2 pl-1",
       )}
-      // Its padding beside the marks' least width, and never under 34px.
-      style={
-        props.marksMin === null
-          ? undefined
-          : {
-              minWidth: `max(2.125rem, calc(${String(props.marksMin)}px + ${props.selected ? "0.5rem" : "0.75rem"}))`,
-            }
-      }
       onPointerDown={(event) => {
         event.stopPropagation();
       }}
@@ -650,49 +632,34 @@ function hasLiveAgents(agents: SideTabLiveAgents): boolean {
 }
 
 /**
- * The words of a row's Needs you label: "Needs you", or on the selected row
- * how many conversations wait ("2 need you") where the task's chats say;
- * `null` while nothing waits on the person.
- */
-function needsYouWords(count: number | null, selected: boolean): string | null {
-  if (count !== null && count <= 0) return null;
-  if (!selected || count === null) return NEEDS_YOU_WORDS;
-  return `${String(count)} ${count === 1 ? "needs" : "need"} you`;
-}
-
-/**
- * A row's trailing state: its marks (the agent meter, the Needs you label,
- * the Failed label, together), or with none of them its time, or "draft";
+ * A row's trailing state: its marks (the agent meter, the Needs you ping,
+ * the Failed ping, together), or with none of them its time, or "draft";
  * the selected row says its idle words in place of the time.
  */
 function RowState(props: {
-  /** Told the marks' least width, or `null` while no label shows. */
-  readonly onMarksMin: (width: number | null) => void;
-  /** The name shows its text, not its rename input. */
-  readonly named: boolean;
   /** The id the drawer's card opener is described by. */
   readonly contentId: string;
   readonly selected: boolean;
+  /** The task's live agents: the meter draws them, and no time shows beside it. */
   readonly agents: SideTabLiveAgents;
-  readonly needsYouCount: number | null;
-  readonly failed: boolean;
+  readonly needsYouCount: number;
+  readonly failed: TaskFailures | null;
   readonly recentAt: number;
   readonly draftId: string | null;
   readonly idleLine: ReactNode;
 }): ReactNode {
-  const needsYou = needsYouWords(props.needsYouCount, props.selected);
-  if (hasLiveAgents(props.agents) || needsYou !== null || props.failed) {
+  const { failed, needsYouCount } = props;
+  if (needsYouCount > 0 || failed !== null) {
     return (
       <TaskRowMarks
-        onMarksMin={props.onMarksMin}
-        named={props.named}
         id={props.contentId}
-        agents={props.agents}
-        needsYou={needsYou}
-        failed={props.failed}
+        needsYouCount={needsYouCount}
+        failed={failed}
       />
     );
   }
+  // The meter beside it says what a live task does.
+  if (hasLiveAgents(props.agents)) return <span id={props.contentId} hidden />;
   if (props.selected && props.draftId === null) {
     return (
       <span
@@ -724,177 +691,30 @@ function RowState(props: {
 }
 
 /**
- * A task's marks, left to right: the old task list's agent meter (a filled,
- * breathing dot per agent in a turn, a hollow one per agent in the
- * background, at most four, then "+N"), then the Needs you label, then the
- * Failed label. Any of them shows beside the others.
- *
- * When space runs short the bot row's rule holds: the meter is never cut,
- * the labels fold to their glyphs (the dot, the failure icon), each keeping
- * its words for a screen reader, and the marks get no narrower than the
- * meter and the glyphs. The meter keeps its own name ("2 running, 1
- * background").
+ * A task's pills at the row's trailing edge: the amber Needs you pill, then
+ * the red Failed pill, either beside the other. They never shrink, and give
+ * their place to the close while the row is hovered. Each keeps its words
+ * ("3 need you", "Failed").
  */
 function TaskRowMarks(props: {
-  readonly onMarksMin: (width: number | null) => void;
-  /**
-   * The name shows its text: a rename swaps it for an input and back, and
-   * the marks then watch the name drawn now.
-   */
-  readonly named: boolean;
   readonly id: string;
-  readonly agents: SideTabLiveAgents;
-  readonly needsYou: string | null;
-  readonly failed: boolean;
+  readonly needsYouCount: number;
+  readonly failed: TaskFailures | null;
 }): ReactNode {
-  const { agents, needsYou, failed } = props;
-  const meter = hasLiveAgents(agents);
-  const labels = needsYou !== null || failed;
-  const boxRef = useRef<HTMLSpanElement | null>(null);
-  const measureRef = useRef<HTMLSpanElement | null>(null);
-  const leadRef = useRef<HTMLSpanElement | null>(null);
-  const contentKey = [
-    String(meter),
-    String(agents.turn),
-    String(agents.background),
-    agents.coverage,
-    needsYou ?? "",
-    String(failed),
-    String(props.named),
-  ].join("\n");
-  const { fit, minWidth } = useMarksFit(
-    {
-      boxRef,
-      measureRef,
-      leadRef: meter ? leadRef : null,
-      slack: NAME_SLACK,
-    },
-    contentKey,
-  );
-  const glyphs = fit === "glyphs";
-  const least = labels ? minWidth : null;
-  const { onMarksMin } = props;
-  useLayoutEffect(() => {
-    onMarksMin(least);
-    return () => {
-      onMarksMin(null);
-    };
-  }, [least, onMarksMin]);
+  const { needsYouCount, failed } = props;
   return (
     <span
-      ref={boxRef}
       id={props.id}
       data-testid="task-row-marks"
-      data-marks-fit={labels ? fit : undefined}
-      className={cn(
-        "relative flex items-center justify-end gap-1.5 text-ui-xs",
-        labels ? "min-w-0 overflow-hidden" : "shrink-0",
-      )}
-      style={labels && minWidth !== null ? { minWidth } : undefined}
+      className="flex shrink-0 items-center justify-end gap-1.5 text-ui-xs"
     >
-      {meter ? (
-        <span ref={leadRef} className="flex shrink-0">
-          <SideTabMeter agents={agents} attention={null} size="row" />
-        </span>
-      ) : null}
-      {needsYou === null ? null : (
-        <NeedsYouLabel
-          words={needsYou}
-          ask={null}
-          glyph={glyphs}
-          testId="task-row-needs-you-label"
-        />
-      )}
-      {failed ? (
-        <FailedMark glyph={glyphs} glyphTestId="task-row-failed-glyph" />
-      ) : null}
-      {labels ? (
-        <LabelsMeasure
-          measureRef={measureRef}
-          needsYou={needsYou}
-          failed={failed}
-        />
-      ) : null}
-    </span>
-  );
-}
-
-/**
- * The room the row's name gives up for its marks: its width above its floor.
- * Folded marks take only their glyphs' width and leave the rest to the name,
- * so whether they would fit in full is their width plus this.
- */
-const NAME_SLACK: MarksSlack = {
-  observed: (box) => {
-    const parts = rowNameOf(box);
-    return parts === null ? [] : [parts.name, parts.text];
-  },
-  read: (box) => {
-    const parts = rowNameOf(box);
-    if (parts === null) return 0;
-    return (
-      parts.name.getBoundingClientRect().width -
-      nameFloorFor(parts.text.scrollWidth)
-    );
-  },
-};
-
-/**
- * The row's name around the marks' `box`, and its text; `null` while the
- * name is its rename input.
- */
-function rowNameOf(
-  box: HTMLElement,
-): { readonly name: HTMLElement; readonly text: HTMLElement } | null {
-  const name =
-    box
-      .closest("[data-task-list-row]")
-      ?.querySelector<HTMLElement>('[data-testid="task-list-row-name"]') ??
-    null;
-  const text =
-    name?.querySelector<HTMLElement>("[data-task-row-name-text]") ?? null;
-  return name === null || text === null ? null : { name, text };
-}
-
-/**
- * The labels drawn in full and as glyphs, out of sight and one line each, so
- * their widths can be read; the second line repeats the first, as the
- * marks' rule has no time here to drop. Never read out and never pressed.
- */
-function LabelsMeasure(props: {
-  readonly measureRef: RefObject<HTMLSpanElement | null>;
-  readonly needsYou: string | null;
-  readonly failed: boolean;
-}): ReactNode {
-  const { measureRef, needsYou, failed } = props;
-  const line = (glyph: boolean): ReactNode => (
-    <span className="flex w-max items-center gap-1.5 whitespace-nowrap">
-      {needsYou === null ? null : (
-        <span className="flex items-center gap-1">
-          <NeedsYouDot />
-          {glyph ? null : <span>{needsYou}</span>}
-        </span>
-      )}
-      {failed ? (
-        <span className="flex">
-          {/* The Failed chip's shape, without its test id. */}
-          {glyph ? <FailedIcon /> : <Badge variant="destructive">Failed</Badge>}
-        </span>
-      ) : null}
-    </span>
-  );
-  return (
-    <span
-      ref={measureRef}
-      aria-hidden
-      inert
-      // No width of its own and clipped, so its lines (each its own full
-      // width) add nothing to the marks' scrollable width.
-      className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex w-0 flex-col overflow-hidden"
-    >
-      {line(false)}
-      {line(false)}
-      {line(true)}
+      <TaskCountPings
+        needsYou={
+          needsYouCount > 0 ? { count: needsYouCount, counted: true } : null
+        }
+        failed={failed}
+        testIdPrefix="task-row"
+      />
     </span>
   );
 }

@@ -1,4 +1,5 @@
 import { CancelledError } from "@tanstack/react-query";
+import { weakMapMemoize } from "reselect";
 import {
   isHostRequestControlFlowError,
   type HostRequestControlFlowReason,
@@ -61,3 +62,24 @@ export async function withHostMutationErrorBoundary<T>(
     throw toHostRpcError(error, method);
   }
 }
+
+/**
+ * A caller's `select` with its throw normalized: the observer stores a select
+ * throw as `result.error`, the `HostRpcError`-typed channel the queryFn
+ * boundary protects.
+ *
+ * One function per `select` and method. The observer reruns `select`, and
+ * compares its answer with the last one, whenever the function it is handed
+ * changes, so a new one each render would do both on every render of every
+ * reader.
+ */
+export const guardedHostSelect = weakMapMemoize(
+  <TData, TSelected>(select: (data: TData) => TSelected, method: string) =>
+    (data: TData): TSelected => {
+      try {
+        return select(data);
+      } catch (error) {
+        throw toHostRpcError(error, method);
+      }
+    },
+);

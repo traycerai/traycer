@@ -1270,3 +1270,35 @@ describe("what goes with a bot when it is archived", () => {
     ).toEqual(["moving"]);
   });
 });
+
+describe("the threads the panel lists under a bot", () => {
+  function threadOf(id: string, firstMessageAt: number | null | undefined) {
+    return chatProjection(id, {
+      title: id,
+      chatKind: "thread",
+      threadOf: CHAT_ID,
+      hostId: HOST_A,
+      updatedAt: 1,
+      ...(firstMessageAt === undefined ? {} : { firstMessageAt }),
+    });
+  }
+
+  it("leaves out a thread nobody has written in, keeps one written in, one whose host says nothing and one started from a message, and keeps a bot nobody has written in", () => {
+    const task = renderTask([
+      { ...bot(CHAT_ID, HOST_A), firstMessageAt: null },
+      threadOf("never", null),
+      threadOf("written", 5),
+      threadOf("older-host", undefined),
+      { ...threadOf("anchored", null), anchorMessageId: "message-1" },
+    ]);
+
+    const [listed] = task.bots();
+
+    expect(listed.chat.id).toBe(CHAT_ID);
+    expect(listed.threads.map((entry) => entry.chat.id).sort()).toEqual([
+      "anchored",
+      "older-host",
+      "written",
+    ]);
+  });
+});

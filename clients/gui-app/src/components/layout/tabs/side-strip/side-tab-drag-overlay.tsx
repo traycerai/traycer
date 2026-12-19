@@ -1,4 +1,4 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
 import { useHeaderTabOverlayFadeTransition } from "../tab-chrome-tokens";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -38,7 +38,10 @@ import {
   type SideTabRowShape,
   type SideTabRowVariant,
 } from "./side-tab-row";
-import { useLiveAgentsInStrip } from "./strip-agents-mode";
+import { useSectionedStrip } from "./strip-agents-mode";
+import { useTaskNeedsYouReading } from "./task-needs-you-reading";
+import { FLAGGED_FAILURE } from "./task-failures";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { sectionStyleOf, taskStatusOf } from "./strip-section-row";
 import { stripTaskRowOf, type StripTaskRow } from "./strip-sections";
 
@@ -240,7 +243,7 @@ function useOverlayStripRow(
   agents: SideTabLiveAgents,
   variant: SideTabRowVariant,
 ): StripTaskRow | null {
-  const sectioned = useLiveAgentsInStrip() && variant === "expanded";
+  const sectioned = useSectionedStrip() && variant === "expanded";
   const items = useNeedsYouItems(
     sectioned && epicId !== null ? { epicId } : null,
   );
@@ -276,6 +279,10 @@ function OverlayTabRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const appearance = ghost === null ? tabAppearance(tab) : ghost.appearance;
   const indicatorState = ghost?.indicatorState ?? liveIndicator;
+  // Read once, as the drag begins, so the amber pill cannot change or go
+  // while the row is carried.
+  const liveNeedsYou = useTaskNeedsYouReading(epicId, indicatorState);
+  const [needsYou] = useState(liveNeedsYou);
   const row = useOverlayStripRow(epicId, indicatorState, agents, props.variant);
   const leading = (
     <TabLeadingIcon
@@ -307,6 +314,11 @@ function OverlayTabRow(props: {
         tabId: tab.id,
         indicator: indicatorState,
         agents,
+        needsYou,
+        // The dragged copy draws the drag's captured flag, not a second read.
+        failed: hasUnreadNonTerminalFailure(indicatorState)
+          ? FLAGGED_FAILURE
+          : null,
         activityStatus,
         titleGenerating,
         group: null,

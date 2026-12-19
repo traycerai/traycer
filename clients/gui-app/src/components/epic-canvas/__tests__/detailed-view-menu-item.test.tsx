@@ -246,9 +246,9 @@ describe("the phone drawer's Detailed view for a thread started on its own", () 
 describe("the phone drawer's Detailed view for an old bot chat", () => {
   const OLD_BOT = "old-bot";
 
-  function renderOldBot(oldHistory: ChatOldHistory): void {
+  function renderOldBot(chatId: string, oldHistory: ChatOldHistory): void {
     warmEpic(EPIC_ID, [
-      chatProjection(OLD_BOT, {
+      chatProjection(chatId, {
         chatKind: "bot",
         hostId: HOST_ID,
         createdAt: 1,
@@ -263,7 +263,7 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
           <DropdownMenuContent>
             <DetailedViewMenuItem
               chat={{
-                chatId: OLD_BOT,
+                chatId,
                 hostId: HOST_ID,
                 instanceId: "old-bot-tile",
               }}
@@ -278,9 +278,7 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
   const UNFOLDED: ChatOldHistory = { version: 1, state: "unfolded" };
 
   it("is not offered while nothing has been sent since the update", () => {
-    setCourierDetailedView(OLD_BOT, false);
-
-    renderOldBot(UNFOLDED);
+    renderOldBot(OLD_BOT, UNFOLDED);
 
     expect(screen.queryByRole("menuitem")).toBeNull();
   });
@@ -288,7 +286,7 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
   it("offers the way back from Detailed view when the chat is kept in it", () => {
     setCourierDetailedView(OLD_BOT, true);
 
-    renderOldBot(UNFOLDED);
+    renderOldBot(OLD_BOT, UNFOLDED);
 
     expect(
       screen.queryByRole("menuitem", { name: "Leave detailed view" }),
@@ -296,9 +294,7 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
   });
 
   it("is offered once her first message has folded the old conversation", () => {
-    setCourierDetailedView(OLD_BOT, false);
-
-    renderOldBot({
+    renderOldBot("old-bot-folded", {
       version: 1,
       state: "folded",
       messageId: "message-1",

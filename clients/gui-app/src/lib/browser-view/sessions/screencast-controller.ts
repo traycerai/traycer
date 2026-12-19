@@ -7216,6 +7216,10 @@ export function createScreencastController(options: {
     },
     setInputEnabled: (enabled) => {
       if (inputEnabled === enabled) return;
+      // A native finger still down gets its cancel while input is still on,
+      // under the arm that started it. After the disarm the cancel could only
+      // be held, and held input is dropped when input returns.
+      if (!enabled) abandonTouches(performance.now());
       inputEnabled = enabled;
       if (!enabled) clearLocalArm(true);
       else resetTransientInput();

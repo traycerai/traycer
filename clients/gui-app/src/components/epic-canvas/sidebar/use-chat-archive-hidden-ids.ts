@@ -18,7 +18,6 @@ import {
   APPROVAL_TONE,
   attentionTone,
   FAILURE_TONE,
-  FORK_TONE,
   INTERVIEW_TONE,
   terminalFailureTone,
 } from "@/components/notifications/notification-indicator-tones";
@@ -26,7 +25,6 @@ import { type NotificationIndicatorState } from "@/stores/notifications/notifica
 
 export type ChatDescendantStatusKind =
   | "failure"
-  | "fork"
   | "interview"
   | "approval"
   | "running"
@@ -52,7 +50,6 @@ export function chatDescendantKind(
 ): ChatDescendantStatusKind | null {
   const tone = attentionTone(indicatorState);
   if (tone === FAILURE_TONE) return "failure";
-  if (tone === FORK_TONE) return "fork";
   if (tone === INTERVIEW_TONE) return "interview";
   if (tone === APPROVAL_TONE) return "approval";
   // Terminal failure is demoted only for the exact chat's own glyph, where a

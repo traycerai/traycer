@@ -12,6 +12,8 @@ import {
   epicTaskContextsQueryKeyMatchesScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
+import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
+import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The request, plus the host that serves the task. */
@@ -26,11 +28,12 @@ export interface SetTaskKindVariables extends SetTaskKindRequest {
  */
 function invalidateTaskListsAfterKindChange(
   queryClient: QueryClient,
+  userId: string | null,
   epicId: string,
 ): void {
-  const auth = useAuthStore.getState();
-  const userId = auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
   if (userId === null) return;
+  noteHistoryConfirmedWrite(userId);
+  notePinnedConfirmedWrite(userId);
   const scope = { hostId: null, userId };
   void queryClient.invalidateQueries({
     predicate: (query) =>
@@ -81,7 +84,7 @@ export function useEpicSetTaskKind() {
   return useHostMutation<
     HostRpcRegistry,
     "epic.setTaskKind",
-    unknown,
+    string | null,
     SetTaskKindVariables
   >({
     client: clientForVariables,
@@ -92,8 +95,16 @@ export function useEpicSetTaskKind() {
       appearance,
     }),
     options: {
-      onSuccess: (_data, variables) => {
-        invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
+      onMutate: () => {
+        const auth = useAuthStore.getState();
+        return auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
+      },
+      onSuccess: (_data, variables, userId) => {
+        invalidateTaskListsAfterKindChange(
+          queryClient,
+          userId,
+          variables.epicId,
+        );
       },
       onError: (error, variables) => {
         const failed = setTaskKindFailed(variables.kind);

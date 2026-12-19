@@ -1,6 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ListCloudChatsResponseV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
 import { queryKeys } from "@/lib/query-keys";
@@ -138,7 +138,7 @@ export function readCloudKnownChatIds(
     return null;
   }
   const state = queryClient.getQueryState<
-    ListCloudChatsResponseV13,
+    ListCloudChatsResponseV14,
     HostRpcError
   >(cloudChatListQueryKey(args));
   if (state === undefined) return null;

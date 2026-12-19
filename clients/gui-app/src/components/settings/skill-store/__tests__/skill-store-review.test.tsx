@@ -13,6 +13,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButtons,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -92,10 +93,9 @@ function shellWaiting(
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  // The oldest waiting change is on top of the strip.
-  await user.click(
-    (await screen.findAllByRole("button", { name: "Review" }))[0],
-  );
+  // The longest-waiting skill row is on top of Needs approval.
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
 
@@ -138,14 +138,18 @@ describe("the review of a change", () => {
     ).toBe(true);
     expect(
       review.classList.contains(
-        "max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+        "h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
       ),
     ).toBe(true);
     expect(
-      review.classList.contains(
-        "min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+      [...review.classList].filter(
+        (name) =>
+          /(^|:)(min|max)-h-/.test(name) &&
+          name !== "min-h-0" &&
+          name !==
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))]",
       ),
-    ).toBe(true);
+    ).toEqual([]);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
@@ -400,8 +404,7 @@ describe("the review of a change", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "View" }));
-    const review = await screen.findByRole("dialog");
+    const review = await openReview(user);
 
     expect(
       await within(review).findByText("Renames it to renamed."),
@@ -510,14 +513,14 @@ describe("the notes before a decision", () => {
   it.each([
     {
       others: 1,
-      line: "Another change is waiting on this skill. Either choice drops it.",
+      line: "Accepting one drops the other.",
     },
     {
       others: 2,
-      line: "2 other changes are waiting on this skill. Either choice drops them.",
+      line: "Accepting one drops the others.",
     },
   ])(
-    "says before the click that $others other change(s) go with either choice",
+    "says before the click that $others other change(s) are dropped when accepting one",
     async ({ others, line }) => {
       const changes = Array.from({ length: others + 1 }, (_, index) =>
         waitingChange({
@@ -530,13 +533,7 @@ describe("the notes before a decision", () => {
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
-      await user.click(
-        within(strip).getAllByRole("button", { name: "Review" })[0],
-      );
-      const review = await screen.findByRole("dialog");
+      const review = await openReview(user);
 
       expect(within(review).getByText(line)).toBeTruthy();
     },
@@ -549,7 +546,7 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
-    expect(within(review).queryByText(/Either choice drops/)).toBeNull();
+    expect(within(review).queryByText(/Accepting one drops/)).toBeNull();
   });
 });
 
@@ -561,15 +558,15 @@ describe("deciding", () => {
     ];
   }
 
-  it("accepts the change reviewed, naming every waiting version as replaced, and the page then shows it in use with nothing waiting", async () => {
+  it("accepts the active competing tab, naming every waiting version as replaced, and the page then shows it in use with nothing waiting", async () => {
     const shell = shellWaiting(twoChanges(), { frozen: true });
     shell.onWrite = () => {
       shell.skills = [
         skillWith([], {
           frozen: true,
-          shared: "w1",
+          shared: "w2",
           inUse: {
-            version: "w1",
+            version: "w2",
             name: "notes",
             description: null,
             places: [{ kind: "environment" }],
@@ -577,14 +574,20 @@ describe("deciding", () => {
           },
         }),
       ];
-      return answered({ outcome: "live", skillId: "notes", version: "w1" });
+      return answered({ outcome: "live", skillId: "notes", version: "w2" });
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    await within(review).findByText("Proposed");
+    const accept = await waitFor(() => {
+      const found = within(review).getByRole("button", {
+        name: "Accept Scribe's",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+      return found;
+    });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(accept);
 
     await findNotice("Accepted");
     expect(shell.writes()).toEqual([
@@ -593,7 +596,7 @@ describe("deciding", () => {
         skillId: "notes",
         base: "v1",
         replaced: ["w1", "w2"],
-        result: { version: "w1" },
+        result: { version: "w2" },
         reason: "Accepted",
         frozen: null,
       },
@@ -611,7 +614,7 @@ describe("deciding", () => {
     ).toBeNull();
   });
 
-  it("declines by naming the shared version, and leaves the row's age as it was", async () => {
+  it("declines both by naming the shared version, and leaves the row's age as it was", async () => {
     const shell = shellWaiting(twoChanges(), { frozen: true });
     shell.onWrite = () => {
       shell.skills = [skillWith([], { frozen: true })];
@@ -621,8 +624,14 @@ describe("deciding", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
 
-    await expectDecidable(review);
-    await user.click(within(review).getByRole("button", { name: "Decline" }));
+    const decline = await waitFor(() => {
+      const found = within(review).getByRole("button", {
+        name: "Decline both",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Decline is off");
+      return found;
+    });
+    await user.click(decline);
 
     await findNotice("Declined");
     expect(shell.writes()).toEqual([
@@ -999,7 +1008,7 @@ describe("a change filed by Traycer on a built-in", () => {
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(strip.textContent).toMatch(/Traycer\s·\s/);
 
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
 
     await screen.findByText(/^Update from Traycer/);
     expect(screen.queryByText(/Already in use/)).toBeNull();

@@ -24,6 +24,7 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import {
+  applyNewChatHostDelete,
   readNewConversationAnnotations,
   setNewConversationAnnotations,
   useNewConversationModalStore,
@@ -253,6 +254,9 @@ function mixedCapDoc(): JsonContent {
  * assertion instead of as the sentence that says what went wrong.
  */
 interface RecordedInitialMessage {
+  readonly messageId?: string;
+  readonly clientActionId?: string;
+  readonly settings?: { readonly model?: string };
   readonly content: JsonContent;
   readonly attachmentsByHash?: boolean;
   readonly sentFromHostId?: string | null;
@@ -291,6 +295,7 @@ const testState = vi.hoisted(() => ({
   readToolbarSelection: null as (() => TestToolbarSelection) | null,
   resetToolbar: null as (() => void) | null,
   setNamedSelection: null as ((profileId: string) => void) | null,
+  setModel: null as ((modelSlug: string) => void) | null,
   preparationSettled: null as (() => void) | null,
   sandboxStagingEnabled: false as boolean,
   // Held open by `putBlobResponse` below so a test can drive exactly when the
@@ -622,6 +627,11 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       values: { ...state.values, selection },
     });
   };
+  testState.setModel = (modelSlug) => {
+    const state = store.getState();
+    const selection = { harnessId: "claude", modelSlug, profileId: null };
+    store.setState({ selection, values: { ...state.values, selection } });
+  };
   testState.setNamedSelection = (profileId) => {
     const state = store.getState();
     const selection = {
@@ -889,6 +899,8 @@ function releaseOldestPutBlob(ok: boolean): void {
 }
 
 const DRAFT_CHANGED_NOTICE = "The draft changed. Review it and send again.";
+const ACCOUNT_CHANGED_NOTICE =
+  "Your account changed while images were being prepared. Review it, then press Send again. The draft is kept.";
 
 beforeEach(() => {
   QUERY_CLIENT = createAppQueryClient();
@@ -1083,9 +1095,9 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(message.sentFromHostId ?? null).toBeNull();
   });
 
-  // Typing while the upload is in flight ends that press: the draft keeps the
-  // typed text, nothing is sent, and the next press sends the new document.
-  it("typing during the by-hash upload ends the press with a notice, keeps the edit, and the next Send creates once with it without uploading again", async () => {
+  // Typing while the upload is in flight re-enters the submit once the
+  // preparation ends, and the create carries the text then on screen.
+  it("typing during the by-hash upload sends the newer text once, with the image, clears the draft, and says nothing", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
@@ -1105,30 +1117,118 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       testState.installEditor?.(typed);
     });
 
-    const preparationSettled = new Promise<void>((resolve) => {
-      testState.preparationSettled = resolve;
-    });
-    await act(async () => {
+    act(() => {
       releaseOldestPutBlob(true);
-      await preparationSettled;
     });
+    await waitFor(() => {
+      expect(testState.createRequests).toHaveLength(1);
+    });
+    await submitAndSettle();
 
-    expect(testState.createRequests).toHaveLength(0);
-    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
+    const request = testState.createRequests[0];
+    const message = sentInitialMessage(request);
+    expect(JSON.stringify(message.content)).toContain("and then more");
+    expect(collectImageAtoms(message.content)).toHaveLength(1);
+    expect(message.messageId).toBeTruthy();
+    expect(message.clientActionId).toBeTruthy();
+    expect(testState.putBlobCalls).toHaveLength(1);
+    expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content,
-    ).toEqual(typed);
+    ).not.toEqual(typed);
+  });
+
+  it("leaves a replacement draft unsent when the host deletes the pressed draft during preparation", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    renderModal(byHashImageDoc("original"));
+    const store = useNewConversationModalStore;
+    const pressedId = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+    if (pressedId === null || pressedId === undefined)
+      throw new Error("Expected a draft identity");
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+
+    const replacement = byHashImageDoc("replacement");
+    act(() => {
+      applyNewChatHostDelete(pressedId);
+      store.getState().setContent(EPIC_ID, replacement);
+      testState.installEditor?.(replacement);
+      releaseOldestPutBlob(true);
+    });
+
+    expect(await screen.findByText(DRAFT_CHANGED_NOTICE)).not.toBeNull();
+    expect(testState.createRequests).toHaveLength(0);
+    const kept = store.getState().draftPatchesByEpicId[EPIC_ID];
+    expect(kept?.draftId).not.toBe(pressedId);
+    expect(kept?.content).toEqual(replacement);
+  });
+
+  it("a model change during the by-hash upload rides along: one create with the new model", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    renderModal(byHashImageDoc("pick another model"));
 
     act(() => {
       testState.bodySubmit?.();
     });
     await waitFor(() => {
+      expect(testState.putBlobCalls).toHaveLength(1);
+    });
+    act(() => {
+      testState.setModel?.("opus");
+    });
+
+    act(() => {
+      releaseOldestPutBlob(true);
+    });
+    await waitFor(() => {
       expect(testState.createRequests).toHaveLength(1);
     });
-    const message = sentInitialMessage(testState.createRequests[0]);
-    expect(JSON.stringify(message.content)).toContain("and then more");
-    expect(testState.putBlobCalls).toHaveLength(1);
+    await submitAndSettle();
+
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
+    expect(
+      sentInitialMessage(testState.createRequests[0]).settings?.model,
+    ).toBe("opus");
+  });
+
+  it("keeps the draft and shows a notice when the named account changes without an edit", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    testState.setNamedSelection?.("profile-work");
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    const draft = byHashImageDoc("keep this on account change");
+    useNewConversationModalStore.getState().setContent(EPIC_ID, draft);
+    renderModal(draft);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+    act(() => {
+      testState.setNamedSelection?.("profile-home");
+      releaseOldestPutBlob(true);
+    });
+
+    expect(await screen.findByText(ACCOUNT_CHANGED_NOTICE)).not.toBeNull();
+    expect(testState.createRequests).toHaveLength(0);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(draft);
   });
 
   it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {
@@ -1174,6 +1274,7 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       await preparationSettled;
     });
 
+    expect(screen.getByText(ACCOUNT_CHANGED_NOTICE)).not.toBeNull();
     expect(testState.createRequests).toHaveLength(0);
     expect(testState.putBlobCalls).toHaveLength(1);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
@@ -1687,7 +1788,7 @@ describe("new-conversation modal: an account change during the image read", () =
 });
 
 describe("new-conversation modal: destination race during the by-hash upload", () => {
-  it("a destination switch mid-upload ends the press with a notice and creates nothing; the next Send creates once on the new host, inline", async () => {
+  it("a destination switch mid-upload rides along: one create on the new host, inline, with no notice", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
@@ -1715,24 +1816,16 @@ describe("new-conversation modal: destination race during the by-hash upload", (
       view.rerender(<Harness />);
     });
 
-    const preparationSettled = new Promise<void>((resolve) => {
-      testState.preparationSettled = resolve;
-    });
-    await act(async () => {
-      releaseOldestPutBlob(true);
-      await preparationSettled;
-    });
-
-    expect(testState.createRequests).toHaveLength(0);
-    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
-
     act(() => {
-      testState.bodySubmit?.();
+      releaseOldestPutBlob(true);
     });
     await waitFor(() => {
       expect(testState.createRequests).toHaveLength(1);
     });
+    await submitAndSettle();
 
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
     expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
     expect(testState.putBlobCalls).toHaveLength(1);
     const message = sentInitialMessage(testState.createRequests[0]);

@@ -8,8 +8,9 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
-  lockOf,
   minutesAgo,
+  modeLabelOf,
+  modeSelectOf,
   mountSkillsPage,
   searchBoxText,
   unmountSkillsPage,
@@ -294,9 +295,8 @@ describe("one skill", () => {
     expect(
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
-    const lock = lockOf(dialog);
-    expect(lock.frozen.getAttribute("aria-pressed")).toBe("true");
-    expect(lock.frozen.hasAttribute("disabled")).toBe(true);
-    expect(lock.selfEvolving.hasAttribute("disabled")).toBe(true);
+    const select = modeSelectOf(dialog);
+    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(select.hasAttribute("disabled")).toBe(true);
   });
 });

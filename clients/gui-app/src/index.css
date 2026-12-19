@@ -469,6 +469,59 @@
     calc(1rem + var(--chat-column-extra-right, 0px));
 }
 
+/* A bubble's actions show in a capsule on its top edge
+   (`courier-bubble-actions.tsx`) that rises 1.25rem less a pixel over the gap
+   above the bubble, out of its row. A row of a bot's conversation and the
+   list's item around it contain their paint; their clip reaches 1.5rem past
+   their box, growing with the text as the capsule does, so the capsule is
+   drawn whole while every row stays contained. The item of the
+   row the pointer, a key's focus or an open menu is in stands over the rows
+   around it, so the capsule draws over the row above; it steps back only
+   once the capsule's 100ms fade-out is over. */
+[data-courier-row-box] > [data-row-key],
+[data-chat-transcript] div:has(> [data-courier-row-box]) {
+  overflow-clip-margin: 1.5rem;
+}
+
+[data-chat-transcript] div:has(> [data-courier-row-box]) {
+  transition: z-index 0s linear 100ms;
+}
+
+[data-chat-transcript]
+  div:has(
+    > [data-courier-row-box]:is(
+      :hover,
+      :focus-within,
+      :has([data-courier-line] [data-state="open"])
+    )
+  ) {
+  z-index: 1;
+  transition: none;
+}
+
+/* Where the clip cannot reach past the box, the shown row and its item drop
+   their paint containment instead while the pointer, a key's focus or an open
+   menu is in it; the item's containment is the virtual list's own inline
+   style, hence `!important`. */
+@supports not (overflow-clip-margin: 1.5rem) {
+  [data-courier-row-box]:is(
+      :hover,
+      :focus-within,
+      :has([data-courier-line] [data-state="open"])
+    )
+    > [data-row-key],
+  [data-chat-transcript]
+    div:has(
+      > [data-courier-row-box]:is(
+        :hover,
+        :focus-within,
+        :has([data-courier-line] [data-state="open"])
+      )
+    ) {
+    contain: layout style !important;
+  }
+}
+
 /* In Focused view, a row-level highlight paints on the bubble(s) inside the
    row rather than the full column (which also carries day/unread dividers,
    gutters, and the empty side opposite the bubble). */

@@ -34,6 +34,7 @@ import type { SideTabLiveAgents } from "./agent-meter";
 import { TaskHoverCard } from "./task-hover-card";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { TaskListRow } from "./task-list-row";
+import type { TaskFailures } from "./task-failures";
 
 const NO_LIVE_AGENTS: SideTabLiveAgents = {
   turn: 0,
@@ -41,8 +42,15 @@ const NO_LIVE_AGENTS: SideTabLiveAgents = {
   coverage: "covered",
 };
 
-function drawNotFailed(draw: (failed: boolean) => ReactNode): ReactNode {
-  return draw(false);
+/** A closed pin's card, the same whatever the row's failure reading. */
+function cardOf(card: ReactNode): () => ReactNode {
+  return () => card;
+}
+
+function drawNotFailed(
+  draw: (failed: TaskFailures | null) => ReactNode,
+): ReactNode {
+  return draw(null);
 }
 
 /** Sortable drag wiring for a cloud pinned row; `null` for a local pin. */
@@ -188,7 +196,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               dropIndicator={null}
               pairPreview={null}
               dragSource={false}
-              card={
+              card={cardOf(
                 <TaskHoverCard
                   task={{
                     id: row.id,
@@ -202,9 +210,11 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
                       row.kind === "factory" ? { color: row.badgeColor } : null,
                     environmentName: props.environmentName,
                     close: null,
+                    // A closed pin's row draws no pings, so its card says none.
+                    counts: null,
                   }}
-                />
-              }
+                />,
+              )}
               cardEnabled={!stripDragging && !props.anyDragging}
             />
           </div>
