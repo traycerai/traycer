@@ -155,6 +155,18 @@ function readOnOperation<T>(
 }
 
 /**
+ * Runs one cloud `read` of `method` on the sign-in current when it begins,
+ * failing with the `HostRpcError` the host gives for `method`.
+ */
+export function beginEnvironmentCloudRead<T>(
+  source: EnvironmentCloudSource | null,
+  method: keyof HostRpcRegistry & string,
+  read: (cloud: EnvironmentCloud) => Promise<T>,
+): Promise<T> {
+  return readOnOperation(source === null ? null : source(), method, read);
+}
+
+/**
  * Where a write the app made is handed over: the host this surface is scoped
  * to and, when it is another computer, the app's active one, the computer a
  * person launches on next. Each answers once a read it began after the call
@@ -445,15 +457,7 @@ export function useEnvironmentCloudOwnRead<
       // The context is handed on whole, so its `signal` is touched only by a
       // read that uses it.
       queryFn: (query) =>
-        withHostQueryErrorBoundary(method, async () => {
-          cloudVerdictPreflight(method)();
-          if (cloud === null) throw hostClientUnavailableError(method);
-          try {
-            return await read(cloud(), query);
-          } catch (error) {
-            throw environmentCloudHostError(method, error);
-          }
-        }),
+        beginEnvironmentCloudRead(cloud, method, (bound) => read(bound, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),
