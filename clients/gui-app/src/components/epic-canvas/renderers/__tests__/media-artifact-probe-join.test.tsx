@@ -14,6 +14,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import {
   epicReadArtifactObjectRequestSchema,
+  type EpicReadArtifactObjectRequest,
   type EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -30,6 +31,8 @@ const SHA = "d".repeat(64);
 
 const mocks = vi.hoisted(() => ({
   runnerHost: null as IRunnerHost | null,
+  // This machine's host: the one the viewings are on, unless a test moves it.
+  localHostId: "host-probe-join",
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -37,7 +40,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 // This machine's host is the one the viewings are on.
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => "host-probe-join",
+  useReactiveLocalHostId: () => mocks.localHostId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
@@ -118,104 +121,133 @@ const readOf = {
   want: { kind: "range" as const, offset: 0, length: 1 },
 };
 
+const urlOf = {
+  epicId: EPIC_ID,
+  sha256: SHA,
+  want: { kind: "url" as const },
+};
+
+const SIGNED = "https://cdn.example.test/probe-join.mp4?sig=abc";
+
+const NO_REFUSAL_OPTIONS = {
+  signal: undefined,
+  dispatchSignal: new AbortController().signal,
+  responseTimeoutMs: null,
+  requiredHostMethodVersion: null,
+  idempotencyKey: null,
+};
+
+/**
+ * Two viewings' guards over one requester that goes through a real request
+ * coordinator, as the host client does: `execute` is the job's first
+ * submitter's own, and refuses when that call's own dispatch check does.
+ * `asked` is every call by viewing, in order, and `cloudAsked` the ones for
+ * an address.
+ */
+function joinedViewings(
+  execute: (
+    request: EpicReadArtifactObjectRequest,
+  ) => Promise<EpicReadArtifactObjectResponse>,
+) {
+  const queryClient = createAppQueryClient();
+  const questions = createFakeEpicIndexQuestions(queryClient);
+  const joining = createJoiningReadArtifactObject();
+  const asked: string[] = [];
+  const cloudAsked: string[] = [];
+  const clientOf = (label: string): HostClient<HostRpcRegistry> =>
+    new Proxy(questions.hostClient, {
+      get: (target, property, receiver) => {
+        const value: unknown = Reflect.get(target, property, receiver);
+        if (property !== "requestWithOptions") return value;
+        return (_method: string, params: unknown, options: unknown) => {
+          const request = epicReadArtifactObjectRequestSchema.parse(params);
+          asked.push(label);
+          if (request.want.kind === "url") cloudAsked.push(label);
+          return joining(
+            request,
+            undefined,
+            async (): Promise<EpicReadArtifactObjectResponse> => {
+              if (!hostDispatchIsCurrent(dispatchSignalOf(options)))
+                throw new HostRequestAbortedError({
+                  message: "withdrawn before dispatch",
+                  requestId: "queued",
+                  method: "epic.readArtifactObject",
+                  mayHaveDispatched: false,
+                });
+              return execute(request);
+            },
+          );
+        };
+      },
+    });
+  const guardOf = (label: string) => {
+    const state = { maySend: true, waits: true, holds: true };
+    const guard: ArtifactObjectGuard = {
+      scope: `guard-${label}`,
+      client: clientOf(label),
+      maySend: () => state.maySend,
+      waits: () => state.waits,
+      holds: () => state.holds,
+    };
+    return { guard, state };
+  };
+  return { queryClient, asked, cloudAsked, guardOf };
+}
+
+function viewing(guard: ArtifactObjectGuard) {
+  return (
+    <MediaArtifactContent
+      epicId={EPIC_ID}
+      hostId={HOST_ID}
+      object={{
+        sha256: SHA,
+        byteLength: 1,
+        mediaType: "video/mp4",
+        status: "published",
+      }}
+      kind="video"
+      readSpan={() => Promise.resolve({ unavailable: "failed" })}
+      guard={guard}
+    />
+  );
+}
+
 describe("a local video probe joined with another viewing's", () => {
   beforeEach(() => {
     mocks.runnerHost = null;
+    mocks.localHostId = HOST_ID;
   });
   afterEach(() => {
     cleanup();
   });
 
   it("is asked again at once when the other viewing's answer withdraws it, and plays from this machine's host", async () => {
-    const queryClient = createAppQueryClient();
-    const questions = createFakeEpicIndexQuestions(queryClient);
-    const joining = createJoiningReadArtifactObject();
     const registered: string[] = [];
     mocks.runnerHost = nativeHostWith(shellBridge(registered));
-    // Which viewing asked, in order, and which asked the cloud for an address.
-    const asked: string[] = [];
-    const cloudAsked: string[] = [];
     const firstSent = Promise.withResolvers<void>();
     let sent = 0;
-    const clientOf = (label: string): HostClient<HostRpcRegistry> => {
-      const client = new Proxy(questions.hostClient, {
-        get: (target, property, receiver) => {
-          const value: unknown = Reflect.get(target, property, receiver);
-          if (property !== "requestWithOptions") return value;
-          return (_method: string, params: unknown, options: unknown) => {
-            const request = epicReadArtifactObjectRequestSchema.parse(params);
-            asked.push(label);
-            if (request.want.kind === "url") cloudAsked.push(label);
-            return joining(
-              request,
-              undefined,
-              async (): Promise<EpicReadArtifactObjectResponse> => {
-                if (!hostDispatchIsCurrent(dispatchSignalOf(options)))
-                  throw new HostRequestAbortedError({
-                    message: "withdrawn before dispatch",
-                    requestId: "queued",
-                    method: "epic.readArtifactObject",
-                    mayHaveDispatched: false,
-                  });
-                sent += 1;
-                if (sent === 1) await firstSent.promise;
-                return BYTE;
-              },
-            );
-          };
-        },
-      });
-      return client;
-    };
-    const guardOf = (label: string) => {
-      const state = { maySend: true, waits: true, holds: true };
-      const guard: ArtifactObjectGuard = {
-        scope: `guard-${label}`,
-        client: clientOf(label),
-        maySend: () => state.maySend,
-        waits: () => state.waits,
-        holds: () => state.holds,
-      };
-      return { guard, state };
-    };
-    const x = guardOf("x");
-    const y = guardOf("y");
+    const rig = joinedViewings(async () => {
+      sent += 1;
+      if (sent === 1) await firstSent.promise;
+      return BYTE;
+    });
+    const x = rig.guardOf("x");
+    const y = rig.guardOf("y");
     // An identical probe is active, so X's queues behind it as a job of its
     // own and Y's joins that job.
     const active = x.guard.client.requestWithOptions(
       "epic.readArtifactObject",
       readOf,
-      {
-        signal: undefined,
-        dispatchSignal: new AbortController().signal,
-        responseTimeoutMs: null,
-        requiredHostMethodVersion: null,
-        idempotencyKey: null,
-      },
-    );
-    const viewing = (guard: ArtifactObjectGuard) => (
-      <MediaArtifactContent
-        epicId={EPIC_ID}
-        hostId={HOST_ID}
-        object={{
-          sha256: SHA,
-          byteLength: 1,
-          mediaType: "video/mp4",
-          status: "published",
-        }}
-        kind="video"
-        readSpan={() => Promise.resolve({ unavailable: "failed" })}
-        guard={guard}
-      />
+      NO_REFUSAL_OPTIONS,
     );
     render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={rig.queryClient}>
         {viewing(x.guard)}
         {viewing(y.guard)}
       </QueryClientProvider>,
     );
     await waitFor(() => {
-      expect(asked).toEqual(["x", "x", "y"]);
+      expect(rig.asked).toEqual(["x", "x", "y"]);
     });
 
     // X's answer stops naming the object while the host holds both probes.
@@ -226,8 +258,92 @@ describe("a local video probe joined with another viewing's", () => {
     await waitFor(() => {
       expect(registered).toHaveLength(1);
     });
-    expect(asked).toEqual(["x", "x", "y", "y"]);
-    expect(cloudAsked).toEqual([]);
+    expect(rig.asked).toEqual(["x", "x", "y", "y"]);
+    expect(rig.cloudAsked).toEqual([]);
     expect(screen.getByText("Loading media…")).toBeTruthy();
+  });
+});
+
+describe("a browser stream's address request joined with another viewing's", () => {
+  beforeEach(() => {
+    mocks.runnerHost = null;
+    // Another machine's host serves the object, so each viewing asks for an
+    // address rather than probing.
+    mocks.localHostId = "host-elsewhere";
+  });
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("is asked again at once when the other viewing's answer withdraws it, and plays the address", async () => {
+    const blocker = Promise.withResolvers<void>();
+    let sent = 0;
+    const rig = joinedViewings(async () => {
+      sent += 1;
+      if (sent === 1) await blocker.promise;
+      return { kind: "url", url: SIGNED, expiresAt: Date.now() + 60_000 };
+    });
+    const x = rig.guardOf("x");
+    const y = rig.guardOf("y");
+    // An identical address request is active, so X's queues behind it as a job
+    // of its own and Y's joins that job.
+    const active = x.guard.client.requestWithOptions(
+      "epic.readArtifactObject",
+      urlOf,
+      NO_REFUSAL_OPTIONS,
+    );
+    const view = render(
+      <QueryClientProvider client={rig.queryClient}>
+        {viewing(x.guard)}
+        {viewing(y.guard)}
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(rig.asked).toEqual(["x", "x", "y"]);
+    });
+
+    // X's answer stops naming the object while the host holds both requests.
+    x.state.maySend = false;
+    blocker.resolve();
+    await active;
+
+    await waitFor(() => {
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      );
+    });
+    expect(rig.asked).toEqual(["x", "x", "y", "y"]);
+    expect(
+      screen.queryByText("This file can't be played here. Save it to open it."),
+    ).toBeNull();
+  });
+
+  it("still polls an address the host is downloading, and plays it once it is ready", async () => {
+    let sent = 0;
+    const rig = joinedViewings((): Promise<EpicReadArtifactObjectResponse> => {
+      sent += 1;
+      return Promise.resolve(
+        sent === 1
+          ? { kind: "downloading", receivedBytes: 1, totalBytes: 10 }
+          : { kind: "url", url: SIGNED, expiresAt: Date.now() + 60_000 },
+      );
+    });
+    const y = rig.guardOf("y");
+
+    const view = render(
+      <QueryClientProvider client={rig.queryClient}>
+        {viewing(y.guard)}
+      </QueryClientProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+          SIGNED,
+        );
+      },
+      { timeout: 3_000 },
+    );
+    expect(rig.asked).toEqual(["y", "y"]);
   });
 });

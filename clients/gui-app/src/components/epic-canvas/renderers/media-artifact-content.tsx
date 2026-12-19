@@ -261,6 +261,11 @@ function CloudMediaContent(props: {
     },
     cacheKeyIdentity: [viewerUserId, guard?.scope ?? null],
     ...guardedObjectQuery(guard, sha256),
+    // The host may send this address request together with another viewer's
+    // identical one, only if that viewer's answer allows: withdrawn by it, the
+    // request is asked once more under this viewer's own answer, rather than
+    // failing until the next poll.
+    resendJoinedWithdrawal: true,
     mapResponse: answeredObjectResponse<EpicReadArtifactObjectResponse>(
       guard,
       sha256,

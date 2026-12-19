@@ -211,6 +211,17 @@ export interface UseHostQueryWithResponseMapOptions<
    * reaches once the request has left the queryFn.
    */
   readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
+  /**
+   * Opts in to sending a dispatch once more, at once, when the host client
+   * withdrew it unsent before `dispatchIsCurrent` was asked about it: the
+   * client may hold it together with another caller's identical request,
+   * sent only if that caller's check allows. It is sent again only while the
+   * fetch is still wanted and `dispatchIsCurrent` holds, and is checked again
+   * at that dispatch. Never after its own refusal or cancellation, a send
+   * that may have reached the host, or a second withdrawal. Needs
+   * `dispatchIsCurrent`.
+   */
+  readonly resendJoinedWithdrawal?: boolean;
   /** Version floor checked by the connection carrying this dispatch. */
   readonly requiredHostMethodVersion?: () => RequiredHostMethodVersion | null;
   /**
@@ -270,6 +281,8 @@ function dispatchesWithOptions(args: {
 
 /** One request attempt's record of its dispatch guard. */
 interface DispatchGuardRecord {
+  /** Set when the guard was asked about this attempt's dispatch. */
+  asked: boolean;
   /** Set when the guard refused this attempt's dispatch. */
   refused: boolean;
 }
@@ -288,11 +301,43 @@ function dispatchLifetime(
   const dispatchSignal = AbortSignal.any([signal]);
   return {
     dispatchSignal: guardHostDispatch(dispatchSignal, () => {
+      record.asked = true;
       const current = dispatchIsCurrent(dispatchSignal);
       if (!current) record.refused = true;
       return current;
     }),
   };
+}
+
+/**
+ * `send`, and once more at once when `isCurrent` is given and the host client
+ * withdrew the first send unsent before this attempt's own guard was asked:
+ * it may have held it together with another caller's identical request, sent
+ * only if that caller's check allowed. The second send goes only while the
+ * fetch is still wanted and `isCurrent` holds, and its own guard is asked at
+ * its dispatch. Nothing more after the attempt's own refusal or cancellation,
+ * a send that may have reached the host, or a second withdrawal.
+ */
+async function sendOnceMoreIfWithdrawnUnasked<Response>(
+  send: (record: DispatchGuardRecord) => Promise<Response>,
+  record: DispatchGuardRecord,
+  signal: AbortSignal,
+  isCurrent: ((dispatchSignal: AbortSignal) => boolean) | null,
+): Promise<Response> {
+  try {
+    return await send(record);
+  } catch (error) {
+    if (
+      isCurrent === null ||
+      !(error instanceof HostRequestAbortedError) ||
+      error.mayHaveDispatched ||
+      record.asked ||
+      signal.aborted ||
+      !isCurrent(signal)
+    )
+      throw error;
+    return send(record);
+  }
 }
 
 /** A dispatch this attempt's own guard dropped before it was sent. */
@@ -643,6 +688,12 @@ export function useHostQueryWithResponseMap<
     method,
     poll,
   );
+  // Opted in, a dispatch withdrawn before its own check was asked is sent
+  // once more while this check holds.
+  const resendIsCurrent =
+    args.resendJoinedWithdrawal === true
+      ? (args.dispatchIsCurrent ?? null)
+      : null;
   const cancelCurrentFetch = (): void => {
     void queryClient.cancelQueries(
       { queryKey, exact: true },
@@ -654,7 +705,10 @@ export function useHostQueryWithResponseMap<
   // Coordinator control flow deliberately remains TanStack cancellation.
   const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(method, async () => {
-      const guardRecord: DispatchGuardRecord = { refused: false };
+      const guardRecord: DispatchGuardRecord = {
+        asked: false,
+        refused: false,
+      };
       try {
         // Refused here as dispatch would refuse it, so nothing is sent.
         if (computerNeeded) throw computerNeededError(method);
@@ -687,14 +741,21 @@ export function useHostQueryWithResponseMap<
         }
         let response: ResponseOfMethod<Registry, Method>;
         if (dispatchesWithOptions(args)) {
-          response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs: args.responseTimeoutMs ?? null,
-            copyReadRetryId: args.copyReadRetryId,
-            idempotencyKey: null,
-            requiredHostMethodVersion: requirement,
+          const send = (record: DispatchGuardRecord) =>
+            client.requestWithOptions(method, payload, {
+              responseTimeoutMs: args.responseTimeoutMs ?? null,
+              copyReadRetryId: args.copyReadRetryId,
+              idempotencyKey: null,
+              requiredHostMethodVersion: requirement,
+              signal,
+              ...dispatchLifetime(signal, args.dispatchIsCurrent, record),
+            });
+          response = await sendOnceMoreIfWithdrawnUnasked(
+            send,
+            guardRecord,
             signal,
-            ...dispatchLifetime(signal, args.dispatchIsCurrent, guardRecord),
-          });
+            resendIsCurrent,
+          );
         } else if (requirement !== null) {
           response = await client.requestWithSignalRequiringHostMethodVersion(
             method,
