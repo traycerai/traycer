@@ -401,7 +401,8 @@ export const taskMoveSchema = lazySchema(() =>
       .max(MAX_ITEMS),
     /**
      * The Admin who asked a member to take a team's task; `null` for any
-     * other move. Absent from an older server.
+     * other move, and for any reader other than the person who asked and the
+     * member asked. Absent from an older server.
      */
     requestedByUserId: idSchema.nullable().optional(),
     /**

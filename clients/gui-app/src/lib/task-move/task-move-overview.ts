@@ -1373,10 +1373,20 @@ export function buildMoveOverview(
   const destination = destinationOf(inputs);
   const split = splitChats(inputs, choices);
   const sourceFolders = collectFolders(inputs.sources, split.moving);
+  const notBrought = new Set(
+    notBroughtOf(inputs).map((folder) =>
+      folderKeyOf(folder.sourceHostId, folder.folderPath),
+    ),
+  );
+  // Repos of the folders that may come: one whose every folder the server
+  // will not bring is said under "Stays behind", and the preview's coverage
+  // answer does not list it.
   const repos = [
     ...new Set(
       sourceFolders.flatMap((entry) =>
-        entry.folder.repo === null ? [] : [repoKey(entry.folder.repo)],
+        entry.folder.repo === null || notBrought.has(entry.key)
+          ? []
+          : [repoKey(entry.folder.repo)],
       ),
     ),
   ];
@@ -1394,11 +1404,7 @@ export function buildMoveOverview(
       covered: destination.coverage ? coveredBy(inputs.preview) : () => null,
     },
     choices,
-    new Set(
-      notBroughtOf(inputs).map((folder) =>
-        folderKeyOf(folder.sourceHostId, folder.folderPath),
-      ),
-    ),
+    notBrought,
   );
   const labels = new Map(
     inputs.sources.map((source) => [source.hostId, source.label]),

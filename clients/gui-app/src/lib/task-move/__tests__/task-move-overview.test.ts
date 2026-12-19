@@ -316,6 +316,80 @@ describe("buildMoveOverview folders the move does not bring", () => {
   });
 });
 
+describe("buildMoveOverview coverage of repos whose folders stay", () => {
+  const stays = (folderPath: string) => ({
+    sourceHostId: LAPTOP,
+    folderPath,
+    reason: "other-members-computer" as const,
+  });
+  const notIncluded =
+    "Acme Platform's GitHub connection does not include acme/checkout-api. Its agents move without its code.";
+
+  it("says nothing about coverage for a repo whose only folder stays, and says why it stays once", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        repos: [],
+        foldersNotBrought: [stays("/code/checkout-api")],
+      }),
+      ANSWERED,
+    );
+    expect(overview.notes).not.toContain(notIncluded);
+    expect(
+      overview.staysBehind.filter((line) => line.startsWith("checkout-api")),
+    ).toEqual([
+      "checkout-api stays on MacBook Pro. Its agents move without its code.",
+    ]);
+  });
+
+  it("still names a repo the connection does not cover when one of its folders travels", () => {
+    const laptop = laptopOk();
+    const twoFolders: MoveInputs = {
+      ...INPUTS,
+      sources: [
+        {
+          ...laptop,
+          facts: {
+            chats: laptop.facts.chats.map((chat) =>
+              chat.chatId === "c-notes"
+                ? { ...chat, folderPaths: ["/code/checkout-copy"] }
+                : chat,
+            ),
+            folders: laptop.facts.folders.map((folder) =>
+              folder.repo === null
+                ? {
+                    ...folder,
+                    folderPath: "/code/checkout-copy",
+                    repo: { owner: "acme", repo: "checkout-api" },
+                  }
+                : folder,
+            ),
+          },
+        },
+        ...INPUTS.sources.filter((source) => source.hostId !== LAPTOP),
+      ],
+    };
+    const withCoverage = (covered: boolean): MoveInputs => ({
+      ...twoFolders,
+      preview:
+        INPUTS.preview === null
+          ? null
+          : {
+              ...INPUTS.preview,
+              repos: [
+                { repo: { owner: "acme", repo: "checkout-api" }, covered },
+              ],
+              foldersNotBrought: [stays("/code/checkout-copy")],
+            },
+    });
+    expect(buildMoveOverview(withCoverage(false), ANSWERED).notes).toContain(
+      notIncluded,
+    );
+    expect(buildMoveOverview(withCoverage(true), ANSWERED).notes).not.toContain(
+      notIncluded,
+    );
+  });
+});
+
 describe("buildMoveOverview questions", () => {
   const physical: TargetComputer = {
     hostId: "host-desk",
