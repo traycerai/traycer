@@ -3521,8 +3521,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   open={view.steerRestart.open}
                   onOpenChange={view.steerRestart.onOpenChange}
                   onRestart={view.steerRestart.onRestart}
+                  onWait={null}
                   reasons={view.steerRestart.reasons}
                   changed={view.steerRestart.changed}
+                  agentSwitch={view.steerRestart.agentSwitch}
                   waiting={view.steerRestart.waiting}
                 />
                 <TeardownCommitDialog
@@ -4784,6 +4786,8 @@ function useChatTileSessionViewModel(
   );
   const getQueuedSteerRestartConfirmationSupported =
     handle.store.getState().queuedSteerRestartConfirmationSupported;
+  const getSteerWithOtherSettingsEndsTurn =
+    handle.store.getState().steerWithOtherSettingsEndsTurn;
   // Whether this tile's composer takes a person's input now: the chat's write
   // refusal as rendered and as it stands, and no sandbox footer replacing the
   // composer.
@@ -6616,6 +6620,7 @@ function useChatTileSessionViewModel(
       ultracodeProtocolSupported,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
@@ -6629,6 +6634,7 @@ function useChatTileSessionViewModel(
       ultracodeProtocolSupported,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
