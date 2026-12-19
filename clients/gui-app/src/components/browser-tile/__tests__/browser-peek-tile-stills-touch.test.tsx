@@ -313,4 +313,109 @@ describe("Android stills-phase touch consumption on the screencast surface", () 
       defaultPrevented: true,
     });
   });
+
+  it("detaches and re-attaches non-passive touch listeners across PeekNativeElsewhereGate remounts while arm, controller, and lifecycle stay unchanged", () => {
+    const ownViewerId = JSON.stringify([browserTabId(), PEEK_NODE.instanceId]);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const reopenTabHere: BrowserSessionsState["reopenTabHere"] = () =>
+      Promise.resolve({
+        ok: true,
+        sessionId: PEEK_NODE.sessionId,
+        tabId: PEEK_NODE.tabId,
+        runtimeKind: "headless",
+        alreadyReachable: false,
+      });
+    const tileTree = (offerContinueHere: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider
+          value={{
+            ...buildSessionsState({
+              agentDriven: false,
+              fitOwnerId: ownViewerId,
+              supportsSharedAgentInput: false,
+            }),
+            reopenTabHere: offerContinueHere ? reopenTabHere : null,
+            items: [
+              sessionInfo({
+                sessionId: PEEK_NODE.sessionId,
+                openedBy: "user",
+                hostId: PEEK_NODE.hostId,
+                tabs: [
+                  tabInfo({
+                    tabId: PEEK_NODE.tabId,
+                    agentDriven: false,
+                  }),
+                ],
+              }),
+            ],
+          }}
+        >
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible
+            onConvertToPip={() => undefined}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="native-elsewhere"
+          />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tileTree(false));
+    const stream = fixtureLiveStream(hookState);
+    act(() => {
+      stream.emit({ kind: "complete", hasBinaryPayload: false }, null);
+    });
+
+    const beforeGateSurface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(dispatchSurfaceTouch(beforeGateSurface, "touchstart", true)).toEqual(
+      {
+        notCancelled: false,
+        defaultPrevented: true,
+      },
+    );
+    const removeSpy = vi.spyOn(beforeGateSurface, "removeEventListener");
+
+    view.rerender(tileTree(true));
+    expect(
+      screen.queryByRole("button", { name: "Browser screencast controls" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue here" })).toBeTruthy();
+    const removedTypes = removeSpy.mock.calls.map(([type]) => type);
+    expect(removedTypes).toContain("touchstart");
+    expect(removedTypes).toContain("touchmove");
+    expect(dispatchSurfaceTouch(beforeGateSurface, "touchstart", true)).toEqual(
+      {
+        notCancelled: true,
+        defaultPrevented: false,
+      },
+    );
+    expect(dispatchSurfaceTouch(beforeGateSurface, "touchmove", true)).toEqual({
+      notCancelled: true,
+      defaultPrevented: false,
+    });
+
+    view.rerender(tileTree(false));
+    const afterGateSurface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(afterGateSurface).not.toBe(beforeGateSurface);
+    expect(dispatchSurfaceTouch(afterGateSurface, "touchstart", true)).toEqual({
+      notCancelled: false,
+      defaultPrevented: true,
+    });
+    expect(dispatchSurfaceTouch(afterGateSurface, "touchmove", true)).toEqual({
+      notCancelled: false,
+      defaultPrevented: true,
+    });
+  });
 });
