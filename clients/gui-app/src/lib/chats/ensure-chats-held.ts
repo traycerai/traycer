@@ -200,7 +200,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
   };
   store.subscribe((state, previous) => {
     noteMoved(reader, state, previous);
-    if (state.chats.byId !== previous.chats.byId) forgetHeld(reader, state);
+    forgetHeld(reader, state, previous);
   });
   readersByStore.set(store, reader);
   return reader;
@@ -382,11 +382,7 @@ function needsLookup(
   id: string,
 ): boolean {
   if (id.length === 0) return false;
-  if (Object.hasOwn(state.chats.byId, id)) {
-    // Held now: no earlier verdict about it stands once it is not.
-    reader.settled.delete(id);
-    return false;
-  }
+  if (Object.hasOwn(state.chats.byId, id)) return false;
   if (state.absentIds.has(id)) return false;
   if (Object.hasOwn(state.chatRetractions, id)) return false;
   if (reader.queued.has(id)) return false;
@@ -556,14 +552,22 @@ function foundByWalk(
 }
 
 /**
- * Ends the verdict about each id the task holds now, as it comes to be held
- * and not only when next asked for: one dropped again later, as a snapshot
- * drops an archived row, is read again even with its record facts back where
- * they were when the verdict was given.
+ * Ends the verdict about each id that came to be held between `previous` and
+ * `state`, asked for or not: one dropped again later, as a snapshot drops an
+ * archived row, is read again even with its record facts back where they
+ * were when the verdict was given. No verdict is written for a held id, so
+ * only the ids joining the held ones are looked at, and only when their list
+ * moved.
  */
-function forgetHeld(reader: ChatLookupReader, state: OpenEpicState): void {
-  for (const id of reader.settled.keys()) {
-    if (Object.hasOwn(state.chats.byId, id)) reader.settled.delete(id);
+function forgetHeld(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  previous: OpenEpicState,
+): void {
+  const { allIds } = state.chats;
+  if (reader.settled.size === 0 || allIds === previous.chats.allIds) return;
+  for (const id of allIds) {
+    if (!Object.hasOwn(previous.chats.byId, id)) reader.settled.delete(id);
   }
 }
 
@@ -860,7 +864,7 @@ function settle(
     if (Object.hasOwn(state.chats.byId, id)) unknown.add(id);
   }
   const rows = answer.chats.filter((row) => !unknown.has(row.chatId));
-  state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
+  // Settled before they land, so the verdict ends as each comes to be held.
   for (const row of rows) {
     reader.settled.set(row.chatId, {
       kind: "row",
@@ -869,6 +873,7 @@ function settle(
     });
     reader.walkDemand.delete(row.chatId);
   }
+  state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
   state.recordAbsentChatIds(
     answer.absent.filter((id) => !unknown.has(id)),
     sent.absentIdsGeneration,
@@ -964,7 +969,13 @@ function markUnanswered(
         answerSequence: state.chatRecordListAnswerSequence,
         sender: senderKeyOf(reader),
       };
-  for (const id of sent.ids) reader.settled.set(id, settlement);
+  for (const id of sent.ids) {
+    // Held since it left: no verdict about it is kept, so none outlives the
+    // row.
+    if (!Object.hasOwn(state.chats.byId, id)) {
+      reader.settled.set(id, settlement);
+    }
+  }
 }
 
 /**
