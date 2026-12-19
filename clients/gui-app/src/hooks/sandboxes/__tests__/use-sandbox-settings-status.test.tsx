@@ -201,6 +201,7 @@ function hostHarness(
           resolve();
         }
       });
+      onTestFinished(unsubscribe);
     });
   return {
     client,
@@ -224,6 +225,7 @@ function mountGuest(
   const initialProps: Props = positive
     ? { transitionAt: 1, guestConfigured: true }
     : { transitionAt: 1 };
+  const firstAnswered = harness.answered();
   const view = renderHook(
     ({ transitionAt, guestConfigured }: Props) =>
       useSandboxSettingsStatus(
@@ -238,6 +240,7 @@ function mountGuest(
     { wrapper: harness.Wrapper, initialProps },
   );
   return Object.assign(view, {
+    firstAnswered,
     answered: harness.answered,
     probes: harness.probes,
     reads: harness.reads,
@@ -251,6 +254,7 @@ function mountGuest(
  */
 function mountOwnedRow(row: SandboxSummary) {
   const harness = hostHarness([() => APPLIED], [() => HOST_STATUS]);
+  const firstAnswered = harness.answered();
   const view = renderHook(
     () => {
       useSetupAfter((setups) => setups.get(row.hostId));
@@ -258,7 +262,12 @@ function mountOwnedRow(row: SandboxSummary) {
     },
     { wrapper: harness.Wrapper },
   );
-  return Object.assign(view, { client: harness.client, reads: harness.reads });
+  return Object.assign(view, {
+    client: harness.client,
+    reads: harness.reads,
+    firstAnswered,
+    answered: harness.answered,
+  });
 }
 
 function mockEntry() {
@@ -707,7 +716,13 @@ describe("useSandboxSettingsStatus readiness", () => {
   });
 });
 
+function publishSettingsSynchronously() {
+  notifyManager.setScheduler((callback) => callback());
+  onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+}
+
 it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
+  publishSettingsSynchronously();
   const first = gate();
   const view = mount(
     [
@@ -721,9 +736,9 @@ it("a captured readiness callback sees a replacement receipt without a new callb
   expect(statusNow()).toBe("pending");
   await act(async () => {
     first.resolve(APPLIED);
-    await first.promise;
+    await view.firstAnswered;
   });
-  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  expect(view.result.current.ready).toBe(true);
   expect(readyNow()).toBe(true);
   expect(statusNow()).toBe("ready");
   await act(async () => {
@@ -744,11 +759,14 @@ it.each(["a re-admission", "the row leaving the list"] as const)(
       lastTransitionAt: 1,
     });
     recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
     const view = mountGuest([() => APPLIED], [() => HOST_STATUS], true);
-    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
     const { readyNow, statusNow } = view.result.current;
     expect(statusNow()).toBe("ready");
 
+    const refreshed = view.answered();
     if (change === "a re-admission") {
       recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
       recordSetupRead([row], nextListRead());
@@ -757,7 +775,8 @@ it.each(["a re-admission", "the row leaving the list"] as const)(
     expect(statusNow(), "superseded receipt still counts").toBe("pending");
     expect(readyNow()).toBe(false);
     view.rerender({ transitionAt: 1, guestConfigured: true });
-    await waitFor(() => expect(view.result.current.readyNow()).toBe(true));
+    await act(async () => refreshed);
+    expect(view.result.current.readyNow()).toBe(true);
     expect(view.reads()).toBe(2);
   },
 );
@@ -777,9 +796,12 @@ it.each([
       lastTransitionAt: 1,
     });
     recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
     const view = mountOwnedRow(row);
-    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
     const before = view.result.current.episode;
+    const refreshed = view.answered();
 
     act(() => {
       if (change === "a list read re-admits its row") {
@@ -808,7 +830,8 @@ it.each([
     );
     expect(view.result.current.data).toBeUndefined();
     expect(view.result.current.readyNow()).toBe(false);
-    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => refreshed);
+    expect(view.result.current.ready).toBe(true);
     expect(view.reads()).toBe(2);
   },
 );
@@ -819,8 +842,10 @@ it("changes the reported settings episode when host registration fields change",
     version: "2.0.0",
     transportDialability: "dialable",
   };
+  publishSettingsSynchronously();
   const view = mount([() => APPLIED], [() => HOST_STATUS]);
-  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  await act(async () => view.firstAnswered);
+  expect(view.result.current.ready).toBe(true);
   const initial = view.result.current.episode;
 
   for (const next of [
@@ -858,14 +883,17 @@ it("never reuses a settings episode token when host registration returns A -> B 
     transportDialability: "dialable",
   };
   state.entry = entryA;
+  publishSettingsSynchronously();
   const view = mount([() => APPLIED], [() => HOST_STATUS]);
-  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  await act(async () => view.firstAnswered);
+  expect(view.result.current.ready).toBe(true);
   const firstA = view.result.current.episode;
 
   // Remounting without an intermediate change preserves the claiming-page token.
   view.unmount();
   const sameA = mount([() => APPLIED], [() => HOST_STATUS]);
-  await waitFor(() => expect(sameA.result.current.ready).toBe(true));
+  await act(async () => sameA.firstAnswered);
+  expect(sameA.result.current.ready).toBe(true);
   expect(sameA.result.current.episode).toBe(firstA);
 
   // Returning A -> B -> A while mounted advances past the original token.
@@ -888,9 +916,8 @@ it("never reuses a settings episode token when host registration returns A -> B 
 
   state.entry = entryA;
   const returnedRemounted = mount([() => APPLIED], [() => HOST_STATUS]);
-  await waitFor(() =>
-    expect(returnedRemounted.result.current.ready).toBe(true),
-  );
+  await act(async () => returnedRemounted.firstAnswered);
+  expect(returnedRemounted.result.current.ready).toBe(true);
   expect(returnedRemounted.result.current.episode).not.toBe(firstA);
   expect(returnedRemounted.result.current.episode).not.toBe(returnedMounted);
   expect(returnedRemounted.result.current.episode).not.toBe(secondB);
@@ -949,13 +976,16 @@ it.each(["websocketUrl", "publicKey"] as const)(
       lastTransitionAt: 1,
     });
     recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
     const view = mountOwnedRow(row);
-    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
     const firstA = view.result.current.episode;
     const { statusNow, readyNow, episodeNow } = view.result.current;
     expect(statusNow()).toBe("ready");
     expect(episodeNow()).toBe(firstA);
 
+    const refreshed = view.answered();
     // Two synchronous registration changes return to A before React renders.
     observeSandboxSetup([entryB], new Set());
     observeSandboxSetup([entryA], new Set());
@@ -967,10 +997,9 @@ it.each(["websocketUrl", "publicKey"] as const)(
       firstA,
     );
 
-    await waitFor(() => {
-      expect(view.result.current.episode).not.toBe(firstA);
-      expect(view.result.current.ready).toBe(true);
-    });
+    await act(async () => refreshed);
+    expect(view.result.current.episode).not.toBe(firstA);
+    expect(view.result.current.ready).toBe(true);
     expect(view.reads()).toBe(2);
     const secondA = view.result.current.episode;
 
@@ -979,7 +1008,8 @@ it.each(["websocketUrl", "publicKey"] as const)(
     observeSandboxSetup([entryB], new Set());
     observeSandboxSetup([entryA], new Set());
     const remounted = mountOwnedRow(row);
-    await waitFor(() => expect(remounted.result.current.ready).toBe(true));
+    await act(async () => remounted.firstAnswered);
+    expect(remounted.result.current.ready).toBe(true);
     expect(remounted.result.current.episode).not.toBe(firstA);
     expect(remounted.result.current.episode).not.toBe(secondA);
   },

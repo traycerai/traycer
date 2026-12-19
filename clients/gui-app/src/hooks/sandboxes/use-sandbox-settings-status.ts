@@ -101,6 +101,14 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     if (current === undefined) return "pending";
     return sandboxSettingsReadiness(current).ready ? "ready" : "unready";
   }
+  function failureNow() {
+    const current = cache.get<typeof query.data>(query.entryHash)?.state;
+    if (current?.status === "error") return null;
+    if (sandbox?.guestConfigured === false)
+      return sandboxSettingsEvidence(current?.data?.items ?? [], false);
+    if (supported !== true || current?.data === undefined) return null;
+    return sandboxSettingsReadiness(current.data).failure;
+  }
   function readyNow(): boolean {
     return statusNow() === "ready";
   }
@@ -120,6 +128,7 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     ...query,
     ready: readiness.ready,
     failure,
+    failureNow,
     readyNow,
     statusNow,
     legacyReady,

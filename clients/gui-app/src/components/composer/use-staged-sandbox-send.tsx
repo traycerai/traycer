@@ -421,7 +421,7 @@ export function useOpenLandingStagedTerminal(surfaceKey: string): () => void {
  */
 export function useStagedSandboxSend(input: {
   readonly surfaceKey: string | null;
-  readonly terminal: StagedSandboxTerminal | null;
+  readonly terminal: StagedSandboxTerminal<void> | null;
   /** The task the surface is in, which the create names; `null` on landing. */
   readonly taskId: string | null;
   /**
@@ -1754,12 +1754,12 @@ export function terminalOpenButtonAction(
 }
 
 /** Where the surface opens a terminal on the new host, in its epic. */
-export interface StagedSandboxTerminal {
+export interface StagedSandboxTerminal<Result> {
   readonly epicId: string;
   readonly open: (
     target: TerminalLaunchTarget,
     provenance: NestedFocusProvenance,
-  ) => void;
+  ) => Result;
 }
 
 /**
@@ -1789,10 +1789,10 @@ function newHostRepairs(
  * settings there, then the wait resumes on the new verdict; `Open terminal`
  * opens a folderless one there once the host can.
  */
-export function useNewHostActions(
+export function useNewHostActions<Result>(
   surfaceKey: string | null,
   createdHostId: string | null,
-  terminal: StagedSandboxTerminal | null,
+  terminal: StagedSandboxTerminal<Result> | null,
   run: (fresh: boolean) => void,
 ): {
   readonly onRetryApplying: (() => void) | null;
@@ -1800,7 +1800,9 @@ export function useNewHostActions(
   readonly repairSetupPending: boolean;
   readonly applyingPending: boolean;
   readonly applyingError: boolean;
-  readonly onOpenTerminal: ((provenance: NestedFocusProvenance) => void) | null;
+  readonly onOpenTerminal:
+    | ((provenance: NestedFocusProvenance) => Result)
+    | null;
 } {
   const repair = useSandboxRepairGuestConfigurationOnHost(createdHostId ?? "");
   const operation = useSandboxSettingsOperation(createdHostId ?? "");
@@ -1857,10 +1859,15 @@ export function useNewHostActions(
       terminal === null || terminalTarget === null
         ? null
         : (provenance) => {
-            if (surfaceKey !== null && createdHostId !== null) {
+            const opened = terminal.open(terminalTarget, provenance);
+            if (
+              opened !== false &&
+              surfaceKey !== null &&
+              createdHostId !== null
+            ) {
               markStagedSandboxInUse(surfaceKey, createdHostId);
             }
-            terminal.open(terminalTarget, provenance);
+            return opened;
           },
   };
 }

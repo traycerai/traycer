@@ -79,6 +79,7 @@ import {
   type SandboxBillingEnvironmentAnswer,
 } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   nextListRead,
   observeHostRegistration,
@@ -327,7 +328,7 @@ const START_PAGE_PIN_HOST = "start-page-pin-host";
 export const SANDBOX_ID = "sbx-1";
 export const PERSONAL_ENVIRONMENT_ID = "env-personal";
 
-export const READY_SETTINGS_STATUS = {
+export const LEGACY_V11_SETTINGS_INPUT = {
   principal: { kind: "personal" },
   reachability: "connected",
   bindingGeneration: 1,
@@ -336,11 +337,19 @@ export const READY_SETTINGS_STATUS = {
   appliedRevision: 1,
   receiptAgeMs: 0,
   remoteAccess: "on",
-  planes: { records: "moved", broker: "moved", room: "moved" },
   pendingUploads: [],
   setup: { stage: "done", state: "done" },
   items: [],
 } as const;
+
+export const READY_SETTINGS_STATUS = {
+  ...LEGACY_V11_SETTINGS_INPUT,
+  planes: { records: "moved", broker: "moved", room: "moved" },
+} as const;
+
+export const LEGACY_APPLIED_STATUS = environmentStatusResponseSchemaV11.parse(
+  LEGACY_V11_SETTINGS_INPUT,
+);
 
 export const SEND_ID = "send-1";
 
@@ -403,6 +412,7 @@ const mocks = vi.hoisted(() => ({
   /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
   createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
+  terminalPlaced: true,
   openTile:
     vi.fn<(intent: unknown, provenance: NestedFocusProvenance) => void>(),
   /** The control plane. */
@@ -416,7 +426,9 @@ const mocks = vi.hoisted(() => ({
   retrySupported: true,
   legacySupported: false,
   legacyMutate: vi.fn(),
+  stagedReceipt: undefined as typeof LEGACY_APPLIED_STATUS | undefined,
   settingsStatus: undefined as
+    | typeof LEGACY_APPLIED_STATUS
     | typeof READY_SETTINGS_STATUS
     | {
         readonly principal: { readonly kind: "personal" };
@@ -639,7 +651,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
-    request: () => Promise.resolve(READY_SETTINGS_STATUS),
+    request: () =>
+      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
   }),
 }));
 
@@ -861,7 +874,21 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: mocks.openTile,
+    openTileReportingPlacement: (
+      intent: unknown,
+      provenance: NestedFocusProvenance,
+    ) => {
+      mocks.openTile(intent, provenance);
+      return {
+        target: null,
+        placement: mocks.terminalPlaced
+          ? { kind: "created", instanceId: SEND_ID }
+          : { kind: "not-placed" },
+      };
+    },
+  }),
 }));
 
 // The failed line's actions read it through their tab host's client: it
@@ -1248,6 +1275,7 @@ vi.mock(
           episode: renderEpisode,
           episodeNow,
           failure: computeMockFailure(row),
+          failureNow: () => computeMockFailure(row),
         };
       },
     };
@@ -1890,6 +1918,7 @@ beforeEach(() => {
   mocks.settingsStatus = READY_SETTINGS_STATUS;
   mocks.settingsReady = true;
   mocks.settingsUnsupported = false;
+  mocks.stagedReceipt = undefined;
   mocks.afterSettingsRender = null;
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };

@@ -1749,6 +1749,16 @@ function liveClaimSettingsReady(
   );
 }
 
+function admittedSettingsProof(
+  row: SandboxSummary,
+  stamp: number | null | undefined,
+): WeakSet<object> | null {
+  const live = setup.setupFor(row.hostId);
+  return live?.stamp === stamp && setup.admitted(row)
+    ? (live?.proof ?? null)
+    : null;
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -1771,17 +1781,17 @@ function useWatchedSandboxRow(
   const settings = useSandboxSettingsStatus(row.row);
   const rowState = row.row?.state ?? null;
   const stamp = useReadyStamp(row.row);
-  const { episode, episodeNow } = settings;
-  const steps = settings.isError ? null : settings.failure;
+  const { episode, episodeNow, failureNow } = settings;
+  const renderedFailure = settings.isError ? null : settings.failure;
   useEffect(() => {
-    if (!row.ready || !steps) return;
+    if (!row.ready || !renderedFailure) return;
+    const steps = failureNow();
+    if (!steps) return;
     if (!stage || !row.row || readStagedSandbox(surfaceKey) !== stage) return;
     if (row.row.guestConfigured !== false && episodeNow() !== episode) return;
     // A setup changed since this render is a new admission: its own render records its failure.
-    const live = setup.setupFor(row.row.hostId);
-    if (!live?.proof || live.stamp !== stamp || !setup.admitted(row.row))
-      return;
-    const proof = live.proof;
+    const proof = admittedSettingsProof(row.row, stamp);
+    if (!proof) return;
     if (stage.failure) {
       if (stageBlocker(stage) !== "settings" || proof.has(stage.failure))
         return;
@@ -1795,7 +1805,8 @@ function useWatchedSandboxRow(
     useStagedSandboxStore.getState().report(surfaceKey, { failure });
   }, [
     row.ready,
-    steps,
+    renderedFailure,
+    failureNow,
     episode,
     episodeNow,
     row.row,
@@ -4948,7 +4959,7 @@ function PendingStagedSendItem(props: {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
   const sandboxList = useSandboxList();
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
   const epicId = send.epicId;
   const run = useCallback(
     (fresh: boolean): void => {
@@ -4990,7 +5001,7 @@ function PendingStagedSendItem(props: {
         target: TerminalLaunchTarget,
         provenance: NestedFocusProvenance,
       ) => {
-        openTile(
+        const { placement } = openTileReportingPlacement(
           tileIntent(
             mintPendingSandboxTerminalTile({ ...target, epicId }, send.id),
             { tabId: props.tabId },
@@ -4999,9 +5010,12 @@ function PendingStagedSendItem(props: {
           ),
           provenance,
         );
+        return (
+          placement.kind === "created" || placement.kind === "focused-existing"
+        );
       },
     }),
-    [epicId, openTile, send.id, props.tabId],
+    [epicId, openTileReportingPlacement, send.id, props.tabId],
   );
   const newHost = useNewHostActions(
     surfaceKey,
@@ -5220,6 +5234,7 @@ function usePendingTerminalSandbox(
 ): {
   readonly hostId: string | null;
   readonly ready: boolean;
+  readonly confirmedStart: () => ConfirmedClaim | null;
   readonly environment: PendingSendFacts;
 } {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
@@ -5252,6 +5267,7 @@ function usePendingTerminalSandbox(
     hostId,
     ready: watching && stage?.phase === "handoff" && sandboxRow.ready,
     environment: sandboxRow.environment,
+    confirmedStart: sandboxRow.confirmedStart,
   };
 }
 
@@ -5262,17 +5278,17 @@ function usePendingTerminalSandbox(
 function useOpenTerminalWhenUp(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
-  openTerminal: ((provenance: NestedFocusProvenance) => void) | null,
+  openTerminal: ((provenance: NestedFocusProvenance) => boolean) | null,
 ): void {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
   const userId = send?.userId ?? null;
   const surfaceKey = sendId === null ? "" : pendingSendSurfaceKey(sendId);
   const owned = usePendingTerminalOwnership(sendId, userId, surfaceKey);
-  const sandboxRow = usePendingTerminalSandbox(send, stage, owned);
-  const hostId = sandboxRow.hostId;
-  const terminalReady = sandboxRow.ready && openTerminal !== null;
+  const { hostId, ready, environment, confirmedStart } =
+    usePendingTerminalSandbox(send, stage, owned);
+  const terminalReady = ready && openTerminal !== null;
   useEffect(() => {
-    if (!terminalReady || sendId === null) return;
+    if (!terminalReady || sendId === null || confirmedStart() === null) return;
     const { sends } = usePendingSandboxSendStore.getState();
     if (!Object.hasOwn(sends, sendId)) return;
     const current = sends[sendId];
@@ -5281,7 +5297,7 @@ function useOpenTerminalWhenUp(
       pendingSendState(current, stageBlocker(currentStage)),
       "observe",
       pendingSandboxSendFacts(sendId, {
-        ...sandboxRow.environment,
+        ...environment,
         clientReady: true,
         stageStatus: currentStage?.phase ?? "missing",
         stageCurrent:
@@ -5291,12 +5307,12 @@ function useOpenTerminalWhenUp(
     );
     if (!decision.effects.includes("open-terminal")) return;
     // Readiness may resume a persisted ask; it is not a new button click.
-    openTerminal("automatic");
-    completePendingSandboxTerminal(sendId);
+    if (openTerminal("automatic")) completePendingSandboxTerminal(sendId);
   }, [
     hostId,
     openTerminal,
-    sandboxRow.environment,
+    environment,
+    confirmedStart,
     sendId,
     surfaceKey,
     terminalReady,

@@ -185,7 +185,9 @@ export function recordSetupRead(rows: readonly SandboxSummary[], seq: number) {
   const next = new Map(useSetupAfter.getState());
   for (const [host, guard] of next) {
     const listed = rows.some((r) => r.hostId === host);
-    if (!listed && seq > guard.since) next.delete(host);
+    // An omission is not a return observation. Keep the outage boundary
+    // until the directory reopens it for a new list read.
+    if (!listed && guard.proof !== null && seq > guard.since) next.delete(host);
   }
   for (const row of rows) {
     const { hostId, guestConfigured } = row;

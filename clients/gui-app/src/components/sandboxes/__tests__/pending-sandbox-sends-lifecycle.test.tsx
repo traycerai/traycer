@@ -19,6 +19,8 @@ import {
   answerHost,
   answerSandboxRows,
   answerReadySettings,
+  LEGACY_V11_SETTINGS_INPUT,
+  LEGACY_APPLIED_STATUS,
   notifyAnswerListeners,
   READY_SETTINGS_STATUS,
   CODEX_DOWNLOADING,
@@ -169,6 +171,7 @@ import {
 } from "../pending-sandbox-sends";
 
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
+import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -2561,6 +2564,85 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     },
   );
 
+  async function mountWaitingOnSettings(kind: "terminal" | "chat") {
+    seed({ ...SEEDED, send: SEND_BY_KIND[kind] });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mocks.settingsStatus = undefined;
+    mocks.settingsReady = false;
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+  }
+
+  it("does not record a failed settings receipt after a same-episode ready receipt lands", async () => {
+    await mountWaitingOnSettings("chat");
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.afterSettingsRender = answerReadySettings;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
+  it("keeps a terminal pending when its ready receipt turns unready after render", async () => {
+    await mountWaitingOnSettings("terminal");
+    answerReadySettings();
+    mocks.afterSettingsRender = () => {
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "pending" }],
+      };
+      mocks.settingsReady = false;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    answerReadySettings();
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+  });
+
+  it("keeps an outage setup hold across an omitted list until the host returns", () => {
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    act(() => observeSandboxSetup([], new Set([SANDBOX_HOST])));
+    act(() => recordSetupRead([], nextListRead()));
+    act(() => recordSetupRead([row], nextListRead()));
+    const held = renderHook(() =>
+      useSandboxSetupHeld(row, { isError: false }, null),
+    );
+    expect(held.result.current).toBe("held");
+
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+      recordSetupRead([row], nextListRead());
+    });
+    expect(held.result.current).not.toBe("held");
+  });
+
   it("admits a fresh ready guest with the legacy applied settings receipt", async () => {
     seed(SEEDED);
     useStagedSandboxStore.getState().report(SURFACE, {
@@ -2571,6 +2653,13 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
       },
     });
     await reloadPendingSandboxStores();
+    expect(LEGACY_V11_SETTINGS_INPUT).not.toHaveProperty("planes");
+    expect(LEGACY_V11_SETTINGS_INPUT).not.toHaveProperty(
+      "sandboxSettingsOperationId",
+    );
+    mocks.stagedReceipt = LEGACY_APPLIED_STATUS;
+    mocks.settingsStatus = LEGACY_APPLIED_STATUS;
+    mocks.settingsReady = true;
     const answer = setupAnswers();
     observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
     observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
@@ -2659,6 +2748,39 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
       expect(mocks.wake).not.toHaveBeenCalled();
     },
   );
+  it("keeps an unplaced terminal send pending and completes it after placement succeeds", async () => {
+    seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.terminalPlaced = false;
+    onTestFinished(() => {
+      mocks.terminalPlaced = true;
+    });
+    mount();
+    await settleAsyncWork();
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    expect(createChatCalls()).toEqual([]);
+
+    mocks.terminalPlaced = true;
+    answerSandboxRows([row], FRESH + 1);
+    await settleAsyncWork();
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(2);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it.each(BLOCKERS)(
     "keeps a terminal ask's %s remedy, opens and wakes nothing, then opens exactly one tile and ends when repaired",
     async (label, row, remedy) => {
