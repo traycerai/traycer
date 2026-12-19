@@ -13,7 +13,8 @@
  *
  * A read is sent only while the requester, the session and its authority
  * epoch are the ones the reader was made for, and the pin's own answer names
- * the object; while the pin waits, the read waits for its answer. A reply
+ * the object. While the pin waits, or answers without references while it
+ * retains the object, the read waits for an answer that says. A reply
  * is dropped, whatever bytes it carries, once any of them moves or the pin
  * names the object no longer. The reader is fenced
  * (`fenceArtifactReadSpan`), so a server keeping its bytes serves them under
@@ -178,9 +179,48 @@ function pinNames(
 }
 
 /**
+ * Whether `view` has yet to say whether it names `sha256`: the pin is
+ * pending, or its answer carries no references while it retains content
+ * naming the object. Such an answer says nothing of whether the content is
+ * still the artifact's.
+ */
+function awaitsAnswer(view: ArtifactPinView, sha256: string): boolean {
+  if (view.state === "pending") return true;
+  return (
+    view.state === "live" &&
+    (view.content === null || view.content.coverage === "unavailable") &&
+    contentNames(view.retained, sha256)
+  );
+}
+
+/** Settles `true` on the session store's next change, `false` once `signal` aborts. */
+function nextStoreChange(
+  session: ArtifactIndexSession,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let unsubscribe: () => void = () => undefined;
+    const settle = (changed: boolean): void => {
+      unsubscribe();
+      signal.removeEventListener("abort", aborted);
+      resolve(changed);
+    };
+    const aborted = (): void => {
+      settle(false);
+    };
+    unsubscribe = session.store.subscribe(() => {
+      settle(true);
+    });
+    signal.addEventListener("abort", aborted, { once: true });
+  });
+}
+
+/**
  * Whether the pin's own answer names `sha256`, waiting for it while the pin
- * is pending: what a previous answer or retained content names keeps bytes
- * already read servable, but starts no read.
+ * is pending or answers without references while retaining the object: what
+ * a previous answer or retained content names keeps bytes already read
+ * servable, but starts no read.
  */
 async function liveAnswerNames(
   session: ArtifactIndexSession,
@@ -188,12 +228,21 @@ async function liveAnswerNames(
   sha256: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const view = readArtifactPin(session, artifactId, "content");
-  const answer =
-    view.state === "pending"
-      ? await session.awaitPinAnswer(artifactId, "content", signal)
-      : view;
-  return answer.state === "live" && contentNames(answer.content, sha256);
+  for (;;) {
+    const view = readArtifactPin(session, artifactId, "content");
+    if (view.state === "pending") {
+      const answer = await session.awaitPinAnswer(
+        artifactId,
+        "content",
+        signal,
+      );
+      if (answer.state === "cancelled") return false;
+    } else if (!awaitsAnswer(view, sha256)) {
+      return view.state === "live" && contentNames(view.content, sha256);
+    } else if (!(await nextStoreChange(session, signal))) {
+      return false;
+    }
+  }
 }
 
 /**
@@ -273,7 +322,7 @@ function createIndexContentReader(input: {
     );
   };
   const waits = (sha256: string): boolean =>
-    readArtifactPin(session, artifactId, "content").state === "pending" &&
+    awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256) &&
     authorityHolds(sha256);
   /**
    * A span read, sent only on the pin's own answer naming the object.

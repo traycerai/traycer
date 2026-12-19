@@ -89,6 +89,7 @@ const mocks = vi.hoisted(() => ({
   // What the app draws a canvas as; `null` is a shell that cannot.
   runnerHost: null as { readonly menu: { readonly platform: string } } | null,
   leases: [] as Array<string | null>,
+  recordsHubCalls: 0,
   layoutDoc: null as Y.Doc | null,
   tabHostReads: [] as unknown[],
   sessionClient: null as HostClient<HostRpcRegistry> | null,
@@ -107,12 +108,17 @@ vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHubQuery: () => ({
-    data:
-      mocks.recordsHub === null ? undefined : { recordsHub: mocks.recordsHub },
-    isError: false,
-    refetch: () => Promise.resolve(),
-  }),
+  useHostRecordsHubQuery: () => {
+    mocks.recordsHubCalls += 1;
+    return {
+      data:
+        mocks.recordsHub === null
+          ? undefined
+          : { recordsHub: mocks.recordsHub },
+      isError: false,
+      refetch: () => Promise.resolve(),
+    };
+  },
 }));
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
@@ -215,6 +221,39 @@ function placement(
       content,
     ),
   ];
+}
+
+/** The same placement, answered as another kind of artifact under the same id. */
+function placementAs(
+  kind: "html",
+  content: EpicIndexContentRefs | null,
+): FakeIndexEntry[] {
+  const [plan] = placement(null, AT_DESIGNS);
+  return [
+    plan,
+    placed(
+      {
+        id: "board",
+        kind,
+        folderName: "flow",
+        layout: "folder",
+        relativePath: AT_DESIGNS.relativePath,
+        parentId: AT_DESIGNS.parentId,
+      },
+      content,
+    ),
+  ];
+}
+
+/** The grades the client pinned `artifactId` at, in the order it asked. */
+function pinGradesOf(artifactId: string): string[] {
+  return rig.lane.session.sentFrames.flatMap((frame) =>
+    frame.kind === "pin"
+      ? frame.pins
+          .filter((pin) => pin.artifactId === artifactId)
+          .map((pin) => pin.grade)
+      : [],
+  );
 }
 
 function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
@@ -333,6 +372,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     mocks.recordsHub = false;
     mocks.runnerHost = DESKTOP;
     mocks.leases = [];
+    mocks.recordsHubCalls = 0;
     mocks.layoutDoc = new Y.Doc();
     mocks.tabHostReads = [];
     resetSessionReads();
@@ -688,11 +728,192 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
           "Open this canvas in the desktop or mobile app.",
         ),
       ).toBeTruthy();
-      await waitFor(() => {
-        expect(pinCoverage()).toBe("confirmed");
-      });
       expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
       expect(mocks.editorMounts).toBe(0);
     });
+  });
+  describe("an artifact replaced under the same id by another kind", () => {
+    it("says it is unavailable and takes the editor down, drawing no board from the new head", async () => {
+      await showBoards();
+      const drawn = mocks.editorProps.length;
+
+      act(() => {
+        rig.lane.upsert(
+          placementAs("html", confirmedHead({ "index.html": SHA_A }, 2)),
+        );
+      });
+
+      expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      expect(screen.queryByTestId("canvas-editor")).toBeNull();
+      expect(mocks.editorUnmounts).toBe(1);
+      expect(
+        mocks.editorProps
+          .slice(drawn)
+          .filter((props) => props.boardFiles?.has("index.html") === true),
+      ).toEqual([]);
+      expect(mocks.leases.at(-1)).toBeNull();
+    });
+
+    it("draws no editor and holds no lease when the first answer is already another kind", async () => {
+      rig.lane.upsert(
+        placementAs("html", confirmedHead({ "index.html": SHA_A }, 1)),
+      );
+      mountCanvas();
+
+      expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      expect(mocks.editorMounts).toBe(0);
+      expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
+    });
+
+    it("draws no board from an html head the pin retains when the id is then answered as a canvas without content", async () => {
+      rig.lane.upsert(
+        placementAs("html", confirmedHead({ "index.html": SHA_A }, 1)),
+      );
+      mountCanvas();
+      await screen.findByText("Artifact unavailable.");
+
+      act(() => {
+        rig.lane.upsert(placement(null, AT_DESIGNS));
+      });
+
+      expect(
+        await screen.findByText("Its content can't be shown here yet."),
+      ).toBeTruthy();
+      expect(screen.getByText("board")).toBeTruthy();
+      expect(mocks.editorMounts).toBe(0);
+      expect(mocks.editorProps).toEqual([]);
+    });
+  });
+
+  describe("a board first read while the answer is unavailable but retains the head", () => {
+    async function retainHeadUnavailable(): Promise<ArtifactSource> {
+      const source = await showBoards();
+      act(() => {
+        rig.lane.upsert(placement(null, AT_DESIGNS));
+      });
+      expect(pinCoverage()).toBe("unavailable");
+      return source;
+    }
+
+    it("waits for an answer, then sends the read once and delivers it", async () => {
+      const source = await retainHeadUnavailable();
+
+      const waiting = read(source, SHA_B);
+      act(() => {
+        rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 2), AT_DESIGNS));
+      });
+
+      expect(deliveredBytes(await waiting)).toEqual(
+        Array.from(BOARD_B.slice(0, 8)),
+      );
+      expect(readsOf(SHA_B)).toHaveLength(1);
+    });
+
+    it("ends the read failed, without sending it, when the next answer drops the object", async () => {
+      const source = await retainHeadUnavailable();
+
+      const waiting = read(source, SHA_B);
+      act(() => {
+        rig.lane.upsert(
+          placement(confirmedHead({ [A_PATH]: SHA_A }, 2), AT_DESIGNS),
+        );
+      });
+
+      expect(await waiting).toEqual({ unavailable: "failed" });
+      expect(readsOf(SHA_B)).toEqual([]);
+    });
+
+    it("sends nothing for a read whose signal aborts while it waits", async () => {
+      const source = await retainHeadUnavailable();
+      const controller = new AbortController();
+
+      const waiting = source.readSpan(SHA_B, 0, 8, controller.signal).then(
+        () => "ended",
+        () => "ended",
+      );
+      controller.abort();
+      // The byte cache cancels its underlying read once the caller has settled.
+      expect(await waiting).toBe("ended");
+      act(() => {
+        rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 2), AT_DESIGNS));
+      });
+
+      expect(readsOf(SHA_B)).toEqual([]);
+    });
+  });
+
+  describe("a board whose address is longer than the sandbox serves", () => {
+    const FOLDER = "x".repeat(62);
+    const LONG_AT = {
+      parentId: "plan",
+      relativePath: Array.from({ length: 16 }, () => FOLDER).join("/"),
+    };
+    // `plan/` and the 16 folders: a folder the sandbox serves, but not with
+    // `boards/overview.html` under it.
+    const FOLDER_PATH = `plan/${LONG_AT.relativePath}`;
+
+    it("gives no source for it, while a board whose address fits still has one", async () => {
+      expect(FOLDER_PATH.length).toBeLessThanOrEqual(1024);
+      expect(`${FOLDER_PATH}/boards/overview.html`.length).toBeGreaterThan(
+        1024,
+      );
+      expect(`${FOLDER_PATH}/a.html`.length).toBeLessThanOrEqual(1024);
+      rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), LONG_AT));
+      mountCanvas();
+      await screen.findByTestId("canvas-editor");
+
+      expect(latestEditor().sourceForBoard("boards/overview.html")).toBeNull();
+      expect(boardSource("a.html").treePath).toBe(FOLDER_PATH);
+    });
+  });
+
+  describe("in an app that draws no canvas", () => {
+    beforeEach(() => {
+      mocks.runnerHost = null;
+    });
+
+    it("pins only the row, asks the host about no records hub and holds no lease, and says where to open the canvas", async () => {
+      rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+      mountCanvas();
+
+      expect(
+        await screen.findByText(
+          "Open this canvas in the desktop or mobile app.",
+        ),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(pinGradesOf("board")).not.toEqual([]);
+      });
+      expect(new Set(pinGradesOf("board"))).toEqual(new Set(["row"]));
+      expect(mocks.recordsHubCalls).toBe(0);
+      expect(mocks.leases.filter((id) => id !== null)).toEqual([]);
+    });
+
+    it.each([
+      ["deleted", () => rig.lane.remove([markerOf("board")])],
+      ["unknown", () => rig.lane.forget(["board"])],
+      [
+        "replaced by an html artifact",
+        () =>
+          rig.lane.upsert(
+            placementAs("html", confirmedHead({ "index.html": SHA_A }, 2)),
+          ),
+      ],
+    ] as const)(
+      "says the artifact is unavailable once it is %s",
+      async (_name, retire) => {
+        rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+        mountCanvas();
+        await screen.findByText(
+          "Open this canvas in the desktop or mobile app.",
+        );
+
+        act(() => {
+          retire();
+        });
+
+        expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      },
+    );
   });
 });

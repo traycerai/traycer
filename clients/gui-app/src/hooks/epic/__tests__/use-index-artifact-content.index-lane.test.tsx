@@ -25,6 +25,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { objectAccess } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -345,6 +346,52 @@ describe("useIndexArtifactContent on the index lane", () => {
       });
 
       expect(a.holds(SHA)).toBe(false);
+    });
+  });
+
+  describe("access to an object, as a viewer of it asks", () => {
+    const OTHER_SHA = "b".repeat(64);
+    const OTHER_HEAD = {
+      refs: "head" as const,
+      head: {
+        files: {
+          "index.html": {
+            ...HEAD.head.files["index.html"],
+            sha256: OTHER_SHA,
+          },
+        },
+        capturedAt: 2,
+      },
+    };
+
+    it("waits through an answer without references that retains the object, sends once an answer names it, and refuses once an answer names another", async () => {
+      rig.lane.upsert([headEntry(HEAD)]);
+      const view = mountHook();
+      await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+      const shown = view.result.current;
+      if (shown?.state !== "shown") throw new Error("not shown");
+      const reader = shown.shown.reader;
+      expect(objectAccess(reader, SHA)).toBe("send");
+
+      act(() => {
+        rig.lane.upsert([headEntry(null)]);
+      });
+      expect(pinnedCoverage()).toBe("unavailable");
+      expect(objectAccess(reader, SHA)).toBe("wait");
+
+      act(() => {
+        rig.lane.upsert([headEntry(HEAD)]);
+      });
+      expect(objectAccess(reader, SHA)).toBe("send");
+
+      act(() => {
+        rig.lane.upsert([headEntry(null)]);
+      });
+      expect(objectAccess(reader, SHA)).toBe("wait");
+      act(() => {
+        rig.lane.upsert([headEntry(OTHER_HEAD)]);
+      });
+      expect(objectAccess(reader, SHA)).toBe("refused");
     });
   });
 

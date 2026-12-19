@@ -81,6 +81,7 @@ import type {
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
@@ -712,20 +713,55 @@ function viewedFile(
  * A canvas on a task read through the index lane: its boards from the head
  * of one content pin answer, mounted at the tree path that answer's own row
  * places it and read through the task session's requester; its layout from
- * the tab's host, as on any task. A canvas has no captured versions.
+ * the tab's host, as on any task. A canvas has no captured versions. Where
+ * this app draws no canvas, only the artifact's row is pinned.
  */
 function IndexedCanvasTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
-  const { node, epicId } = props;
   const canvas = useCanvasPlatform();
-  useCanvasLayoutDemand(canvas.draws ? node.id : null);
+  if (!canvas.draws)
+    return <IndexedCanvasNeedsApp artifactId={props.node.id} />;
+  return (
+    <IndexedCanvasContent
+      node={props.node}
+      epicId={props.epicId}
+      viewOnly={canvas.viewOnly}
+    />
+  );
+}
+
+/** Whether `row` is still a canvas: an artifact replaced under the same id by another kind is not drawn as one. */
+function isCanvasRow(row: EpicIndexPinnedRow): boolean {
+  return row.artifact.kind === "canvas";
+}
+
+/** A canvas tile in an app that draws no canvas: its row says whether it is still one. */
+function IndexedCanvasNeedsApp(props: { readonly artifactId: string }) {
+  const view = useArtifactPin(props.artifactId, "row");
+  if (
+    view?.state === "deleted" ||
+    view?.state === "unknownId" ||
+    (view?.state === "live" && !isCanvasRow(view.row))
+  )
+    return <ArtifactUnavailable />;
+  return <CanvasNeedsApp />;
+}
+
+function IndexedCanvasContent(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+  readonly viewOnly: boolean;
+}) {
+  const { node, epicId, viewOnly } = props;
   const content = useIndexArtifactContent(node.id);
   const boards = useIndexCanvasBoards(epicId, content);
   const row = rowOf(content);
-  if (content?.state === "closed") return <ArtifactUnavailable />;
-  if (!canvas.draws) return <CanvasNeedsApp />;
+  const canvas = row !== null && isCanvasRow(row);
+  useCanvasLayoutDemand(canvas ? node.id : null);
+  if (content?.state === "closed" || (row !== null && !canvas))
+    return <ArtifactUnavailable />;
   if (boards === null || row === null)
     return <IndexedContentAbsent row={row} />;
   return (
@@ -734,12 +770,12 @@ function IndexedCanvasTile(props: {
       epicId={epicId}
       artifactId={node.id}
       title={row.artifact.title}
-      viewOnly={canvas.viewOnly}
+      viewOnly={viewOnly}
     >
       <IndexedCanvasArtifactSurface
         epicId={epicId}
         artifactId={node.id}
-        viewOnly={canvas.viewOnly}
+        viewOnly={viewOnly}
         boards={boards}
       />
     </CanvasTileSurface>
@@ -750,15 +786,18 @@ function IndexedCanvasTile(props: {
  * A canvas's boards from the head its shown answer carries, kept with the
  * row that answer places it at and read through that answer's reader. Its
  * boards look outside it only while the pin answers live. `null` with
- * nothing to show, or a head the sandbox cannot mount where it is placed.
+ * nothing to show, a head another kind of artifact was answered with, or a
+ * head the sandbox cannot mount where it is placed.
  */
 function useIndexCanvasBoards(
   epicId: string,
   content: IndexArtifactContent | null,
 ): CanvasBoards | null {
-  const manifest = useServedManifest(shownHeadOf(content));
+  const head = shownHeadOf(content);
   const shown = content?.state === "shown" ? content.shown : null;
-  const treePath = shown === null ? null : indexArtifactTreePath(shown.row);
+  const canvas = shown !== null && isCanvasRow(shown.row);
+  const manifest = useServedManifest(canvas ? head : null);
+  const treePath = canvas ? indexArtifactTreePath(shown.row) : null;
   const readSpan = shown?.reader.readSpan ?? null;
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     NO_PROJECTED_ARTIFACTS,

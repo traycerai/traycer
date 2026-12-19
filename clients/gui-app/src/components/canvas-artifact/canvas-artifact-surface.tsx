@@ -13,6 +13,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { useEpicArtifactBodyAwareness } from "@/lib/epic-selectors";
+import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type {
@@ -66,11 +67,18 @@ interface LiveCanvasProps {
   readonly onAddError: BoardErrorHandler;
   readonly boards: CanvasBoards;
 }
+/**
+ * A board's source, `null` where the canvas has no head or the board's
+ * address under its folder is longer than the sandbox serves: the board is
+ * drawn as its placeholder rather than a frame that can never load.
+ */
 function useBoardSource(artifactId: string, boards: CanvasBoards) {
   const { manifest, treePath, readSpan, resolveOutsideReference } = boards;
   return useCallback(
     (path: string): SandboxSource | null =>
-      manifest === null || treePath === null
+      manifest === null ||
+      treePath === null ||
+      !isArtifactPath(treePath === "" ? path : `${treePath}/${path}`)
         ? null
         : {
             kind: "artifact",
