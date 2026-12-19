@@ -17,14 +17,18 @@ import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import {
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDropTargetData,
+  readTaskBotOrderDropTargetData,
   type ComposerAttachmentDropTargetData,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
   type EpicCanvasDropTargetData,
   type PointLike,
   type RectLike,
+  type EpicCanvasSidebarNodeDragData,
+  type TaskBotOrderDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   readHeaderTabDragGhost,
@@ -252,6 +256,13 @@ function restorePromotedPreview(): void {
     .getState()
     .restorePreviewInTab(promoted.viewTabId, promoted.groupId, promoted.tileId);
 }
+
+/**
+ * The Bots list the pointer is over while a bot row is dragged to reorder it,
+ * told when the gesture is cancelled there. Cleared when the pointer leaves
+ * it and when the gesture ends.
+ */
+let botOrderTarget: TaskBotOrderDropTargetData | null = null;
 
 /** Prevent a measurement failure from flooding the log on every pointer move. */
 let stripGeometryFailureReported = false;
@@ -517,6 +528,15 @@ function updateCanvasSourcePreview(
   const dndStore = useEpicDndStore.getState();
   const over = event.over;
   const overData: unknown = over?.data.current;
+  const botOrder =
+    source.kind === SIDEBAR_NODE_DND_TYPE && over !== null
+      ? readTaskBotOrderDropTargetData(overData)
+      : null;
+  if (botOrder !== null) {
+    updateBotOrderPreview(source, botOrder, point, refs);
+    return;
+  }
+  botOrderTarget = null;
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
     const reparentTarget =
       over === null ? null : readSidebarReparentTarget(overData);
@@ -563,6 +583,75 @@ function updateCanvasSourcePreview(
   }
   refs.lastResolved.current = { source, target, preview };
   dndStore.dropPreviewChanged(preview);
+}
+
+/**
+ * A bot row over its Bots list: the line goes where the list says a release
+ * would land, and nowhere while a release there would move nothing.
+ */
+function updateBotOrderPreview(
+  source: EpicCanvasDragSourceData,
+  target: TaskBotOrderDropTargetData,
+  point: PointLike | null,
+  refs: ReparentRefs,
+): void {
+  clearSidebarReparentPreview(refs);
+  refs.lastResolved.current = null;
+  botOrderTarget = target;
+  const dndStore = useEpicDndStore.getState();
+  dndStore.headerStripDropIndexChanged(null);
+  const drop = point === null ? null : target.preview(source, point);
+  dndStore.dropPreviewChanged(
+    drop === null
+      ? null
+      : {
+          kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
+          viewTabId: target.viewTabId,
+          ...drop,
+        },
+  );
+}
+
+/** The Bots list a release lands on, when it takes the dragged row. */
+function acceptedBotOrderDrop(
+  source: EpicCanvasDragSourceData | null,
+  event: DragEndEvent,
+): {
+  readonly source: EpicCanvasDragSourceData;
+  readonly target: TaskBotOrderDropTargetData;
+} | null {
+  if (source === null) return null;
+  const target = readTaskBotOrderDropTargetData(event.over?.data.current);
+  if (target === null || !target.accepts(source)) return null;
+  return { source, target };
+}
+
+/** A row of a task panel list: a bot's, a thread's or a teammate's bot's. */
+function isTaskPanelRowSource(
+  source: EpicCanvasDragSourceData,
+): source is EpicCanvasSidebarNodeDragData {
+  return (
+    source.kind === SIDEBAR_NODE_DND_TYPE &&
+    (source.chatRow || source.rowKind !== null)
+  );
+}
+
+/** Hands a release to the Bots list it landed on; a throw is logged. */
+function commitBotOrderDrop(drop: {
+  readonly source: EpicCanvasDragSourceData;
+  readonly target: TaskBotOrderDropTargetData;
+}): void {
+  const point = currentReleasePointerPoint();
+  try {
+    if (point === null) drop.target.cancel();
+    else drop.target.drop(drop.source, point);
+  } catch (error: unknown) {
+    appLogger.error(
+      "[epic-dnd] Bots list drop threw; ending the gesture anyway",
+      { epicId: drop.target.epicId },
+      error,
+    );
+  }
 }
 
 function clearDepartedArtifactStripState(
@@ -1473,7 +1562,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       if (source !== null) {
         // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
         // falls back to it when dnd-kit loses the row's data.
-        if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
+        if (isTaskPanelRowSource(source)) {
           keepMentionOnlyDragSource(String(event.active.id), source);
         }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
@@ -1618,6 +1707,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
     clearKeptMentionOnlyDragSource();
+    botOrderTarget = null;
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
@@ -1710,6 +1800,13 @@ export function RootDndProvider(props: RootDndProviderProps) {
         endGesture();
         return;
       }
+      const botOrderDrop = acceptedBotOrderDrop(source, event);
+      if (botOrderDrop !== null) {
+        // As a reparent: the gesture ends whatever the list's drop does.
+        commitBotOrderDrop(botOrderDrop);
+        endGesture();
+        return;
+      }
       const committed = commitOrdinaryDrop({
         event,
         source,
@@ -1729,7 +1826,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
       // a gesture the user abandoned.
       releasePointerDragFocus(event.activatorEvent);
       restorePromotedPreview();
+      const cancelledOver = botOrderTarget;
       endGesture();
+      cancelledOver?.cancel();
     },
     [endGesture],
   );

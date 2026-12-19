@@ -136,6 +136,8 @@ describe("epic canvas dnd-kit data guards", () => {
       ownerUserId: null,
       mentionOnly: false,
       chatRow: false,
+      rowKind: null,
+      title: null,
     });
     expect(
       readEpicCanvasDragSourceData({
@@ -147,6 +149,26 @@ describe("epic canvas dnd-kit data guards", () => {
         ownerUserId: "user-1",
       }),
     ).toMatchObject({ ownerUserId: "user-1" });
+  });
+
+  it("retains rowKind and title and clears an unknown rowKind", () => {
+    const base = {
+      kind: "sidebar-node",
+      epicId: "epic-1",
+      viewTabId: "view-1",
+      hostId: "host-1",
+      nodeId: "node-1",
+      chatRow: true,
+      rowKind: "teammate-bot",
+      title: "Published bot",
+    };
+    expect(readEpicCanvasDragSourceData(base)).toMatchObject({
+      rowKind: "teammate-bot",
+      title: "Published bot",
+    });
+    expect(
+      readEpicCanvasDragSourceData({ ...base, rowKind: "unknown" }),
+    ).toMatchObject({ rowKind: null, title: "Published bot" });
   });
 
   it("reads a sidebar node's mention-only flag, and takes anything but true as false", () => {

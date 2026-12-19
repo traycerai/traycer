@@ -16,15 +16,20 @@ import {
   type CloudChatPane,
 } from "./use-open-cloud-task-chat";
 import { useInFrontOnCanvas } from "./use-task-bots";
+import { useTeammateBotOrderDrag } from "./use-task-panel-chat-drag";
+import { BotOrderReordersContext } from "./task-bots-order-target";
 
 /**
- * A teammate's bots, after the person's own in the Bots list: read-only,
- * marked as theirs. Nothing on them acts: no settings, no new thread, no drag,
- * and no state, since nothing here knows whether they need anyone or work.
- * One their computer has not labelled yet says so, and what makes it a bot.
+ * A teammate's bot in the Bots list: read-only, marked as theirs. Nothing on
+ * it acts on the bot: no settings, no new thread, and no state, since nothing
+ * here knows whether it needs anyone or works. One their computer has not
+ * labelled yet says so, and what makes it a bot. While the list takes
+ * reorders, the row drags to a place in it, and nowhere else.
  */
 export function TeammateBotRow(props: {
   readonly epicId: string;
+  /** The panel's view tab, which the row's reorder drag belongs to. */
+  readonly tabId: string;
   readonly bot: TeammateTaskBot;
   readonly open: (
     chat: CloudChatSummaryV13,
@@ -37,11 +42,21 @@ export function TeammateBotRow(props: {
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(props.epicId, chat, unlabelled);
+  const drag = useTeammateBotOrderDrag({
+    epicId: props.epicId,
+    viewTabId: props.tabId,
+    rowKey: `teammate:${props.bot.key}`,
+    chatId: chat.identity.chatId,
+    ownerUserId: chat.identity.ownerUserId,
+    ownerHostId: chat.ownerHostId,
+    title,
+    reorders: use(BotOrderReordersContext),
+  });
   return (
     <PanelRow
       notice={words === null || inDrawer ? null : words.notice}
       subtitleLines={words !== null && inDrawer ? "all" : "two"}
-      drag={null}
+      drag={drag}
       testId="task-panel-teammate-bot-row"
       nodeId={null}
       lead={

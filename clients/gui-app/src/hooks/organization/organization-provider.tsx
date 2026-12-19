@@ -58,12 +58,19 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  BOT_ORDER_CONFLICT_MESSAGE,
   createBotOrderAnswers,
   isBotOrderScope,
   mergeBotOrders,
   nextBotOrderRequests,
   useServesBotOrders,
 } from "./organization-bot-orders";
+import {
+  BotOrderEditsContext,
+  createBotOrderEdits,
+  type BotOrderEdits,
+  type BotOrderSave,
+} from "./organization-bot-order-edits";
 
 const EMPTY_TASK_IDS: string[] = [];
 
@@ -175,9 +182,13 @@ export function OrganizationProvider({
   );
   const scope = `${viewHostId}:${userId}`;
   const lifecycle = useRef<OrganizationLifecycle | null>(null);
+  // The person's Bots-order edits belong to one computer and one person, as
+  // the view does.
+  const [edits] = useState(createBotOrderEdits);
   useLayoutEffect(() => {
     lifecycle.current = createLifecycle();
-  }, [scope]);
+    edits.reset();
+  }, [edits, scope]);
   const authorized = useAuthStore((s) => authorizesCloudCapability(s.status));
   const hostSupport = useHostMethodSupport(hostId, "organization.command");
   // The projection is this account's or it is nobody's. Identity is the only
@@ -308,13 +319,7 @@ export function OrganizationProvider({
         currentLifecycle.failuresInitialized = true;
         currentLifecycle.commandsBeforeBaseline.clear();
         const failure = failures.at(-1);
-        if (failure)
-          toast.warning(
-            failure.reason === "conflict"
-              ? "Organization changed elsewhere. Your pending edits were discarded."
-              : "An organization edit couldn't be saved.",
-            { description: failure.message },
-          );
+        if (failure) toastOrganizationFailure(failure.reason, failure.message);
       }
       const requestedIds = new Set(ids);
       queryClient.setQueryData<OrganizationView>(key, (previous) => ({
@@ -354,13 +359,14 @@ export function OrganizationProvider({
     (answered: OrganizationView["botOrders"], taskIds: readonly string[]) => {
       const current = identityScope.current;
       if (
-        answered === undefined ||
         client.getRequestContextUserId() !== userId ||
         client.getActiveHostId() !== hostId ||
         current === null ||
         current.viewHostId !== viewHostId
       )
         return;
+      edits.answered(taskIds, answered !== undefined);
+      if (answered === undefined) return;
       const view = queryClient.getQueryData<OrganizationView>(key);
       if (view === undefined) {
         const currentLifecycle = lifecycle.current;
@@ -377,7 +383,7 @@ export function OrganizationProvider({
         botOrders: mergeBotOrders(view.botOrders, answered, taskIds),
       });
     },
-    [key, queryClient, client, userId, hostId, viewHostId],
+    [key, queryClient, client, userId, hostId, viewHostId, edits],
   );
   const mutation = useHostMutation({
     client,
@@ -396,22 +402,27 @@ export function OrganizationProvider({
     },
     options: {
       mutationKey: organizationKeys.command(),
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't save organization changes."),
+      onError: (error, variables) => {
+        // A Bots-order save the pool refused as a conflict is told as the
+        // host tells the same conflict, which it records as a failure.
+        if (
+          variables.command.action.kind === "botOrder" &&
+          error.message === BOT_ORDER_CONFLICT_MESSAGE
+        ) {
+          toastOrganizationFailure("conflict", error.message);
+          return;
+        }
+        toastFromHostError(error, "Couldn't save organization changes.");
+      },
     },
   });
   const { mutateAsync } = mutation;
-  const command = useCallback(
-    async (action: OrganizationCommandAction): Promise<void> => {
-      const commandId = crypto.randomUUID();
+  const sendCommand = useCallback(
+    async (sent: OrganizationCommand): Promise<void> => {
       const current = lifecycle.current;
       if (current !== null && !current.failuresInitialized)
-        current.commandsBeforeBaseline.add(commandId);
-      await mutateAsync({
-        command: { commandId, action },
-        userId,
-        hostId,
-      });
+        current.commandsBeforeBaseline.add(sent.commandId);
+      await mutateAsync({ command: sent, userId, hostId });
       if (
         client.getRequestContextUserId() !== userId ||
         client.getActiveHostId() !== hostId
@@ -419,6 +430,34 @@ export function OrganizationProvider({
         throw new Error("Organization account changed.");
     },
     [mutateAsync, client, userId, hostId],
+  );
+  const command = useCallback(
+    (action: OrganizationCommandAction): Promise<void> =>
+      sendCommand({ commandId: crypto.randomUUID(), action }),
+    [sendCommand],
+  );
+  const saveBotOrder = useCallback(
+    (taskId: string, version: string, entries: ReadonlyArray<string>) => {
+      const save: BotOrderSave = {
+        taskId,
+        commandId: crypto.randomUUID(),
+        version,
+        entries,
+      };
+      if (!edits.begin(save)) return null;
+      void sendBotOrder({
+        save,
+        edits,
+        send: sendCommand,
+        readView: () => queryClient.getQueryData<OrganizationView>(key),
+      });
+      return save;
+    },
+    [edits, key, queryClient, sendCommand],
+  );
+  const botOrderEdits = useMemo(
+    () => ({ edits, save: saveBotOrder }),
+    [edits, saveBotOrder],
   );
   const refresh = useCallback(async () => {
     const auth = useAuthStore.getState();
@@ -474,6 +513,9 @@ export function OrganizationProvider({
   useLayoutEffect(() => {
     viewSource.publish(shownView);
   }, [viewSource, shownView]);
+  useLayoutEffect(() => {
+    edits.settle(view);
+  }, [edits, view]);
   const openDialog = useCallback(
     (value: OrganizationDialog) => {
       const opener = captureOrganizationDialogOpener();
@@ -513,51 +555,105 @@ export function OrganizationProvider({
   );
   return (
     <OrganizationContext value={value}>
-      {openTabIds.map((tabId) => (
-        <OrganizationOpenTask
-          key={tabId}
-          tabId={tabId}
-          registerBotOrder={registerBotOrder}
+      <BotOrderEditsContext value={botOrderEdits}>
+        {openTabIds.map((tabId) => (
+          <OrganizationOpenTask
+            key={tabId}
+            tabId={tabId}
+            registerBotOrder={registerBotOrder}
+          />
+        ))}
+        {streamAdmitted
+          ? chunks.map((ids) => (
+              <OrganizationSubscription
+                key={ids.join(",")}
+                taskIds={ids}
+                userId={userId}
+                accept={accept}
+              />
+            ))
+          : null}
+        {streamAdmitted
+          ? botOrderChunks.map((ids) => (
+              <OrganizationBotOrderSubscription
+                key={ids.join(",")}
+                taskIds={ids}
+                userId={userId}
+                acceptBotOrders={acceptBotOrders}
+                edits={edits}
+              />
+            ))
+          : null}
+        {children}
+        <OrganizationDialogHost
+          dialog={
+            // The phone's Labels sheet is the desktop's Labels submenu, which
+            // stays open while edits can't be sent: its Factory row does not
+            // go through organization, and its label rows turn read-only. It
+            // is still never drawn for another account's host.
+            dialog?.scope === scope &&
+            (supported ||
+              (ownAccount && dialog.value.kind === "task-labels-sheet"))
+              ? dialog.value
+              : null
+          }
+          onClose={() => setDialog(null)}
+          returnFocusTo={dialog?.returnFocusTo}
         />
-      ))}
-      {streamAdmitted
-        ? chunks.map((ids) => (
-            <OrganizationSubscription
-              key={ids.join(",")}
-              taskIds={ids}
-              userId={userId}
-              accept={accept}
-            />
-          ))
-        : null}
-      {streamAdmitted
-        ? botOrderChunks.map((ids) => (
-            <OrganizationBotOrderSubscription
-              key={ids.join(",")}
-              taskIds={ids}
-              userId={userId}
-              acceptBotOrders={acceptBotOrders}
-            />
-          ))
-        : null}
-      {children}
-      <OrganizationDialogHost
-        dialog={
-          // The phone's Labels sheet is the desktop's Labels submenu, which
-          // stays open while edits can't be sent: its Factory row does not
-          // go through organization, and its label rows turn read-only. It
-          // is still never drawn for another account's host.
-          dialog?.scope === scope &&
-          (supported ||
-            (ownAccount && dialog.value.kind === "task-labels-sheet"))
-            ? dialog.value
-            : null
-        }
-        onClose={() => setDialog(null)}
-        returnFocusTo={dialog?.returnFocusTo}
-      />
+      </BotOrderEditsContext>
     </OrganizationContext>
   );
+}
+
+/**
+ * What the person is told when the computer could not save an organization
+ * edit it had taken (`view.failures`), or when the pool refused a Bots-order
+ * save as the host records the same conflict.
+ */
+function toastOrganizationFailure(
+  reason: OrganizationView["failures"][number]["reason"],
+  message: string,
+): void {
+  toast.warning(
+    reason === "conflict"
+      ? "Organization changed elsewhere. Your pending edits were discarded."
+      : "An organization edit couldn't be saved.",
+    { description: message },
+  );
+}
+
+/**
+ * Sends one Bots-order save and waits for its outcome. A refusal (a conflict
+ * included) ends it at once, so the lists go back to the served order. A
+ * command the computer took ends once the view shows its outcome
+ * (`BotOrderEdits.settle`): the host shows the order it waits to save at the
+ * version sent, then the saved one; the pool saved it already, and the
+ * refresh brings it. Either way the order request is refreshed, so its answer
+ * goes through `acceptBotOrders` like any other.
+ */
+async function sendBotOrder(input: {
+  readonly save: BotOrderSave;
+  readonly edits: BotOrderEdits;
+  readonly send: (command: OrganizationCommand) => Promise<void>;
+  readonly readView: () => OrganizationView | undefined;
+}): Promise<void> {
+  const { save, edits } = input;
+  try {
+    await input.send({
+      commandId: save.commandId,
+      action: {
+        kind: "botOrder",
+        taskId: save.taskId,
+        expectedVersion: save.version,
+        entries: [...save.entries],
+      },
+    });
+    edits.accept(save);
+    edits.settle(input.readView());
+  } catch {
+    edits.end(save);
+  }
+  await edits.refresh(save.taskId).catch(() => undefined);
 }
 
 function OrganizationSubscription(props: {
@@ -662,8 +758,9 @@ function OrganizationBotOrderSubscription(props: {
     answered: OrganizationView["botOrders"],
     taskIds: readonly string[],
   ) => void;
+  readonly edits: BotOrderEdits;
 }) {
-  const { taskIds, acceptBotOrders, userId } = props;
+  const { taskIds, acceptBotOrders, userId, edits } = props;
   const client = usePoolTierHostClient(useHostClient());
   const binding = useSurfaceHostStreamBinding(null);
   const routed = useRoutedStreamClient(
@@ -683,6 +780,7 @@ function OrganizationBotOrderSubscription(props: {
   const poolBuild = readProcessHostRpcTierPlan().pool !== null;
   const { hostId } = useReactiveHostReadiness(client);
   const refreshSupported = useHostMethodSupport(hostId, "organization.refresh");
+  const refreshes = serves && (!poolBuild || refreshSupported === true);
   const refresh = useHostQuery({
     client,
     method: "organization.refresh",
@@ -693,11 +791,18 @@ function OrganizationBotOrderSubscription(props: {
       answers.refreshSent(source);
     },
     options: {
-      enabled: serves && (!poolBuild || refreshSupported === true),
+      enabled: refreshes,
       staleTime: Infinity,
       refetchOnMount: "always",
     },
   });
+  // A save's outcome asks for a fresh answer. Only while the query may run:
+  // a refetch runs even while it is disabled.
+  const { refetch } = refresh;
+  useEffect(
+    () => (refreshes ? edits.registerRefresh(taskIds, refetch) : undefined),
+    [edits, refetch, refreshes, taskIds],
+  );
   // As `OrganizationSubscription`: only this mount's own successful answer.
   const refreshedAfterMount = refresh.isFetchedAfterMount && refresh.isSuccess;
   useEffect(() => {

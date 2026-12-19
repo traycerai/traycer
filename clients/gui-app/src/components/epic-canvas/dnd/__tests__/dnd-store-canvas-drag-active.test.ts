@@ -18,6 +18,8 @@ const TREE_ROW: EpicCanvasSidebarNodeDragData = {
   nodeId: "chat-1",
   ownerUserId: null,
   chatRow: false,
+  rowKind: null,
+  title: null,
   mentionOnly: false,
 };
 
@@ -48,5 +50,20 @@ describe("the canvas drag signal for a chat-tree row", () => {
       });
     });
     expect(result.current).toEqual({ canvasDrag: false, locked: true });
+  });
+
+  it("keeps canvas drop zones inactive for a teammate bot reorder", () => {
+    const { result } = renderHook(() => useEpicDndCanvasDragActive());
+    act(() => {
+      useEpicDndStore.setState({
+        activeSource: {
+          ...TREE_ROW,
+          chatRow: true,
+          rowKind: "teammate-bot",
+          title: "Shared bot",
+        },
+      });
+    });
+    expect(result.current).toBe(false);
   });
 });

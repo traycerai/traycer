@@ -55,6 +55,7 @@ export const MANAGED_COMMAND_OUTPUT_DND_TYPE = "managed-command-output";
 export const LEFT_PANEL_RAIL_ITEM_DND_TYPE = "left-panel-rail-item";
 export const COMPOSER_ATTACHMENT_DROP_TARGET_TYPE =
   "composer-attachment-drop-target";
+export const TASK_BOT_ORDER_DROP_TARGET_TYPE = "task-bot-order";
 export const EPIC_CANVAS_DND_SOURCE_TYPES = [
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
@@ -120,6 +121,34 @@ export interface EpicCanvasSidebarNodeDragData {
    * box.
    */
   readonly mentionOnly: boolean;
+  /**
+   * Which task panel row was dragged, `null` for any other row. A `bot` row
+   * can also be dropped on a gap in its own Bots list to reorder it; a
+   * `teammate-bot` row can only be (see {@link isBotOrderOnlySource}).
+   */
+  readonly rowKind: TaskPanelDragRowKind | null;
+  /** The row's title, for the chip of a row this window holds no chat for. */
+  readonly title: string | null;
+}
+
+export const TASK_PANEL_DRAG_ROW_KINDS = [
+  "bot",
+  "thread",
+  "teammate-bot",
+] as const;
+export type TaskPanelDragRowKind = (typeof TASK_PANEL_DRAG_ROW_KINDS)[number];
+
+/**
+ * A teammate's bot row in the Bots list: its only drop is a gap in that list,
+ * which reorders it in the person's own Bots order. It is never mentioned,
+ * opened on the canvas or put in a tab.
+ */
+export function isBotOrderOnlySource(
+  source: EpicCanvasDragSourceData | null,
+): boolean {
+  return (
+    source?.kind === SIDEBAR_NODE_DND_TYPE && source.rowKind === "teammate-bot"
+  );
 }
 
 export interface EpicCanvasTerminalTileDragData {
@@ -279,6 +308,44 @@ export interface ComposerAttachmentDropTargetData {
 }
 
 /**
+ * Where a bot row dropped on its Bots list lands: before the bot whose rank
+ * key is `before`, or at the end (`null`). The insertion line is drawn on the
+ * `lineEdge` of the row `lineRowKey`.
+ */
+export interface TaskBotOrderDrop {
+  readonly before: string | null;
+  readonly lineRowKey: string;
+  readonly lineEdge: "top" | "bottom";
+}
+
+/**
+ * A task's Bots list as the target of a bot row dragged to reorder it. Like a
+ * message box, the list owns what a drop does, so its data carries the calls
+ * the root context makes, read again at every pointer move and at release.
+ */
+export interface TaskBotOrderDropTargetData {
+  readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
+  readonly viewTabId: string;
+  readonly epicId: string;
+  /** Whether the list takes this drag as a reorder now. */
+  readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
+  /**
+   * The part of the screen the list's rows are seen in, `null` when it is
+   * not laid out: a point outside it is not over the list.
+   */
+  readonly viewport: () => RectLike | null;
+  /** Where a release at `point` would land; `null` where it moves nothing. */
+  readonly preview: (
+    source: EpicCanvasDragSourceData,
+    point: PointLike,
+  ) => TaskBotOrderDrop | null;
+  /** Releases the drag at `point`, which the list checks once more. */
+  readonly drop: (source: EpicCanvasDragSourceData, point: PointLike) => void;
+  /** The drag it was showing a place for was cancelled. */
+  readonly cancel: () => void;
+}
+
+/**
  * What a drop on a rail icon means (L-168).
  *
  * `before` and `after` only reorder. `combine` is the middle band: it adds the
@@ -416,6 +483,11 @@ export type EpicCanvasDropPreview =
       readonly panelId: RailPanelId;
       readonly position: Exclude<LeftPanelRailDropPosition, "combine">;
     }
+  | ({
+      /** A bot row over a gap in its own Bots list. */
+      readonly kind: typeof TASK_BOT_ORDER_DROP_TARGET_TYPE;
+      readonly viewTabId: string;
+    } & TaskBotOrderDrop)
   | null;
 
 /** One section of the sidebar body, measured, for a reorder inside it. */
@@ -677,7 +749,13 @@ function readSidebarNodeSource(
     ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
     chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
+    rowKind: readTaskPanelDragRowKind(value.rowKind),
+    title: typeof value.title === "string" ? value.title : null,
   };
+}
+
+function readTaskPanelDragRowKind(value: unknown): TaskPanelDragRowKind | null {
+  return TASK_PANEL_DRAG_ROW_KINDS.find((kind) => kind === value) ?? null;
 }
 
 function readGitDiffTileSource(
@@ -873,6 +951,28 @@ export function readComposerAttachmentDropTargetData(
   value: unknown,
 ): ComposerAttachmentDropTargetData | null {
   return isComposerAttachmentDropTargetData(value) ? value : null;
+}
+
+function isTaskBotOrderDropTargetData(
+  value: unknown,
+): value is TaskBotOrderDropTargetData {
+  if (!isRecord(value)) return false;
+  return (
+    value.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    isNonEmptyString(value.viewTabId) &&
+    isNonEmptyString(value.epicId) &&
+    typeof value.accepts === "function" &&
+    typeof value.viewport === "function" &&
+    typeof value.preview === "function" &&
+    typeof value.drop === "function" &&
+    typeof value.cancel === "function"
+  );
+}
+
+export function readTaskBotOrderDropTargetData(
+  value: unknown,
+): TaskBotOrderDropTargetData | null {
+  return isTaskBotOrderDropTargetData(value) ? value : null;
 }
 
 export function readEpicCanvasDropTargetData(

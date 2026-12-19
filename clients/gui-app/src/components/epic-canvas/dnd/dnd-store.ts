@@ -18,6 +18,8 @@ import {
   EPIC_CANVAS_DND_SOURCE_TYPES,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
+  isBotOrderOnlySource,
   isRecord,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
@@ -527,6 +529,7 @@ function isCanvasOpenableSource(
 ): boolean {
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly)
     return false;
+  if (isBotOrderOnlySource(source)) return false;
   return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
 }
 
@@ -695,5 +698,44 @@ export function useSidebarReparentRootActive(
     (s) =>
       s.reparentRootViewTabId === viewTabId &&
       s.reparentRootPanelId === panelId,
+  );
+}
+
+/**
+ * Whether a bot row of the Bots list of `epicId` in view tab `viewTabId` is
+ * being dragged: one of the person's own, or a teammate's. Re-renders on
+ * drag start and end only.
+ */
+export function useTaskBotRowDragActive(
+  viewTabId: string,
+  epicId: string,
+): boolean {
+  return useEpicDndStore((s) => {
+    const source = s.activeSource;
+    return (
+      source?.kind === SIDEBAR_NODE_DND_TYPE &&
+      (source.rowKind === "bot" || source.rowKind === "teammate-bot") &&
+      source.viewTabId === viewTabId &&
+      source.epicId === epicId
+    );
+  });
+}
+
+/**
+ * The edge of the Bots list row `rowKey` in view tab `viewTabId` that the
+ * reorder line is drawn on, `null` while it is drawn elsewhere or not at all.
+ * Each row reads its own, so a move of the line re-renders the row it left
+ * and the row it reached.
+ */
+export function useTaskBotOrderLineEdge(
+  viewTabId: string,
+  rowKey: string,
+): "top" | "bottom" | null {
+  return useEpicDndStore((s) =>
+    s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    s.dropPreview.viewTabId === viewTabId &&
+    s.dropPreview.lineRowKey === rowKey
+      ? s.dropPreview.lineEdge
+      : null,
   );
 }

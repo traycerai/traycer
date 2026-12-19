@@ -237,6 +237,8 @@ describe("mentionAttachmentFromDragSource", () => {
       nodeId: "spec-1",
       ownerUserId: null,
       chatRow: false,
+      rowKind: null,
+      title: null,
       mentionOnly: false,
     };
 
@@ -270,6 +272,8 @@ describe("mentionAttachmentFromDragSource", () => {
       nodeId: "canvas-1",
       ownerUserId: null,
       chatRow: false,
+      rowKind: null,
+      title: null,
       mentionOnly: false,
     };
 
@@ -317,6 +321,8 @@ describe("mentionAttachmentFromDragSource", () => {
       nodeId: "missing",
       ownerUserId: null,
       chatRow: false,
+      rowKind: null,
+      title: null,
       mentionOnly: false,
     };
 
@@ -543,6 +549,8 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
     nodeId: "bot-1",
     ownerUserId: "user-1",
     chatRow: true,
+    rowKind: "bot",
+    title: null,
     mentionOnly: true,
   };
 
@@ -811,6 +819,8 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       nodeId: chatId,
       ownerUserId: "user-1",
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: true,
     };
   }
@@ -937,7 +947,13 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     holdTask(ALL);
     expect(
       chatMentionRefusal(
-        { ...panelRow("bot-1"), chatRow: false, mentionOnly: false },
+        {
+          ...panelRow("bot-1"),
+          chatRow: false,
+          rowKind: null,
+          title: null,
+          mentionOnly: false,
+        },
         boxOf("bot-1"),
       ),
     ).toBeNull();
@@ -961,6 +977,8 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       nodeId: "worker-1",
       ownerUserId: "user-1",
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: true,
     };
     expect(mentionAttachmentFromDragSource(row, boxOf("worker-1"))).toBeNull();
@@ -1061,6 +1079,8 @@ describe("isOwnChatTab", () => {
           nodeId: "bot-1",
           ownerUserId: "user-1",
           chatRow: true,
+          rowKind: "bot",
+          title: null,
           mentionOnly: true,
         },
         { hostId: TARGET_HOST_ID, chatId: "bot-1" },

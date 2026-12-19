@@ -9,6 +9,7 @@ import {
 import type { CSSProperties } from "react";
 import { Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   useOrganization,
@@ -167,9 +168,29 @@ export function OrganizationSyncNote(props: {
   }
   // Group delivery has only a collection-wide scope; it cannot identify work
   // affecting this task, so do not present it as this task's pending change.
+  return (
+    <SyncNote
+      waiting={(view) =>
+        view.pending.some((pending) => scopes.has(pending.scope))
+      }
+    />
+  );
+}
+
+/**
+ * The same note for a task's Bots order, drawn where the Bots list asks for
+ * it: while the computer keeps retrying the person's last reorder.
+ */
+export function BotOrderSyncNote() {
+  return <SyncNote waiting={() => true} />;
+}
+
+function SyncNote(props: {
+  readonly waiting: (view: OrganizationView) => boolean;
+}) {
+  const { waiting } = props;
   const note = useOrganizationView((view) => {
-    if (!view?.pending.some((pending) => scopes.has(pending.scope)))
-      return null;
+    if (view === undefined || !waiting(view)) return null;
     return view.authenticationRequired
       ? "Sign in to sync your changes"
       : "Waiting to sync";

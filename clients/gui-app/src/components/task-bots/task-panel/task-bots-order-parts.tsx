@@ -1,0 +1,47 @@
+import type { ReactNode } from "react";
+import { useTaskBotOrderLineEdge } from "@/components/epic-canvas/dnd/dnd-store";
+import { DropLine } from "@/components/ui/drop-line";
+import { cn } from "@/lib/utils";
+import type { BotOrderSaid } from "./task-bots-order-target";
+
+/**
+ * The reorder line on one edge of the row `rowKey`, while a drop there is
+ * where a bot dragged in the list would land. Drawn as a stacked section's
+ * drop line is.
+ */
+export function BotOrderDropLine(props: {
+  readonly tabId: string;
+  readonly rowKey: string;
+}): ReactNode {
+  const edge = useTaskBotOrderLineEdge(props.tabId, props.rowKey);
+  if (edge === null) return null;
+  return (
+    <div
+      aria-hidden
+      data-bot-order-drop-edge={edge}
+      className={cn(
+        "pointer-events-none absolute inset-x-3 z-20",
+        edge === "top" ? "top-0" : "bottom-0",
+      )}
+    >
+      <DropLine
+        orientation="horizontal"
+        glow
+        className="w-full"
+        testId="task-panel-bot-order-drop-line"
+      />
+    </div>
+  );
+}
+
+/** The Bots list's one polite live region, for what a reorder did. */
+export function BotOrderAnnouncer(props: {
+  readonly said: BotOrderSaid | null;
+}): ReactNode {
+  const { said } = props;
+  return (
+    <span role="status" aria-live="polite" className="sr-only">
+      {said === null ? null : <span key={said.nonce}>{said.text}</span>}
+    </span>
+  );
+}

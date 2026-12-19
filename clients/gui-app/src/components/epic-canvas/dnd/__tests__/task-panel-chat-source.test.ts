@@ -21,6 +21,8 @@ const MENTION_ONLY_ROW: EpicCanvasSidebarNodeDragData = {
   nodeId: "bot-1",
   ownerUserId: "user-1",
   chatRow: true,
+  rowKind: "bot",
+  title: null,
   mentionOnly: true,
 };
 
@@ -28,6 +30,8 @@ const MOVABLE_ROW: EpicCanvasSidebarNodeDragData = {
   ...MENTION_ONLY_ROW,
   ownerUserId: null,
   chatRow: false,
+  rowKind: null,
+  title: null,
   mentionOnly: false,
 };
 
