@@ -646,7 +646,7 @@ test.describe("focused widths on touch", () => {
           column.getBoundingClientRect().width,
       };
     });
-    expect(sizes.bot).toBeGreaterThan(0.99);
+    expect(Math.abs(sizes.bot - 1)).toBeLessThanOrEqual(0.01);
     expect(Math.abs(sizes.person - 0.86)).toBeLessThan(0.02);
     const bot = await bubbleOf(page, "block:w-long-bot");
     await bot.bubble.tap();
