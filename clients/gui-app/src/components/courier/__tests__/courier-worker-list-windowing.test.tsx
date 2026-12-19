@@ -505,17 +505,26 @@ describe("CourierWorkerList windowing and count-boundary focus", () => {
     expect(document.activeElement).toBe(row59);
 
     h.renderLine(
-      { working: [...w64.working, courierWorker("turn-64", {})], failed: [] },
+      {
+        working: [
+          ...w64.working,
+          courierWorker("turn-64", { pendingMove: true }),
+        ],
+        failed: [],
+      },
       "working",
     );
+    expect(listEl("working")).toBe(list);
     expect(
       list.querySelectorAll('[data-testid="courier-worker-row"]').length,
     ).toBeLessThan(65);
     expect(spacerHeights(list).length).toBeGreaterThan(0);
-    expect(document.activeElement).toBe(
-      rowBtn(rowById(list, "turn-59"), "open"),
-    );
+    expect(document.activeElement).toBe(row59);
     expectRows(list, ["turn-58", "turn-60"], ["turn-50"]);
+
+    h.renderLine(w64, "working");
+    expect(listEl("working")).toBe(list);
+    expect(document.activeElement).toBe(row59);
   });
 
   it("bounds 520 workers and updates spacers top -> mid -> end", async () => {
@@ -946,6 +955,42 @@ describe("focus retention, Tab neighbor pinning, and DnD Escape guard", () => {
     } finally {
       stop4Deferred.resolve();
     }
+  });
+
+  it("preserves focused DOM node, scrollTop, and settings batches when pendingMove toggles", async () => {
+    const baseWorkers = makeWorkers("t", 180, { harnessId: "codex" });
+    const h = createHarness([HOST_A], () => settings("codex", "gpt-6.3-astra"));
+    h.renderLine({ working: baseWorkers, failed: [] }, "working");
+    const list = listEl("working");
+    await expectModel(list, "t-000", "GPT-6.3-Astra");
+
+    const targetScroll = 105 * FINE_PX;
+    scrollList(list, targetScroll);
+    await expectModel(list, "t-110", "GPT-6.3-Astra");
+    const batchesBefore = h.batchCalls(HOST_A).length;
+    expect(batchesBefore).toBeGreaterThanOrEqual(2);
+
+    const focusedButton = rowBtn(rowById(list, "t-110"), "open");
+    act(() => {
+      focusedButton.focus();
+    });
+    expect(document.activeElement).toBe(focusedButton);
+    expect(list.scrollTop).toBe(targetScroll);
+
+    const withPendingMove = baseWorkers.map((w, i) =>
+      i === 12 ? { ...w, pendingMove: true } : w,
+    );
+    h.renderLine({ working: withPendingMove, failed: [] }, "working");
+    expect(listEl("working")).toBe(list);
+    expect(document.activeElement).toBe(focusedButton);
+    expect(list.scrollTop).toBe(targetScroll);
+    expect(h.batchCalls(HOST_A)).toHaveLength(batchesBefore);
+
+    h.renderLine({ working: baseWorkers, failed: [] }, "working");
+    expect(listEl("working")).toBe(list);
+    expect(document.activeElement).toBe(focusedButton);
+    expect(list.scrollTop).toBe(targetScroll);
+    expect(h.batchCalls(HOST_A)).toHaveLength(batchesBefore);
   });
 });
 

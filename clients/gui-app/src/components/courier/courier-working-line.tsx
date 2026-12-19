@@ -516,6 +516,18 @@ function distinctPendingMoveRemoteHosts(
   return remoteHostIds.size === 0 ? NO_HOST_IDS : [...remoteHostIds].sort();
 }
 
+function sameStringSet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const item of left) {
+    if (!right.has(item)) return false;
+  }
+  return true;
+}
+
 function RemoteHostStopAvailabilityReader(props: {
   readonly hostId: string;
   readonly onEnabledChange: (hostId: string, enabled: boolean) => void;
@@ -538,34 +550,11 @@ function RemoteHostStopAvailabilityReader(props: {
   return null;
 }
 
-function LiveStopAvailabilityScope(props: {
+function PendingMoveMutationAvailabilityReader(props: {
   readonly epicId: string;
-  readonly tabHostId: string;
-  readonly workers: ReadonlyArray<CourierWorker>;
-  readonly stopTargets: ReadonlyArray<AgentRow>;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { epicId, tabHostId, workers, stopTargets } = props;
-  const tabHostClient = useHostClientForHostId(tabHostId);
-  const remoteHostIds = useMemo(
-    () => distinctPendingMoveRemoteHosts(tabHostId, workers, stopTargets),
-    [stopTargets, tabHostId, workers],
-  );
-  const [enabledRemoteHostIds, setEnabledRemoteHostIds] =
-    useState<ReadonlySet<string>>(NO_STRING_SET);
-  const onRemoteHostEnabledChange = useCallback(
-    (hostId: string, enabled: boolean): void => {
-      setEnabledRemoteHostIds((previous) => {
-        const has = previous.has(hostId);
-        if (enabled ? has : !has) return previous;
-        const next = new Set(previous);
-        if (enabled) next.add(hostId);
-        else next.delete(hostId);
-        return next.size === 0 ? NO_STRING_SET : next;
-      });
-    },
-    [],
-  );
+  readonly onPendingKeysChange: (keys: ReadonlySet<string>) => void;
+}): null {
+  const { epicId, onPendingKeysChange } = props;
   const pendingMutationKeys = useMutationStateOf(
     { mutationKey: agentMutationKeys.stop(), status: "pending" },
     selectMutationKey,
@@ -587,18 +576,54 @@ function LiveStopAvailabilityScope(props: {
     }
     return keys.size === 0 ? NO_STRING_SET : keys;
   }, [epicId, pendingMutationKeys]);
+  useLayoutEffect(() => {
+    onPendingKeysChange(pendingTargetKeys);
+    return () => {
+      onPendingKeysChange(NO_STRING_SET);
+    };
+  }, [onPendingKeysChange, pendingTargetKeys]);
+  return null;
+}
+
+function PendingMoveStopAvailabilityReaders(props: {
+  readonly epicId: string;
+  readonly tabHostId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly onLocalEnabledChange: (enabled: boolean) => void;
+  readonly onRemoteHostEnabledChange: (
+    hostId: string,
+    enabled: boolean,
+  ) => void;
+  readonly onPendingKeysChange: (keys: ReadonlySet<string>) => void;
+}): ReactNode {
+  const {
+    epicId,
+    tabHostId,
+    workers,
+    stopTargets,
+    onLocalEnabledChange,
+    onRemoteHostEnabledChange,
+    onPendingKeysChange,
+  } = props;
+  const tabHostClient = useHostClientForHostId(tabHostId);
   const localEnabled = tabHostClient !== null;
-  const availability = useMemo(
-    (): WorkerStopAvailability => ({
-      tabHostId,
-      localEnabled,
-      enabledRemoteHostIds,
-      pendingTargetKeys,
-    }),
-    [enabledRemoteHostIds, localEnabled, pendingTargetKeys, tabHostId],
+  useLayoutEffect(() => {
+    onLocalEnabledChange(localEnabled);
+    return () => {
+      onLocalEnabledChange(true);
+    };
+  }, [localEnabled, onLocalEnabledChange]);
+  const remoteHostIds = useMemo(
+    () => distinctPendingMoveRemoteHosts(tabHostId, workers, stopTargets),
+    [stopTargets, tabHostId, workers],
   );
   return (
-    <WorkerStopAvailabilityContext value={availability}>
+    <>
+      <PendingMoveMutationAvailabilityReader
+        epicId={epicId}
+        onPendingKeysChange={onPendingKeysChange}
+      />
       {remoteHostIds.map((hostId) => (
         <RemoteHostStopAvailabilityReader
           key={hostId}
@@ -606,13 +631,12 @@ function LiveStopAvailabilityScope(props: {
           onEnabledChange={onRemoteHostEnabledChange}
         />
       ))}
-      {props.children}
-    </WorkerStopAvailabilityContext>
+    </>
   );
 }
 
 function WorkingStopAvailabilityScope(props: {
-  readonly enabled: boolean;
+  readonly active: boolean;
   readonly epicId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
@@ -620,18 +644,64 @@ function WorkingStopAvailabilityScope(props: {
 }): ReactNode {
   const tabHostId = use(TabHostContext);
   const queryClient = use(QueryClientContext);
-  if (!props.enabled || tabHostId === null || queryClient === undefined) {
-    return props.children;
-  }
+  const [localEnabled, setLocalEnabled] = useState(true);
+  const [enabledRemoteHostIds, setEnabledRemoteHostIds] =
+    useState<ReadonlySet<string>>(NO_STRING_SET);
+  const [pendingTargetKeys, setPendingTargetKeys] =
+    useState<ReadonlySet<string>>(NO_STRING_SET);
+  const onRemoteHostEnabledChange = useCallback(
+    (hostId: string, enabled: boolean): void => {
+      setEnabledRemoteHostIds((previous) => {
+        const has = previous.has(hostId);
+        if (enabled ? has : !has) return previous;
+        const next = new Set(previous);
+        if (enabled) next.add(hostId);
+        else next.delete(hostId);
+        return next.size === 0 ? NO_STRING_SET : next;
+      });
+    },
+    [],
+  );
+  const onPendingKeysChange = useCallback(
+    (nextKeys: ReadonlySet<string>): void => {
+      setPendingTargetKeys((previous) =>
+        sameStringSet(previous, nextKeys) ? previous : nextKeys,
+      );
+    },
+    [],
+  );
+  const active =
+    props.active && tabHostId !== null && queryClient !== undefined;
+  const availability = useMemo((): WorkerStopAvailability | null => {
+    if (!active) return null;
+    return {
+      tabHostId,
+      localEnabled,
+      enabledRemoteHostIds,
+      pendingTargetKeys,
+    };
+  }, [
+    active,
+    enabledRemoteHostIds,
+    localEnabled,
+    pendingTargetKeys,
+    tabHostId,
+  ]);
   return (
-    <LiveStopAvailabilityScope
-      epicId={props.epicId}
-      tabHostId={tabHostId}
-      workers={props.workers}
-      stopTargets={props.stopTargets}
-    >
+    <WorkerStopAvailabilityContext value={availability}>
+      {active ? (
+        <PendingMoveStopAvailabilityReaders
+          epicId={props.epicId}
+          tabHostId={tabHostId}
+          workers={props.workers}
+          stopTargets={props.stopTargets}
+          onLocalEnabledChange={setLocalEnabled}
+          onRemoteHostEnabledChange={onRemoteHostEnabledChange}
+          onPendingKeysChange={onPendingKeysChange}
+        />
+      ) : null}
       {props.children}
-    </LiveStopAvailabilityScope>
+    </WorkerStopAvailabilityContext>
   );
 }
 
@@ -653,7 +723,7 @@ export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
   return (
     <WorkingHostDirectoryScope enabled={props.list === "working"}>
       <WorkingStopAvailabilityScope
-        enabled={trackPendingMoveStops}
+        active={trackPendingMoveStops}
         epicId={props.epicId}
         workers={props.workers}
         stopTargets={props.stopTargets}
