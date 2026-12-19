@@ -155,6 +155,14 @@ export function unavailableAccessReportContext(
   });
 }
 
+/** Whether a Bots row omits the migration placeholder for an ordinary team chat. */
+export function omitsTeamMigrationLine(
+  powers: ChatPowers,
+  ordinaryTeamChat: boolean,
+): boolean {
+  return ordinaryTeamChat && (powers === "unknown" || powers === "updating");
+}
+
 /** Readable, taking no person's message: `unchecked` or `updating`. */
 export function isReadOnlyChatPowers(
   powers: ChatPowers,

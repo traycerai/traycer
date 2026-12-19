@@ -289,6 +289,7 @@ function surfacesProps(patch: {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: {
       ...EMPTY_RESTORE,
       accumulatedFileChanges: patch.accumulatedFileChanges,

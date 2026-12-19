@@ -570,6 +570,7 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
     chatPublicationRedirectRevision: null,

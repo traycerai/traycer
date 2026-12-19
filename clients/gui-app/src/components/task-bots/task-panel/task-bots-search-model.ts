@@ -15,7 +15,11 @@ import type { TeammateTaskBot } from "./teammate-task-chats";
 
 /** What a search result is, as the Bots panel names and opens it. */
 export type TaskSearchSubject =
-  | { readonly kind: "bot"; readonly chat: TaskChatRow }
+  | {
+      readonly kind: "bot";
+      readonly chat: TaskChatRow;
+      readonly ordinaryTeamChat?: true;
+    }
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
@@ -310,8 +314,8 @@ function taskSearchSubjects(input: {
     role: classifyTaskChat(classifiableChat(chat), census),
   }));
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
-  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot.chat]));
-  const listedBotOf = (chat: TaskChatRow): TaskChatRow | null => {
+  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
+  const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
     const seen = new Set<string>();
     let current: TaskChatRow | undefined = chat;
     while (current !== undefined && !seen.has(current.id)) {
@@ -340,12 +344,18 @@ function taskSearchSubjects(input: {
 function subjectOf(
   chat: TaskChatRow,
   role: TaskChatRole,
-  bot: TaskChatRow | null,
+  bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
-    if (role === "bot") return { kind: "bot", chat };
-    if (role === "thread") return { kind: "thread", chat, bot };
-    if (role === "agent") return { kind: "agent", chat, bot };
+    if (role === "bot") {
+      return {
+        kind: "bot",
+        chat,
+        ...(bot.ordinaryTeamChat === true ? { ordinaryTeamChat: true } : {}),
+      };
+    }
+    if (role === "thread") return { kind: "thread", chat, bot: bot.chat };
+    if (role === "agent") return { kind: "agent", chat, bot: bot.chat };
   }
   return {
     kind: "other",

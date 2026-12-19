@@ -3417,6 +3417,69 @@ describe("ChatMessages scroll policy", () => {
       );
     });
 
+    it("reissues a minimap landing that was blocked before its row hydrated", async () => {
+      const messages = [
+        ...makeTranscript(12),
+        ...Array.from({ length: 16 }, (_, i) =>
+          makeMessage(i + 12, "assistant"),
+        ),
+      ];
+      renderChatMessages({
+        messages,
+        scrollStateKey: "h3-minimap-anchor-blocked-hydration",
+      });
+      await settleLegendList();
+      await enterFreeScrollingAwayFromEnd();
+      await waitForPillVisible();
+
+      const list = requireList();
+      const scrollNode = getScrollNode();
+      const originalGetState = list.getState.bind(list);
+      const originalScrollToIndex = list.scrollToIndex.bind(list);
+      const targetIndex = 10;
+      const position = originalGetState().positionAtIndex(targetIndex);
+      if (position === undefined) throw new Error("Missing minimap target");
+      // The stale estimate agrees with the first write, but cannot yet be
+      // captured. Let the next command read and place the real row.
+      const estimate = position - 213;
+      let blocked = true;
+      const getState = vi.spyOn(list, "getState").mockImplementation(() => {
+        const state = originalGetState();
+        if (!blocked) return state;
+        return {
+          ...state,
+          readerAnchorCaptureBlocked: true,
+          positionAtIndex: (index: number) =>
+            index === targetIndex ? estimate : state.positionAtIndex(index),
+        };
+      });
+      const scrollToIndex = vi
+        .spyOn(list, "scrollToIndex")
+        .mockImplementationOnce((options) => {
+          scrollNode.scrollTop =
+            estimate + LEGEND_LIST_HEADER_PX - (options.viewOffset ?? 0);
+          return Promise.resolve();
+        })
+        .mockImplementation((options) => {
+          blocked = false;
+          return originalScrollToIndex(options);
+        });
+      try {
+        await selectLastChatTurnMinimapItem();
+        await settleLegendList();
+
+        expect(position + LEGEND_LIST_HEADER_PX - scrollNode.scrollTop).toBe(
+          48,
+        );
+        expect(
+          scrollToIndex.mock.calls.map(([command]) => command.index),
+        ).toEqual([targetIndex, targetIndex]);
+      } finally {
+        scrollToIndex.mockRestore();
+        getState.mockRestore();
+      }
+    });
+
     it("a real gesture mid-operation clears suppression immediately, pre-empting the in-flight scroll", async () => {
       const messages = makeTranscript(24);
       renderChatMessages({
