@@ -758,6 +758,31 @@ export function stagedSurfaceVersion(surfaceKey: string): number {
   return surfaceVersions.get(surfaceKey) ?? clearAllSurfaceVersion;
 }
 
+/** Identifies the specific stage start a capacity-wait Cancel press acted on. */
+export interface StagedWaitStart {
+  readonly clientRequestId: string | null;
+  readonly attempt: number;
+}
+
+let surfaceAttemptSeq = 0;
+let clearAllAttemptVersion = 0;
+const surfaceAttempts = new Map<string, number>();
+
+function bumpSurfaceAttempt(surfaceKey: string): void {
+  surfaceAttemptSeq += 1;
+  surfaceAttempts.set(surfaceKey, surfaceAttemptSeq);
+}
+
+/**
+ * Monotonic per-surface attempt counter incremented on every non-resumed
+ * `begin` as well as `stage`, `clear`, `cancel`, handover and `clearAll`,
+ * so a late capacity-wait cancel never withdraws a `Retry` that reuses the
+ * same `clientRequestId`.
+ */
+export function stagedSurfaceAttempt(surfaceKey: string): number {
+  return surfaceAttempts.get(surfaceKey) ?? clearAllAttemptVersion;
+}
+
 export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
   persist(
     (set, get) => ({
@@ -769,6 +794,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           installedTerminalRequests.delete(surfaceKey);
           terminalRequestAnchors.delete(surfaceKey);
           bumpSurfaceVersion(surfaceKey);
+          bumpSurfaceAttempt(surfaceKey);
           return {
             bySurface: { ...state.bySurface, [surfaceKey]: freshStage(target) },
           };
@@ -780,6 +806,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           installedTerminalRequests.delete(surfaceKey);
           terminalRequestAnchors.delete(surfaceKey);
           bumpSurfaceVersion(surfaceKey);
+          bumpSurfaceAttempt(surfaceKey);
           const next = { ...state.bySurface };
           delete next[surfaceKey];
           return { bySurface: next };
@@ -838,24 +865,27 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             : stage.clientRequestId;
         const resumed = resume && !fresh && stage.startedAt !== null;
         try {
-          set((state) => ({
-            bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
-              ...current,
-              phase: "creating",
-              clientRequestId,
-              createdSandboxId: fresh ? null : current.createdSandboxId,
-              createdHostId: fresh ? null : current.createdHostId,
-              createAttempt: fresh ? null : (current.createAttempt ?? null),
-              rateLimit: fresh ? null : (current.rateLimit ?? null),
-              wakeOperationId: resumed
-                ? (current.wakeOperationId ?? null)
-                : null,
-              startedAt: resumed ? current.startedAt : now,
-              step: resumed ? current.step : "creating",
-              stepAt: resumed ? current.stepAt : now,
-              failure: null,
-            })),
-          }));
+          set((state) => {
+            if (!resumed) bumpSurfaceAttempt(surfaceKey);
+            return {
+              bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
+                ...current,
+                phase: "creating",
+                clientRequestId,
+                createdSandboxId: fresh ? null : current.createdSandboxId,
+                createdHostId: fresh ? null : current.createdHostId,
+                createAttempt: fresh ? null : (current.createAttempt ?? null),
+                rateLimit: fresh ? null : (current.rateLimit ?? null),
+                wakeOperationId: resumed
+                  ? (current.wakeOperationId ?? null)
+                  : null,
+                startedAt: resumed ? current.startedAt : now,
+                step: resumed ? current.step : "creating",
+                stepAt: resumed ? current.stepAt : now,
+                failure: null,
+              })),
+            };
+          });
         } catch (error) {
           // On the desktop a create key main did not save is never used.
           if (!desktopUndeliveredSends()) throw error;
@@ -893,6 +923,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         })),
       cancel: (surfaceKey) => {
         bumpSurfaceVersion(surfaceKey);
+        bumpSurfaceAttempt(surfaceKey);
         cancelInstalledTerminalRequest(
           surfaceKey,
           get().bySurface[surfaceKey] ?? null,
@@ -953,6 +984,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           surfaceVersionSeq += 1;
           clearAllSurfaceVersion = surfaceVersionSeq;
           surfaceVersions.clear();
+          surfaceAttemptSeq += 1;
+          clearAllAttemptVersion = surfaceAttemptSeq;
+          surfaceAttempts.clear();
           return {
             bySurface: persistedStages(state.bySurface),
             teardowns: state.teardowns + 1,
@@ -1241,6 +1275,8 @@ export function handOverStagedSandbox(input: {
       if (handover.anchor !== undefined)
         terminalRequestAnchors.set(toSurfaceKey, handover.anchor);
       bumpSurfaceVersion(fromSurfaceKey);
+      bumpSurfaceAttempt(fromSurfaceKey);
+      bumpSurfaceAttempt(toSurfaceKey);
       stageCreates.delete(stage);
       handover.adopted = {
         ...stage,

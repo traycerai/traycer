@@ -104,11 +104,13 @@ import {
   type StagedSandboxLineage,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
+  stagedSurfaceAttempt,
   useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
   type StagedChatLaunch,
+  type StagedWaitStart,
 } from "@/stores/composer/staged-sandbox-store";
 
 /** A fallback label for older sends without a named stage. */
@@ -547,14 +549,19 @@ export function useStagedSandboxSend(input: {
   }, [stage, surfaceKey, verb]);
 
   // A cancelled wait clears its start only while this surface still holds
-  // that start and it still carries no message: a late answer must not clear
-  // a newer start, one it gave up, or one a message has taken since.
+  // that exact start attempt and it still carries no message: a late answer
+  // must not clear a newer start, a Retry reusing the same key, one it gave
+  // up, or one a message has taken since.
   const mounted = useLiveFlag(true);
   const onWaitCancelled = useCallback(
-    (clientRequestId: string | null): void => {
+    (start: StagedWaitStart): void => {
       if (surfaceKey === null || !mounted()) return;
       const current = readStagedSandbox(surfaceKey);
-      if (current?.clientRequestId !== clientRequestId) return;
+      if (
+        current?.clientRequestId !== start.clientRequestId ||
+        stagedSurfaceAttempt(surfaceKey) !== start.attempt
+      )
+        return;
       if (!stagedTerminalOnly(surfaceKey, current)) return;
       useStagedSandboxStore.getState().cancel(surfaceKey);
     },
@@ -571,7 +578,10 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
-            onWaitCancelled,
+            onWaitCancelled: {
+              attempt: stagedSurfaceAttempt(surfaceKey),
+              cancel: onWaitCancelled,
+            },
             onChooseAnotherHost: () => {
               void useStagedSandboxStore
                 .getState()

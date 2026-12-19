@@ -158,7 +158,12 @@ import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-conten
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import {
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
@@ -199,6 +204,7 @@ import { recordMapStorageKey } from "@/lib/persist/keys";
 
 import {
   PendingSandboxSendsDriver,
+  PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
@@ -2992,6 +2998,198 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
     });
+
+    it.each([
+      "before Retry populates wakeOperationId",
+      "after Retry populates a new wakeOperationId",
+    ])(
+      "keeps a pending terminal send on Retry with the same clientRequestId (%s) when the first wake's cancel settles late",
+      async (timing) => {
+        const OPERATION_ID_B = "660e8400-e29b-41d4-a716-446655440001";
+        mocks.capacityWaitSupported = true;
+        userSignedIn();
+        onTestFinished(installImmediateExclusiveLocks());
+
+        const wakeA = Promise.withResolvers<
+          | import("@traycer-clients/shared/host-client/sandbox-control").SandboxWakeOutcome
+          | null
+        >();
+        const wakeB = Promise.withResolvers<
+          | import("@traycer-clients/shared/host-client/sandbox-control").SandboxWakeOutcome
+          | null
+        >();
+        onTestFinished(() => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          wakeB.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+        });
+        mocks.wake.mockReset();
+        mocks.wake
+          .mockReturnValueOnce(wakeA.promise)
+          .mockReturnValueOnce(wakeB.promise);
+
+        // A terminal request handed over now starts its own wake run.
+        const sourceSurface = "retry-after-late-cancel";
+        useStagedSandboxStore.getState().stage(sourceSurface, RESUME_TARGET);
+        const sendId = handPendingSandboxSend({
+          fromSurfaceKey: sourceSurface,
+          epicId: "epic-1",
+          request: { kind: "terminal" },
+          content: MESSAGE_CONTENT,
+          text: "",
+          settings: PICKED_SETTINGS,
+          epicConfirmed: true,
+          now: Date.now(),
+        });
+        if (sendId === null) throw new Error("expected a staged terminal send");
+        const surfaceKey = pendingSendSurfaceKey(sendId);
+        const queuedA = {
+          ...rowIn("resuming"),
+          capacityWait: {
+            operationId: OPERATION_ID,
+            since: Date.now() - 240_000,
+          },
+          wakeOperationId: OPERATION_ID,
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        const resting = {
+          ...rowIn("suspended"),
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        answerSandboxRows([resting], FRESH);
+        mocks.listSandboxes.mockResolvedValue(listAnswers([resting]));
+
+        const binding = renderHook(() => useHostBinding()).result.current;
+        if (binding === null) throw new Error("Expected a host binding");
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+        });
+        client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+          sandboxes: [resting],
+        });
+        render(
+          <RunnerHostContext.Provider value={RUNNER_HOST}>
+            <QueryClientProvider client={client}>
+              <PendingSandboxSendsDriver />
+              <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+            </QueryClientProvider>
+          </RunnerHostContext.Provider>,
+        );
+        await waitFor(() => {
+          expect(mocks.wake).toHaveBeenCalledTimes(1);
+        });
+        act(() => {
+          answerSandboxRows([queuedA], FRESH + 1);
+          client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+            sandboxes: [queuedA],
+          });
+        });
+        act(() => {
+          useStagedSandboxStore
+            .getState()
+            .report(surfaceKey, { wakeOperationId: OPERATION_ID });
+        });
+        const createKey = readStagedSandbox(surfaceKey)?.clientRequestId;
+        expect(createKey).not.toBeNull();
+
+        const heldCancel =
+          Promise.withResolvers<SandboxCancelWakeFetchResult>();
+        mocks.cancelSandboxWake.mockReturnValueOnce(heldCancel.promise);
+        const heldRefresh = Promise.withResolvers<void>();
+        vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
+          () => heldRefresh.promise,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => {
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        });
+
+        act(() => {
+          answerSandboxRows([resting], Date.now() + 1_000);
+        });
+        await act(async () => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          await wakeA.promise;
+        });
+
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        fireEvent.click(retry);
+        await waitFor(() => {
+          expect(mocks.wake).toHaveBeenCalledTimes(2);
+        });
+        expect(readStagedSandbox(surfaceKey)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+          wakeOperationId: null,
+        });
+
+        if (timing === "after Retry populates a new wakeOperationId") {
+          const queuedB = {
+            ...rowIn("resuming"),
+            capacityWait: {
+              operationId: OPERATION_ID_B,
+              since: Date.now() - 10_000,
+            },
+            wakeOperationId: OPERATION_ID_B,
+            capacityWaitSupported: true as const,
+          } satisfies SandboxSummary;
+          act(() => {
+            answerSandboxRows([queuedB], Date.now() + 2_000);
+            client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+              sandboxes: [queuedB],
+            });
+          });
+          act(() => {
+            useStagedSandboxStore
+              .getState()
+              .report(surfaceKey, { wakeOperationId: OPERATION_ID_B });
+          });
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBe(
+            OPERATION_ID_B,
+          );
+        } else {
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBeNull();
+        }
+
+        await act(async () => {
+          heldCancel.resolve({ kind: "ok" });
+          await heldCancel.promise;
+        });
+        await act(async () => {
+          heldRefresh.resolve();
+          await heldRefresh.promise;
+        });
+        await waitFor(() => {
+          expect(
+            client.isMutating({
+              mutationKey: sandboxMutationKeys.cancelWake(
+                "user-1",
+                SANDBOX_ID,
+                OPERATION_ID,
+              ),
+            }),
+          ).toBe(0);
+        });
+        await act(async () => {});
+
+        expect(
+          usePendingSandboxSendStore.getState().sends[sendId],
+        ).toBeDefined();
+        expect(readStagedSandbox(surfaceKey)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+        });
+      },
+    );
 
     it("still ends the send when the wait line is gone before the cancel answers", async () => {
       const { held } = await pressHeldCancel();

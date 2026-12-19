@@ -76,6 +76,7 @@ import {
   type StagedSandbox,
   type StagedSandboxFailure,
   type StagedSandboxStep,
+  type StagedWaitStart,
 } from "@/stores/composer/staged-sandbox-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
@@ -155,10 +156,14 @@ export interface SandboxSetupLineActions {
   readonly onCancel: (() => void) | null;
   /**
    * A terminal-only start's wait for room was cancelled: take that start off
-   * the surface, as Cancel does, only while the surface still holds the start
-   * the press acted on (its `clientRequestId`) and is still mounted.
+   * the surface, as Cancel does, only while the surface still holds the exact
+   * start attempt the press acted on (`clientRequestId` and `attempt`) and is
+   * still mounted.
    */
-  readonly onWaitCancelled: ((clientRequestId: string | null) => void) | null;
+  readonly onWaitCancelled: {
+    readonly attempt: number;
+    readonly cancel: (start: StagedWaitStart) => void;
+  } | null;
   readonly onChooseAnotherHost: (() => void) | null;
   readonly chooseAnotherHostLabel: string;
   /** A new create with a new key, after a terminal failure. */
@@ -261,7 +266,7 @@ export function SandboxSetupLine(props: {
         withdrawalAllowed={props.withdrawalAllowed}
         onCancel={actions.onCancel}
         onWaitCancelled={actions.onWaitCancelled}
-        startKey={stage.clientRequestId}
+        clientRequestId={stage.clientRequestId}
       />
     );
   }
@@ -333,12 +338,12 @@ function SandboxCapacityWaitLine(props: {
   readonly terminalOnly: boolean;
   readonly withdrawalAllowed: boolean | undefined;
   readonly onCancel: (() => void) | null;
-  readonly onWaitCancelled: ((clientRequestId: string | null) => void) | null;
-  /** The start this line draws, which a press of the wait's Cancel acts on. */
-  readonly startKey: string | null;
+  readonly onWaitCancelled: SandboxSetupLineActions["onWaitCancelled"];
+  /** The create key of the start this line draws, which the wait's Cancel acts on. */
+  readonly clientRequestId: string | null;
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
-  const { onWaitCancelled, startKey } = props;
+  const { onWaitCancelled, clientRequestId } = props;
   return (
     <div
       className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
@@ -349,7 +354,13 @@ function SandboxCapacityWaitLine(props: {
         <SandboxStartCapacityWait
           summary={props.summary}
           onCancelled={
-            onWaitCancelled === null ? null : () => onWaitCancelled(startKey)
+            onWaitCancelled === null
+              ? null
+              : () =>
+                  onWaitCancelled.cancel({
+                    clientRequestId,
+                    attempt: onWaitCancelled.attempt,
+                  })
           }
         />
       ) : (

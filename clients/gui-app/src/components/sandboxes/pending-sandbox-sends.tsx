@@ -315,6 +315,7 @@ import {
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
+  stagedSurfaceAttempt,
   useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
@@ -4919,14 +4920,18 @@ function PendingStagedSendItem(props: {
           actions={{
             onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: cancelSend,
-            onWaitCancelled: (clientRequestId) => {
-              if (
-                !mounted() ||
-                readStagedSandbox(surfaceKey)?.clientRequestId !==
-                  clientRequestId
-              )
-                return;
-              cancelSend();
+            onWaitCancelled: {
+              attempt: stagedSurfaceAttempt(surfaceKey),
+              cancel: (start) => {
+                if (
+                  !mounted() ||
+                  readStagedSandbox(surfaceKey)?.clientRequestId !==
+                    start.clientRequestId ||
+                  stagedSurfaceAttempt(surfaceKey) !== start.attempt
+                )
+                  return;
+                cancelSend();
+              },
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,

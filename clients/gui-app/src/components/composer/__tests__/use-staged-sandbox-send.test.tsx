@@ -1843,6 +1843,205 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       });
     });
 
+    it.each([
+      "before Retry populates wakeOperationId",
+      "after Retry populates a new wakeOperationId",
+    ])(
+      "keeps a terminal-only Retry that reuses clientRequestId (%s) when the first wake's cancel settles late",
+      async (timing) => {
+        const OPERATION_ID_B = "660e8400-e29b-41d4-a716-446655440001";
+        const actual = await vi.importActual<
+          typeof import("@/lib/sandboxes/staged-sandbox-run")
+        >("@/lib/sandboxes/staged-sandbox-run");
+        mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+
+        const wakeA = Promise.withResolvers<SandboxWakeOutcome | null>();
+        const wakeB = Promise.withResolvers<SandboxWakeOutcome | null>();
+        onTestFinished(() => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          wakeB.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+        });
+        mocks.startSandboxWake
+          .mockReturnValueOnce(wakeA.promise)
+          .mockReturnValueOnce(wakeB.promise);
+
+        const previousAuth = useAuthStore.getState();
+        onTestFinished(() => {
+          useAuthStore.setState(previousAuth, true);
+        });
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-1", userName: "U", email: "u@example.com" },
+            { userId: "user-1", username: "U" },
+            [],
+          );
+        mocks.capacityWaitSupported = true;
+        useStagedSandboxStore.getState().stage(SURFACE, {
+          kind: "existing",
+          hostId: NEW_HOST,
+          sandboxId: "sbx-1",
+          name: "api-refactor",
+          configuration: { kind: "personal" },
+          verb: "resume",
+        });
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { openTerminal: true });
+
+        const queuedA = sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: "resuming",
+          capacityWait: {
+            operationId: OPERATION_ID,
+            since: Date.now() - 240_000,
+          },
+          wakeOperationId: OPERATION_ID,
+          capacityWaitSupported: true,
+        });
+        mocks.sandboxes = [queuedA];
+        mocks.listSandboxes.mockResolvedValue({
+          kind: "ok",
+          response: { sandboxes: [queuedA] },
+        });
+        const client = new QueryClient();
+        client.setQueryData(sandboxQueryKeys.list(hostBinding.auth, "user-1"), {
+          sandboxes: [queuedA],
+        });
+        mountWith(client, SURFACE, vi.fn());
+
+        const runner = latestRunner;
+        if (runner === null)
+          throw new Error("Expected a staged sandbox runner");
+        act(() => {
+          runner(SURFACE, false, { taskId: "epic-1", resume: false });
+        });
+        await waitFor(() => {
+          expect(mocks.startSandboxWake).toHaveBeenCalledTimes(1);
+        });
+        const createKey = readStagedSandbox(SURFACE)?.clientRequestId;
+        expect(createKey).not.toBeNull();
+
+        const heldCancel = holdCancel();
+        const heldRefresh = Promise.withResolvers<void>();
+        vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
+          () => heldRefresh.promise,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => {
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        });
+
+        const resting = sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: "suspended",
+          capacityWaitSupported: true,
+        });
+        act(() => {
+          mocks.sandboxes = [resting];
+        });
+        await act(async () => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          await wakeA.promise;
+        });
+
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        fireEvent.click(retry);
+        await waitFor(() => {
+          expect(mocks.startSandboxWake).toHaveBeenCalledTimes(2);
+        });
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+          wakeOperationId: null,
+        });
+
+        if (timing === "after Retry populates a new wakeOperationId") {
+          const queuedB = sandboxSummaryFixture({
+            id: "sbx-1",
+            hostId: NEW_HOST,
+            state: "resuming",
+            capacityWait: {
+              operationId: OPERATION_ID_B,
+              since: Date.now() - 10_000,
+            },
+            wakeOperationId: OPERATION_ID_B,
+            capacityWaitSupported: true,
+          });
+          act(() => {
+            mocks.sandboxes = [queuedB];
+            useStagedSandboxStore
+              .getState()
+              .report(SURFACE, { wakeOperationId: OPERATION_ID_B });
+          });
+          expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(
+            OPERATION_ID_B,
+          );
+        } else {
+          expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBeNull();
+        }
+
+        await act(async () => {
+          heldCancel.resolve({ kind: "ok" });
+          await heldCancel.promise;
+        });
+        await act(async () => {
+          heldRefresh.resolve();
+          await heldRefresh.promise;
+        });
+        await settled(client);
+
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+        });
+      },
+    );
+
+    it("keeps the start when the sign-in changes during the post-OK list refresh", async () => {
+      const client = mountQueued("terminal");
+      const heldRefresh = Promise.withResolvers<void>();
+      const invalidate = vi
+        .spyOn(client, "invalidateQueries")
+        .mockImplementationOnce(() => heldRefresh.promise);
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        expect(invalidate).toHaveBeenCalledTimes(1);
+      });
+
+      act(() => {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-2", userName: "U2", email: "u2@example.com" },
+            { userId: "user-2", username: "U2" },
+            [],
+          );
+      });
+
+      await act(async () => {
+        heldRefresh.resolve();
+        await heldRefresh.promise;
+      });
+      await settled(client);
+
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
+    });
+
     it("keeps a start that a message took while its cancel was out", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");

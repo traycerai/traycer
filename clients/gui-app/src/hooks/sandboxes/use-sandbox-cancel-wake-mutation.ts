@@ -18,7 +18,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
  * already over or replaced, a 409, a 404, a changed sign-in) cancelled
  * nothing, and the list refresh moves the wait's line on.
  */
-export type SandboxWaitCancelOutcome = "cancelled" | "not-cancelled";
+type SandboxWaitCancelOutcome = "cancelled" | "not-cancelled";
 
 /** A cancel belongs to the displayed operation, even if a new wake replaces it. */
 export function useSandboxCancelWake(
@@ -58,19 +58,21 @@ export function useSandboxCancelWake(
       };
       const stillQueued = (): boolean => current() && !replaced();
       if (replaced()) return "not-cancelled";
+      let ok = false;
       try {
         const result = await auth.cancelSandboxWake(sandboxId, operationId);
         if (result.kind === "ok") {
-          return current() ? "cancelled" : "not-cancelled";
+          ok = current();
+        } else if (
+          stillQueued() &&
+          !(
+            result.kind === "refused" &&
+            (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
+              result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND)
+          )
+        ) {
+          throw new SandboxOperationError(result);
         }
-        if (!stillQueued()) return "not-cancelled";
-        if (
-          result.kind === "refused" &&
-          (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
-            result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND)
-        )
-          return "not-cancelled";
-        throw new SandboxOperationError(result);
       } finally {
         // A read begun before cancellation can still show the old queue.
         if (stillQueued()) {
@@ -81,6 +83,7 @@ export function useSandboxCancelWake(
           }
         }
       }
+      return ok && current() ? "cancelled" : "not-cancelled";
     },
   });
 }
