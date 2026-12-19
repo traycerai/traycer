@@ -2335,6 +2335,105 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     },
   );
 
+  it("settles a live team → Local move whose execute reply was lost during restart once the host reports Local planes at awaiting_consent", async () => {
+    let settledOnLocal = false;
+    const harness = mountE2eDialog({
+      watchMove: true,
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+        detectedPathVersions: {},
+        declarative: { variables: { VAR_A: "1" } },
+      }),
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [
+        personalDescriptor(1),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+        }),
+      ],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: () => {
+        settledOnLocal = true;
+        const lostError = new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-lost-g10",
+          method: "environment.move.execute",
+          fatalDetails: null,
+        });
+        markMayHaveReachedHost(lostError);
+        throw lostError;
+      },
+      extraHostHandlers: {
+        "environment.status": () =>
+          settledOnLocal
+            ? environmentStatusFixture({
+                principal: { kind: "personal" },
+                planes: {
+                  records: "local",
+                  broker: "local",
+                  room: "local",
+                },
+                sharingGeneration:
+                  (harness.plansServed.at(-1)?.sharingGeneration ?? 0) + 1,
+                setup: {
+                  stage: "moving_settings",
+                  state: "awaiting_consent",
+                },
+                moveDestination: null,
+              })
+            : environmentStatusFixture({
+                principal: { kind: "team", teamName: "Alpha" },
+                sharingGeneration:
+                  harness.plansServed.at(-1)?.sharingGeneration ?? 0,
+                setup: { stage: "moving_settings", state: "running" },
+                moveDestination: { kind: "local" },
+              }),
+      },
+    });
+
+    const source = {
+      kind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+    } as const;
+    useSettingsEnvironmentPickStore.getState().setPick(source);
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-review-body");
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    await waitFor(() =>
+      expect(screen.getByText(`${TEST_HOST_NAME} is on Local`)).toBeTruthy(),
+    );
+    expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(0);
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+    });
+    expect(boundary.openedHostTargets).toEqual([
+      expect.objectContaining({
+        hostId: TEST_HOST_ID,
+        tab: "overview",
+      }),
+    ]);
+  });
+
   describe("environment.move.execute conflict reasons", () => {
     it.each(["owed", "not_followed"])(
       "%s follows a commit the cloud made: the review closes, the environment list is read again and the progress dialog opens for the plan",

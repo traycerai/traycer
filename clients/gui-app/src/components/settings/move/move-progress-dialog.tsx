@@ -53,6 +53,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { moveAwaitsConsent } from "@/lib/environment/move-in-progress";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -345,6 +346,9 @@ function computerOnDestination(
     return runsDestination(data, destinationKind, destinationLabel);
   if (data.moveDestination !== null) return false;
   if (destinationKind === "local") return localRowCohort(data).kind === "local";
+  if (destinationKind === "personal" && localRowCohort(data).kind !== "none") {
+    return false;
+  }
   const reached =
     data.sharingGeneration !== null &&
     data.sharingGeneration >= commitGeneration;
@@ -618,7 +622,7 @@ function PendingMoveWatch({
       resolvePendingMove(pending, false);
       return;
     }
-    if (verdict === "closed" && (source || advanced))
+    if (verdict === "closed" && (source || advanced || candidate))
       resolvePendingMove(pending, false);
     if (candidate && actual === "local" && verdict === "committed")
       resolvePendingMove(pending, true);
@@ -702,19 +706,29 @@ function runsDestination(
   }
 }
 
+function setupSettled(data: EnvironmentStatusResponseV14): boolean {
+  if (data.setup === null) return true;
+  if (data.setup.stage === "done" && data.setup.state === "done") return true;
+  return localRowCohort(data).kind === "local" && moveAwaitsConsent(data);
+}
+
 /**
  * Whether a computer on the destination has nothing left to run: no move
  * stage under way and no setup stage (a first start can still be applying
  * after the follow). Setup answers null or done once the host has nothing
- * owed, and the host keeps `moving_settings` until the follow has landed.
+ * owed, or rests at `moving_settings`/`awaiting_consent` on an un-migrated
+ * Local computer; the host keeps `moving_settings` running until a follow
+ * has landed.
  */
 function moveSettled(
   state: HostSettingsCardState | null,
   data: EnvironmentStatusResponseV14 | null,
 ): boolean {
-  if (state === null || data === null) return false;
+  if (state === null || data === null || data.moveDestination !== null) {
+    return false;
+  }
   if (state.kind === "moving" || state.kind === "move_stopped") return false;
-  return data.setup === null || data.setup.stage === "done";
+  return setupSettled(data);
 }
 
 /** What the finished move applied, once the status shows it finished; null before. */
