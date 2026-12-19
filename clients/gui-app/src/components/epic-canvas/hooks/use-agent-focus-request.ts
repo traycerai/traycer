@@ -593,7 +593,7 @@ function useRequestChatRead(
   if (askedChatId === null && pendingChatId !== null) {
     setAsked({ requestKey, chatId: pendingChatId });
   }
-  return useChatReadOnce(store, askedChatId ?? pendingChatId);
+  return useChatReadOnce(store, askedChatId ?? pendingChatId, null);
 }
 
 /**

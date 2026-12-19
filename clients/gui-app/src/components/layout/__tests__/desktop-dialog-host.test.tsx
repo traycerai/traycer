@@ -583,6 +583,7 @@ function createDirtyEpicHandle(
     absentIds: new Set(),
     absentIdsGeneration: 0,
     recordAbsentChatIds: () => undefined,
+    withdrawReadChatRecordRefs: () => undefined,
     confirmedChatDeletions: [],
     forgetAbsentChatIds: () => undefined,
     holdsPendingChatCreations: false,

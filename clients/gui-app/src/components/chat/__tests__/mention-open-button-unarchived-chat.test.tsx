@@ -32,6 +32,7 @@ import {
   attachChatLookupTransport,
   CHAT_READ_WAIT_MS,
   chatLookupVerdict,
+  ensureChatsHeld,
 } from "@/lib/chats/ensure-chats-held";
 import {
   allAbsent,
@@ -470,32 +471,57 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("says a teammate's chat is no longer in the task, and opens nothing, once a newer read answers it absent", async () => {
-    const state = session.store.getState();
-    state.applyLookedUpChatRows(
-      [
-        lookupRow("chat-teammate", {
-          ownerUserId: "teammate",
-          origin: "foreign",
-          chatKind: "agent",
-          parentChatId: BOT.id,
-          archived: true,
-        }),
-      ],
-      LOOKUP_VIEWER,
-      state.chatIngestSeq,
-    );
-    session.store
-      .getState()
-      .recordAbsentChatIds(["chat-teammate"], state.absentIdsGeneration);
-    const chip = await drawn("chat-teammate");
+  it.each([
+    ["absent", allAbsent, GONE],
+    [
+      "not a chat",
+      (ids: readonly string[]): LookupReply => ({
+        kind: "rows",
+        chats: [],
+        absent: [],
+        notChat: [...ids],
+      }),
+      NOT_YET,
+    ],
+  ] as const)(
+    "says what a newer read found of a teammate's chat, and opens no stale copy of it, once the read answers it %s",
+    async (_name, newer, notice) => {
+      host.answer = (ids): LookupReply => ({
+        kind: "rows",
+        chats: ids.map((id) =>
+          lookupRow(id, {
+            ownerUserId: "teammate",
+            origin: "foreign",
+            chatKind: "agent",
+            parentChatId: BOT.id,
+            archived: true,
+          }),
+        ),
+        absent: [],
+        notChat: [],
+      });
+      ensureChatsHeld(session.store, ["chat-teammate"]);
+      await expect
+        .poll(() => chatLookupVerdict(session.store, "chat-teammate"))
+        .toBe("held");
+      session.store.setState({
+        chatRecordSnapshotSequence:
+          session.store.getState().chatRecordSnapshotSequence + 1,
+      });
+      host.answer = newer;
+      ensureChatsHeld(session.store, ["chat-teammate"]);
+      await expect
+        .poll(() => chatLookupVerdict(session.store, "chat-teammate"))
+        .not.toBe("held");
+      const chip = await drawn("chat-teammate");
 
-    await userEvent.click(chip);
+      await userEvent.click(chip);
 
-    expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
-    expect(tileOf("chat-teammate")).toBeUndefined();
-    expect(host.requests).toEqual([]);
-  });
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(notice);
+      expect(tileOf("chat-teammate")).toBeUndefined();
+      expect(host.requests).toEqual([["chat-teammate"], ["chat-teammate"]]);
+    },
+  );
 
   it("opens nothing, and says nothing, when the person chooses the tile already focused before the read answers", async () => {
     const gate = Promise.withResolvers<LookupReply>();

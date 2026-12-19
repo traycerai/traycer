@@ -167,10 +167,12 @@ export interface ChatRecordRefPointRead {
 /**
  * Rows a read by id answered, each its id's visible winner, written as stream
  * upserts of their own rows, with their public id when the row states one,
- * and marked {@link ChatRecordRef.readById}. The reader keeps no row of an id
- * whose entries or removal moved while its read was out, so none is older
- * than what it replaces. A row already held as answered changes nothing. A
- * later snapshot that omits such a row drops it, as it drops any.
+ * and marked {@link ChatRecordRef.readById}. A row the list wrote keeps its
+ * provenance, so a read never takes a listed chat off the chips. The reader
+ * keeps no row of an id whose entries or removal moved while its read was
+ * out, so none is older than what it replaces. A row already held as
+ * answered changes nothing. A later snapshot that omits such a row drops it,
+ * as it drops any.
  */
 export function applyChatRecordRefPointReads(
   held: ChatRecordRefs,
@@ -182,7 +184,12 @@ export function applyChatRecordRefPointReads(
     const key = chatRecordKey(row.ownerUserId, row.chatId);
     const entries = byKey ?? held.byKey;
     const current = Object.hasOwn(entries, key) ? entries[key] : null;
-    const ref = refOf(row, Object.hasOwn(row, "publicId"), seq + 1, readById);
+    const ref = refOf(
+      row,
+      Object.hasOwn(row, "publicId"),
+      seq + 1,
+      current !== null && current.readById === null ? null : readById,
+    );
     if (
       current !== null &&
       sameRef(current, { ...ref, deltaSeq: current.deltaSeq })

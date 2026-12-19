@@ -17,11 +17,12 @@ import {
 
 /**
  * The open task's chats as the agent-reference chip matches them, one row per
- * owner and chat: every row the record list serves (`chatRecordRefs`), then
- * each chat of the task's own projection the list does not hold under its
- * owner (a document chat, a pending one, or every chat of a host without the
- * list). A projection chat with no owner joins only when the list holds no
- * row under its id.
+ * owner and chat: every row the record list serves or a read by id brought
+ * (`chatRecordRefs`, the viewer's own once projected), then each chat of the
+ * task's own projection the list does not hold under its owner (a document
+ * chat, a pending one, or every chat of a host without the list). A
+ * projection chat with no owner joins only when the list holds no row under
+ * its id.
  */
 export function listedChatRows(
   refs: Readonly<Record<string, ChatRecordRef>>,
@@ -44,6 +45,7 @@ function chatRows(
   const listedChatIds = new Set<string>();
   const rows: ListedChatRow[] = [];
   for (const ref of Object.values(refs)) {
+    if (!refLanded(ref, chatsById)) continue;
     listedChatIds.add(ref.chatId);
     if (leaveOutReadRows && ref.readById !== null) continue;
     rows.push({
@@ -83,6 +85,18 @@ function chatRows(
     });
   }
   return rows;
+}
+
+/**
+ * Whether a reference row counts yet: a row a read by id wrote for the
+ * viewer's own or team's chat counts once the projection holds the chat, as
+ * the task holds it only then, and every other row at once.
+ */
+function refLanded(
+  ref: ChatRecordRef,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+): boolean {
+  return ref.readById !== "projected" || Object.hasOwn(chatsById, ref.chatId);
 }
 
 /**
@@ -265,7 +279,7 @@ export function listedOwnersOf(
 ): ReadonlyArray<ListedOwner> {
   const rows: ListedOwner[] = [];
   for (const ref of Object.values(state.chatRecordRefs.byKey)) {
-    if (ref.chatId !== chatId) continue;
+    if (ref.chatId !== chatId || !refLanded(ref, state.chats.byId)) continue;
     rows.push({
       ownerUserId: ref.ownerUserId,
       hostId: ref.hostId,

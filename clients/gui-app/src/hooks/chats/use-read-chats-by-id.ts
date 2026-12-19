@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { StoreApi } from "zustand";
 import {
   CHAT_READ_WAIT_MS,
+  chatLookupVerdictOnHost,
   ensureChatsHeld,
   whenChatLookupSettles,
   type ChatLookupVerdict,
@@ -45,13 +46,16 @@ interface SettledRead {
 /**
  * Reads `chatId` by id once while it is given, and returns what that read
  * settled, `null` while it is out or with no chat. One that has not settled
- * within {@link CHAT_READ_WAIT_MS} reads `failed`. It is not asked again
- * while the store and `chatId` stay the same, so a request that mounts it
- * reads once per visit.
+ * within {@link CHAT_READ_WAIT_MS} reads `failed`, as does one a request
+ * naming `boundHostId` finds only retracted, which says nothing of that host
+ * ({@link chatLookupVerdictOnHost}). It is not asked again while the store,
+ * `chatId` and the host stay the same, so a request that mounts it reads
+ * once per visit.
  */
 export function useChatReadOnce(
   store: StoreApi<OpenEpicState> | null,
   chatId: string | null,
+  boundHostId: string | null,
 ): ChatLookupVerdict | null {
   const [settled, setSettled] = useState<SettledRead | null>(null);
   useEffect(() => {
@@ -64,6 +68,9 @@ export function useChatReadOnce(
     void whenChatLookupSettles(store, chatId, () => false, wait.signal).then(
       (verdict) => {
         if (verdict === null) return;
+        if (chatLookupVerdictOnHost(store, chatId, boundHostId) === "unknown") {
+          return;
+        }
         window.clearTimeout(timer);
         setSettled({ store, chatId, verdict });
       },
@@ -72,7 +79,7 @@ export function useChatReadOnce(
       window.clearTimeout(timer);
       wait.abort();
     };
-  }, [store, chatId]);
+  }, [store, chatId, boundHostId]);
   return settled !== null &&
     settled.store === store &&
     settled.chatId === chatId

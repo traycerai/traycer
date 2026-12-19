@@ -4,6 +4,11 @@ import {
   ensureChatsHeld,
   subscribeChatLookupVerdicts,
 } from "@/lib/chats/ensure-chats-held";
+import {
+  classifiableChat,
+  unresolvedTaskChatParent,
+} from "@/lib/bots-in-tasks/classify-task-chat";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
@@ -33,7 +38,9 @@ export interface TaskChatGiveUp {
  * so it focuses the bot's tab there instead of adding a second one. While the
  * task lists only unarchived chats, a chat its answered list does not hold is
  * read by id within the same wait, which ends, and the person is told, once
- * the task says it has no such chat or the read failed.
+ * the task says it has no such chat or the read failed, and the action waits
+ * as well for a parent the chat's kind rests on, which a child read before
+ * its parent has only once the parent lands.
  *
  * The wait belongs to the activation that asked for it: the first view tab
  * of the task to become active and the first session the task gets. It is
@@ -120,6 +127,17 @@ export function whenTaskChatReady(
       return;
     }
     if (!tabLanded(boundTabId)) return;
+    // A chat read by id may wait on its parent for its kind: a task that
+    // lists only unarchived chats acts once the reader has brought it.
+    if (
+      state.chatListCoverage !== "whole" &&
+      unresolvedTaskChatParent(
+        classifiableChat(chats[chatId]),
+        taskChatCensus(state),
+      ) !== null
+    ) {
+      return;
+    }
     const handle = boundHandle;
     stop();
     act(handle, chats[chatId]);

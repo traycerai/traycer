@@ -545,7 +545,11 @@ export function useEpicRouteSynchronization(
       ? null
       : routeRequestedArtifactId,
   );
-  const focusRead = useChatReadOnce(handle.store, focusLookupId);
+  const focusRead = useChatReadOnce(
+    handle.store,
+    focusLookupId,
+    boundHostOfRequest(epicId, routeRequestedArtifactId, focusedAt),
+  );
   // The bare id or the public id's answer, less an optional request the task
   // has no chat for. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({

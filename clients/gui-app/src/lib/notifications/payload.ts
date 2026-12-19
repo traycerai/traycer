@@ -47,6 +47,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { StoreApi } from "zustand";
 import {
   chatLookupVerdict,
+  chatLookupVerdictOnHost,
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -1056,16 +1057,14 @@ function noChatOf(verdict: ChatLookupVerdict): boolean {
 function convertedChatUnsettled(
   store: StoreApi<OpenEpicState>,
   chatId: string,
-  hostBound: boolean,
+  boundHostId: string | null,
 ): boolean {
   const state = store.getState();
   if (!state.chatRecordListAuthoritative) return true;
-  if (state.chatListCoverage === "whole") return false;
-  const verdict = chatLookupVerdict(store, chatId);
-  if (hostBound && verdict === "gone" && !state.absentIds.has(chatId)) {
-    return true;
-  }
-  return !noChatOf(verdict);
+  return (
+    state.chatListCoverage !== "whole" &&
+    !noChatOf(chatLookupVerdictOnHost(store, chatId, boundHostId))
+  );
 }
 
 interface ChatNotificationRouteContext {
@@ -1199,11 +1198,7 @@ function routeTerminalAgentNotification(
   }
   const focusArtifactId =
     session === null ||
-    convertedChatUnsettled(
-      session.store,
-      agentId,
-      context.targetHostId !== null,
-    )
+    convertedChatUnsettled(session.store, agentId, context.targetHostId)
       ? agentId
       : undefined;
   if (focusArtifactId !== undefined) {

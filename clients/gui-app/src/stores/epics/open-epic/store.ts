@@ -697,13 +697,18 @@ export interface OpenEpicState {
   readonly absentIdsGeneration: number;
   /**
    * Records `ids` a read by id sent at `generation` answered `absent`, leaving
-   * out any id now held, and withdraws the reference rows earlier reads wrote
-   * for them. Nothing when the generation has moved on.
+   * out any id now held. Nothing when the generation has moved on.
    */
   readonly recordAbsentChatIds: (
     ids: readonly string[],
     generation: number,
   ) => void;
+  /**
+   * Withdraws the reference rows reads by id wrote for `ids`, which a newer
+   * read answered names no chat (`absent` or not a chat), leaving out any id
+   * now held. Rows the list wrote stay. Nothing for no such id.
+   */
+  readonly withdrawReadChatRecordRefs: (ids: readonly string[]) => void;
   /**
    * Deletes this app made and the owning host confirmed, by record identity.
    * Main-thread: recorded where the confirmation is handed to the worker,
@@ -6147,27 +6152,27 @@ export function createOpenEpicStore(
           recordAbsentChatIds: (ids, generation) => {
             const current = get();
             if (generation !== current.absentIdsGeneration) return;
-            const absent = ids.filter(
+            const added = ids.filter(
+              (id) =>
+                !current.absentIds.has(id) &&
+                !Object.hasOwn(current.chats.byId, id),
+            );
+            if (added.length === 0) return;
+            set({ absentIds: new Set([...current.absentIds, ...added]) });
+          },
+          withdrawReadChatRecordRefs: (ids) => {
+            const current = get();
+            const unheld = ids.filter(
               (id) => !Object.hasOwn(current.chats.byId, id),
             );
-            const added = absent.filter((id) => !current.absentIds.has(id));
+            if (unheld.length === 0) return;
             const chatRecordRefs = withoutChatRecordRefPointReads(
               current.chatRecordRefs,
-              new Set(absent),
+              new Set(unheld),
             );
-            if (
-              added.length === 0 &&
-              chatRecordRefs === current.chatRecordRefs
-            ) {
-              return;
+            if (chatRecordRefs !== current.chatRecordRefs) {
+              set({ chatRecordRefs });
             }
-            set({
-              absentIds:
-                added.length === 0
-                  ? current.absentIds
-                  : new Set([...current.absentIds, ...added]),
-              chatRecordRefs,
-            });
           },
           confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
           forgetAbsentChatIds: () => {

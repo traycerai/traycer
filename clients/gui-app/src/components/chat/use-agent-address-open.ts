@@ -843,19 +843,21 @@ export function useAgentAddressOpen(args: {
             );
       // The read by id runs beside the re-check, within the click's own
       // cancellation, and ends with it, or once the task handle no longer
-      // serves the task: a late answer on a replaced handle decides nothing,
-      // and a failed read leaves the match `pending`, which opens nothing. A
-      // read still out after CHAT_READ_WAIT_MS ends the whole click, the
-      // re-check included, as one that opens nothing.
+      // serves the task: a late answer on a replaced handle decides nothing.
+      // A read that failed or found no chat, or one still out after
+      // CHAT_READ_WAIT_MS, ends the whole click at once, the re-check
+      // included, as one that opens nothing: a row that lands later does not
+      // open it.
       const readSettled = (): Promise<unknown> => {
         if (handle === null) return Promise.resolve();
         const wait = new AbortController();
         const end = (): void => wait.abort();
-        click.signal.addEventListener("abort", end, { once: true });
-        const timer = window.setTimeout(() => {
+        const refuse = (): void => {
           toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
           click.abort();
-        }, CHAT_READ_WAIT_MS);
+        };
+        click.signal.addEventListener("abort", end, { once: true });
+        const timer = window.setTimeout(refuse, CHAT_READ_WAIT_MS);
         const offRegistry = getOpenEpicRegistry().subscribe(() => {
           if (!ownTaskServed()) end();
         });
@@ -864,11 +866,15 @@ export function useAgentAddressOpen(args: {
           shown.identity.chatId,
           () => !readPending(),
           wait.signal,
-        ).finally(() => {
-          offRegistry();
-          window.clearTimeout(timer);
-          click.signal.removeEventListener("abort", end);
-        });
+        )
+          .then((verdict) => {
+            if (verdict === "failed" || verdict === "notChat") refuse();
+          })
+          .finally(() => {
+            offRegistry();
+            window.clearTimeout(timer);
+            click.signal.removeEventListener("abort", end);
+          });
       };
       const run = (): Promise<void> => {
         if (pendingAtClick) {

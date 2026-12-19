@@ -1777,12 +1777,15 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     };
   }
 
-  /** The route over a task for the viewer, whose reads by id `answer` serves. */
-  function mountOptional(answer: () => LookupReply | Promise<LookupReply>) {
+  /** The route over a task for the viewer, whose reads by id `answer` serves, for a request bound to `boundHostId`. */
+  function mountOptional(
+    answer: () => LookupReply | Promise<LookupReply>,
+    boundHostId: string | null,
+  ) {
     signInLookupViewer(LOOKUP_VIEWER);
     markOptionalFocusRequest(
       { epicId: EPIC_ID, artifactId: CHAT_ID, focusedAt: 9_000 },
-      null,
+      boundHostId,
     );
     const task = openLookupSessionFor(EPIC_ID);
     task.store.setState({ chatRecordListAuthoritative: true });
@@ -1802,7 +1805,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
   it("waits for the read by id and for the task's projection of the chat, and opens the chat once the task holds it", async () => {
     recordsStore.set([bystander()]);
     const gate = Promise.withResolvers<LookupReply>();
-    const { task, host } = mountOptional(() => gate.promise);
+    const { task, host } = mountOptional(() => gate.promise, null);
     // The route's records are the task's own: the chat is among them as soon
     // as the task's projection holds it, and not before.
     const follow = task.store.subscribe((state) => {
@@ -1840,7 +1843,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
 
   it("is over once the host answers it has no chat of the id, so the landing goes on without it", async () => {
     recordsStore.set([bystander()]);
-    const { task, host } = mountOptional(() => allAbsent([CHAT_ID]));
+    const { task, host } = mountOptional(() => allAbsent([CHAT_ID]), null);
 
     await waitFor(() => {
       expect(chatLookupVerdict(task.store, CHAT_ID)).toBe("gone");
@@ -1856,7 +1859,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     recordsStore.set([bystander()]);
     const { task, host } = mountOptional(() => {
       throw lookupFailure("RPC_ERROR");
-    });
+    }, null);
 
     await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
     await vi.advanceTimersByTimeAsync(31_000);
@@ -1871,5 +1874,28 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
 
     expect(host.requests).toHaveLength(requested);
     expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+  });
+
+  it("does not drop a request bound to another host the moment a retraction of the bare id arrives, and is over at the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { task } = mountOptional(
+      () => new Promise<LookupReply>(() => undefined),
+      "host-other",
+    );
+    task.store.setState({ chatRetractions: { [CHAT_ID]: "deleted" } });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+    expect(openTiles()).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
   });
 });

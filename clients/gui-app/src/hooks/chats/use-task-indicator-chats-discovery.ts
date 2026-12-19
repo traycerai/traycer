@@ -372,14 +372,18 @@ function mayAskAgain(query: Query | undefined): boolean {
   );
 }
 
-/** Each of `hostIds`' held chats of the task, as they stand. */
+/**
+ * Each of `hostIds`' held chats of the task, as they stand. A chat is listed
+ * by a reference row the list or the stream wrote, never by one only a read
+ * by id wrote, so such a read brings no chat in as the task's own.
+ */
 function heldChatsByHost(
   state: OpenEpicState,
   hostIds: ReadonlySet<string>,
 ): ReadonlyMap<string, ReadonlyMap<string, HeldNow>> {
   const listed = new Map<string, Set<string>>();
   for (const ref of Object.values(state.chatRecordRefs.byKey)) {
-    if (!hostIds.has(ref.hostId)) continue;
+    if (ref.readById !== null || !hostIds.has(ref.hostId)) continue;
     const ids = listed.get(ref.hostId) ?? new Set<string>();
     ids.add(ref.chatId);
     listed.set(ref.hostId, ids);

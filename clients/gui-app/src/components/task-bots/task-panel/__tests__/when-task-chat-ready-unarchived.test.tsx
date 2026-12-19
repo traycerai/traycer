@@ -24,12 +24,20 @@ import {
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { whenTaskChatReady } from "../when-task-chat-ready";
 
 /** The task `openLookupSession` opens. */
 const TASK = "epic-lookups";
 const UNAVAILABLE = "Couldn't open the chat: it isn't available.";
+const BOT: EpicNodeRef = {
+  id: "chat-bot",
+  instanceId: "inst-bot",
+  type: "chat",
+  name: "A bot",
+  hostId: "host-1",
+};
 
 let session: OpenedStoreForTest;
 let host: LookupHost;
@@ -44,7 +52,12 @@ beforeEach(() => {
   detach = attachChatLookupTransport(session.store, host.transport);
   __getOpenEpicRegistryForTests().acquire(TASK, () => session);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useEpicCanvasStore.getState().openEpicTab(TASK, "Task");
+  const tabId = useEpicCanvasStore.getState().openEpicTab(TASK, "Task");
+  // The view tab has landed: a layout the task's bot seeds.
+  session.store
+    .getState()
+    .applyChatRecords([lookupRow(BOT.id, { chatKind: "bot" })], null);
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT);
   toastError = vi.spyOn(toast, "error");
 });
 
@@ -110,4 +123,55 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
       expect(host.requests).toEqual([["chat-wanted"]]);
     },
   );
+
+  it("waits, once the layout has landed, for the kind of a child read before its parent, and acts once the parent lands", async () => {
+    const parentGate = Promise.withResolvers<void>();
+    host.answer = async (ids): Promise<LookupReply> => {
+      if (ids.includes("chat-parent")) {
+        await parentGate.promise;
+        return {
+          kind: "rows",
+          chats: ids.map((id) =>
+            lookupRow(id, { chatKind: "bot", archived: true, archivedAt: 4 }),
+          ),
+          absent: [],
+          notChat: [],
+        };
+      }
+      return {
+        kind: "rows",
+        chats: ids.map((id) =>
+          lookupRow(id, {
+            parentChatId: "chat-parent",
+            archived: true,
+            archivedAt: 5,
+          }),
+        ),
+        absent: [],
+        notChat: [],
+      };
+    };
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(host.requests).toEqual([["chat-child"], ["chat-parent"]]);
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    expect(open).not.toHaveBeenCalled();
+
+    parentGate.resolve();
+
+    await vi.waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
 });

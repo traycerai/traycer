@@ -324,30 +324,88 @@ describe("the chat references a read by id writes", () => {
     await expect.poll(() => verdictOf("own-chat")).toBe("held");
   });
 
-  it("withdraws the rows earlier reads wrote for a chat a newer read answers absent, and says it is gone", () => {
+  it.each([
+    ["absent", allAbsent, "gone", true],
+    [
+      "not a chat",
+      (ids: readonly string[]): LookupReply => ({
+        kind: "rows",
+        chats: [],
+        absent: [],
+        notChat: [...ids],
+      }),
+      "notChat",
+      false,
+    ],
+  ] as const)(
+    "withdraws the rows an earlier read wrote for a chat a newer read answers %s, and says what that read found",
+    async (_name, newer, verdict, recordsAbsent) => {
+      host.answer = (ids) => ({
+        kind: "rows",
+        chats: ids.map((id) =>
+          lookupRow(id, {
+            ownerUserId: "teammate",
+            origin: "foreign",
+            archived: true,
+          }),
+        ),
+        absent: [],
+        notChat: [],
+      });
+      ensureChatsHeld(session.store, ["withdrawn"]);
+      await expect.poll(() => verdictOf("withdrawn")).toBe("held");
+      expect(refOf("withdrawn", "teammate")).toBeDefined();
+      session.store.setState({
+        chatRecordSnapshotSequence:
+          session.store.getState().chatRecordSnapshotSequence + 1,
+      });
+      host.answer = newer;
+
+      ensureChatsHeld(session.store, ["withdrawn"]);
+
+      await expect.poll(() => refOf("withdrawn", "teammate")).toBeUndefined();
+      expect(verdictOf("withdrawn")).toBe(verdict);
+      expect(session.store.getState().absentIds.has("withdrawn")).toBe(
+        recordsAbsent,
+      );
+      expect(host.requests).toEqual([["withdrawn"], ["withdrawn"]]);
+    },
+  );
+
+  it("keeps the provenance of a row the list wrote when a read answers the identical row", () => {
+    const listed = {
+      chatId: "listed-chat",
+      ownerUserId: "teammate",
+      originHostId: "host-1",
+      title: "listed-chat",
+      publicId: "agt-listed-chat",
+      pendingMove: false,
+    };
+    session.store
+      .getState()
+      .applyChatRecordRefs([listed], null, true, LOOKUP_VIEWER);
+    expect(refOf("listed-chat", "teammate")).toMatchObject({
+      readById: null,
+    });
+
     const state = session.store.getState();
     state.applyLookedUpChatRows(
       [
-        lookupRow("withdrawn", {
+        lookupRow("listed-chat", {
           ownerUserId: "teammate",
           origin: "foreign",
-          archived: true,
         }),
       ],
       LOOKUP_VIEWER,
       state.chatIngestSeq,
     );
-    expect(verdictOf("withdrawn")).toBe("held");
 
-    session.store
-      .getState()
-      .recordAbsentChatIds(["withdrawn"], state.absentIdsGeneration);
-
-    expect(refOf("withdrawn", "teammate")).toBeUndefined();
-    expect(verdictOf("withdrawn")).toBe("gone");
+    expect(refOf("listed-chat", "teammate")).toMatchObject({
+      readById: null,
+    });
   });
 
-  it("keeps a row the list wrote when a read answers its chat absent", () => {
+  it("keeps a row the list wrote when a newer read answers its chat names no chat", () => {
     session.store.getState().applyChatRecordRefs(
       [
         {
@@ -364,12 +422,7 @@ describe("the chat references a read by id writes", () => {
       LOOKUP_VIEWER,
     );
 
-    session.store
-      .getState()
-      .recordAbsentChatIds(
-        ["listed-chat"],
-        session.store.getState().absentIdsGeneration,
-      );
+    session.store.getState().withdrawReadChatRecordRefs(["listed-chat"]);
 
     expect(refOf("listed-chat", LOOKUP_VIEWER)).toBeDefined();
   });

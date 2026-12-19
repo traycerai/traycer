@@ -67,6 +67,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { AGENT_MATCH_UNAVAILABLE_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   attachChatLookupTransport,
@@ -2995,5 +2996,118 @@ describe("a route that names an agent whose chat the task does not hold, while i
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
     expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
+
+  /** A read of the chat has written its row into the task's references, and the worker has not yet published the chat. */
+  function seedPointReadAheadOfProjection(): void {
+    const held = task.store.getState().chatRecordRefs;
+    task.store.setState({
+      chatRecordRefs: {
+        ...held,
+        byKey: {
+          ...held.byKey,
+          [chatRecordKey(LOOKUP_VIEWER, CHAT_ID)]: {
+            chatId: CHAT_ID,
+            ownerUserId: LOOKUP_VIEWER,
+            hostId: HOST_ID,
+            title: "Fix the build",
+            publicId: PUBLIC_ID,
+            pendingMove: false,
+            deltaSeq: held.seq + 1,
+            readById: "projected",
+          },
+        },
+        seq: held.seq + 1,
+      },
+    });
+  }
+
+  it("keeps asking while the worker has not published a chat a read has listed, and opens once it has", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    seedPointReadAheadOfProjection();
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    expect(toastError).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    task.store.getState().applyChatRecords(
+      [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+          publicId: PUBLIC_ID,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      null,
+    );
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses with the unavailable notice, and opens nothing, when the worker never publishes a chat a read has listed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    seedPointReadAheadOfProjection();
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("sends no read while no transport is attached, then exactly one once it is, and opens on that visit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    detach();
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1_000);
+    });
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    detach = attachChatLookupTransport(task.store, lookupHost.transport);
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses once with the unavailable notice, and sends no read, when no transport is attached by the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    detach();
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
   });
 });

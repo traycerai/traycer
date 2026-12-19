@@ -554,6 +554,30 @@ export function chatLookupVerdict(
 }
 
 /**
+ * {@link chatLookupVerdict} of a chat a request names on `boundHostId`, when
+ * it names one. A retraction names a bare id from one host's stream, so while
+ * the task lists only unarchived chats it settles nothing for a named host:
+ * only an `absent` answer makes such a chat `gone`, and it is `unknown` until
+ * a read says.
+ */
+export function chatLookupVerdictOnHost(
+  store: StoreApi<OpenEpicState>,
+  chatId: string,
+  boundHostId: string | null,
+): ChatLookupVerdict {
+  const verdict = chatLookupVerdict(store, chatId);
+  const state = store.getState();
+  if (
+    boundHostId === null ||
+    verdict !== "gone" ||
+    state.chatListCoverage === "whole"
+  ) {
+    return verdict;
+  }
+  return state.absentIds.has(chatId) ? "gone" : "unknown";
+}
+
+/**
  * The most a click or a request waits for a read by id it needs, counted from
  * when it asks. Past it, it acts as on a read that failed: it opens nothing.
  */
@@ -1063,21 +1087,21 @@ function settle(
     reader.walkDemand.delete(row.chatId);
   }
   state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
-  state.recordAbsentChatIds(
-    answer.absent.filter((id) => !unknown.has(id)),
-    sent.absentIdsGeneration,
-  );
-  let foundNotChat = false;
-  for (const id of answer.notChat ?? []) {
-    if (unknown.has(id)) continue;
+  const absent = answer.absent.filter((id) => !unknown.has(id));
+  state.recordAbsentChatIds(absent, sent.absentIdsGeneration);
+  const notChat = (answer.notChat ?? []).filter((id) => !unknown.has(id));
+  // A newer answer that an id names no chat withdraws the rows earlier
+  // reads wrote for it, before its evidence is taken.
+  state.withdrawReadChatRecordRefs([...absent, ...notChat]);
+  const answered = reader.store.getState();
+  for (const id of notChat) {
     reader.settled.set(id, {
       kind: "notChat",
-      evidence: notChatEvidence(reader, state, id),
+      evidence: notChatEvidence(reader, answered, id),
     });
     reader.walkDemand.delete(id);
-    foundNotChat = true;
   }
-  if (foundNotChat) tellVerdicts(reader);
+  if (notChat.length > 0) tellVerdicts(reader);
   walkParents(reader, rows);
   requeue(
     reader,
