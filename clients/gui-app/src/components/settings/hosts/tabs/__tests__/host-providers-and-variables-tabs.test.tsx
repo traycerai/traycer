@@ -816,7 +816,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
     expect(localSkillCard).toBeTruthy();
     expect(
-      within(localSkillCard).getByText("Claude Code on Local Mac only"),
+      within(localSkillCard).getByText("Claude Code on Mock Mac only"),
     ).toBeTruthy();
 
     // Cloud Connectors uses "Add connector", while Local mode renders "Add MCP server" / "No MCP servers" and "Local" badge.
@@ -937,7 +937,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       { wrapper: harness.Wrapper },
     );
 
-    const shellInput = await screen.findByLabelText("Shell path on Local Mac");
+    const shellInput = await screen.findByLabelText("Shell path on Mock Mac");
     if (!(shellInput instanceof HTMLInputElement)) {
       throw new Error("expected HTMLInputElement");
     }
@@ -972,7 +972,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await waitFor(() => {
       const shellCard = screen.getByTestId("host-shell-card");
       expect(shellCard.hasAttribute("data-host-override-row")).toBe(true);
-      expect(within(shellCard).getByText("Local Mac only")).toBeTruthy();
+      expect(within(shellCard).getByText("Mock Mac only")).toBeTruthy();
       expect(
         within(shellCard).getByRole("button", { name: "Use Acme's value" }),
       ).toBeTruthy();
@@ -986,7 +986,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "environment.host.list": () => ({
         hosts: [
           { ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" },
-          { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+          { ...reachableHost, hostId: "host-studio", hostLabel: "Studio" },
         ],
       }),
     });
@@ -1547,7 +1547,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     );
 
     const debugInput = await screen.findByLabelText(
-      "Value for DEBUG on Local Mac",
+      "Value for DEBUG on Mock Mac",
     );
     await waitFor(() => {
       expect(
@@ -1558,7 +1558,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(scrollSpy).toHaveBeenCalled();
 
     // Moving user focus to OTHER and triggering a query refresh must NOT steal focus back to DEBUG.
-    const otherInput = screen.getByLabelText("Value for OTHER on Local Mac");
+    const otherInput = screen.getByLabelText("Value for OTHER on Mock Mac");
     await user.click(otherInput);
     expect(document.activeElement).toBe(otherInput);
     extraRev = 11;
@@ -1569,7 +1569,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       setTimeout(resolve, 20);
     });
     expect(document.activeElement).toBe(
-      screen.getByLabelText("Value for OTHER on Local Mac"),
+      screen.getByLabelText("Value for OTHER on Mock Mac"),
     );
 
     // Clicking Claude Code · CLI path lands on Claude Code -> CLI & Args and focuses the selected CLI radio.
@@ -1587,7 +1587,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       screen.getByRole("button", { name: /Claude Code · Linear/ }),
     );
     const linearSwitch = await screen.findByRole("switch", {
-      name: "Linear for Claude Code on Local Mac",
+      name: "Linear for Claude Code on Mock Mac",
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(linearSwitch);
@@ -1613,7 +1613,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       { wrapper: harness.Wrapper },
     );
     const directLinearSwitch = await screen.findByRole("switch", {
-      name: "Linear for Claude Code on Local Mac",
+      name: "Linear for Claude Code on Mock Mac",
     });
     await waitFor(() => {
       expect(
@@ -2531,7 +2531,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Viewer sees local folder row with local-only marker, zero Remove buttons.
     const viewerRow = await screen.findByTestId("host-local-skill-triage-bugs");
     expect(
-      within(viewerRow).getByText("Claude Code on Local Mac only"),
+      within(viewerRow).getByText("Claude Code on Mock Mac only"),
     ).toBeTruthy();
     expect(
       within(viewerRow).queryByRole("button", { name: "Remove triage-bugs" }),
@@ -2922,7 +2922,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       screen.getByRole("button", { name: /Claude Code · deploy-checks/ }),
     );
     const deployChecksSwitch = await screen.findByRole("switch", {
-      name: "deploy-checks for Claude Code on Local Mac",
+      name: "deploy-checks for Claude Code on Mock Mac",
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(deployChecksSwitch);
