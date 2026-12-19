@@ -24,6 +24,9 @@ import {
   sandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxPeriodLabel,
+  sandboxRestingUnreported,
+  sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -390,6 +393,29 @@ function formatMinutes(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
   const hours = minutes / 60;
   return Number.isInteger(hours) ? `${hours} h` : `${hours.toFixed(1)} h`;
+}
+
+export function sandboxCardRestingRetentionLine(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+): string | null {
+  const effectiveState = state ?? summary.state;
+  if (effectiveState !== "suspended" && effectiveState !== "stopped")
+    return null;
+  if (
+    summary.frozen ||
+    summary.kind === "automation" ||
+    sandboxIdleKind(summary) !== "suspends" ||
+    sandboxRetentionIsWithdrawn(summary)
+  )
+    return null;
+  if (summary.destroyAt !== null) {
+    return `Will be removed on ${formatSandboxDate(summary.destroyAt, true)}`;
+  }
+  if (sandboxRestingUnreported(summary)) return null;
+  const period = summary.destroyAfterRestingMinutes;
+  if (period === null || period === 0) return "Kept until you destroy it";
+  return `Destroyed after ${sandboxPeriodLabel(period)} suspended or stopped`;
 }
 
 /**

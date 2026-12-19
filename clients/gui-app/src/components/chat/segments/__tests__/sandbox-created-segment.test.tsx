@@ -1606,6 +1606,41 @@ describe("the sandbox card of a create call", () => {
     ]);
   });
 
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    async (failureCode) => {
+      serveList([
+        row("sbx-build", {
+          state: "failed",
+          burst: true,
+          setupBuild: true,
+          failureCode,
+          idleMinutes: 12,
+        }),
+        row("sbx-ordinary", {
+          state: "failed",
+          burst: true,
+          setupBuild: false,
+          failureCode,
+          idleMinutes: 12,
+        }),
+      ]);
+      mount(
+        <>
+          <CreateCallRegion sandboxId="sbx-build" />
+          <CreateCallRegion sandboxId="sbx-ordinary" />
+        </>,
+      );
+      await screen.findByRole("button", { name: "View usage for sbx-build" });
+      expect(tagsOf("sbx-build")).toContain(
+        "Removed when the setup build ends",
+      );
+      expect(tagsOf("sbx-ordinary")).toContain(
+        "Destroys itself after 12 idle min",
+      );
+    },
+  );
+
   it("tags a setup build's sandbox as removed when the build ends, while its idle clock runs", async () => {
     serveList([
       row("sbx-build", {

@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   DropdownMenu,
@@ -587,6 +588,162 @@ describe("per state", () => {
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
       "Removed when the setup build ends",
     );
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: true,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Removed when the setup build ends",
+      );
+      cleanup();
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: false,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Destroyed after 10 min idle",
+      );
+    },
+  );
+
+  const removalDate = Date.UTC(2027, 0, 15, 12);
+  const removalLine = `Will be removed on ${formatSandboxDate(removalDate, true)}`;
+
+  /** Renders the card with its header `More` menu closed, as in the live app, so `MenuOpenMarker` does not suppress hover tooltips. */
+  function renderCardWithMenuClosed(sandbox: HostScopeSandbox): void {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={(primary, menuItems) => (
+            <>
+              {primary}
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" aria-label="More actions for Host name">
+                    More
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
+        />
+        <div data-testid="sandbox-header-cost">
+          <SandboxHeaderCost sandbox={sandbox} />
+        </div>
+        <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+        <SandboxInstallationGroup sandbox={sandbox} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each(["suspended", "stopped"] as const)(
+    "shows the %s card's removal deadline on hover",
+    (state) => {
+      vi.useFakeTimers();
+      try {
+        renderCardWithMenuClosed(
+          sandboxOf(state, false, { destroyAt: removalDate }),
+        );
+        const trigger = screen.getByRole("button", { name: "Removal policy" });
+        const idle = screen.getByTestId("sandbox-card-idle");
+        const inline = idle.textContent;
+        expect(inline).toMatch(/^Suspends after 10 min idle/);
+        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+        fireEvent.mouseEnter(trigger);
+        act(() => {
+          vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe(removalLine);
+        expect(idle.textContent).toBe(inline);
+        expect(inline).not.toContain(removalLine);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("shows the removal deadline on keyboard focus and dismisses it on Escape", async () => {
+    renderCardWithMenuClosed(
+      sandboxOf("suspended", false, { destroyAt: removalDate }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it.each([
+    { destroyAt: removalDate, period: 10_080, line: removalLine },
+    { destroyAt: null, period: 0, line: "Kept until you destroy it" },
+    {
+      destroyAt: null,
+      period: 10_080,
+      line: "Destroyed after 7 days suspended or stopped",
+    },
+  ])(
+    "opens one removal policy on tap ($line)",
+    async ({ destroyAt, period, line }) => {
+      renderCardWithMenuClosed(
+        sandboxOf("stopped", false, {
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        }),
+      );
+      const trigger = screen.getByRole("button", { name: "Removal policy" });
+      fireEvent.pointerDown(trigger, { pointerType: "touch" });
+      fireEvent.pointerUp(trigger, { pointerType: "touch" });
+      fireEvent.click(trigger);
+      const popover = await screen.findByRole("dialog");
+      expect(popover.textContent).toBe(line);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+        line,
+      );
+    },
+  );
+
+  it.each(["awake", "suspending", "stopping", "destroying"] as const)(
+    "has no removal policy while %s",
+    (state) => {
+      renderCard(sandboxOf(state, false, { destroyAt: removalDate }));
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: removalDate },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAfterRestingMinutes: null },
+  ] as const)("has no removal policy for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, { destroyAt: null, ...overrides }));
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
   });
 
   it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {

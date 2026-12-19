@@ -7,6 +7,7 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  sandboxCardRestingRetentionLine,
   sandboxCardActions,
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
@@ -779,5 +780,56 @@ describe("sandboxBilledPriceField", () => {
 
   it.each(HOST_SANDBOX_STATES)("names the price %s accrues", (state) => {
     expect(sandboxBilledPriceField(state)).toBe(BILLED[state]);
+  });
+});
+
+describe("sandboxCardRestingRetentionLine", () => {
+  const date = Date.UTC(2027, 0, 15, 12);
+  const dated = summaryOf({ state: "suspended", destroyAt: date });
+
+  it.each(HOST_SANDBOX_STATES)(
+    "only gives the removal date at rest (%s)",
+    (state) => {
+      const expected =
+        state === "suspended" || state === "stopped"
+          ? `Will be removed on ${formatSandboxDate(date, true)}`
+          : null;
+      expect(sandboxCardRestingRetentionLine(dated, state)).toBe(expected);
+      expect(sandboxCardRestingRetentionLine({ ...dated, state }, null)).toBe(
+        expected,
+      );
+    },
+  );
+
+  it.each([
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days suspended or stopped"],
+  ] as const)(
+    "describes resting retention before a deadline is stamped (%s)",
+    (period, line) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          {
+            ...dated,
+            destroyAt: null,
+            destroyAfterRestingMinutes: period,
+          },
+          null,
+        ),
+      ).toBe(line);
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: date },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAt: null, destroyAfterRestingMinutes: null },
+  ] as const)("omits a resting policy for %o", (overrides) => {
+    expect(
+      sandboxCardRestingRetentionLine({ ...dated, ...overrides }, null),
+    ).toBeNull();
   });
 });

@@ -2549,6 +2549,48 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     ]);
   });
 
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-box-build",
+        hostId: "box-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const ordinary = {
+        ...build,
+        id: "sbx-box-ordinary",
+        hostId: "box-ordinary",
+        setupBuild: false,
+      };
+      render(
+        <InTask
+          hosts={[
+            LAPTOP,
+            sandboxHost("box-build", { state: "failed", summary: build }, null),
+            sandboxHost(
+              "box-ordinary",
+              { state: "failed", summary: ordinary },
+              null,
+            ),
+          ]}
+        />,
+      );
+      expect(staging().composer.subLinesFor("box-build").join(" ")).toContain(
+        "removed when the setup build ends",
+      );
+      expect(
+        staging().composer.subLinesFor("box-ordinary").join(" "),
+      ).toContain("destroys itself after 30 idle min");
+    },
+  );
+
   it("says a setup build's agent sandbox is removed when the build ends", () => {
     const build = sandboxHost(
       "box-build",

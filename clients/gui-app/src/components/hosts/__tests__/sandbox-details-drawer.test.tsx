@@ -541,6 +541,38 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(kept).queryByText("Created by")).toBeNull();
   });
 
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      const ordinary = { ...build, id: "sbx-ordinary", setupBuild: false };
+      list.data = { sandboxes: [build, ordinary] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails(build.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "removed when the setup build ends",
+        ),
+      ).toBeTruthy();
+      act(() => {
+        openSandboxDetails(ordinary.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "destroys itself after 10 idle min",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
   it.each([
     {
       kind: "a setup build's",

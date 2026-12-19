@@ -835,6 +835,47 @@ describe("AgentHoverTooltip host section", () => {
       },
     );
 
+    it.each([null, "boot-timeout", "stop:provider-error"])(
+      "gives a failed setup build's sandbox its build lifetime (%s)",
+      (failureCode) => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: true,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+        cleanup();
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: false,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain("destroys itself after");
+      },
+    );
+
+    it("omits the idle and resting policy while an ordinary agent sandbox is being destroyed", () => {
+      h.sandboxes = [
+        sandboxRow({
+          burst: true,
+          setupBuild: false,
+          state: "destroying",
+          destroyAfterRestingMinutes: WEEK,
+        }),
+      ];
+      expect(hostSection().textContent).not.toMatch(
+        /idle min|kept until|Will be removed on|destroyed after/,
+      );
+    });
+
     const MOVING_STATES = ["destroying", "suspending", "stopping"] as const;
 
     it.each(MOVING_STATES)(

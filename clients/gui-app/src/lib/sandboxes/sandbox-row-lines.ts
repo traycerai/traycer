@@ -692,8 +692,8 @@ export type SandboxIdleKind = "destroys" | "setup-build" | "suspends";
 export function sandboxIdleKind(
   summary: Pick<SandboxSummary, "burst" | "state" | "setupBuild">,
 ): SandboxIdleKind {
-  if (summary.burst && summary.state === "failed") return "destroys";
   if (summary.setupBuild === true) return "setup-build";
+  if (summary.burst && summary.state === "failed") return "destroys";
   return "suspends";
 }
 
@@ -791,15 +791,13 @@ function restingRetentionClause(
  * An agent's sandbox at rest, which its idle rule no longer describes, on a
  * line of its own: the day it will be removed, else its resting rule
  * (`destroyed after 7 days suspended or stopped`, `kept until you destroy
- * it`). A setup build's says the build removes it.
+ * it`). Setup builds describe removal through their idle policy line.
  */
 export function sandboxRestingPolicyLine(
   summary: SandboxSummary,
 ): string | null {
-  const clause = restingRetentionClause(summary, restingClause);
-  return clause !== null && sandboxIdleKind(summary) === "setup-build"
-    ? sentenceCase(clause)
-    : clause;
+  if (sandboxIdleKind(summary) === "setup-build") return null;
+  return restingRetentionClause(summary, restingClause);
 }
 
 /**

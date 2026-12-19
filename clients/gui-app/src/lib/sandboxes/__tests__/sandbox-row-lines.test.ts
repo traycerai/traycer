@@ -844,6 +844,24 @@ describe("a failed agent's sandbox's resting line", () => {
     });
   });
 
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      expect(sandboxIdlePolicyLine(build)).toBe(
+        "Removed when the setup build ends",
+      );
+      expect(sandboxIdlePolicyLine({ ...build, setupBuild: false })).toContain(
+        "destroys itself after",
+      );
+    },
+  );
+
   it("still reads its own idle sentence", () => {
     expect(
       sandboxIdlePolicyLine(
