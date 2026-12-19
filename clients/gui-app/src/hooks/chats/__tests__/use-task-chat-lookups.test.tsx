@@ -281,6 +281,46 @@ describe("the chats a tab of the task shows", () => {
     });
   });
 
+  it("reads a mounted tile's chat again once this app confirms the delete of the row its read carried", async () => {
+    const releases: Array<(reply: LookupReply) => void> = [];
+    let calls = 0;
+    host.answer = (ids): LookupReply | Promise<LookupReply> => {
+      calls += 1;
+      if (calls > 1) {
+        return { kind: "rows", chats: [], absent: [...ids], notChat: [] };
+      }
+      return new Promise<LookupReply>((resolve) => {
+        releases.push(resolve);
+      });
+    };
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB_ID, chatTile("deleted-chat", "host-1"));
+    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    await waitFor(() => {
+      expect(releases).toHaveLength(1);
+    });
+
+    act(() => {
+      session.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: LOOKUP_VIEWER,
+        originHostId: "host-1",
+        chatId: "deleted-chat",
+      });
+    });
+    releases[0]({
+      kind: "rows",
+      chats: [lookupRow("deleted-chat", {})],
+      absent: [],
+      notChat: [],
+    });
+
+    await waitFor(() => {
+      expect(host.requests).toEqual([["deleted-chat"], ["deleted-chat"]]);
+    });
+  });
+
   it.each([
     [
       "the list read failed",

@@ -331,6 +331,7 @@ describe("reading chats by id", () => {
         session.store.getState().chatRecordListAnswerSequence + 1,
     });
 
+    ensureChatsHeld(session.store, ["T"]);
     ensureChatParentsHeld(session.store, [{ chatId: "H", parentId: "P" }]);
     await vi.waitFor(() => {
       expect(host.requests).toHaveLength(12);
@@ -338,6 +339,53 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
 
     expect(host.requests.slice(11)).toEqual([["Q"]]);
+  });
+
+  it("asks nothing for the parent of a chat a walk brought in once no caller wants that walk", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = (ids) => {
+      if (ids.includes("p")) throw lookupFailure("RPC_ERROR");
+      const rows = new Map([
+        [
+          "t",
+          lookupRow("t", { archived: true, archivedAt: 5, parentChatId: "x" }),
+        ],
+        [
+          "x",
+          lookupRow("x", { archived: true, archivedAt: 5, parentChatId: "p" }),
+        ],
+      ]);
+      return {
+        kind: "rows",
+        chats: ids.flatMap((id) => rows.get(id) ?? []),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["t"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([["t"], ["x"], ["p"], ["p"], ["p"]]);
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+
+    ensureChatParentsHeld(session.store, [{ chatId: "x", parentId: "p" }]);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toHaveLength(5);
+  });
+
+  it("asks for the unresolved parent of a listed held chat at once", async () => {
+    session.store
+      .getState()
+      .applyChatRecords([lookupRow("listed", { parentChatId: "q" })], null);
+    host.answer = allAbsent;
+
+    ensureChatParentsHeld(session.store, [{ chatId: "listed", parentId: "q" }]);
+
+    await expect.poll(() => host.requests).toEqual([["q"]]);
   });
 
   it("reads an id again that was settled as not a chat, once it has been held and then dropped", async () => {

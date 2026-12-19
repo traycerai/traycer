@@ -373,6 +373,60 @@ describe("a reply to a read by id that a stream write overtook", () => {
     expect(host.requests).toEqual([["x"]]);
   });
 
+  it("holds no row of an id a snapshot listed and a newer snapshot omitted again while the read was out", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    const { applyChatRecordRefs } = session.store.getState();
+    applyChatRecordRefs(
+      [
+        {
+          chatId: "x",
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: "host-1",
+          title: "x",
+          publicId: null,
+          pendingMove: false,
+        },
+      ],
+      null,
+      true,
+      LOOKUP_VIEWER,
+    );
+    applyChatRecordRefs(
+      [],
+      session.store.getState().chatRecordRefs.seq,
+      true,
+      LOOKUP_VIEWER,
+    );
+    late.release[0](rowFor("x", "stale"));
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+
+    expect(session.store.getState().chats.allIds).toEqual([]);
+  });
+
+  it("keeps no notChat verdict for an id that became held while the read was out", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+
+    late.release[0]({ kind: "rows", chats: [], absent: [], notChat: ["x"] });
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
+    host.answer = allAbsent;
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
   it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {
     host.answer = () => ({
       kind: "rows",
@@ -531,6 +585,39 @@ describe("a read by id that failed every attempt", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(replacement.requests).toEqual([["a"]]);
+    replacement.queryClient.clear();
+  });
+});
+
+describe("a read by id in backoff when its walk is no longer wanted", () => {
+  it("is not sent through a sender that replaces the one it failed through", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = (ids) => {
+      if (ids.includes("p")) throw lookupFailure("RPC_ERROR");
+      return {
+        kind: "rows",
+        chats: [
+          lookupRow("t", { archived: true, archivedAt: 5, parentChatId: "p" }),
+        ],
+        absent: [],
+        notChat: [],
+      };
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["t"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests).toEqual([["t"], ["p"]]);
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    replacement.answer = allAbsent;
+
+    attach(replacement);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(replacement.requests).toEqual([]);
     replacement.queryClient.clear();
   });
 });

@@ -117,14 +117,13 @@ interface SentBatch {
   readonly sender: ChatLookupTransport;
   readonly authority: string;
   readonly absentIdsGeneration: number;
-  /**
-   * The task's record facts when its latest attempt left, to tell what
-   * changed while it was out. Each attempt takes them again.
-   */
-  refs: ChatRecordRefs;
-  snapshotSequence: number;
   /** The chat ingest counter when its latest attempt left: a row written after it is newer than the answer. */
   issuedAtSeq: number;
+  /**
+   * Its ids whose record facts moved while its latest attempt was out, even
+   * if they moved back: its answer for them is not the newest.
+   */
+  readonly moved: Set<string>;
   /**
    * Its ids asked for again while it was out: one whose answer a change
    * overtook is still needed, so it is read again.
@@ -199,6 +198,9 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     inFlight: null,
     pumpScheduled: false,
   };
+  store.subscribe((state, previous) => {
+    noteMoved(reader, state, previous);
+  });
   readersByStore.set(store, reader);
   return reader;
 }
@@ -436,8 +438,10 @@ export function ensureChatParentsHeld(
   syncWalkAuthority(reader, state);
   const asks: Array<readonly [string, number]> = [];
   for (const { chatId, parentId } of parents) {
-    const below =
-      wantedLevel(reader, state, chatId) ?? fewestLevel(reader, chatId);
+    const below = wantedLevel(reader, state, chatId);
+    // A chat a walk brought in whose walk no caller wants now continues
+    // none: its walk ended with what asked for it.
+    if (below === null && foundByWalk(reader, state, chatId)) continue;
     const level = below === null ? 0 : below + 1;
     if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
     askFor(reader, state, parentId, level);
@@ -533,18 +537,54 @@ function wantedLevel(
 }
 
 /**
- * The fewest levels any walk found `id` at, from each asked id's latest
- * level, wanted or not; `null` when none did.
+ * Whether `id` is held only because a walk read it: found above another id,
+ * and not listed by the task's list.
  */
-function fewestLevel(reader: ChatLookupReader, id: string): number | null {
-  let fewest: number | null = null;
-  for (const [asked, distance] of reader.levels.get(id) ?? []) {
-    const base = reader.bases.get(asked);
-    if (base === undefined) continue;
-    const level = base.level + distance;
-    if (fewest === null || level < fewest) fewest = level;
+function foundByWalk(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  id: string,
+): boolean {
+  if (refsIndexOf(reader, state.chatRecordRefs.byKey).has(id)) return false;
+  for (const asked of reader.levels.get(id)?.keys() ?? []) {
+    if (asked !== id) return true;
   }
-  return fewest;
+  return false;
+}
+
+/**
+ * Marks each id of the read still out whose record facts `state` moved from
+ * `previous`, so a fact that appeared and left again while it was out still
+ * counts.
+ */
+function noteMoved(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  previous: OpenEpicState,
+): void {
+  const out = reader.inFlight?.sent;
+  if (
+    out === undefined ||
+    (state.chatRecordRefs === previous.chatRecordRefs &&
+      state.chatRecordSnapshotSequence === previous.chatRecordSnapshotSequence)
+  ) {
+    return;
+  }
+  for (const id of out.ids) {
+    const before = refsStampOf(
+      reader,
+      previous.chatRecordRefs,
+      previous.chatRecordSnapshotSequence,
+      id,
+    );
+    const after = refsStampOf(
+      reader,
+      state.chatRecordRefs,
+      state.chatRecordSnapshotSequence,
+      id,
+    );
+    if (before !== after) out.moved.add(id);
+  }
 }
 
 /**
@@ -651,9 +691,8 @@ function send(
     sender: transport,
     authority: authorityOf(state),
     absentIdsGeneration: state.absentIdsGeneration,
-    refs: state.chatRecordRefs,
-    snapshotSequence: state.chatRecordSnapshotSequence,
     issuedAtSeq: state.chatIngestSeq,
+    moved: new Set(),
     askedAgain: new Set(),
   };
   const options = hostQueryOptions<
@@ -694,10 +733,8 @@ function send(
           throw new Error("The read by id was replaced before it left.");
         }
         // Its answer is as new as this attempt, a retry's included.
-        const leaving = reader.store.getState();
-        sent.refs = leaving.chatRecordRefs;
-        sent.snapshotSequence = leaving.chatRecordSnapshotSequence;
-        sent.issuedAtSeq = leaving.chatIngestSeq;
+        sent.issuedAtSeq = reader.store.getState().chatIngestSeq;
+        sent.moved.clear();
       },
       requiredHostMethodVersion: () => LOOKUP_FLOOR,
       mapResponse: ({ response }) => response,
@@ -756,25 +793,26 @@ function taken(reader: ChatLookupReader, sent: SentBatch): boolean {
   if (!isOut(reader, sent)) return false;
   reader.inFlight = null;
   const current = stillSending(reader, sent);
-  if (!current) requeue(reader, sent, sent.ids);
+  if (!current) requeue(reader, sent.ids);
   schedulePump(reader);
   return current;
 }
 
 /**
- * Queues again those of `ids`, read by `sent`, the task still needs. Not
- * under another viewer or epoch: what was asked under `sent`'s ended with it.
+ * Queues again those of `ids` a caller still wants and the task still needs:
+ * a walk the list's last answer ended is not renewed. Ids of a read under an
+ * earlier viewer or epoch are dropped by the next pump.
  */
-function requeue(
-  reader: ChatLookupReader,
-  sent: SentBatch,
-  ids: readonly string[],
-): void {
+function requeue(reader: ChatLookupReader, ids: readonly string[]): void {
   const state = reader.store.getState();
   if (state.chatListCoverage === "whole") return;
-  if (sent.authority !== authorityOf(state)) return;
   for (const id of ids) {
-    if (needsLookup(reader, state, id)) reader.queued.add(id);
+    if (
+      wantedLevel(reader, state, id) !== null &&
+      needsLookup(reader, state, id)
+    ) {
+      reader.queued.add(id);
+    }
   }
 }
 
@@ -797,22 +835,14 @@ function settle(
   // has deleted is one the record table leaves out: neither a row nor a
   // verdict is kept for such an id. It is read again if it was asked for
   // again while out, and is still unknown and wanted.
-  const unknown = new Set(
-    sent.ids.filter(
-      (id) =>
-        (sent.refs !== state.chatRecordRefs ||
-          sent.snapshotSequence !== state.chatRecordSnapshotSequence) &&
-        refsStampOf(reader, sent.refs, sent.snapshotSequence, id) !==
-          refsStampOf(
-            reader,
-            state.chatRecordRefs,
-            state.chatRecordSnapshotSequence,
-            id,
-          ),
-    ),
-  );
+  const unknown = new Set(sent.moved);
   for (const row of answer.chats) {
     if (deletedHere(state, row)) unknown.add(row.chatId);
+  }
+  // Held since it left: no verdict of this read about it is kept, so none
+  // outlives the row.
+  for (const id of sent.ids) {
+    if (Object.hasOwn(state.chats.byId, id)) unknown.add(id);
   }
   const rows = answer.chats.filter((row) => !unknown.has(row.chatId));
   state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
@@ -839,11 +869,7 @@ function settle(
   walkParents(reader, rows);
   requeue(
     reader,
-    sent,
-    [...unknown].filter(
-      (id) =>
-        sent.askedAgain.has(id) && wantedLevel(reader, state, id) !== null,
-    ),
+    [...unknown].filter((id) => sent.askedAgain.has(id)),
   );
 }
 
@@ -938,7 +964,7 @@ function reconcileSender(reader: ChatLookupReader): void {
     void out.sent.sender.queryClient.cancelQueries({
       queryKey: out.queryKey,
     });
-    requeue(reader, out.sent, out.sent.ids);
+    requeue(reader, out.sent.ids);
   }
   schedulePump(reader);
 }

@@ -130,6 +130,7 @@ function useAskOnLookupFacts<T>(
             held: state.chats.allIds,
             absent: state.absentIds,
             retractions: state.chatRetractions,
+            deletions: state.confirmedChatDeletions,
             refs: state.chatRecordRefs,
             answer: state.chatRecordListAnswerSequence,
             snapshot: state.chatRecordSnapshotSequence,
