@@ -43,7 +43,7 @@ import {
 const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
 
 /**
- * The composer's nine regions: the five dock rows above the message box, and
+ * The composer's ten regions: the six dock rows above the message box, and
  * the four toolbar elements below it.
  *
  * They share two row shapes, which is why they share a file: a dock row's
@@ -51,7 +51,7 @@ const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
  * and Access's Icon and label / Icon only are each ONE display control, drawn
  * from the value shape rather than declared as a row (L-128 overturned).
  *
- * Todo and Sandboxes are dock rows like the other three (L-139, L-142) and so
+ * Todo, Goal and Sandboxes are dock rows like the other three (L-139, L-142) and so
  * each entry is a copy of `BACKGROUND_REGION` down to the row list. The Message queue is not a
  * region at all (G1-G2): it is never a pill, never hidden and never reordered.
  */
