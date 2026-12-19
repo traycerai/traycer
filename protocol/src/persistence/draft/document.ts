@@ -16,8 +16,10 @@ import type { ChatRunSettingsPreUltracode } from "@traycer/protocol/persistence/
 import {
   draftComposerHeadSchemaV10,
   draftComposerHeadSchemaV11,
+  draftComposerHeadSchemaV12,
   draftHeadReaderSchema,
   draftOperationIdSchema,
+  type DraftComposerHeadV12,
   type DraftComposerPortable,
   type DraftComposerPortableV11,
   type DraftHeadRecord,
@@ -27,6 +29,7 @@ import {
   type DraftStashPortable,
   type DraftWorkspaceSnapshot,
 } from "@traycer/protocol/persistence/draft/schemas";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
 import {
   DRAFT_HEAD_DIALECT,
   DRAFT_HEAD_SCHEMA_VERSION,
@@ -81,7 +84,7 @@ export type DraftTombstoneDocumentV11 = z.infer<
  * the sync server reads `parts` and interprets nothing else.
  */
 export function listDraftHeadPartAddresses(
-  _record: DraftHeadReaderRecord | DraftHeadDocumentV11,
+  _record: DraftHeadReaderRecord | DraftHeadDocumentV11 | DraftComposerHeadV12,
 ): readonly ChatHeadAddressPart[] {
   return [];
 }
@@ -216,7 +219,29 @@ function encodeHostLocal(hostLocal: DraftHostLocal): JsonObject {
   return encoded;
 }
 
-function encodePortable(record: DraftHeadRecord): JsonObject {
+function encodeOpening(opening: DraftOpening): JsonValue {
+  const value = {
+    messageId: opening.messageId,
+    clientActionId: opening.clientActionId,
+    thread: opening.thread,
+    fork:
+      opening.fork === null
+        ? null
+        : {
+            forkSource: opening.fork.forkSource,
+            worktreeIntent: opening.fork.worktreeIntent,
+            titlePrefix: opening.fork.titlePrefix,
+          },
+  };
+  if (!isJsonValue(value)) {
+    throw new Error("Draft opening is not JSON");
+  }
+  return value;
+}
+
+function encodePortable(
+  record: DraftHeadRecord | DraftComposerHeadV12,
+): JsonObject {
   switch (record.kind) {
     case "draft":
       return encodeComposerPortable(
@@ -247,7 +272,7 @@ export function encodeDraftHead(record: DraftHeadRecord): JsonObject {
 }
 
 function encodeDraftHeadPayload(
-  record: DraftHeadRecord | DraftHeadDocumentV11,
+  record: DraftHeadRecord | DraftHeadDocumentV11 | DraftComposerHeadV12,
   portable: JsonObject,
 ): JsonObject {
   const payload: JsonObject = {
@@ -269,11 +294,14 @@ function encodeDraftHeadPayload(
   if (record.kind === "draft") {
     payload.surfaceKind = record.surfaceKind;
   }
+  if ("opening" in record) {
+    payload.opening = encodeOpening(record.opening);
+  }
   return payload;
 }
 
 function withPartsEnvelope(
-  record: DraftHeadRecord | DraftHeadDocumentV11,
+  record: DraftHeadRecord | DraftHeadDocumentV11 | DraftComposerHeadV12,
   payload: JsonObject,
 ): JsonObject {
   return canonicalizeJsonObject({
@@ -302,6 +330,19 @@ export function encodeDraftHeadDocument(record: DraftHeadRecord): JsonObject {
  */
 export function serializeDraftHeadDocument(record: DraftHeadRecord): string {
   return canonicalJsonStringify(encodeDraftHeadDocument(record));
+}
+
+/** Ordinary computer-owned head at `{1, 2}`, opening included. */
+export function serializeDraftHeadDocumentV12(
+  record: DraftComposerHeadV12,
+): string {
+  const parsed = draftComposerHeadSchemaV12.parse(record);
+  return canonicalJsonStringify(
+    withPartsEnvelope(
+      parsed,
+      encodeDraftHeadPayload(parsed, encodePortable(parsed)),
+    ),
+  );
 }
 
 /** Bind the committed head to the exact request for replay adjudication. */
@@ -366,13 +407,32 @@ export type DraftHeadDocumentResultV11 =
   | CorruptDraftHeadDocument;
 
 const composerDraftHeadPayloadSchema = lazySchema(() =>
-  z.union([draftComposerHeadSchemaV10, draftHeadDocumentPayloadSchemaV11]),
+  z.union([
+    draftComposerHeadSchemaV10,
+    draftHeadDocumentPayloadSchemaV11,
+    draftComposerHeadSchemaV12,
+  ]),
 );
+
+/**
+ * A 1.0 head of any kind, or an ordinary 1.2 composer head. A 1.1
+ * whole-draft head matches neither and stays `schema-rejected` here.
+ */
+const ordinaryDraftHeadPayloadSchema = lazySchema(() =>
+  z.union([draftHeadReaderSchema, draftComposerHeadSchemaV12]),
+);
+export type OrdinaryDraftHeadRecord = z.infer<
+  typeof ordinaryDraftHeadPayloadSchema
+>;
 export type ComposerDraftHeadDocumentResult =
   | {
       readonly status: "ok";
       readonly record: z.infer<typeof composerDraftHeadPayloadSchema>;
     }
+  | CorruptDraftHeadDocument;
+
+export type OrdinaryDraftHeadDocumentResult =
+  | { readonly status: "ok"; readonly record: OrdinaryDraftHeadRecord }
   | CorruptDraftHeadDocument;
 
 export const DRAFT_HEAD_DOCUMENT_CORRUPTION_MESSAGES: Readonly<
@@ -466,8 +526,18 @@ export function decodeComposerDraftHeadDocument(
   return decodeDraftHead(documentBytes, composerDraftHeadPayloadSchema);
 }
 
+/** 1.0 of any kind, or a 1.2 composer head. Does not accept a 1.1 head. */
+export function decodeOrdinaryDraftHeadDocument(
+  documentBytes: string,
+): OrdinaryDraftHeadDocumentResult {
+  return decodeDraftHead(documentBytes, ordinaryDraftHeadPayloadSchema);
+}
+
 function decodeDraftHead<
-  Record extends DraftHeadReaderRecord | DraftHeadDocumentV11,
+  Record extends
+    | DraftHeadReaderRecord
+    | DraftHeadDocumentV11
+    | DraftComposerHeadV12,
 >(
   documentBytes: string,
   schema: z.ZodType<Record>,

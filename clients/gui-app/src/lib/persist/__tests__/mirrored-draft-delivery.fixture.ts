@@ -65,6 +65,7 @@ const harness = createMirroredDraftDeliveryHarness();
 const {
   alignRendererLaunchTime,
   openRenderer,
+  openRendererForAccount,
   openRendererBeforeSnapshot,
   start,
   cleanup,
@@ -256,7 +257,9 @@ function mirroredDraft(input: {
 }): DraftDocument {
   return {
     draftId: input.draftId,
-    kind: input.kind,
+    ...(input.kind === "chat-composer"
+      ? { kind: input.kind, opening: null }
+      : { kind: input.kind }),
     target: { epicId: address.epicId, chatId: input.chatId, blockId: null },
     revision: 1,
     lastTouchedAt: 1,
@@ -1774,6 +1777,7 @@ export {
   harness,
   alignRendererLaunchTime,
   openRenderer,
+  openRendererForAccount,
   start,
   editedContent,
   cleanup,

@@ -191,6 +191,7 @@ function chatComposerDocument(input: {
   return {
     draftId,
     kind: "chat-composer",
+    opening: null,
     target: { epicId: "epic-1", chatId, blockId: null },
     revision: 1,
     lastTouchedAt: Date.now(),

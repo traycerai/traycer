@@ -659,6 +659,7 @@ export function newChatDraftTakeSource(
     { kind: "new-chat", key: epicId },
     patch.draftId,
     { ...persistedPatch(patch) },
+    undefined,
   );
 }
 
@@ -672,6 +673,7 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
     {
       ...persistedPatch(patch),
     },
+    undefined,
   );
   if (draftEditId !== null)
     useNewConversationModalStore.setState((state) => ({

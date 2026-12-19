@@ -47,6 +47,7 @@ export interface Rig {
   readonly send: typeof import("@/lib/bots-in-tasks/first-send");
   readonly olderComputer: typeof import("@/lib/bots-in-tasks/older-computer");
   readonly auth: typeof import("@/stores/auth/auth-store");
+  readonly composer: typeof import("@/stores/composer/composer-draft-store");
   readonly messenger: typeof import("@traycer-clients/shared/host-transport/host-messenger");
 }
 
@@ -58,23 +59,44 @@ export async function rig(): Promise<Rig> {
 
 /** A fresh module graph over the same fake IndexedDB, as an app restart gives. */
 export async function restart(): Promise<Rig> {
+  const loaded = await reloaded();
+  signIn(loaded);
+  return loaded;
+}
+
+/** As `restart`, before anyone signs in: a test can seed the new session first. */
+export async function reloaded(): Promise<Rig> {
   vi.resetModules();
-  const loaded: Rig = {
+  return currentGraph();
+}
+
+/** The modules of the graph now loaded, which a desktop window's launch may have set up. */
+export async function currentGraph(): Promise<Rig> {
+  return {
     store: await import("@/stores/task-bots/chat-draft-store"),
     send: await import("@/lib/bots-in-tasks/first-send"),
     olderComputer: await import("@/lib/bots-in-tasks/older-computer"),
     auth: await import("@/stores/auth/auth-store"),
+    composer: await import("@/stores/composer/composer-draft-store"),
     messenger:
       await import("@traycer-clients/shared/host-transport/host-messenger"),
   };
-  loaded.auth.useAuthStore
+}
+
+/** The draft's owner signs in, as the app does at launch and on return. */
+export function signIn(rig: Rig): void {
+  signInAs(rig, USER);
+}
+
+/** Another account signs in on this device. */
+export function signInAs(rig: Rig, userId: string): void {
+  rig.auth.useAuthStore
     .getState()
     .setSignedIn(
-      { userId: USER, userName: USER, email: `${USER}@test.dev` },
-      { userId: USER, username: USER },
+      { userId, userName: userId, email: `${userId}@test.dev` },
+      { userId, username: userId },
       [],
     );
-  return loaded;
 }
 
 export const BOT_TARGET = {
@@ -90,14 +112,70 @@ export const THREAD_TARGET = {
   thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
 } as const;
 
+/** The synced composer row that holds a draft's text, images and files. */
+export function bodyAddress(draft: ChatDraft) {
+  return { epicId: draft.epicId, chatId: draft.chatId };
+}
+
+/** The tile's edit: the person types `text` into the draft's synced composer row. */
+export function editBody(rig: Rig, draft: ChatDraft, text: string): void {
+  rig.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(bodyAddress(draft), doc(text), null);
+}
+
+/** Settles once the store publishes the draft in a state `ready` accepts. */
+export function publication(
+  rig: Rig,
+  draft: ChatDraft,
+  ready: (published: ChatDraft) => boolean,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = rig.store.useChatDrafts.subscribe((drafts) => {
+      const published = drafts.get(draft.id);
+      if (published === undefined || !ready(published)) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/** The text the draft's composer row holds now. */
+export function bodyText(rig: Rig, draft: ChatDraft): JsonContent {
+  return rig.composer.readComposerDraftSnapshot(bodyAddress(draft)).content;
+}
+
+/** A tab opened on `target`, as the tile leaves it: custody plus its synced row's opening. */
+export async function opened(
+  rig: Rig,
+  target: Parameters<typeof rig.store.createChatDraft>[0],
+): Promise<ChatDraft> {
+  const created = await rig.store.createChatDraft(target);
+  await rig.store.handOverChatDraftBody(created);
+  return created;
+}
+
+/** A setting pick the toolbar recorded on the device's custody record. */
+export async function pick(
+  rig: Rig,
+  draft: ChatDraft,
+  change: Pick<ChatDraft, "overrides" | "overrideMask">,
+): Promise<void> {
+  await rig.store.changeChatDraft(draft, (current) => ({
+    ...current,
+    ...change,
+    revision: current.revision + 1,
+  }));
+}
+
 /** The draft after typing `text`, as the tile that edits it holds it. */
 export async function typed(
   rig: Rig,
-  target: typeof BOT_TARGET | typeof THREAD_TARGET,
+  target: Parameters<typeof rig.store.createChatDraft>[0],
   text: string,
 ): Promise<ChatDraft> {
-  const created = await rig.store.createChatDraft(target, null);
-  await rig.store.editChatDraft(created, { content: doc(text) });
+  const created = await opened(rig, target);
+  editBody(rig, created, text);
   const read = await rig.store.readChatDraft(USER, created.id);
   if (read === undefined) throw new Error("the draft was not stored");
   return read;
@@ -107,6 +185,78 @@ export async function stored(rig: Rig, draft: ChatDraft): Promise<ChatDraft> {
   const read = await rig.store.readChatDraft(USER, draft.id);
   if (read === undefined) throw new Error("the draft is gone");
   return read;
+}
+
+/** A local file whose hash is the real digest of its bytes. */
+export async function file(
+  name: string,
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<ChatDraft["files"][number]> {
+  const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+  return {
+    hash: await sha256Hex(bytes),
+    fileName: name,
+    mediaType: "text/plain",
+    file: new File([bytes], name, { type: "text/plain" }),
+  };
+}
+
+export function withAttachment(
+  text: string,
+  ...files: ChatDraft["files"]
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text },
+          ...files.map((attached) => ({
+            type: "fileAttachment",
+            attrs: {
+              id: `node-${attached.fileName}`,
+              hash: attached.hash,
+              fileName: attached.fileName,
+              mediaType: attached.mediaType,
+              size: attached.file.size,
+              uploadState: null,
+            },
+          })),
+        ],
+      },
+    ],
+  };
+}
+
+/** The task's rows for the bot and for `chatId`, a thread of it, as `owner`'s. */
+export async function chatRowArrives(
+  chatId: string,
+  owner: string,
+): Promise<void> {
+  // The harness may install its own fake IndexedDB when it loads.
+  const database = globalThis.indexedDB;
+  const { newEmptyEpicSession } =
+    await import("@/stores/epics/open-epic/test-support/empty-epic-session");
+  const { chatRow } = await import("./start-thread-harness");
+  globalThis.indexedDB = database;
+  const epic = newEmptyEpicSession(EPIC, HOST).handle;
+  const state = epic.store.getState();
+  state.applyChatRecords(
+    [
+      chatRow(BOT, {}, HOST),
+      chatRow(
+        chatId,
+        { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+        HOST,
+      ),
+    ].map((row) => ({
+      ...row,
+      ownerUserId: owner,
+      origin: owner === USER ? ("own" as const) : ("foreign" as const),
+    })),
+    state.peekChatIngestSeq(),
+  );
 }
 
 export const created =
@@ -120,9 +270,8 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
-    flushLocalDraft: null,
-    readPendingEdit: null,
-    onFlushError: null,
+    // The tile sends what its composer row holds.
+    content: bodyText(rig, draft),
     dispatch,
   });
 }

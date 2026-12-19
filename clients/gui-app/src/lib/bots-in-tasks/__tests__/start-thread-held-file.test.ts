@@ -51,8 +51,12 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
   createChatDraft,
-  editChatDraft,
+  handOverChatDraftBody,
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
@@ -317,18 +321,22 @@ async function refusedThreadDraftSend() {
     );
   const hook = renderHook(() => useEpicSendChatDraft(OWNER_ID), { wrapper });
 
-  const created = await createChatDraft(
-    {
-      userId: OWNER_ID,
-      epicId: EPIC_ID,
-      hostId: HOST_ID,
-      thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
-      fork: null,
-      anchorTitle: null,
-    },
-    null,
-  );
-  await editChatDraft(created, { content: DRAFT_CONTENT });
+  const created = await createChatDraft({
+    userId: OWNER_ID,
+    epicId: EPIC_ID,
+    hostId: HOST_ID,
+    thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
+    fork: null,
+    anchorTitle: null,
+  });
+  await handOverChatDraftBody(created);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(
+      { epicId: EPIC_ID, chatId: created.chatId },
+      DRAFT_CONTENT,
+      null,
+    );
   const draft = await readChatDraft(OWNER_ID, created.id);
   if (draft === undefined) {
     throw new Error("expected draft after setup");
@@ -337,9 +345,7 @@ async function refusedThreadDraftSend() {
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
     workspaceMode: null,
-    flushLocalDraft: null,
-    readPendingEdit: null,
-    onFlushError: null,
+    content: DRAFT_CONTENT,
     dispatch: (request) => hook.result.current.mutateAsync(request),
   });
 
@@ -411,7 +417,12 @@ describe("a thread draft whose first Send is refused while the task's chat file 
 
     expect(requests).toHaveLength(1);
     const stored = await readChatDraft(OWNER_ID, draftId);
-    expect(stored?.content).toEqual(DRAFT_CONTENT);
+    expect(
+      readComposerDraftSnapshot({
+        epicId: stored?.epicId ?? "",
+        chatId: stored?.chatId ?? "",
+      }).content,
+    ).toEqual(DRAFT_CONTENT);
     expect(stored?.destination).toBeNull();
     expect(stored?.issue).toMatchObject({
       retryable: true,

@@ -135,6 +135,7 @@ const writeSchema = z.strictObject({
             kind: z.literal("set"),
             path: z.array(z.string()).min(1).max(32),
             value: z.unknown(),
+            legacyComposerRow: z.string().optional(),
           }),
         ]),
       ),

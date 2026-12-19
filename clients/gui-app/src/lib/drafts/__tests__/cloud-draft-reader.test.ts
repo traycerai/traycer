@@ -8,7 +8,11 @@ import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import { serializeDraftHeadDocument } from "@traycer/protocol/persistence/draft/document";
 import type { DraftHeadRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_SCHEMA_VERSION } from "@traycer/protocol/persistence/draft/version";
-import { readCloudDraft } from "@/lib/drafts/cloud-draft-reader";
+import { openingFixture } from "./opening-pool-test-support";
+import {
+  readCloudDraft,
+  readOrdinaryCloudDraft,
+} from "@/lib/drafts/cloud-draft-reader";
 
 const IDENTITY: CloudChatIdentity = {
   taskId: "scp_TESTDRAFTSSCOPEID000001",
@@ -71,6 +75,22 @@ describe("readCloudDraft", () => {
     expect(outcome.kind).toBe("ok");
     if (outcome.kind !== "ok") return;
     expect(outcome.record.kind).toBe("stash-entry");
+  });
+
+  it("reads an opening for ordinary edits while legacy apply requires a newer app", async () => {
+    const { draft, outcome, portable } = await openingFixture(null);
+    const options = {
+      identity: IDENTITY,
+      port: portWithHead(outcome.head, outcome.headSha256),
+      sha256Hex: webCryptoSha256Hex,
+    };
+    await expect(readOrdinaryCloudDraft(options)).resolves.toMatchObject({
+      kind: "ok",
+      record: { opening: draft.opening, portable },
+    });
+    await expect(readCloudDraft(options)).resolves.toMatchObject({
+      kind: "needs-newer-app",
+    });
   });
 
   it("refuses a digest mismatch before parse", async () => {

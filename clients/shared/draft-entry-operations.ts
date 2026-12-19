@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  chatDraftAddressFromKey,
+  scopedComposerDraftKey,
+  splitComposerDraftStorageKey,
+} from "./chat-draft-address";
+import { persistedComposerDraftId } from "./legacy-composer-draft-id";
+import {
   isFieldRecord,
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
@@ -25,6 +31,7 @@ export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 const fenceSchema = z.strictObject({
   hostId: z.string(),
   retract: z.boolean(),
+  accountId: z.string().min(1).optional(),
 });
 
 const segment = z.string().min(1);
@@ -89,6 +96,7 @@ export function draftEntryFits(
 }
 
 export const draftEntryOperationSchemas = [
+  z.strictObject({ kind: z.literal("composer-drafts-scope") }),
   // Submitted drafts' delete fences moved from a retired draft id to the id
   // the host holds the row under. A fence moves only while it is still at
   // its old id: one a completion removed meanwhile stays removed. A fence
@@ -117,9 +125,164 @@ export function applyDraftEntryOperation(
   operation: DraftEntryOperation,
 ): PreferenceFieldRecord | null {
   const before = isFieldRecord(record?.state) ? record.state : {};
-  const state = withFencesMoved(before, operation.moves);
+  const state =
+    operation.kind === "composer-drafts-scope"
+      ? scopeComposerDraftRows(before)
+      : withFencesMoved(before, operation.moves);
   if (state === before) return null;
   return { ...record, state };
+}
+
+function storedComposerRow(
+  value: PreferenceFieldValue | undefined,
+): PreferenceFieldRecord | null {
+  let row: unknown = value;
+  if (typeof row === "string") {
+    try {
+      row = JSON.parse(row);
+    } catch {
+      return null;
+    }
+  }
+  return isFieldRecord(row) ? row : null;
+}
+
+function storedComposerOwner(value: PreferenceFieldValue): string | null {
+  const owner = storedComposerRow(value)?.accountId;
+  return typeof owner === "string" && owner.length > 0 ? owner : null;
+}
+
+/** The exact legacy row offered to the window before a scoped draft exists. */
+export function unownedLegacyComposerRow(
+  record: PreferenceFieldRecord | null,
+  scopedKey: string,
+): string | undefined {
+  const state = record?.state;
+  if (!isFieldRecord(state) || !isFieldRecord(state.drafts)) return undefined;
+  const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
+  if (accountId === null || Object.hasOwn(state.drafts, scopedKey))
+    return undefined;
+  const raw = state.drafts[key];
+  const row = storedComposerRow(raw);
+  if (row === null || (row.accountId !== undefined && row.accountId !== null))
+    return undefined;
+  return typeof raw === "string" ? raw : JSON.stringify(row);
+}
+
+/** Move the observed row and its sidecars, or verify this account already claimed it. */
+export function claimLegacyComposerRow(
+  record: PreferenceFieldRecord | null,
+  scopedKey: string,
+  expected: string,
+): PreferenceFieldRecord | null {
+  const state = record?.state;
+  if (record === null || !isFieldRecord(state) || !isFieldRecord(state.drafts))
+    return null;
+  const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
+  const address = chatDraftAddressFromKey(key);
+  if (
+    accountId === null ||
+    address === null ||
+    scopedComposerDraftKey(accountId, key) !== scopedKey
+  )
+    return null;
+  const legacy = storedComposerRow(expected);
+  if (
+    legacy === null ||
+    (legacy.accountId !== undefined && legacy.accountId !== null)
+  )
+    return null;
+  const scoped = storedComposerRow(state.drafts[scopedKey]);
+  if (scoped !== null) {
+    const id = persistedComposerDraftId(legacy, address.chatId);
+    return id !== null &&
+      !Object.hasOwn(state.drafts, key) &&
+      persistedComposerDraftId(scoped, address.chatId) === id
+      ? record
+      : null;
+  }
+  if (unownedLegacyComposerRow(record, scopedKey) !== expected) return null;
+  return {
+    ...record,
+    state: moveComposerDraftRows(
+      state,
+      state.drafts,
+      new Map([[key, scopedKey]]),
+    ),
+  };
+}
+
+export function composerDraftScopeMoves(
+  drafts: PreferenceFieldRecord,
+): ReadonlyMap<string, string> {
+  const moves = new Map<string, string>();
+  // The old canonical entry took precedence over an older parked copy.
+  const keys = Object.keys(drafts);
+  for (const from of [
+    ...keys.filter((key) => !key.startsWith("acct\u0000")),
+    ...keys.filter((key) => key.startsWith("acct\u0000")),
+  ]) {
+    const row = drafts[from];
+    const parsed = splitComposerDraftStorageKey(from);
+    if (chatDraftAddressFromKey(parsed.key) === null) continue;
+    const owner = parsed.accountId ?? storedComposerOwner(row);
+    if (owner === null) continue;
+    const to = scopedComposerDraftKey(owner, parsed.key);
+    if (to === from) continue;
+    moves.set(from, to);
+  }
+  return moves;
+}
+
+function scopeComposerDraftRows(
+  state: PreferenceFieldRecord,
+): PreferenceFieldRecord {
+  if (!isFieldRecord(state.drafts)) return state;
+  const moves = composerDraftScopeMoves(state.drafts);
+  return moves.size === 0
+    ? state
+    : moveComposerDraftRows(state, state.drafts, moves);
+}
+
+function moveComposerDraftRows(
+  state: PreferenceFieldRecord,
+  drafts: PreferenceFieldRecord,
+  moves: ReadonlyMap<string, string>,
+): PreferenceFieldRecord {
+  const next: Record<string, PreferenceFieldValue> = {
+    ...state,
+    drafts: moveComposerEntries(drafts, moves),
+  };
+  if (isFieldRecord(state.draftSlotsByAddress)) {
+    next.draftSlotsByAddress = moveComposerEntries(
+      state.draftSlotsByAddress,
+      moves,
+    );
+  }
+  if (isFieldRecord(state.canvasByWindow)) {
+    next.canvasByWindow = Object.fromEntries(
+      Object.entries(state.canvasByWindow).map(([id, annotations]) => [
+        id,
+        isFieldRecord(annotations)
+          ? moveComposerEntries(annotations, moves)
+          : annotations,
+      ]),
+    );
+  }
+  return next;
+}
+
+export function moveComposerEntries<Entry>(
+  entries: Readonly<Record<string, Entry>>,
+  moves: ReadonlyMap<string, string>,
+): Record<string, Entry> {
+  const next = { ...entries };
+  for (const [from, to] of moves) {
+    if (!Object.hasOwn(entries, from)) continue;
+    if (!Object.hasOwn(next, to)) next[to] = entries[from];
+    delete next[from];
+  }
+  return next;
 }
 
 /**

@@ -53,6 +53,7 @@ const MENTION_DRAFT: DraftState = {
   publication: null,
   chatTitle: null,
   epicTitle: null,
+  opening: null,
 };
 
 beforeEach(() => {
@@ -227,6 +228,7 @@ describe("composer draft store hydration", () => {
       publication: null,
       chatTitle: null,
       epicTitle: null,
+      opening: null,
     });
   });
 

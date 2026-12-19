@@ -170,6 +170,7 @@ function composerInsertDocument(n: number): DraftDocument {
   return {
     draftId: `inserted-${String(n)}`,
     kind: "chat-composer",
+    opening: null,
     target: {
       epicId: "insert-epic",
       chatId: `insert-chat-${String(n)}`,

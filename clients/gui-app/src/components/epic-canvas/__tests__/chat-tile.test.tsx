@@ -3475,6 +3475,7 @@ function seedTypedDraft(): void {
         supersedes: null,
         chatTitle: null,
         epicTitle: null,
+        opening: null,
       },
     },
   });

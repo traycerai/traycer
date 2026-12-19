@@ -5,6 +5,7 @@ import {
   installedAccountPreferences,
   memberWrittenPreferenceStorage,
   openDesktopPreferences,
+  pendingDesktopPreferenceWrites,
   preferenceStorage,
   type DesktopPreferenceBridge,
   type PreferenceChange,
@@ -85,6 +86,7 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     Promise<{ readonly requestId: string; readonly record: PreferenceRecord }>
   >();
 
+  private readonly heldAnswers = new Set<string>();
   private readonly records: ScriptedPreferenceRecords;
 
   constructor(private readonly opened: PreferenceSnapshot) {
@@ -102,6 +104,9 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     const returned = result.then((answered) => ({
       requestId: request.requestId,
       record: answered,
+      ...(this.heldAnswers.delete(request.requestId)
+        ? { outcome: "held" as const }
+        : {}),
     }));
     this.results.set(request.requestId, returned);
     if (this.delaySets) {
@@ -191,6 +196,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     for (const listener of this.listeners) listener(change);
   }
 
+  finishHeld(requestId: string, answered: PreferenceRecord): Promise<void> {
+    this.heldAnswers.add(requestId);
+    return this.finish(requestId, answered);
+  }
+
   finish(requestId: string, answered: PreferenceRecord): Promise<void> {
     const deliver = this.pending.get(requestId);
     const result = this.results.get(requestId);
@@ -253,6 +263,239 @@ describe("preference storage ordering", () => {
     );
     expect(heard).toBe(1);
   });
+
+  it("shares a drain for pending writes until the last main projection is applied", async () => {
+    const bridge = new ScriptedBridge(snapshotFor({}, 4));
+    bridge.delaySets = true;
+    await openDesktopPreferences(bridge);
+    preferenceStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(stateRecord("first edit")),
+    );
+    const drain = pendingDesktopPreferenceWrites(SETTINGS_KEY);
+    if (drain === undefined)
+      throw new Error("expected the first write to be pending");
+    preferenceStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(stateRecord("second edit")),
+    );
+    expect(pendingDesktopPreferenceWrites(SETTINGS_KEY)).toBe(drain);
+    expect(pendingDesktopPreferenceWrites(DEVICE_TEST_KEY)).toBeUndefined();
+    expect(bridge.setItems).toHaveLength(2);
+
+    await bridge.finish(
+      bridge.setItems[0].requestId,
+      record(stateRecord("first"), 5),
+    );
+    expect(pendingDesktopPreferenceWrites(SETTINGS_KEY)).toBe(drain);
+
+    await bridge.finish(
+      bridge.setItems[1].requestId,
+      record(stateRecord("second"), 6),
+    );
+    await drain;
+    expect(pendingDesktopPreferenceWrites(SETTINGS_KEY)).toBeUndefined();
+    expect(parsed(preferenceStorage.getItem(SETTINGS_KEY))).toEqual(
+      stateRecord("second"),
+    );
+  });
+
+  it("keeps the write drain pending until main names a held write's outcome", async () => {
+    const before = record(stateRecord("snapshot"), 4);
+    const bridge = new ScriptedBridge(
+      snapshotFor({ [SETTINGS_KEY]: before }, 4),
+    );
+    bridge.delaySets = true;
+    await openDesktopPreferences(bridge);
+    const decided = preferenceStorage.sendEdit(
+      SETTINGS_KEY,
+      {
+        version: 1,
+        fields: [{ kind: "set", path: ["name"], value: "my edit" }],
+      },
+      preferenceStorage.editClearRevision(),
+    );
+    expect(bridge.setItems).toHaveLength(1);
+    const { requestId } = bridge.setItems[0];
+    const drain = pendingDesktopPreferenceWrites(SETTINGS_KEY);
+    if (drain === undefined)
+      throw new Error("expected the device write to be pending");
+    await bridge.finishHeld(requestId, before);
+    expect(pendingDesktopPreferenceWrites(SETTINGS_KEY)).toBe(drain);
+
+    const after = stateRecord("main's accepted edit");
+    bridge.emit({
+      kind: "record",
+      requestId,
+      id: { key: SETTINGS_KEY, accountId: null },
+      record: record(after, 6),
+      applied: { outcome: "applied" },
+    });
+
+    expect(await decided).toEqual({ outcome: "applied" });
+    await drain;
+    expect(parsed(preferenceStorage.getItem(SETTINGS_KEY))).toEqual(after);
+    expect(pendingDesktopPreferenceWrites(SETTINGS_KEY)).toBeUndefined();
+  });
+
+  it("applies newer records across keys through a delayed Clear before settling the old writes", async () => {
+    const before = record(stateRecord("snapshot"), 4);
+    const bridge = new ScriptedBridge(
+      snapshotFor(
+        {
+          [SETTINGS_KEY]: before,
+          [DEVICE_TEST_KEY]: before,
+          [LAYOUT_KEY]: before,
+        },
+        4,
+      ),
+    );
+    bridge.delaySets = true;
+    await openDesktopPreferences(bridge);
+    preferenceStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(stateRecord("old settings write")),
+    );
+    preferenceStorage.setItem(
+      DEVICE_TEST_KEY,
+      JSON.stringify(stateRecord("old panel write")),
+    );
+    expect(bridge.setItems).toHaveLength(2);
+    const [settingsWrite, panelWrite] = bridge.setItems;
+    const settingsDrain = pendingDesktopPreferenceWrites(SETTINGS_KEY);
+    const panelDrain = pendingDesktopPreferenceWrites(DEVICE_TEST_KEY);
+    if (settingsDrain === undefined || panelDrain === undefined)
+      throw new Error("expected both writes to be pending");
+
+    const afterSettings = stateRecord("sibling settings after Clear");
+    const afterPanel = stateRecord("sibling panel after Clear");
+    const values = () => ({
+      settings: parsed(preferenceStorage.getItem(SETTINGS_KEY)),
+      panel: parsed(preferenceStorage.getItem(DEVICE_TEST_KEY)),
+      layout: preferenceStorage.getItem(LAYOUT_KEY),
+    });
+    const fromNotices: {
+      kind: "reset" | "changed";
+      values: { settings: unknown; panel: unknown; layout: string | null };
+    }[] = [];
+    const unsubscribe = preferenceStorage.subscribe(SETTINGS_KEY, (kind) => {
+      fromNotices.push({ kind, values: values() });
+    });
+    try {
+      for (const [key, value] of [
+        [SETTINGS_KEY, afterSettings],
+        [DEVICE_TEST_KEY, afterPanel],
+      ] as const) {
+        bridge.emit({
+          kind: "record",
+          requestId: null,
+          id: { key, accountId: null },
+          record: record(value, 6),
+        });
+      }
+      expect(fromNotices).toEqual([]);
+      bridge.emit({ kind: "cleared", requestId: "clear", revision: 5 });
+      await Promise.all([settingsDrain, panelDrain]);
+      const surviving = {
+        settings: afterSettings,
+        panel: afterPanel,
+        layout: null,
+      };
+      expect(fromNotices).toEqual([
+        { kind: "reset", values: surviving },
+        { kind: "changed", values: surviving },
+      ]);
+      expect(preferenceStorage.writeClearRevision()).toBe(5);
+
+      await bridge.finish(settingsWrite.requestId, before);
+      await bridge.finish(panelWrite.requestId, before);
+      expect(values()).toEqual(surviving);
+      expect(fromNotices).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each(["before", "after"] as const)(
+    "keeps the live composer projection when the stale answer arrives %s Clear",
+    async (answerOrder) => {
+      const before = record(
+        {
+          state: { drafts: {}, pendingSubmittedDraftDeletes: {} },
+          version: 1,
+        },
+        4,
+      );
+      const bridge = new ScriptedBridge(
+        snapshotFor({ [COMPOSER_DRAFTS_KEY]: before }, 4),
+      );
+      bridge.delaySets = true;
+      await openDesktopPreferences(bridge);
+      const composer = await import("@/stores/composer/composer-draft-store");
+      const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
+      await composer.useComposerDraftStore.persist.rehydrate();
+      const address = { epicId: "epic-clear", chatId: "chat-clear" };
+      const content = (text: string) => ({
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
+            content: [{ type: "text" as const, text }],
+          },
+        ],
+      });
+      const old = content("typed before Clear");
+      composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, old, null);
+      expect(bridge.setItems).toHaveLength(1);
+      const { requestId } = bridge.setItems[0];
+      const drain = pendingDesktopPreferenceWrites(COMPOSER_DRAFTS_KEY);
+      if (drain === undefined)
+        throw new Error("expected the old composer write to be pending");
+
+      const newer = content("sibling text after Clear");
+      const id = "after-clear-draft";
+      bridge.emit({
+        kind: "record",
+        requestId: null,
+        id: { key: COMPOSER_DRAFTS_KEY, accountId: null },
+        record: {
+          revision: 6,
+          draftProjection: true,
+          value: {
+            version: 1,
+            state: {
+              drafts: {
+                [chatDraftKey(address)]: JSON.stringify({
+                  content: newer,
+                  selection: null,
+                  draftId: id,
+                  draftEditId: "sibling:1",
+                }),
+              },
+              pendingSubmittedDraftDeletes: {},
+            },
+          },
+        },
+      });
+      const live = () => composer.readComposerDraftSnapshot(address);
+      if (answerOrder === "before") {
+        await bridge.finish(requestId, before);
+        await drain;
+        expect(live()).toMatchObject({ draftId: id, content: newer });
+      } else {
+        expect(live().content).toEqual(old);
+      }
+
+      bridge.emit({ kind: "cleared", requestId: "clear", revision: 5 });
+      expect(live()).toMatchObject({ draftId: id, content: newer });
+      await drain;
+      if (answerOrder === "after") await bridge.finish(requestId, before);
+      expect(live()).toMatchObject({ draftId: id, content: newer });
+      expect(bridge.setItems).toHaveLength(1);
+    },
+  );
 
   it("ignores a result no newer than the snapshot", async () => {
     const current = stateRecord("snapshot");

@@ -34,15 +34,18 @@ async function clearToasts(): Promise<void> {
 
 /** Types `text` into the stored draft `id`, as its tile's editor saves it. */
 async function typeInto(app: App, id: string, text: string): Promise<void> {
-  const { editChatDraft } = await import("@/stores/task-bots/chat-draft-store");
+  const { useComposerDraftStore } =
+    await import("@/stores/composer/composer-draft-store");
   const draft = await app.storedDraft(id);
   if (draft === undefined) throw new Error("expected the draft to be stored");
-  await editChatDraft(draft, {
-    content: {
+  useComposerDraftStore.getState().replaceDraft(
+    { epicId: draft.epicId, chatId: draft.chatId },
+    {
       type: "doc",
       content: [{ type: "paragraph", content: [{ type: "text", text }] }],
     },
-  });
+    null,
+  );
 }
 
 /** The instance id of the tab the task's focused pane shows. */
@@ -170,8 +173,18 @@ describe("Add a bot", () => {
   it("cleans up the draft and attaches no tile when the task tab closes while saving", async () => {
     const app = await boot();
     const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const { useChatDrafts } =
+    const { createChatDraft, useChatDrafts } =
       await import("@/stores/task-bots/chat-draft-store");
+    const create = vi.mocked(createChatDraft);
+    const createStarted = Promise.withResolvers<void>();
+    const createActual = create.getMockImplementation();
+    if (createActual === undefined) {
+      throw new Error("expected createChatDraft to wrap the real store");
+    }
+    create.mockImplementation((target) => {
+      createStarted.resolve();
+      return createActual(target);
+    });
     const cleanedUp = new Promise<string>((resolve) => {
       let createdId: string | null = null;
       const unsubscribe = useChatDrafts.subscribe((drafts) => {
@@ -187,6 +200,7 @@ describe("Add a bot", () => {
     });
 
     app.createTaskBot();
+    await createStarted.promise;
     useEpicCanvasStore.getState().closeTab(app.tabId);
 
     const draftId = await cleanedUp;
@@ -388,10 +402,20 @@ describe("a thread quoted from a message", () => {
     const [tab] = await app.draftTabsOpen(1);
 
     const draft = await app.storedDraft(tab.ref.id);
-    expect(draft?.content.content).toEqual([
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const row = readComposerDraftSnapshot({
+      epicId: draft?.epicId ?? "",
+      chatId: draft?.chatId ?? "",
+    });
+    expect(row.content.content).toEqual([
       quote,
       expect.objectContaining({ type: "paragraph" }),
     ]);
+    expect(row.opening).toMatchObject({
+      messageId: draft?.messageId,
+      thread: { anchorMessageId: "anchor" },
+    });
     expect(draft?.thread?.anchorMessageId).toBe("anchor");
     expect(app.taskChatIds()).toEqual([BOT_ID]);
   });
@@ -406,9 +430,18 @@ describe("a thread quoted from a message", () => {
     );
     const [tab] = await app.draftTabsOpen(1);
 
-    expect((await app.storedDraft(tab.ref.id))?.content.content).toEqual([
+    const draft = await app.storedDraft(tab.ref.id);
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const row = readComposerDraftSnapshot({
+      epicId: draft?.epicId ?? "",
+      chatId: draft?.chatId ?? "",
+    });
+    expect(row.content.content).toEqual([
       expect.objectContaining({ type: "paragraph" }),
     ]);
+    expect(row.draftId).toBeNull();
+    expect(row.opening).not.toBeNull();
   });
 });
 
@@ -671,7 +704,15 @@ describe("a thread forked from its bot or from a thread of it", () => {
         },
         fork,
       });
-      expect(stored?.content.content).toEqual(
+      if (stored === undefined)
+        throw new Error("expected the draft to be stored");
+      const { readComposerDraftSnapshot } =
+        await import("@/stores/composer/composer-draft-store");
+      const body = readComposerDraftSnapshot({
+        epicId: stored.epicId,
+        chatId: stored.chatId,
+      });
+      expect(body.content.content).toEqual(
         draft === null
           ? [expect.objectContaining({ type: "paragraph" })]
           : [draft, expect.objectContaining({ type: "paragraph" })],

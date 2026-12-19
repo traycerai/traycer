@@ -1,5 +1,8 @@
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
-import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  splitComposerDraftStorageKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
 import {
@@ -16,7 +19,10 @@ import {
   preferenceFieldPolicy,
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
-import { DRAFT_RECORD_KEYS } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  COMPOSER_DRAFTS_KEY,
+  DRAFT_RECORD_KEYS,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
@@ -52,6 +58,23 @@ let routeBaseline: {
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
+let observedLegacyComposerRow: ((key: string) => string | undefined) | null =
+  null;
+
+/** Bind a routed composer write to the legacy rows its editor actually saw. */
+export function withComposerDraftRead(
+  readLegacy: (key: string) => string | undefined,
+  write: () => void,
+): void {
+  const previous = observedLegacyComposerRow;
+  observedLegacyComposerRow = readLegacy;
+  try {
+    write();
+  } finally {
+    observedLegacyComposerRow = previous;
+  }
+}
+
 /**
  * Run `write`, a store `set` whose persisted change is exactly `operation`:
  * the store's write sends the named operation, which the main process
@@ -129,7 +152,7 @@ function rehydrateRoutedStores(): void {
   for (const baseline of [...routedBaselines.values()]) baseline.rehydrate();
 }
 
-function preferenceBaseline(name: string): PreferenceRecordValue | null {
+export function preferenceBaseline(name: string): PreferenceRecordValue | null {
   const before =
     routeBaseline?.name === name ? routeBaseline.before : undefined;
   if (before === undefined) return null;
@@ -246,7 +269,8 @@ function projectedEdit(
         : null;
       if (row === null) return edit;
       const chatId = composer
-        ? chatDraftAddressFromKey(address)?.chatId
+        ? chatDraftAddressFromKey(splitComposerDraftStorageKey(address).key)
+            ?.chatId
         : undefined;
       const draftId =
         chatId === undefined
@@ -721,7 +745,7 @@ function saveLocalOperation(
   }
 }
 
-function sendLocalEdit(
+export function sendLocalEdit(
   key: string,
   edit: PreferenceEdit,
 ): PreferenceSendResult {
@@ -768,6 +792,18 @@ let backend: PreferenceBackend = localStorageBackend;
  */
 let desktopBridge: DesktopPreferenceBridge | null = null;
 let desktopPreferences: DesktopPreferences | null = null;
+/** Resolves once this window's pending writes have been decided and projected. */
+export function pendingDesktopPreferenceWrites(
+  key: string,
+): Promise<void> | undefined {
+  return desktopPreferences?.pendingWrites(key);
+}
+
+/** Whether an ordinary write still awaits main's decision in this window. */
+export function desktopPreferenceWritePending(key: string): boolean {
+  return desktopPreferences?.writePending(key) === true;
+}
+
 /** Save a device edit when its result will replace another durable copy. */
 export async function saveDurableDeviceEdit(
   key: string,
@@ -1636,6 +1672,7 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly confirmedChains = new Map<string, Promise<unknown>>();
   /** Writes whose outcome a later record notice names. */
   private readonly outcomeWaiters = new Map<string, OutcomeWaiter>();
+  private readonly writeDrain = new Map<string, PromiseWithResolvers<void>>();
   private readonly servedWaiters: Array<() => void> = [];
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
@@ -1874,6 +1911,23 @@ class DesktopPreferences implements PreferenceBackend {
   private writeRecord(key: string, parsed: PreferenceRecordValue): void {
     const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
+    if (key === COMPOSER_DRAFTS_KEY && edit !== undefined) {
+      edit = {
+        ...edit,
+        fields: edit.fields.map((field) => {
+          if (
+            field.kind !== "set" ||
+            field.path.length !== 2 ||
+            field.path[0] !== "drafts"
+          )
+            return field;
+          const legacyComposerRow = observedLegacyComposerRow?.(field.path[1]);
+          return legacyComposerRow === undefined
+            ? field
+            : { ...field, legacyComposerRow };
+        }),
+      };
+    }
     if (edit?.fields.length === 0 && edit.operation === undefined) {
       if (
         this.heldLedger ||
@@ -1888,6 +1942,29 @@ class DesktopPreferences implements PreferenceBackend {
       { edit, listener, clearRevision: this.knownClear },
       parsed,
     );
+  }
+
+  writePending(key: string): boolean {
+    const copy = this.copies.get(key);
+    return (
+      copy !== undefined && (copy.inFlight.size > 0 || copy.heldEdits.size > 0)
+    );
+  }
+
+  pendingWrites(key: string): Promise<void> | undefined {
+    if (!this.writePending(key)) return undefined;
+    const current = this.writeDrain.get(key);
+    if (current !== undefined) return current.promise;
+    const drain = Promise.withResolvers<void>();
+    this.writeDrain.set(key, drain);
+    return drain.promise;
+  }
+
+  private releaseWriteDrain(key: string): void {
+    const drain = this.writeDrain.get(key);
+    if (drain === undefined || this.writePending(key)) return;
+    this.writeDrain.delete(key);
+    drain.resolve();
   }
 
   sendEdit = (
@@ -2147,6 +2224,7 @@ class DesktopPreferences implements PreferenceBackend {
                 rejected = 0;
               }
               this.settle(key, copy, requestId, result.record);
+              this.releaseWriteDrain(key);
               if (result.saved && clearRevision !== this.knownClear) {
                 // Saved, then cleared: the record this window holds is not it.
                 ended();
@@ -2173,6 +2251,7 @@ class DesktopPreferences implements PreferenceBackend {
                 });
               rejected += 1;
               this.settle(key, copy, requestId, null);
+              this.releaseWriteDrain(key);
               retry();
             },
           );
@@ -2225,6 +2304,7 @@ class DesktopPreferences implements PreferenceBackend {
           this.receiveAccount(change, change.id.accountId);
         } else {
           this.receiveRecord(change.id, change.record);
+          this.releaseWriteDrain(change.id.key);
         }
         return;
       default: {
@@ -2259,17 +2339,22 @@ class DesktopPreferences implements PreferenceBackend {
     this.heardReset(DEVICE_PREFERENCE_KEYS);
     this.announceClear(revision);
     for (const key of DEVICE_PREFERENCE_KEYS) {
-      if (!advanced.includes(key)) notify(key, "changed");
+      if (advanced.has(key)) continue;
+      notify(key, "changed");
+      const copy = this.copies.get(key);
+      if (copy && copy.served !== null && DRAFT_KEYS.has(key))
+        this.rehydrateDraftProjection(key);
     }
+    for (const key of DEVICE_PREFERENCE_KEYS) this.releaseWriteDrain(key);
     this.releaseLedger();
+    this.releaseServedWaiters();
   }
 
   /**
-   * End what this window holds from before the clear `revision`: held
-   * writes and edits, Local Storage copies, and every record the clear
-   * advanced past, whose keys it returns for the caller to reset.
+   * Retire old writes and stage the records that survived Clear, before the
+   * caller resets and rehydrates the stores.
    */
-  private retireBeforeClear(revision: number): string[] {
+  private retireBeforeClear(revision: number): Set<string> {
     this.clearNotices += 1;
     // Every held write from before this clear began under an earlier one.
     for (const write of this.heldDeviceWrites.splice(0)) write.drop();
@@ -2281,31 +2366,34 @@ class DesktopPreferences implements PreferenceBackend {
     for (const key of ACCOUNT_PREFERENCE_KEYS)
       removeFromLocalStorage(accountNameOf(key, ANONYMOUS_BUCKET).name);
     if (this.owner.admissionId === null) notifyAccountReset();
-    const advanced: string[] = [];
+    const advanced = new Set<string>();
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
       // Storage is emptied there, edits made before this notice included, and
       // is the main process's from now on, so later edits outlive the sweep.
       if (this.localKeys.delete(key)) removeFromLocalStorage(key);
       const copy = this.copyOf(key);
-      if (copy.held !== null && copy.held.revision <= revision) {
-        copy.held = null;
-      }
+      const held = copy.held;
+      copy.held = null;
       this.dropHeldEdits(copy);
-      // Every own write still unanswered was made under an earlier clear, so
-      // main refuses it: none stays on what this window shows.
+      // Main refuses unanswered own writes made under the old clear.
       copy.sentEdits.clear();
-      if (revision > copy.revision) {
+      copy.inFlight.clear();
+      // Stage all surviving records before any store resets or rehydrates.
+      if (
+        held !== null &&
+        held.revision > revision &&
+        (held.revision > copy.revision ||
+          (held.revision === copy.revision && held.draftProjection === true))
+      ) {
+        this.acceptServedRecord(key, copy, held);
+      } else if (revision > copy.revision) {
         this.reconcilingRecords.delete(key);
         copy.revision = revision;
-        copy.value = null;
         copy.served = null;
-        advanced.push(key);
-      } else {
-        // A record written after the clear reached this window first: it
-        // shows that record as main served it, before any store reads it.
-        copy.value = copy.served;
+        advanced.add(key);
       }
+      copy.value = copy.served;
     }
     return advanced;
   }
@@ -2965,6 +3053,7 @@ class DesktopPreferences implements PreferenceBackend {
     call(requestId).then(
       (record) => {
         this.settle(key, copy, requestId, record);
+        this.releaseWriteDrain(key);
       },
       (error: unknown) => {
         console.warn("[preferences] a write failed", {
@@ -2972,6 +3061,7 @@ class DesktopPreferences implements PreferenceBackend {
           error: loggableDesktopStateIpcError(error),
         });
         this.settle(key, copy, requestId, null);
+        this.releaseWriteDrain(key);
       },
     );
   }
@@ -2984,8 +3074,8 @@ class DesktopPreferences implements PreferenceBackend {
     requestId: string,
     record: PreferenceRecord | null,
   ): void {
+    if (!copy.inFlight.delete(requestId)) return;
     if (record !== null) hold(copy, record);
-    copy.inFlight.delete(requestId);
     if (copy.inFlight.size > 0) return;
     const held = copy.held;
     copy.held = null;
@@ -3028,17 +3118,28 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     const wasReconciling = this.reconcilingRecords.has(key);
-    if (record.reconciling === true) this.reconcilingRecords.add(key);
-    else this.reconcilingRecords.delete(key);
-    copy.revision = record.revision;
-    copy.served = formOf(record.value);
+    this.acceptServedRecord(key, copy, record);
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
     if (wasReconciling && record.reconciling !== true)
       this.releaseServedWaiters();
-    if (record.draftProjection !== true || this.copies.get(key) !== copy)
-      return;
+    if (record.draftProjection === true && this.copies.get(key) === copy)
+      this.rehydrateDraftProjection(key);
+  }
+
+  private acceptServedRecord(
+    key: string,
+    copy: PreferenceCopy,
+    record: PreferenceRecord,
+  ): void {
+    if (record.reconciling === true) this.reconcilingRecords.add(key);
+    else this.reconcilingRecords.delete(key);
+    copy.revision = record.revision;
+    copy.served = formOf(record.value);
+  }
+
+  private rehydrateDraftProjection(key: string): void {
     const previous = projectingDraftRecord;
     projectingDraftRecord = key;
     try {

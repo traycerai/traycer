@@ -9,6 +9,7 @@ import {
   type Dispatch,
   HOST,
   THREAD_TARGET,
+  bodyText,
   created,
   doc,
   rig,
@@ -45,7 +46,7 @@ describe("a refused or unconfirmed first Send", () => {
       code: "local-store-unavailable",
     });
     expect(after.destination).toBeNull();
-    expect(after.content).toEqual(doc("hello"));
+    expect(bodyText(r, draft)).toEqual(doc("hello"));
     expect(after.submission?.request.chatId).toBe(draft.chatId);
   });
 
@@ -105,13 +106,10 @@ describe("a refused or unconfirmed first Send", () => {
     "takes the existing thread an anchored message was %s to as its destination",
     async (resolution) => {
       const r = await rig();
-      const created1 = await r.store.createChatDraft(
-        {
-          ...BOT_TARGET,
-          thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
-        },
-        null,
-      );
+      const created1 = await r.store.createChatDraft({
+        ...BOT_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      });
       const draft = await stored(r, created1);
 
       await sendOf(r, draft, () =>
@@ -214,7 +212,7 @@ describe("a refused or unconfirmed first Send", () => {
       const after = await stored(r, draft);
       expect(after.issue).toMatchObject({ retryable, code });
       expect(after.destination).toBeNull();
-      expect(after.content).toEqual(doc("hello"));
+      expect(bodyText(r, draft)).toEqual(doc("hello"));
       if (!retryable) {
         expect(after.issue?.message).toBeTruthy();
         expect(after.issue?.message).not.toMatch(

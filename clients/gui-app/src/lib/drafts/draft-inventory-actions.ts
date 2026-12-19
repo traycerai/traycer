@@ -12,6 +12,13 @@ import {
 } from "./draft-mirror-write-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
+import { toast } from "sonner";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
+import { displayTitle } from "@/lib/display-title";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { prefixedThreadTitle } from "@/lib/bots-in-tasks/thread-title";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { openChatDraftForOpening } from "@/stores/task-bots/chat-draft-store";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -60,7 +67,11 @@ import {
 import {
   applyComposerHostDeleteAtAddress,
   applyComposerHostDocument,
+  currentComposerAccountId,
   readComposerDraftSnapshot,
+  persistComposerDraftDiscard,
+  recordPendingSubmittedDraftDelete,
+  restoreDeletedComposerDraft,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
@@ -118,8 +129,13 @@ function untilCleared(
   undo: (press: WritePress) => boolean,
 ): (press: WritePress) => boolean {
   const offeredAt = preferenceStorage.writeClearRevision();
+  const offeredOwner = currentComposerAccountId();
+  const offeredLifetime = captureAccountWriteLifetime();
   return (press) =>
-    preferenceStorage.writeClearRevision() === offeredAt && undo(press);
+    preferenceStorage.writeClearRevision() === offeredAt &&
+    currentComposerAccountId() === offeredOwner &&
+    accountWriteLifetimeCurrent(offeredLifetime) &&
+    undo(press);
 }
 
 export type DraftRowDeleteOutcome =
@@ -197,6 +213,93 @@ export function openChatDraftRow(
     undefined,
   );
   return true;
+}
+
+/**
+ * Open an unsent New bot or New thread from the list: its tab on this
+ * device, with the ids its opening froze, so a Send here creates the same
+ * chat any other device would. Once that chat exists in an open task, the
+ * row is the chat's own draft and opens as the chat.
+ */
+export function openOpeningDraftRow(
+  navigate: NavigateFn,
+  row: {
+    readonly chatId: string;
+    readonly epicId: string;
+    readonly epicTitle: string | null;
+    readonly chatTitle: string | null;
+    readonly ownerHostId: string | null;
+    readonly opening: DraftOpening;
+    readonly accountId: string | null | undefined;
+  },
+): void {
+  const chats = getOpenEpicRegistry().peek(row.epicId)?.store.getState()
+    .chats.byId;
+  const userId = currentComposerAccountId();
+  const hostId = row.ownerHostId;
+  if (userId === null || row.accountId !== userId) return;
+  if ((chats && Object.hasOwn(chats, row.chatId)) || !hostId) {
+    openChatDraftRow(navigate, row);
+    return;
+  }
+  const lifetime = captureAccountWriteLifetime();
+  void openChatDraftForOpening(
+    { userId, epicId: row.epicId, hostId },
+    row.chatId,
+    row.opening,
+  )
+    .then((draft) => {
+      if (
+        currentComposerAccountId() !== userId ||
+        !accountWriteLifetimeCurrent(lifetime)
+      ) {
+        return;
+      }
+      const prefix = draft.fork?.titlePrefix ?? null;
+      const title =
+        prefix === null
+          ? (draft.anchorTitle ?? "")
+          : prefixedThreadTitle(
+              prefix,
+              extractPlainTextFromComposerJSONContent(
+                readComposerDraftSnapshot({
+                  epicId: draft.epicId,
+                  chatId: draft.chatId,
+                }).content,
+              ),
+            );
+      activateTabIntent(
+        navigate,
+        resourceEpicTabIntent({
+          epicId: row.epicId,
+          tabId: null,
+          name: row.epicTitle ?? undefined,
+          focus: {
+            focusedAt: undefined,
+            focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
+            focusThreadId: undefined,
+            migrationSource: undefined,
+          },
+          preparation: {
+            kind: "open-tile",
+            gesture: "explicit",
+            node: {
+              type: "chat-draft",
+              id: draft.id,
+              instanceId: uuidv4(),
+              hostId,
+              name: displayTitle(title, row.opening.thread ? "thread" : "bot"),
+            },
+          },
+          includeNestedFocus: true,
+        }),
+        undefined,
+      );
+    })
+    .catch(() =>
+      toast.error("Couldn't open the draft on this device. Try again."),
+    );
 }
 
 /**
@@ -548,24 +651,38 @@ export function deleteComposerDraftRow(
 ): DraftRowDeleteOutcome {
   const address = { epicId: row.epicId, chatId: row.chatId };
   const before = readComposerDraftSnapshot(address);
+  if (before.draftId !== row.draftId) return { deleted: false };
+  if (!persistComposerDraftDiscard(address, before))
+    return { deleted: false, busy: true };
+  const live = readComposerDraftSnapshot(address);
+  if (live.draftId !== null && live.draftId !== row.draftId)
+    return { deleted: false };
   const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
-  // Retire the id before any host round trip: `clearDraft` keeps it, so an
-  // edit typed in that chat meanwhile would re-dirty the very id about to be
-  // tombstoned. Fenced first, the next edit mints a fresh id and host row.
-  // A foreign row records no pending DELETE - it is retracted, not deleted.
-  store.fenceAndDetachSubmittedDraft(
-    address,
-    row.draftId,
-    row.foreign ? null : row.ownerHostId,
-  );
+  if (live.draftId === row.draftId) {
+    store.clearDraft(address);
+    // Retire the id before the host request so the next edit gets a new id.
+    store.fenceAndDetachSubmittedDraft(
+      address,
+      row.draftId,
+      row.foreign ? null : row.ownerHostId,
+    );
+  } else if (!row.foreign && row.ownerHostId !== null) {
+    // Main may have projected the durable discard before this window cleared.
+    recordPendingSubmittedDraftDelete(row.draftId, row.ownerHostId);
+  }
   // Undo may restore only this cleared buffer, never a later edit.
   const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign
     ? null
     : untilCleared((press) => {
-        if (readComposerDraftSnapshot(address) !== cleared) return false;
-        restoreComposerDraft(address, before, {
+        const after = restoreDeletedComposerDraft(
+          address,
+          cleared,
+          before,
+          row.ownerHostId,
+        );
+        if (after === null) return false;
+        publishRestoredComposer(address, after, {
           hostId: row.ownerHostId,
           client,
           press,
@@ -614,21 +731,12 @@ export function deleteComposerDraftRow(
 }
 
 /**
- * Put a deleted chat draft back in its composer, and - when that composer is
- * not mounted - on its owner host.
- *
- * `replaceDraft` alone is not enough for an unmounted chat. The fence dropped
- * the row's identity, so the restore mints a fresh `draftId` with no owner,
- * and nothing routes it: `routeLocalEdit` and the dirty-write collector both
- * resolve a chat draft through `composerHostByDraftKey`, which only a mounted
- * composer writes. The row would then be invisible to the drafts list (it
- * requires an owner host) and would never reach the host at all. So the
- * replacement write goes out here, and the host's answer is what restores
- * `ownerHostId` / `origin` / `hostRevision`.
+ * A restored draft has a durable route. If a live mirror cannot flush it,
+ * try the direct host client and leave the row dirty on a failure.
  */
-function restoreComposerDraft(
+function publishRestoredComposer(
   address: ChatDraftAddress,
-  before: DraftState,
+  after: DraftState,
   owner: {
     readonly hostId: string | null;
     readonly client: DraftClient;
@@ -636,14 +744,12 @@ function restoreComposerDraft(
   },
 ): void {
   const { hostId: ownerHostId, client, press } = owner;
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(address, before.content, before.selection);
   if (ownerHostId === null || client === null) return;
-  // A mounted composer's own session already took the restore through
-  // `notifyDraftLocalEdit`; a second upsert here would race its flush.
-  if (composerBoundHostId(address) !== null) return;
-  const after = readComposerDraftSnapshot(address);
+  if (
+    hasDraftMirrorSession(ownerHostId) ||
+    composerBoundHostId(address) !== null
+  )
+    return;
   if (after.draftId === null) return;
   void publishRestoredDraft(
     { hostId: ownerHostId, client, press },
@@ -664,9 +770,13 @@ function restoreComposerDraft(
       workspace: null,
       closed: false,
       supersedes: after.supersedes,
+      opening: after.opening ?? null,
     }),
     applyComposerHostDocument,
-    () => composerBoundHostId(address) === null,
+    () =>
+      !hasDraftMirrorSession(ownerHostId) &&
+      composerBoundHostId(address) === null &&
+      readComposerDraftSnapshot(address).draftId === after.draftId,
   );
 }
 
@@ -729,13 +839,24 @@ async function publishRestoredDraft(
  * session for that host mounts next to retry.
  */
 function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
+  const lifetime = captureAccountWriteLifetime();
+  const owner = currentComposerAccountId();
+  const stillCurrent = (): boolean =>
+    currentComposerAccountId() === owner &&
+    accountWriteLifetimeCurrent(lifetime);
   void answer.then(
     () => {
-      useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      if (stillCurrent()) {
+        useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      }
     },
     (error: unknown) => {
       if (isDraftsCapabilityMissing(error)) {
-        useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+        if (stillCurrent()) {
+          useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftId);
+        }
         return;
       }
       appLogger.warn("[drafts] direct chat draft delete failed", {
@@ -864,6 +985,7 @@ function restoreNewChatDraft(
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,
+      opening: null,
     }),
     applyNewChatHostDocument,
     () => newChatBoundHostId(epicId) === null,

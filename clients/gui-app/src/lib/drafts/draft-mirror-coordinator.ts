@@ -78,8 +78,8 @@ import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
   DRAFT_LIST_OPTIONS,
+  draftUpsertDispatchOptions,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -118,12 +118,16 @@ import {
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
+  composerAccountIdOf,
+  currentComposerAccountId,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
+  noteComposerDraftRouteHost,
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   pendingSubmittedDraftDeletesForHost,
   readComposerDraftSnapshot,
+  setComposerBoundHostReader,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -305,8 +309,39 @@ export function subscribeDraftsCloudScope(listener: () => void): () => void {
   };
 }
 
-/** Keyed by `chatDraftKey`: a chat's draft in one task. */
-const composerHostByDraftKey = new Map<string, string>();
+interface ComposerHostBinding {
+  accountId: string | null;
+  readonly hostId: string;
+}
+
+/** Bindings move by identity when an initially signed-out composer is adopted. */
+const composerHostByAccount = new Map<
+  string | null,
+  Map<string, ComposerHostBinding>
+>();
+
+function composerHostMapFor(
+  accountId: string | null,
+): Map<string, ComposerHostBinding> {
+  let map = composerHostByAccount.get(accountId);
+  if (map === undefined) {
+    map = new Map();
+    composerHostByAccount.set(accountId, map);
+  }
+  return map;
+}
+
+function adoptEarlyComposerBindings(accountId: string): void {
+  const early = composerHostByAccount.get(null);
+  if (early === undefined) return;
+  const target = composerHostMapFor(accountId);
+  for (const [key, binding] of early) {
+    if (target.has(key)) continue;
+    binding.accountId = accountId;
+    target.set(key, binding);
+  }
+  composerHostByAccount.delete(null);
+}
 const interviewHostByKey = new Map<string, string>();
 /**
  * Live binds per `(task, chat, block, host)`. Two duplicate views of the same
@@ -627,20 +662,27 @@ async function retireStashSourceRow(document: DraftDocument): Promise<void> {
 export function bindComposerDraftHost(
   address: ChatDraftAddress,
   hostId: string,
-): void {
-  composerHostByDraftKey.set(chatDraftKey(address), hostId);
+): () => void {
+  const key = chatDraftKey(address);
+  const binding = { accountId: currentComposerAccountId(), hostId };
+  composerHostMapFor(binding.accountId).set(key, binding);
+  noteComposerDraftRouteHost(address, hostId);
+  return () => {
+    const targetMap = composerHostByAccount.get(binding.accountId);
+    if (targetMap?.get(key) === binding) targetMap.delete(key);
+  };
 }
 
 /**
- * Host a mounted composer bound this chat's draft to, or `null` when no
- * composer for it is mounted here. The sibling of `newChatBoundHostId`, and
- * the drafts list's test for "will an edit to this row be routed at all":
- * `routeLocalEdit` and the dirty-write collector both resolve a chat draft
- * through this map alone, so an unbound chat's restored row needs an explicit
- * upsert rather than a notice nothing acts on.
+ * Host a mounted composer bound this chat's draft to under the active account,
+ * or `null` when no composer for it is mounted here.
  */
 export function composerBoundHostId(address: ChatDraftAddress): string | null {
-  return composerHostByDraftKey.get(chatDraftKey(address)) ?? null;
+  return (
+    composerHostByAccount
+      .get(currentComposerAccountId())
+      ?.get(chatDraftKey(address))?.hostId ?? null
+  );
 }
 
 export function unbindComposerDraftHost(
@@ -648,8 +690,9 @@ export function unbindComposerDraftHost(
   hostId: string,
 ): void {
   const key = chatDraftKey(address);
-  if (composerHostByDraftKey.get(key) === hostId) {
-    composerHostByDraftKey.delete(key);
+  const map = composerHostByAccount.get(currentComposerAccountId());
+  if (map?.get(key)?.hostId === hostId) {
+    map.delete(key);
   }
 }
 
@@ -896,7 +939,14 @@ const sink: DraftMirrorSink = {
   },
   dropAbsentFromList(hostId, listedIds) {
     dropLandingAbsentFromList(hostId, listedIds);
-    dropComposerAbsentFromList(hostId, listedIds, composerHostByDraftKey);
+    const bindings = composerHostByAccount.get(currentComposerAccountId());
+    dropComposerAbsentFromList(
+      hostId,
+      listedIds,
+      new Map(
+        Array.from(bindings ?? [], ([key, binding]) => [key, binding.hostId]),
+      ),
+    );
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
   },
@@ -1661,6 +1711,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     workspace: draft.workspace,
     closed,
     supersedes: draft.supersedes,
+    opening: null,
   });
 }
 
@@ -1673,7 +1724,9 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
-    if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
+    const targetHostId =
+      composerBoundHostId(address) ?? draft.routeHostId ?? draft.ownerHostId;
+    if (targetHostId !== hostId) continue;
     if (draft.draftId === null) continue;
     out.push({
       generation: draft.generation,
@@ -1693,6 +1746,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         workspace: null,
         closed: false,
         supersedes: draft.supersedes,
+        opening: draft.opening ?? null,
       }),
     });
   }
@@ -1743,6 +1797,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         workspace: patch.workspace,
         closed: false,
         supersedes: null,
+        opening: null,
       }),
     });
   }
@@ -1764,7 +1819,12 @@ function hostIdForDraft(draftId: string): string | null {
   }
   const composerAddress = findComposerDraftAddressByDraftId(draftId);
   if (composerAddress !== null) {
-    return composerHostByDraftKey.get(chatDraftKey(composerAddress)) ?? null;
+    const draft = readComposerDraftSnapshot(composerAddress);
+    return (
+      composerBoundHostId(composerAddress) ??
+      draft.routeHostId ??
+      draft.ownerHostId
+    );
   }
   const interview = findInterviewByDraftId(draftId);
   if (interview !== null) {
@@ -1936,6 +1996,7 @@ setDraftLocalEditListener(routeLocalEdit);
 setDraftLocalDeleteListener(routeLocalDelete);
 setDraftLocalFlushListener(routeLocalFlush);
 setLandingPlacementHostReader(() => landingAdoptionHostId);
+setComposerBoundHostReader(composerBoundHostId);
 
 export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
@@ -2084,7 +2145,7 @@ export function upsertMirroredDraft(
     "drafts.upsert",
     { draft },
     {
-      ...RELEASED_DRAFT_UPSERT_OPTIONS,
+      ...draftUpsertDispatchOptions(draft),
       signal,
       dispatchSignal,
     },
@@ -2269,10 +2330,14 @@ function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
 }
 
 useAuthStore.subscribe((state, previous) => {
-  const accountId = state.contextMetadata?.userId ?? null;
-  const previousAccountId = previous.contextMetadata?.userId ?? null;
+  const accountId = composerAccountIdOf(state);
+  const previousAccountId = composerAccountIdOf(previous);
   if (accountId === previousAccountId) return;
+  if (previousAccountId === null && accountId !== null) {
+    adoptEarlyComposerBindings(accountId);
+  }
   draftMirrorAccountLifetime += 1;
+  deletedComposerLines.clear();
   if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
   endDraftMirrorWrites();
@@ -2355,7 +2420,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   applyingDraftIds.clear();
   deletedComposerLines.clear();
   cloudScopeIdByHost.clear();
-  composerHostByDraftKey.clear();
+  composerHostByAccount.clear();
   interviewHostByKey.clear();
   interviewBindingRefs.clear();
   newChatHostByEpicId.clear();
@@ -2389,6 +2454,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   setDraftLocalDeleteListener(routeLocalDelete);
   setDraftLocalFlushListener(routeLocalFlush);
   setLandingPlacementHostReader(() => landingAdoptionHostId);
+  setComposerBoundHostReader(composerBoundHostId);
 }
 
 export function draftMirrorSessionCountForTests(): number {
@@ -2398,9 +2464,18 @@ export function draftMirrorSessionCountForTests(): number {
 export async function submitComposerDraft(
   address: ChatDraftAddress,
 ): Promise<void> {
+  await submitComposerDraftOnHost(address, null);
+}
+
+export async function submitComposerDraftOnHost(
+  address: ChatDraftAddress,
+  fallbackHostId: string | null,
+): Promise<void> {
   const before = readComposerDraftSnapshot(address);
   const hostId =
-    before.draftId === null ? null : hostIdForDraft(before.draftId);
+    before.draftId === null
+      ? null
+      : (hostIdForDraft(before.draftId) ?? fallbackHostId);
   const store = useComposerDraftStore.getState();
   store.clearDraft(address);
   if (before.draftId === null || hostId === null) return;
@@ -2430,10 +2505,16 @@ export async function submitComposerDraft(
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
     store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
-    await retractDraftThroughHost(hostId, before.supersedes);
   }
   if (foreign) {
     store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
+  }
+  const stillCurrent = captureDraftMirrorApplyLifetime();
+  if (before.supersedes !== null) {
+    await retractDraftThroughHost(hostId, before.supersedes);
+  }
+  if (!stillCurrent()) return;
+  if (foreign) {
     await retractDraftThroughHost(hostId, before.draftId);
     return;
   }
@@ -2455,10 +2536,11 @@ export async function retrySubmittedDraftDelete(
   if (pending === null) return;
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
+  const stillCurrent = captureDraftMirrorApplyLifetime();
   const outcome = pending.retract
     ? await session.retractOnHostOutcome(draftId)
     : await session.deleteOnHostOutcome(draftId, null);
-  if (outcome !== "failed") {
+  if (outcome !== "failed" && stillCurrent()) {
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   }
 }

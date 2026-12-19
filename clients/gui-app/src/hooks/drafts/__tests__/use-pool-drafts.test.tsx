@@ -10,11 +10,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  POOL_HOST_ID,
-  poolHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import * as hostRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
@@ -39,7 +35,7 @@ import {
   OWNER_HOST_ID,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { DraftDocument } from "@traycer/protocol/host";
 import { isPoolDraftRow, type PoolDraft } from "@/lib/drafts/pool-drafts";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
@@ -64,7 +60,15 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
-const surface = vi.hoisted(() => ({ client: null as object | null }));
+import {
+  chatDraft,
+  installSurface,
+  openingFixture,
+  openings,
+  surface,
+  withPool,
+} from "@/lib/drafts/__tests__/opening-pool-test-support";
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({ hostClient: surface.client }),
@@ -77,48 +81,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
-
-function chatDraft(): PoolDraft {
-  const draft = composerDocument("draft-1", 1, {
-    epicId: "epic-1",
-    chatId: "chat-1",
-  });
-  if (draft.kind !== "chat-composer") throw new Error("fixture kind");
-  return draft;
-}
-
-/**
- * A surface client bound to `activeHostId` (another computer, or none while
- * the cloud serves). Only the pool requester it hands out may answer.
- */
-function installSurface(activeHostId: string | null) {
-  const surfaceRequest = vi.fn();
-  const answers: Record<string, unknown> = {
-    "drafts.list": { drafts: [chatDraft()], scopeId: "scp_test" },
-    "drafts.delete": { deleted: true },
-  };
-  // An upsert echoes the draft it was given, as the pool does.
-  const poolRequest = vi.fn(
-    (method: string, params: { readonly draft?: DraftWrite }) =>
-      Promise.resolve(
-        method === "drafts.upsert"
-          ? { draft: { ...chatDraft(), ...params.draft } }
-          : (answers[method] ?? {}),
-      ),
-  );
-  const headRequest = vi.fn();
-  const requestUser = vi.fn(() => "viewer");
-  surface.client = {
-    getActiveHostId: () => activeHostId,
-    createRequesterForHostId: (hostId: string | null) => ({
-      getActiveHostId: () => hostId,
-      getRequestContextUserId: requestUser,
-      requestAsVersion: hostId === POOL_HOST_ID ? poolRequest : surfaceRequest,
-      requestWithSignal: hostId === POOL_HOST_ID ? headRequest : surfaceRequest,
-    }),
-  };
-  return { surfaceRequest, poolRequest, headRequest, answers, requestUser };
-}
 
 function newChatPoolDraft(
   draftId: string,
@@ -159,14 +121,6 @@ function seedNewChatMirror(
       },
     },
   });
-}
-
-function withPool(present: boolean): void {
-  vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
-    hostRouting.createHostRpcTierPlan(
-      present ? poolHostDirectoryEntry("wss://pool.example.invalid/rpc") : null,
-    ),
-  );
 }
 
 function headRecord(hostLocal: {
@@ -814,6 +768,21 @@ describe("pool drafts hooks", () => {
         AnalyticsEvent.DraftDeleted,
         expect.anything(),
       );
+    },
+  );
+
+  it.each(openings)(
+    "enables offline edits for $chip",
+    async ({ chip, thread }) => {
+      withPool(true);
+      const { headRequest, answers } = installSurface(null);
+      const { draft, outcome } = await openingFixture(thread);
+      answers["drafts.list"] = { drafts: [draft], scopeId: "scp_test" };
+      headRequest.mockResolvedValue({ outcome });
+      const row = await listedRow();
+      expect(row).toMatchObject({ chatTitle: chip, opening: draft.opening });
+      const hook = renderHook(() => usePoolDraftEditableHere(row), { wrapper });
+      await waitFor(() => expect(hook.result.current).toBe(true));
     },
   );
 

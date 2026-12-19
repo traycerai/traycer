@@ -53,7 +53,9 @@ export function draftDocumentFromCloudHead(
   }
   return {
     ...common,
-    kind: record.surfaceKind,
+    ...(record.surfaceKind === "chat-composer"
+      ? { kind: record.surfaceKind, opening: null }
+      : { kind: record.surfaceKind }),
     portable: record.portable,
   };
 }

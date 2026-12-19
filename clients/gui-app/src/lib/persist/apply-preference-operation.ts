@@ -1,3 +1,4 @@
+import { claimLegacyComposerRow } from "@traycer-clients/shared/draft-entry-operations";
 import { isAccountPreferenceOperation } from "@traycer-clients/shared/account-preference-operations";
 import type {
   PreferenceEdit,
@@ -18,7 +19,22 @@ export function preferenceEditOutcome(
 ): PreferenceOperationOutcome {
   const { operation } = edit;
   if (operation === undefined || isAccountPreferenceOperation(operation)) {
-    return applyAccountPreferenceOperationOutcome(record, edit);
+    let live = record;
+    for (const field of edit.fields) {
+      if (field.kind === "delete" || field.legacyComposerRow === undefined)
+        continue;
+      if (field.path.length !== 2 || field.path[0] !== "drafts") {
+        return { kind: "refused", reason: "invalid-composer-claim" };
+      }
+      live = claimLegacyComposerRow(
+        live,
+        field.path[1],
+        field.legacyComposerRow,
+      );
+      if (live === null)
+        return { kind: "refused", reason: "legacy-composer-changed" };
+    }
+    return applyAccountPreferenceOperationOutcome(live, edit);
   }
   return applyDevicePreferenceOperation(record, edit.version, operation);
 }

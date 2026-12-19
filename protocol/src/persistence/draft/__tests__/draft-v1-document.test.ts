@@ -17,6 +17,7 @@ import {
   type DraftHeadRecord,
 } from "@traycer/protocol/persistence/draft/index";
 import {
+  draftComposerHeadSchemaV12,
   draftComposerPortableSchema,
   draftHeadSchema,
 } from "@traycer/protocol/persistence/draft/schemas";
@@ -29,6 +30,11 @@ import {
   persistenceRecordRegistry,
   type DraftHead,
 } from "@traycer/protocol/persistence/registry";
+
+import {
+  decodeOrdinaryDraftHeadDocument,
+  serializeDraftHeadDocumentV12,
+} from "@traycer/protocol/persistence/draft/document";
 
 const EMPTY_DOC = {
   type: "doc",
@@ -78,6 +84,47 @@ const COMPOSER_HEAD: DraftHeadRecord = {
   },
   hostLocal: HOST_LOCAL,
 };
+
+describe("an opening belongs only to an addressed chat composer", () => {
+  const target = { epicId: "e1", chatId: "c1", blockId: null };
+  const head = draftComposerHeadSchemaV12.parse({
+    ...COMPOSER_HEAD,
+    schemaVersion: { major: 1, minor: 2 },
+    surfaceKind: "chat-composer",
+    target,
+    hostLocal: { ...HOST_LOCAL, handsBackPoolEdits: true },
+    opening: {
+      messageId: "message-1",
+      clientActionId: "action-1",
+      thread: null,
+      fork: null,
+    },
+  });
+
+  it("round-trips the opening and address", () => {
+    expect(
+      decodeOrdinaryDraftHeadDocument(serializeDraftHeadDocumentV12(head)),
+    ).toEqual({ status: "ok", record: head });
+  });
+
+  it.each([
+    { surfaceKind: "landing" },
+    { surfaceKind: "new-chat" },
+    { kind: "interview" },
+    { kind: "prompt-stash" },
+    { target: { ...target, epicId: null } },
+    { target: { ...target, chatId: null } },
+    { target: { ...target, blockId: "b1" } },
+  ])("rejects %j", (change) => {
+    const invalid = { ...head, ...change };
+    expect(draftComposerHeadSchemaV12.safeParse(invalid).success).toBe(false);
+    expect(
+      decodeOrdinaryDraftHeadDocument(
+        JSON.stringify({ ...invalid, [DRAFT_HEAD_PARTS_KEY]: [] }),
+      ),
+    ).toMatchObject({ status: "corrupt", reason: "schema-rejected" });
+  });
+});
 
 const INTERVIEW_HEAD: DraftHeadRecord = {
   dialect: DRAFT_HEAD_DIALECT,

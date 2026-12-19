@@ -87,6 +87,7 @@ it("drops the queued modal write even while both notifications of an accepted Cl
                   workspace: patch.workspace,
                   closed: false,
                   supersedes: null,
+                  opening: null,
                 }),
               },
             ];
