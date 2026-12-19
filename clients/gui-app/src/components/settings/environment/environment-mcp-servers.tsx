@@ -7,7 +7,9 @@ import {
   SetForOneHostButton,
 } from "./environment-host-controls";
 import {
+  EnvironmentConnectorOverridesContext,
   diffingHostIdsForKeySuffix,
+  resolveConnectorRowProviderId,
   useEnvironmentOverrideHosts,
   type EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
@@ -610,14 +612,28 @@ function ListedConnectorRow(props: {
   const held = model.uncertain || props.actionsHeld;
   const service = model.service;
   const hasToolsServer = service === undefined || service.tools !== null;
-  const diffingIds = hasToolsServer
+  const rawDiffingIds = hasToolsServer
     ? diffingHostIdsForKeySuffix(
         props.overrideSummary,
         ["mcp_server_toggle"],
         `:${props.server.serverId}`,
       )
     : [];
+  const confirmedMemberIds = new Set(
+    props.overrideHosts.map((host) => host.hostId),
+  );
+  const diffingIds = props.pool
+    ? rawDiffingIds.filter((id) => confirmedMemberIds.has(id))
+    : rawDiffingIds;
   const displayName = connectorDisplayName(props.server);
+  const targetProviderId =
+    diffingIds.length > 0
+      ? resolveConnectorRowProviderId(
+          props.overrideSummary,
+          diffingIds[0],
+          props.server.serverId,
+        )
+      : null;
   const fence: GuardedConnectorFence | null =
     service === undefined
       ? null
@@ -644,7 +660,7 @@ function ListedConnectorRow(props: {
             hosts={props.overrideHosts}
             diffingHostIds={diffingIds}
             tab="providers"
-            providerId={null}
+            providerId={targetProviderId}
             segment="connectors"
             focusKey={props.server.serverId}
             returnTo={{
@@ -1665,31 +1681,40 @@ function EnvironmentMcpServers({
       </McpPage>
     );
   }
+  const toolBackedConnectors = buildToolBackedConnectorNames(
+    query.data,
+    combined.rows,
+    combinedUnavailable,
+  );
   return (
     <McpPage
       headerAction={
-        <SetForOneHostButton
-          tab="providers"
-          providerId={null}
-          segment="connectors"
-          focusKey={null}
-          returnTo={{
-            section: "mcp-servers",
-            label: "Connectors",
-            providerId: null,
-          }}
-          scope={{
-            kinds: ["mcp_server_toggle", "host_mcp_server"],
-            exactKey: null,
-            keyPrefix: null,
-            keys: null,
-            envOs: null,
-          }}
-          hostFilterLabel="Connectors"
-          providerOff={false}
-          providerDisplayName={null}
-          selectedOs="any"
-        />
+        <EnvironmentConnectorOverridesContext.Provider
+          value={toolBackedConnectors}
+        >
+          <SetForOneHostButton
+            tab="providers"
+            providerId={null}
+            segment="connectors"
+            focusKey={null}
+            returnTo={{
+              section: "mcp-servers",
+              label: "Connectors",
+              providerId: null,
+            }}
+            scope={{
+              kinds: ["mcp_server_toggle", "host_mcp_server"],
+              exactKey: null,
+              keyPrefix: null,
+              keys: null,
+              envOs: null,
+            }}
+            hostFilterLabel="Connectors"
+            providerOff={false}
+            providerDisplayName={null}
+            selectedOs="any"
+          />
+        </EnvironmentConnectorOverridesContext.Provider>
       }
     >
       <section className="flex flex-col gap-3" aria-label="Connectors">
@@ -2017,6 +2042,26 @@ function catalogueLabel(server: EnvironmentMcpServer): string | null {
 
 function connectorDisplayName(server: EnvironmentMcpServer): string {
   return catalogueLabel(server) ?? server.name;
+}
+
+function buildToolBackedConnectorNames(
+  listed: readonly EnvironmentMcpServer[],
+  services: readonly EnvironmentConnectorSummary[],
+  servicesUnavailable: boolean,
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const server of listed) {
+    const model = listedConnectorModel(
+      server,
+      services,
+      servicesUnavailable,
+      listed,
+    );
+    if (model.service === undefined || model.service.tools !== null) {
+      names.set(server.serverId, connectorDisplayName(server));
+    }
+  }
+  return names;
 }
 
 function availableConnectorName(id: string, names: readonly string[]): string {

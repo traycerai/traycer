@@ -10,16 +10,42 @@ import {
   hostOsOfPlatform,
   type HostOs,
 } from "@traycer/protocol/host/environment/host-os";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentHostRecordV13,
+} from "@traycer/protocol/host/environment/contracts";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useEnvironmentHostInventoryQuery } from "@/hooks/environment/use-environment-host-inventory-query";
-import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useConfigurationSource,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { formatHostLabelWithDisambiguator } from "@/components/settings/environment/environment-host-controls-model";
+import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { formatHostDisplayName } from "@/components/settings/environments/environments-page-model";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  useHostScopeFor,
+  WINDOW_HOST_SELECTION,
+} from "@/components/settings/host-scope/use-host-scope";
+import {
+  useHostOverviewPageContext,
+  type HostOverviewPageContextValue,
+} from "@/components/settings/hosts/host-overview-page-context";
+import {
+  buildHostsPageRows,
+  type BuildHostsPageRowsInput,
+} from "@/components/settings/hosts/hosts-page-model";
 import type { HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { servesOverLocalSocket } from "@/lib/host/host-messenger";
 import { useHostBinding } from "@/lib/host/runtime";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 
 export interface HostLiveReadiness {
   /** True only when the host is already locally served or has an open awake session. */
@@ -76,9 +102,7 @@ export function useHostLiveReadiness(args: {
     getDirectReachable,
   );
 
-  const record = hostList.data?.hosts.find(
-    (row) => row.hostId === args.hostId,
-  );
+  const record = hostList.data?.hosts.find((row) => row.hostId === args.hostId);
   const inv = inventory.data?.find((row) => row.hostId === args.hostId);
   const isSandbox = record?.kind === "sandbox";
   const sandboxState = inv?.sandboxState ?? null;
@@ -130,42 +154,213 @@ export function useHostLiveReadiness(args: {
 
 export interface HostTabMeta {
   readonly hostName: string;
-  /** `hostName` or `${hostName} (${shortId})` when another host shares the name. */
+  /** `hostName` or `${hostName} · ${shortId}` when another host shares the name. */
   readonly hostDisplayName: string;
   readonly hostOs: HostOs | null;
   readonly environmentName: string;
+}
+
+const PERSONAL_MEMBERSHIP_TARGET = { kind: "personal" } as const;
+
+function resolveIsPersonalTabEnvironment(args: {
+  readonly environmentId: string | null;
+  readonly pageContext: HostOverviewPageContextValue | null;
+  readonly envListLoaded: boolean;
+  readonly envEntry: EnvironmentDescriptorV11 | undefined;
+  readonly source: ConfigurationSource;
+}): boolean {
+  if (args.environmentId === null) return false;
+  if (args.pageContext !== null) {
+    return !args.pageContext.isTeamEnvironment;
+  }
+  if (args.envEntry !== undefined) {
+    return args.envEntry.ownerKind === "user";
+  }
+  if (
+    args.source.kind === "pool" &&
+    args.source.environmentId === args.environmentId
+  ) {
+    return args.source.configuration === "personal";
+  }
+  return !args.envListLoaded;
+}
+
+function resolveTabFallbackHostName(args: {
+  readonly hostId: string;
+  readonly scopeHost: HostScopeOption | undefined;
+  readonly listedSandbox: SandboxSummary | undefined;
+  readonly hostLabel: string | null;
+}): string {
+  if (args.scopeHost !== undefined) return args.scopeHost.name;
+  if (args.listedSandbox !== undefined) return args.listedSandbox.displayName;
+  return hostNameFromLabel(args.hostLabel, args.hostId);
+}
+
+function resolveEnvironmentLabel(
+  envEntry: EnvironmentDescriptorV11 | undefined,
+): string | null {
+  if (envEntry === undefined) return null;
+  return envEntry.ownerKind === "user" ? "Personal" : envEntry.label;
+}
+
+function buildContextOrLocalTabMeta(args: {
+  readonly hostId: string;
+  readonly fallbackName: string;
+  readonly hostOs: HostOs | null;
+  readonly envLabel: string | null;
+  readonly pageContext: HostOverviewPageContextValue | null;
+  readonly scopeHosts: readonly HostScopeOption[];
+}): HostTabMeta {
+  const { pageContext, fallbackName } = args;
+  const hostDisplayName =
+    pageContext !== null
+      ? formatHostDisplayName({
+          name: fallbackName,
+          shortId: pageContext.duplicateShortId ?? "",
+          isDuplicateName: pageContext.duplicateShortId !== null,
+        })
+      : formatHostLabelWithDisambiguator(
+          args.hostId,
+          fallbackName,
+          args.scopeHosts.map((row) => ({
+            hostId: row.hostId,
+            name: row.name,
+          })),
+        );
+  return {
+    hostName: fallbackName,
+    hostDisplayName,
+    hostOs: args.hostOs,
+    environmentName:
+      args.envLabel ?? pageContext?.environmentName ?? "Personal",
+  };
+}
+
+function buildStandaloneTabMeta(args: {
+  readonly hostId: string;
+  readonly fallbackName: string;
+  readonly hostOs: HostOs | null;
+  readonly envLabel: string | null;
+  readonly isPersonalEnvironment: boolean;
+  readonly hosts: readonly EnvironmentHostRecordV13[];
+  readonly personalMembers: BuildHostsPageRowsInput["fallbackMembers"];
+  readonly scopeHosts: readonly HostScopeOption[];
+  readonly listedSandboxes: readonly SandboxSummary[] | null;
+}): HostTabMeta {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: !args.isPersonalEnvironment,
+    envRecords: args.hosts,
+    fallbackMembers: args.isPersonalEnvironment ? args.personalMembers : [],
+    stillLocalRows: [],
+    scopeHosts: args.scopeHosts,
+    listedSandboxes: args.listedSandboxes,
+    summaryByHostId: null,
+  });
+  const pageRow = envHosts.find((row) => row.hostId === args.hostId);
+  const hostName = pageRow?.name ?? args.fallbackName;
+  const identityHosts = [
+    ...envHosts.map((row) => ({ hostId: row.hostId, name: row.name })),
+    ...args.scopeHosts.map((row) => ({ hostId: row.hostId, name: row.name })),
+  ];
+  const hostDisplayName =
+    pageRow?.displayLabel ??
+    formatHostLabelWithDisambiguator(args.hostId, hostName, identityHosts);
+  return {
+    hostName,
+    hostDisplayName,
+    hostOs: args.hostOs,
+    environmentName: args.envLabel ?? "Personal",
+  };
 }
 
 export function useHostTabMeta(args: {
   readonly environmentId: string | null;
   readonly hostId: string;
 }): HostTabMeta {
+  const pageContext = useHostOverviewPageContext();
+  const source = useConfigurationSource();
+  const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const hostList = useConfigurationHostListQuery({
     environmentId: args.environmentId ?? "",
     enabled: args.environmentId !== null,
     poll: false,
   });
-  const envLabel = usePickedTeamLabel(args.environmentId ?? "");
+  const envList = useEnvironmentListQuery(true);
+  const envEntry =
+    args.environmentId === null
+      ? undefined
+      : envList.data?.environments.find(
+          (row) => row.environmentId === args.environmentId,
+        );
+  const envLabel = resolveEnvironmentLabel(envEntry);
+  const isPersonalEnvironment = resolveIsPersonalTabEnvironment({
+    environmentId: args.environmentId,
+    pageContext,
+    envListLoaded: envList.data !== undefined,
+    envEntry,
+    source,
+  });
+  const standalonePersonal =
+    args.environmentId !== null &&
+    isPersonalEnvironment &&
+    pageContext === null;
+  const personalMembership = useHostsRunningConfiguration(
+    PERSONAL_MEMBERSHIP_TARGET,
+    standalonePersonal,
+  );
+  const sandboxList = useSandboxList(false).data ?? null;
+  const listedSandboxes = useMemo(
+    () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
+    [sandboxList],
+  );
   return useMemo(() => {
     const hosts = hostList.data?.hosts ?? [];
-    const record = hosts.find((row) => row.hostId === args.hostId);
-    const hostName = hostNameFromLabel(record?.hostLabel ?? null, args.hostId);
-    const allNamed = hosts.map((row) => ({
-      hostId: row.hostId,
-      name: hostNameFromLabel(row.hostLabel, row.hostId),
-    }));
-    const hostDisplayName = formatHostLabelWithDisambiguator(
-      args.hostId,
-      hostName,
-      allNamed,
+    const scopeHost = globalScope.hosts.find(
+      (candidate) => candidate.hostId === args.hostId,
     );
-    return {
-      hostName,
-      hostDisplayName,
-      hostOs: hostOsOfPlatform(record?.hostPlatform ?? null),
-      environmentName: envLabel ?? "Personal",
-    };
-  }, [args.hostId, envLabel, hostList.data]);
+    const listedSandbox = listedSandboxes?.find(
+      (sandbox) => sandbox.hostId === args.hostId,
+    );
+    const record = hosts.find((row) => row.hostId === args.hostId);
+    const fallbackName = resolveTabFallbackHostName({
+      hostId: args.hostId,
+      scopeHost,
+      listedSandbox,
+      hostLabel: record?.hostLabel ?? null,
+    });
+    const hostOs = hostOsOfPlatform(record?.hostPlatform ?? null);
+    if (pageContext !== null || args.environmentId === null) {
+      return buildContextOrLocalTabMeta({
+        hostId: args.hostId,
+        fallbackName,
+        hostOs,
+        envLabel,
+        pageContext,
+        scopeHosts: globalScope.hosts,
+      });
+    }
+    return buildStandaloneTabMeta({
+      hostId: args.hostId,
+      fallbackName,
+      hostOs,
+      envLabel,
+      isPersonalEnvironment,
+      hosts,
+      personalMembers: personalMembership.hosts,
+      scopeHosts: globalScope.hosts,
+      listedSandboxes,
+    });
+  }, [
+    args.environmentId,
+    args.hostId,
+    envLabel,
+    globalScope.hosts,
+    hostList.data,
+    isPersonalEnvironment,
+    listedSandboxes,
+    pageContext,
+    personalMembership.hosts,
+  ]);
 }
 
 /**

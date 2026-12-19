@@ -89,8 +89,10 @@ import {
   SetForOneHostButton,
 } from "@/components/settings/environment/environment-host-controls";
 import {
+  EnvironmentScopedMatchContext,
   diffingHostIdsFor,
   useEnvironmentOverrideHosts,
+  type OverrideScopeMatch,
 } from "@/components/settings/environment/environment-host-controls-model";
 import { VariablesIntroduction } from "@/components/settings/environment/configuration-introduction";
 import { ConfigurationOsPicker } from "@/components/settings/environment/configuration-os-picker";
@@ -108,6 +110,7 @@ import {
   failureInScope,
   pendingWriteInScope,
   shellWriteScope,
+  textWriteScope,
   type ConfigurationItemWrites,
   type ConfigurationItemWrite,
   type PendingItemWrite,
@@ -243,10 +246,18 @@ function HostShellSettingsPanel() {
   // that is not an explicit, resolved pick.
   const scopedBinding = useScopedHostBinding(scope);
   const fallbackReason = localConfigFallbackReason(scope.host, supported);
+  const pick = useEnvironmentPick();
+  const localHostName =
+    pick.kind === "local" &&
+    scope.host !== null &&
+    scope.host.hostId === pick.hostId &&
+    scope.host.name.trim().length > 0
+      ? scope.host.name.trim()
+      : null;
+  const localReachLine = useEnvironmentReachLine(localHostName);
   const description =
-    useEnvironmentPick().kind === "personal"
-      ? PERSONAL_PANEL_DESCRIPTION
-      : PANEL_DESCRIPTION;
+    localReachLine ??
+    (pick.kind === "personal" ? PERSONAL_PANEL_DESCRIPTION : PANEL_DESCRIPTION);
   // Both `false` outcomes below — the bridge fallback and the remote capability
   // notice — park every host read this page owns, which would also park the
   // handshake that overturns the verdict. The probe is what keeps the answer
@@ -1227,7 +1238,8 @@ function pendingOnAnotherOs(
   os: EnvironmentOs,
   items: readonly ConfigurationItem[] | undefined,
 ): PendingItemWrite | null {
-  if (pending === null || sameConfigurationOs(pending.write.os, os)) return null;
+  if (pending === null || sameConfigurationOs(pending.write.os, os))
+    return null;
   if (
     isAllOs(os) &&
     pending.write.kind === "variable" &&
@@ -1275,29 +1287,57 @@ function ServiceShellSettingsPanel(): ReactNode {
     keys: null,
     envOs: os,
   });
+  const visibleVarItems = (items ?? []).filter(
+    textWriteScope("variable", os, null),
+  );
+  const pickerScopes: readonly OverrideScopeMatch[] = [
+    ...visibleVarItems.map((item): OverrideScopeMatch => ({
+      kinds: ["variable"],
+      exactKey: item.key,
+      keyPrefix: null,
+      keys: null,
+      envOs: item.os,
+    })),
+    {
+      kinds: ["shell"],
+      exactKey: "shell",
+      keyPrefix: null,
+      keys: null,
+      envOs: os,
+    },
+    {
+      kinds: ["host_variable"],
+      exactKey: null,
+      keyPrefix: null,
+      keys: null,
+      envOs: null,
+    },
+  ];
   return (
     <SettingsPanelShell
       title="Variables & shells"
       description={reachLine ?? <VariablesIntroduction />}
       headerAction={
-        <SetForOneHostButton
-          tab="variables"
-          providerId={null}
-          segment={null}
-          focusKey={null}
-          returnTo={returnTo}
-          scope={{
-            kinds: ["variable", "host_variable", "shell"],
-            exactKey: null,
-            keyPrefix: null,
-            keys: null,
-            envOs: null,
-          }}
-          hostFilterLabel="Variables & shell"
-          providerOff={false}
-          providerDisplayName={null}
-          selectedOs={os}
-        />
+        <EnvironmentScopedMatchContext.Provider value={pickerScopes}>
+          <SetForOneHostButton
+            tab="variables"
+            providerId={null}
+            segment={null}
+            focusKey={null}
+            returnTo={returnTo}
+            scope={{
+              kinds: ["variable", "host_variable", "shell"],
+              exactKey: null,
+              keyPrefix: null,
+              keys: null,
+              envOs: os,
+            }}
+            hostFilterLabel="Variables & shell"
+            providerOff={false}
+            providerDisplayName={null}
+            selectedOs={os}
+          />
+        </EnvironmentScopedMatchContext.Provider>
       }
       bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
     >

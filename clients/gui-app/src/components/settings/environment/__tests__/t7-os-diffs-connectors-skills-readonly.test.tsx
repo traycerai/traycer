@@ -3,13 +3,21 @@ import {
   handlers as mcpHandlers,
   openConnectorAuthorization,
 } from "./environment-mcp-servers-test-support";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useState as useRoleState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { ConfigurationVariableEditor } from "@/components/settings/environment/configuration-variable-editor";
@@ -27,7 +35,7 @@ import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
-import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
+import type { openHostPage as openHostPageFn } from "@/stores/settings/hosts-page-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
@@ -59,15 +67,17 @@ import {
   railButton,
 } from "./team-providers-test-support";
 
-const openHostCalls = vi.hoisted(
-  (): { calls: HostPageTarget[] } => ({ calls: [] }),
-);
+type CapturedHostPageTarget = Parameters<typeof openHostPageFn>[0];
+
+const openHostCalls = vi.hoisted((): { calls: CapturedHostPageTarget[] } => ({
+  calls: [],
+}));
 
 vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/stores/settings/hosts-page-store")
   >()),
-  openHostPage: (target: HostPageTarget) => {
+  openHostPage: (target: CapturedHostPageTarget) => {
     openHostCalls.calls.push(target);
   },
 }));
@@ -276,18 +286,22 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       (item) => within(item).queryByDisplayValue("FALLBACK_VAR") !== null,
     );
     if (!apiAnyRow || !apiLinuxRow || !fallbackRow) {
-      throw new Error("Expected API_URL (any), API_URL (linux), and FALLBACK_VAR rows");
+      throw new Error(
+        "Expected API_URL (any), API_URL (linux), and FALLBACK_VAR rows",
+      );
     }
     expect(within(apiAnyRow).queryByTestId("differs-on-link")).toBeNull();
-    expect(within(apiLinuxRow).getByTestId("differs-on-link").textContent).toContain(
-      "Differs on Linux box",
-    );
-    expect(within(fallbackRow).getByTestId("differs-on-link").textContent).toContain(
-      "Differs on Mac studio",
-    );
+    expect(
+      within(apiLinuxRow).getByTestId("differs-on-link").textContent,
+    ).toContain("Differs on Linux box");
+    expect(
+      within(fallbackRow).getByTestId("differs-on-link").textContent,
+    ).toContain("Differs on Mac studio");
 
     // Switch ConfigurationOsPicker to Linux -> only API_URL ("linux") shows Differs on Linux box.
-    await user.click(screen.getByRole("combobox", { name: "Operating system" }));
+    await user.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
     await user.click(await screen.findByRole("option", { name: "Linux" }));
 
     const linuxLinks = await screen.findAllByTestId("differs-on-link");
@@ -337,11 +351,15 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       within(debugLinuxRow).getByTestId("differs-on-link").textContent,
     ).toContain("Differs on Linux box");
 
-    await user.click(screen.getByRole("combobox", { name: "Operating system" }));
+    await user.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
     await user.click(await screen.findByRole("option", { name: "macOS" }));
     expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
-    await user.click(screen.getByRole("combobox", { name: "Operating system" }));
+    await user.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
     await user.click(await screen.findByRole("option", { name: "Linux" }));
     const envDiffLink = await screen.findByTestId("differs-on-link");
     expect(envDiffLink.textContent).toContain("Differs on Linux box");
@@ -372,6 +390,20 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
           { ...reachableHost, hostId: "host-b", hostLabel: "Linux" },
         ],
       }),
+    });
+    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+      hosts: [
+        {
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: "host-a",
+          displayName: "Mac",
+        },
+        {
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: "host-b",
+          displayName: "Linux",
+        },
+      ],
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
@@ -455,9 +487,46 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     expect(openHostCalls.calls[0]).toMatchObject({
       hostId: "host-a",
       tab: "providers",
+      providerId: "claude-code",
       segment: "connectors",
       focusKey: SELECTED_TOOLS_SERVER_ID,
       hostFilter: ["host-a"],
+      returnTo: {
+        section: "mcp-servers",
+        label: "Connectors",
+        providerId: null,
+      },
+      confirmedPlacement: {
+        configuration: { kind: "team", environmentId: "env-a" },
+        hostName: "Mac",
+      },
+    });
+
+    // Picker menu shows "Claude Code · GitHub" (never service-only srv-slack-only) and opens Claude Code + focusKey.
+    openHostCalls.calls.length = 0;
+    await user.click(screen.getByTestId("set-for-one-host-button"));
+    const macMenu = await within(document.body).findByRole("menuitem", {
+      name: /Mac/,
+    });
+    expect(macMenu.textContent).toContain("Claude Code · github");
+    expect(macMenu.textContent).not.toContain("srv-slack-only");
+    await user.click(macMenu);
+    expect(openHostCalls.calls[0]).toMatchObject({
+      hostId: "host-a",
+      tab: "providers",
+      providerId: "claude-code",
+      segment: "connectors",
+      focusKey: SELECTED_TOOLS_SERVER_ID,
+      hostFilter: null,
+      returnTo: {
+        section: "mcp-servers",
+        label: "Connectors",
+        providerId: null,
+      },
+      confirmedPlacement: {
+        configuration: { kind: "team", environmentId: "env-a" },
+        hostName: "Mac",
+      },
     });
 
     // Visit mode omits both Set for one host and Differs on … ›.
@@ -502,10 +571,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
 
     render(
       <TeamViewingHostBinding unavailable={null}>
-        <OnHostOnlyServersLine
-          providers={["codex"]}
-          environmentNames={[]}
-        />
+        <OnHostOnlyServersLine providers={["codex"]} environmentNames={[]} />
       </TeamViewingHostBinding>,
       { wrapper: hostOnlyHarness.Wrapper },
     );
@@ -527,6 +593,306 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       },
       hostFilter: null,
       hostFilterLabel: null,
+    });
+
+    // E26: Repeated connector across two providers, custom host_mcp_server, service-only exclusion, and zero extra host RPCs.
+    cleanup();
+    openHostCalls.calls.length = 0;
+    let offlineHostRpcCalls = 0;
+    const githubCatalogueServer = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: "github",
+      transport: "http",
+      url: "https://api.githubcopilot.com/mcp/",
+    });
+    const multiHarness = mountSignedInTeamPage(poolSource("editor"), {
+      ...mcpHandlers({
+        servers: () => [githubCatalogueServer],
+        hostServers: [],
+      }),
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "provider_enabled",
+            key: "codex",
+            value: { enabled: true },
+            revision: 1,
+          }),
+          configurationItem({
+            kind: "provider_enabled",
+            key: "claude",
+            value: { enabled: true },
+            revision: 2,
+          }),
+          configurationItem({
+            kind: "provider_enabled",
+            key: "opencode",
+            value: { enabled: true },
+            revision: 3,
+          }),
+        ],
+      }),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: "host-repeated",
+            hostLabel: "Repeated Linux",
+            reachable: false,
+          },
+          {
+            ...reachableHost,
+            hostId: "host-custom",
+            hostLabel: "Custom Linux",
+            reachable: false,
+          },
+          {
+            ...reachableHost,
+            hostId: "host-service-only",
+            hostLabel: "Slack Only Mac",
+            reachable: false,
+          },
+        ],
+      }),
+      "providers.list": () => {
+        offlineHostRpcCalls += 1;
+        throw new Error("offline host must not be dialed");
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    multiHarness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+            events: null,
+            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+          },
+          {
+            catalogueId: "slack",
+            tools: null,
+            events: { status: "connected", installs: [] },
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    multiHarness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () =>
+        jsonEnvironmentAnswer({
+          hosts: [
+            {
+              hostId: "host-repeated",
+              overrideRevision: "2",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: `opencode:${SELECTED_TOOLS_SERVER_ID}`,
+                  effectiveEnvOs: null,
+                },
+                {
+                  kind: "mcp_server_toggle",
+                  key: `claude:${SELECTED_TOOLS_SERVER_ID}`,
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+            {
+              hostId: "host-custom",
+              overrideRevision: "1",
+              entries: [
+                {
+                  kind: "host_mcp_server",
+                  key: "claude:local-postgres",
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+            {
+              hostId: "host-service-only",
+              overrideRevision: "1",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: "claude:srv-slack-only",
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+          ],
+        }),
+    );
+
+    render(<EnvironmentMcpServersPage />, { wrapper: multiHarness.Wrapper });
+    const rowDiffLink = await screen.findByTestId("differs-on-link");
+    // Deterministically resolves claude-code ahead of opencode while keeping full hostFilter.
+    await user.click(rowDiffLink);
+    expect(openHostCalls.calls[0]).toMatchObject({
+      hostId: "host-repeated",
+      tab: "providers",
+      providerId: "claude-code",
+      segment: "connectors",
+      focusKey: SELECTED_TOOLS_SERVER_ID,
+      hostFilter: ["host-repeated"],
+      hostFilterLabel: "GitHub",
+      returnTo: {
+        section: "mcp-servers",
+        label: "Connectors",
+        providerId: null,
+      },
+      confirmedPlacement: {
+        configuration: { kind: "team", environmentId: "env-a" },
+        hostName: "Repeated Linux",
+      },
+    });
+
+    openHostCalls.calls.length = 0;
+    await user.click(screen.getByTestId("set-for-one-host-button"));
+    // Only host-repeated and host-custom differ (host-service-only has only bot-only srv-slack-only).
+    expect(await within(document.body).findByText("Differs on 2")).toBeTruthy();
+    const repeatedMenu = within(document.body).getByRole("menuitem", {
+      name: /Repeated Linux/,
+    });
+    expect(repeatedMenu.textContent).toContain(
+      "Claude Code · GitHub, OpenCode · GitHub",
+    );
+    const customMenu = within(document.body).getByRole("menuitem", {
+      name: /Custom Linux/,
+    });
+    expect(customMenu.textContent).toContain("Claude Code · local-postgres");
+    const slackOnlyMenu = within(document.body).getByRole("menuitem", {
+      name: /Slack Only Mac/,
+    });
+    expect(slackOnlyMenu.textContent).not.toContain("srv-slack-only");
+
+    await user.click(customMenu);
+    expect(openHostCalls.calls[0]).toMatchObject({
+      hostId: "host-custom",
+      tab: "providers",
+      providerId: "claude-code",
+      segment: "connectors",
+      focusKey: "local-postgres",
+      hostFilter: null,
+      returnTo: {
+        section: "mcp-servers",
+        label: "Connectors",
+        providerId: null,
+      },
+      confirmedPlacement: {
+        configuration: { kind: "team", environmentId: "env-a" },
+        hostName: "Custom Linux",
+      },
+    });
+    expect(offlineHostRpcCalls).toBe(0);
+
+    // Delayed environment.host.list + stale non-member first ID on Connectors: withholds DiffersOnLink until membership resolves, then resolves providerId for the confirmed member actually opened.
+    cleanup();
+    openHostCalls.calls.length = 0;
+    let releaseConnectorHosts = (): void => {
+      throw new Error("connector environment.host.list was not waiting");
+    };
+    const connectorHostsGate = new Promise<void>((resolve) => {
+      releaseConnectorHosts = resolve;
+    });
+    const delayedConnectors = mountSignedInTeamPage(poolSource("editor"), {
+      ...mcpHandlers({
+        servers: () => [githubCatalogueServer],
+        hostServers: [],
+      }),
+      "environment.host.list": async () => {
+        await connectorHostsGate;
+        return {
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "host-offline-linux",
+              hostLabel: "Offline Linux",
+              reachable: false,
+            },
+          ],
+        };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    delayedConnectors.cloudResponses.set(
+      `GET ${CONNECTOR_SERVICES_PATH}`,
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "github",
+              tools: {
+                status: "connected",
+                serverId: SELECTED_TOOLS_SERVER_ID,
+              },
+              events: null,
+              actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+            },
+          ],
+        }),
+      }),
+    );
+    delayedConnectors.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () =>
+        jsonEnvironmentAnswer({
+          hosts: [
+            {
+              hostId: "host-stale-codex",
+              overrideRevision: "1",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: `codex:${SELECTED_TOOLS_SERVER_ID}`,
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+            {
+              hostId: "host-offline-linux",
+              overrideRevision: "2",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: `claude:${SELECTED_TOOLS_SERVER_ID}`,
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+          ],
+        }),
+    );
+
+    render(<EnvironmentMcpServersPage />, {
+      wrapper: delayedConnectors.Wrapper,
+    });
+    await screen.findByText("GitHub");
+    expect(screen.queryByTestId("differs-on-link")).toBeNull();
+
+    act(() => {
+      releaseConnectorHosts();
+    });
+    const delayedLink = await screen.findByTestId("differs-on-link");
+    expect(delayedLink.textContent).toContain("Differs on Offline Linux");
+    await user.click(delayedLink);
+    expect(openHostCalls.calls[0]).toMatchObject({
+      hostId: "host-offline-linux",
+      tab: "providers",
+      providerId: "claude-code",
+      segment: "connectors",
+      focusKey: SELECTED_TOOLS_SERVER_ID,
+      hostFilter: ["host-offline-linux"],
+      hostFilterLabel: "GitHub",
+      confirmedPlacement: {
+        configuration: { kind: "team", environmentId: "env-a" },
+        hostName: "Offline Linux",
+      },
     });
   });
 
@@ -582,9 +948,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     const search = screen.getByRole("searchbox", { name: "Search skills" });
     await user.type(search, "deploy");
     expect(screen.queryByRole("button", { name: /^release-guide/ })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: /^deploy-checks/ }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^deploy-checks/ })).toBeTruthy();
     await user.clear(search);
 
     // Switching pick to Task omits Set for one host and Differs on … ›.
@@ -647,6 +1011,20 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
           { ...reachableHost, hostId: "host-b", hostLabel: "Linux" },
         ],
       }),
+    });
+    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+      hosts: [
+        {
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: "host-a",
+          displayName: "Mac",
+        },
+        {
+          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+          hostId: "host-b",
+          displayName: "Linux",
+        },
+      ],
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
@@ -797,15 +1175,18 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       expect(darkBlock).toMatch(new RegExp(`${token}\\s*:\\s*oklch\\(`, "u"));
     }
 
-    expect(css).toMatch(/:focus-visible[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u);
-    expect(css).toMatch(/:focus-within[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u);
+    expect(css).toMatch(
+      /:focus-visible[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u,
+    );
+    expect(css).toMatch(
+      /:focus-within[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u,
+    );
   });
 });
 
-function useStateSource(initial: "editor" | "viewer"): readonly [
-  ConfigurationSource,
-  (next: "editor" | "viewer") => void,
-] {
+function useStateSource(
+  initial: "editor" | "viewer",
+): readonly [ConfigurationSource, (next: "editor" | "viewer") => void] {
   const [role, setRole] = useRoleState(initial);
   return [poolSource(role), setRole];
 }

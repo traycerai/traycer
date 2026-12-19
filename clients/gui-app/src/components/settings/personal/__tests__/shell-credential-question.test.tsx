@@ -630,16 +630,13 @@ describe("the Variables and shells subtitle", () => {
     expect(screen.queryByText(/How Traycer launches terminals/)).toBeNull();
   });
 
-  it("keeps the launch description under a Local pick", async () => {
+  it("names the resolved computer under a Local pick", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: HOST_ID, hostName: "host-a" },
     });
     renderShellPage(READY_HOST, undefined);
-    expect(
-      await screen.findByText(
-        "How Traycer launches terminals, the host, and provider harnesses. New terminals pick up shell changes immediately; variable changes apply on restart.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("on host-a")).toBeTruthy();
+    expect(screen.queryByText(/How Traycer launches terminals/)).toBeNull();
     expect(screen.queryByText(PERSONAL_SUBTITLE)).toBeNull();
   });
 });

@@ -85,6 +85,7 @@ import {
 } from "./configuration-write-issue";
 import { ConfigurationVariableEditor } from "./configuration-variable-editor";
 import {
+  textWriteScope,
   useConfigurationItemWrites,
   type ConfigurationItemWrites,
 } from "./configuration-item-writes";
@@ -140,10 +141,12 @@ import {
   SetForOneHostButton,
 } from "./environment-host-controls";
 import {
+  EnvironmentScopedMatchContext,
   diffingHostIdsFor,
   providerHasNativeAutoJudge,
   useEnvironmentOverrideHosts,
   type EnvironmentOverrideHost,
+  type OverrideScopeMatch,
 } from "./environment-host-controls-model";
 import { CloudProviderOptionsGroups } from "./cloud-provider-options-groups";
 import { CloudProviderPermissionsSection } from "./cloud-provider-permissions-section";
@@ -879,6 +882,30 @@ function EnvironmentProviderEnvSection(props: {
   readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
   readonly returnTo: HostPageReturn;
 }): ReactNode {
+  const visibleEnvItems = props.items.filter(
+    textWriteScope("env_override", props.os, props.harness),
+  );
+  const pickerScopes: readonly OverrideScopeMatch[] = [
+    ...visibleEnvItems.map((item): OverrideScopeMatch => {
+      const varName = item.key.startsWith(`${props.harness}:`)
+        ? item.key.slice(props.harness.length + 1)
+        : item.key;
+      return {
+        kinds: ["env_override"],
+        exactKey: `${props.canonicalHarnessId}:${varName}`,
+        keyPrefix: null,
+        keys: null,
+        envOs: item.os,
+      };
+    }),
+    {
+      kinds: ["host_env_override"],
+      exactKey: null,
+      keyPrefix: `${props.canonicalHarnessId}:`,
+      keys: null,
+      envOs: null,
+    },
+  ];
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -888,24 +915,26 @@ function EnvironmentProviderEnvSection(props: {
         >
           {PROVIDER_ENV_TAB_SUBTITLE}
         </p>
-        <SetForOneHostButton
-          tab="providers"
-          providerId={props.providerId}
-          segment="env"
-          focusKey={null}
-          returnTo={props.returnTo}
-          scope={{
-            kinds: ["env_override", "host_env_override"],
-            exactKey: null,
-            keyPrefix: `${props.canonicalHarnessId}:`,
-            keys: null,
-            envOs: null,
-          }}
-          hostFilterLabel={`${props.providerName} · Env`}
-          providerOff={!props.selectedEnabled}
-          providerDisplayName={props.providerName}
-          selectedOs={props.os}
-        />
+        <EnvironmentScopedMatchContext.Provider value={pickerScopes}>
+          <SetForOneHostButton
+            tab="providers"
+            providerId={props.providerId}
+            segment="env"
+            focusKey={null}
+            returnTo={props.returnTo}
+            scope={{
+              kinds: ["env_override", "host_env_override"],
+              exactKey: null,
+              keyPrefix: `${props.canonicalHarnessId}:`,
+              keys: null,
+              envOs: props.os,
+            }}
+            hostFilterLabel={`${props.providerName} · Env`}
+            providerOff={!props.selectedEnabled}
+            providerDisplayName={props.providerName}
+            selectedOs={props.os}
+          />
+        </EnvironmentScopedMatchContext.Provider>
       </div>
       <ConfigurationOsPicker value={props.os} onChange={props.onOsChange} />
       <ConfigurationVariableEditor
