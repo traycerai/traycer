@@ -603,7 +603,10 @@ describe("artifact export", () => {
 
   it("keeps the artifact menu without a role, with export enabled and Rename disabled", () => {
     // A stored viewer seat is retired and decodes to no role at all.
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     render(
       <SwitcherRowActions

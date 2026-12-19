@@ -14,12 +14,14 @@ import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browse
 import {
   botBehindChat,
   preferredRecipient,
+  recipientsInBotOrder,
   taskRecipients,
   type Recipient,
   type RecipientsState,
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
@@ -58,6 +60,7 @@ const noTask = create<RecipientsState>()(() => ({
  * and the one the Send to button names and Enter sends to. That is the chat
  * that last drove this browser, or the bot behind it when it is a worker, else
  * the recipient whose message box the person used last, else the first bot.
+ * The list shows the bots in the person's Bots order, drafts last.
  */
 export function useAnnotationRoute(input: {
   readonly epicId: string;
@@ -105,6 +108,7 @@ export function useAnnotationRoute(input: {
     })),
   );
   const lastUsedChatId = useLastUsedChatId(input.epicId);
+  const order = useTaskBotOrder(input.epicId);
   const lastDriverChatId = useLastDriverChatId(
     input.tileInstanceId,
     input.driverChatId,
@@ -122,7 +126,7 @@ export function useAnnotationRoute(input: {
     ]);
     return {
       targets: [
-        ...recipients.map((recipient) =>
+        ...recipientsInBotOrder(recipients, order).map((recipient) =>
           annotationTarget(recipient, recipient.chatId === lastUsedChatId),
         ),
         ...Array.from(drafts, ([chatId, kind]) => {
@@ -145,6 +149,7 @@ export function useAnnotationRoute(input: {
     drafts,
     lastDriverChatId,
     lastUsedChatId,
+    order,
     sessionHostId,
     task,
   ]);

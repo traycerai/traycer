@@ -41,6 +41,7 @@ export function waitingSkillRequest(
     environment: { kind: "team" as const, name: "Acme", environmentId: null },
     gone: false,
     name,
+    description: null,
     by: {
       person: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
@@ -60,6 +61,8 @@ export function waitingSkillRequest(
       skillId,
       owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: false,
+      mode: "self_evolving",
+      source: null,
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,

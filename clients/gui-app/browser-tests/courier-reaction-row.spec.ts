@@ -54,6 +54,23 @@ async function rowAndScrollGeometry(page: Page) {
     });
 }
 
+async function actionPillGeometry(pill: Locator) {
+  return pill.evaluate((element) => {
+    const group = element.closest("[data-courier-bubble-group]");
+    const bubble = group?.querySelector("[data-courier-bubble-box]") ?? null;
+    if (bubble === null) throw new Error("the pill's bubble is missing");
+    const line = element.getBoundingClientRect();
+    const message = bubble.getBoundingClientRect();
+    return {
+      left: line.left,
+      top: line.top,
+      right: line.right,
+      bottom: line.bottom,
+      edgeOffset: line.bottom - message.top,
+    };
+  });
+}
+
 test.describe("desktop reaction row", () => {
   test.setTimeout(10_000);
   test.use({
@@ -63,7 +80,7 @@ test.describe("desktop reaction row", () => {
     deviceScaleFactor: 1,
   });
 
-  test("opens above React without moving messages, picks once, and returns focus", async ({
+  test("flips below React at the list top without moving messages, picks once, and returns focus", async ({
     page,
   }) => {
     await page.goto(capsuleUrl(720, "thumbs-up"));
@@ -74,7 +91,11 @@ test.describe("desktop reaction row", () => {
     await page
       .getByText("I traced the missing rows to the nightly export.")
       .hover();
+    const actionPill = capsuleOf(groupOf(page, "I traced the missing rows"));
+    await expectActionsShown(actionPill);
     const before = await rowAndScrollGeometry(page);
+    const beforePill = await actionPillGeometry(actionPill);
+    expect(Math.abs(beforePill.edgeOffset - 13)).toBeLessThanOrEqual(1);
     const triggerBox = await react.boundingBox();
     if (triggerBox === null) throw new Error("React has no box");
     await page.mouse.click(
@@ -83,9 +104,9 @@ test.describe("desktop reaction row", () => {
     );
     const row = page.getByTestId("courier-reaction-row");
     await expect(row).toBeVisible();
-    await expect(
+    await expectActionsShown(
       capsuleOf(groupOf(page, "I traced the missing rows")),
-    ).toHaveAttribute("data-placement", "beside");
+    );
     await row.evaluate(async (element) => {
       await Promise.all(
         element.getAnimations().map((animation) => animation.finished),
@@ -116,7 +137,12 @@ test.describe("desktop reaction row", () => {
           top: picker.top,
           bottom: picker.bottom,
         },
-        trigger: { left: trigger.left, right: trigger.right, top: trigger.top },
+        trigger: {
+          left: trigger.left,
+          right: trigger.right,
+          top: trigger.top,
+          bottom: trigger.bottom,
+        },
         list: {
           left: listRect.left,
           right: listRect.right,
@@ -132,18 +158,21 @@ test.describe("desktop reaction row", () => {
       ),
     ).toBeLessThanOrEqual(2);
     expect(
-      Math.abs(geometry.picker.bottom + 7 - geometry.trigger.top),
+      Math.abs(geometry.picker.top - geometry.trigger.bottom - 7),
     ).toBeLessThanOrEqual(1);
     expect(geometry.picker.left).toBeGreaterThanOrEqual(geometry.list.left + 8);
     expect(geometry.picker.right).toBeLessThanOrEqual(geometry.list.right - 8);
     const afterOpen = await rowAndScrollGeometry(page);
     expect(afterOpen).toEqual(before);
+    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
     await page.keyboard.press("Escape");
     await expect(row).toHaveCount(0);
     await expect(react).toBeFocused();
     expect(await rowAndScrollGeometry(page)).toEqual(before);
+    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
     await page.keyboard.press("Enter");
     await expect(row).toBeVisible();
+    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
     await row.getByRole("button", { name: "Eyes" }).click();
     await expect(row).toHaveCount(0);
     await expect(react).toBeFocused();
@@ -591,9 +620,19 @@ test.describe("reaction row keyboard and dismissal", () => {
       const react = page
         .getByRole("button", { name: "React", exact: true })
         .first();
+      // The actions stand on the bubble's top edge: a reader's wheel brings
+      // that edge into view, as the list follows its end until one does.
+      const list = page.getByTestId("chat-messages-scroll");
+      const listBox = await list.boundingBox();
+      if (listBox === null) throw new Error("the list has no box");
+      await page.mouse.move(listBox.x + 20, listBox.y + 100);
+      await page.mouse.wheel(0, -2000);
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollTop))
+        .toBe(0);
       await page
         .getByText("I traced the missing rows to the nightly export.")
-        .hover();
+        .hover({ position: { x: 20, y: 10 } });
       const box = await react.boundingBox();
       if (box === null) throw new Error("React has no box");
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -627,10 +666,7 @@ test.describe("reaction row keyboard and dismissal", () => {
       expect(measured.right).toBeLessThanOrEqual(measured.listRight - 8);
       const group = groupOf(page, "I traced the missing rows");
       const capsule = capsuleOf(group);
-      await expect(capsule).toHaveAttribute(
-        "data-placement",
-        width === 420 ? "fold" : "edge",
-      );
+      await expectActionsShown(capsule);
       const choices = row.getByTestId("courier-reaction-choice");
       await expect(choices).toHaveCount(6);
       const choiceBoxes = await choices.evaluateAll((buttons) =>

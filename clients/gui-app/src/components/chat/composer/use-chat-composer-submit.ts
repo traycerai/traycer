@@ -14,7 +14,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 import { useChatStore } from "@/stores/composer/chat-store";
-import { sameNullableChatRunSettings } from "@/stores/home/landing-draft-store";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { toast } from "sonner";
 
@@ -566,18 +565,14 @@ export function useChatComposerSubmit(
           !writePressEnded(press) &&
           editor === editorRef.current &&
           current.draftId === submitted.draftId &&
-          current.revision === submitted.revision &&
-          sameNullableChatRunSettings(
-            input.settings,
-            buildChatRunSettings(toolbarStore.getState()),
-          )
+          current.revision === submitted.revision
         )
           clearAcceptedDraft(false);
       };
       if (accepted === true) clear(true);
       else void accepted.then(clear);
     },
-    [clearAcceptedDraft, editorRef, storedDraft, toolbarStore],
+    [clearAcceptedDraft, editorRef, storedDraft],
   );
 
   const finalizeSend = useCallback(

@@ -22,6 +22,14 @@ function isPlainObject(value: object): boolean {
   return prototype === Object.prototype || prototype === null;
 }
 
+// TanStack hashes a key on every render of every observer that holds it, and
+// each plain object in a key is re-sorted by every hash: a notification
+// indicator key carries a 500-entry owner map. TanStack treats a key as a
+// value that is never mutated, so a long hash is kept for the key array that
+// produced it, and an observer whose options are memoized hashes it once.
+const LONG_HASH_LENGTH = 512;
+const longHashes = new WeakMap<QueryKey, string>();
+
 /**
  * The app's `queryKeyHashFn`. Keys put live services in a segment on purpose
  * (`authQueryKeys.registeredHosts(authService, …)`, the runner bridges) to
@@ -34,6 +42,14 @@ function isPlainObject(value: object): boolean {
  * TanStack's do (object keys sorted).
  */
 export function hashAppQueryKey(queryKey: QueryKey): string {
+  const held = longHashes.get(queryKey);
+  if (held !== undefined) return held;
+  const hash = hashQueryKeyValue(queryKey);
+  if (hash.length >= LONG_HASH_LENGTH) longHashes.set(queryKey, hash);
+  return hash;
+}
+
+function hashQueryKeyValue(queryKey: QueryKey): string {
   return JSON.stringify(queryKey, (_key, value: unknown) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       return value;

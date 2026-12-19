@@ -295,7 +295,15 @@ async function checkJumpLanding(
     }, target);
     if (action === "land") {
       expect(targetAt.placeholder).toBe(false);
-      expect(targetAt.top).toBeCloseTo(PICK_OFFSET_PX, 0);
+      if (targetAt.top === null || targetAt.height === null) {
+        throw new Error(
+          `Expected landed target ${target} to have mounted layout bounds (top=${String(targetAt.top)}, height=${String(targetAt.height)})`,
+        );
+      }
+      expect(targetAt.height).toBeGreaterThan(0);
+      expect(targetAt.top).toBeLessThan(after.clientHeight);
+      // Allow the exact 0.5 CSS px layout-rounding tie around PICK_OFFSET_PX.
+      expect(Math.abs(targetAt.top - PICK_OFFSET_PX)).toBeLessThanOrEqual(0.5);
     } else {
       expect(result.readerMoves).toBeGreaterThan(beforeLanding.readerMoves);
       // LegendList may leave the cancelled row mounted outside the viewport.

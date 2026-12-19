@@ -1,11 +1,14 @@
 import { toast } from "sonner";
 import {
   isNewSkill,
+  skillName,
   type Author,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -21,12 +24,41 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents' changes wait for approval.";
+const FROZEN_LOCK_TOOLTIP =
+  "Frozen. Nothing changes until an admin accepts it.";
 
-/** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
-export const RESET_TO_TRAYCERS = "Reset to Traycer's";
+export function frozenLockTooltip(personal: boolean): string {
+  return personal
+    ? "Frozen. Nothing changes until you accept it."
+    : FROZEN_LOCK_TOOLTIP;
+}
 
-/** Beside View, where the person is not the reviewer, on a strip line and in a review. */
+/** Display name of a skill's update source: "Traycer" for built-ins, or the repo label. */
+export function sourceDisplayName(source: SkillSource): string {
+  return source.kind === "built_in" ? "Traycer" : source.label;
+}
+
+/** Short label for the `follows` mode option and toast. */
+export function followsModeLabel(source: SkillSource): string {
+  return `Follows ${sourceDisplayName(source)}`;
+}
+
+/** Short label for a skill's current mode. */
+export function skillModeLabel(
+  mode: SkillMode,
+  source: SkillSource | null,
+): string {
+  switch (mode) {
+    case "follows":
+      return source === null ? "Follows Traycer" : followsModeLabel(source);
+    case "self_evolving":
+      return "Self-evolving";
+    case "frozen":
+      return "Frozen";
+  }
+}
+
+/** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
@@ -76,7 +108,7 @@ export function authorWhere(author: Author): string | null {
  * A waiting change as its line names it: what it does first, then who asked,
  * with the one task or bot it applies to when it applies to only one.
  */
-export interface RequestWords {
+interface RequestWords {
   /** New skill, Change, Where it applies, Removal, or Traycer's Update. */
   readonly action: string;
   /**
@@ -87,10 +119,7 @@ export interface RequestWords {
   readonly from: string;
 }
 
-export function requestWords(
-  skill: ListedSkill,
-  change: WaitingChange,
-): RequestWords {
+function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
   const [only] = change.places;
   const taskOrBot =
     change.places.length === 1 &&
@@ -122,6 +151,105 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
 export function requestLine(skill: ListedSkill, change: WaitingChange): string {
   const { action, from } = requestWords(skill, change);
   return `${action} · ${from}`;
+}
+
+/**
+ * The source name of an upstream update (`Traycer` for a built-in update), or
+ * null for an agent's or person's change.
+ */
+export function sourceUpdateName(change: WaitingChange): string | null {
+  return change.by.traycer ? "Traycer" : null;
+}
+
+/** Possessive form used on review tabs, Accept buttons, and bulk warnings. */
+export function possessive(name: string): string {
+  return `${name}'s`;
+}
+
+/** Joins items with `, ` and ` and ` before the final item. */
+export function formatNaturalList(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0];
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The kind column label on a Needs approval row: `2 changes` (or `<N> changes`)
+ * when competing changes wait on the same skill, `Update · <source>` for an
+ * upstream update, or the single change's kind.
+ */
+export function waitingRowKindLabel(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  if (changes.length > 1) return `${String(changes.length)} changes`;
+  const [change] = changes;
+  const source = sourceUpdateName(change);
+  if (source !== null) return `Update · ${source}`;
+  return requestAction(skill, change);
+}
+
+/**
+ * Lowercase kind wording used in `Review with an agent` prompts and bulk
+ * confirmation summaries (`<name> (<kind>)`).
+ */
+function waitingRowPromptKind(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  if (changes.length > 1) return `${String(changes.length)} changes`;
+  const [change] = changes;
+  const source = sourceUpdateName(change);
+  if (source !== null) return `update from ${source}`;
+  if (isNewSkill(skill)) return "new skill";
+  if (change.gone) return "removal";
+  return change.changes.places && !change.changes.text
+    ? "where it applies"
+    : "change";
+}
+
+/** `<name> (<kind>)` summary for a single waiting skill row. */
+export function waitingSkillSummary(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  return `${skillName(skill)} (${waitingRowPromptKind(skill, changes)})`;
+}
+
+/** Phrase naming one side of a competing `2 changes` warning (e.g. `Release bot's change`, `Traycer's update`). */
+export function competingChangePhrase(
+  skill: ListedSkill,
+  change: WaitingChange,
+): string {
+  const source = sourceUpdateName(change);
+  if (source !== null) return `${possessive(source)} update`;
+  const who = possessive(authorName(change.by));
+  if (isNewSkill(skill)) return `${who} new skill`;
+  if (change.gone) return `${who} removal`;
+  return `${who} change`;
+}
+
+/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because no personal computer is online. */
+export const NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW =
+  "Connect one of your own computers to review with an agent.";
+
+/** Approved prefill for `Review with an agent` across the whole waiting list. */
+export function reviewAllWaitingPrompt(environmentName: string): string {
+  return `Go through the skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
+}
+
+/** Approved prefill for `Review with an agent` on selected or single waiting skill(s). */
+export function reviewSelectedWaitingPrompt(
+  environmentName: string,
+  items: readonly {
+    readonly skill: ListedSkill;
+    readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  }[],
+): string {
+  const listed = formatNaturalList(
+    items.map(({ skill, changes }) => waitingSkillSummary(skill, changes)),
+  );
+  return `Go through these skill changes waiting in ${environmentName} with me: ${listed}. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
 }
 
 export interface PlaceWords {

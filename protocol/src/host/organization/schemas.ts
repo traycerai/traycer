@@ -198,6 +198,65 @@ export const personalAppearanceSchema = lazySchema(() =>
   }),
 );
 export type PersonalAppearance = z.infer<typeof personalAppearanceSchema>;
+/**
+ * A person's own order of one task's bots. An entry is a rank key and nothing
+ * more: `me:<chatId>` for a bot in the person's own projection, `t:<chatId>`
+ * for a teammate's. It carries no owner, so it never identifies a chat, grants
+ * access or names an account; which chats are bots is the client's call.
+ */
+export const BOT_ORDER_MAX_ENTRIES = 2000;
+export const BOT_ORDER_MAX_BYTES = 128 * 1024;
+// `u`: up to 36 code points, not UTF-16 units; no control character and no
+// lone surrogate, so every id is well-formed text a key can be built from.
+export const botOrderIdSchema = lazySchema(() =>
+  z.string().regex(/^[^\p{Cc}\p{Cs}]{1,36}$/u),
+);
+const botOrderEntrySchema = lazySchema(() =>
+  z.string().regex(/^(me|t):[^\p{Cc}\p{Cs}]{1,36}$/u),
+);
+// The grammar gates the range check: `organizationVersionSchema` alone runs
+// its `BigInt` refinement on a failed match and throws.
+export const botOrderVersionSchema = lazySchema(() =>
+  z
+    .string()
+    .regex(/^(0|[1-9][0-9]{0,18})$/)
+    .pipe(organizationVersionSchema),
+);
+export const botOrderEntriesSchema = lazySchema(() =>
+  z
+    .array(botOrderEntrySchema)
+    .max(BOT_ORDER_MAX_ENTRIES)
+    .refine(
+      (entries) => new Set(entries).size === entries.length,
+      "Repeated bot order entry",
+    )
+    .refine(
+      (entries) =>
+        new TextEncoder().encode(JSON.stringify(entries)).byteLength <=
+        BOT_ORDER_MAX_BYTES,
+      "Bot order is too large",
+    ),
+);
+export const personalBotOrderSchema = lazySchema(() =>
+  z.object({
+    taskId: botOrderIdSchema,
+    version: botOrderVersionSchema,
+    entries: botOrderEntriesSchema,
+  }),
+);
+export type PersonalBotOrder = z.infer<typeof personalBotOrderSchema>;
+export const readBotOrdersRequestSchema = lazySchema(() =>
+  z.object({ taskIds: z.array(botOrderIdSchema).min(1).max(10) }),
+);
+export const patchBotOrderRequestSchema = lazySchema(() =>
+  z.object({
+    taskId: botOrderIdSchema,
+    operationId: botOrderIdSchema,
+    expectedVersion: botOrderVersionSchema,
+    entries: botOrderEntriesSchema,
+  }),
+);
+export type PatchBotOrderRequest = z.infer<typeof patchBotOrderRequestSchema>;
 export const patchPersonalAppearanceRequestSchema = lazySchema(() =>
   z
     .object({

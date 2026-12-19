@@ -34,6 +34,7 @@ import {
   mountSkillsPage,
   mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
+  needsApprovalRowButtons,
   noticeIsShown,
   pickInPicker,
   placesInTwoEnvironments,
@@ -656,9 +657,7 @@ describe("the Needs approval explanation for new skills", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
-    expect(
-      within(strip).getAllByRole("button", { name: "Review" }),
-    ).toHaveLength(4);
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(4);
     expect(
       within(strip).queryByText(/start Frozen, so new ones wait here/),
     ).toBeNull();
@@ -686,9 +685,7 @@ describe("the Needs approval explanation for new skills", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(await findNewSkillsTrigger("traycerai", "Frozen")).toBeTruthy();
-    expect(
-      within(strip).getAllByRole("button", { name: "Review" }),
-    ).toHaveLength(1);
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
     expect(
       within(strip).queryByText(/start Frozen, so new ones wait here/),
     ).toBeNull();
@@ -696,12 +693,9 @@ describe("the Needs approval explanation for new skills", () => {
   });
 });
 
-async function openReview(
-  user: UserEvent,
-  name: "Review" | "View",
-): Promise<HTMLElement> {
+async function openReview(user: UserEvent): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  await user.click(within(strip).getByRole("button", { name }));
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
 
@@ -719,14 +713,13 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shellWithNewSkillWaiting(true), "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     expect(
       within(review).getByRole("heading", { name: "pr-review" }),
     ).toBeTruthy();
-    expect(
-      within(review).getByText("New skill from Scribe · 45m"),
-    ).toBeTruthy();
+    expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^Change from/)).toBeNull();
     expect(within(review).queryByText("Now")).toBeNull();
     expect(within(review).queryByText("Proposed")).toBeNull();
@@ -802,7 +795,7 @@ describe("the review of a new skill waiting for approval", () => {
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     await accept(user, review);
 
@@ -826,8 +819,10 @@ describe("the review of a new skill waiting for approval", () => {
     const shell = shellWithNewSkillWaiting(true);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
+    const review = await openReview(user);
+    const choice = await within(review).findByRole("group", {
+      name: "Once accepted",
+    });
 
     await user.click(
       within(choice).getByRole("button", { name: "Self-evolving" }),
@@ -854,27 +849,67 @@ describe("the review of a new skill waiting for approval", () => {
     });
   });
 
-  it("keeps Accept and Decline off until the skill's SKILL.md has been read", async () => {
+  it("keeps the review busy with no partial summary or file pane, and Accept and Decline off, until the skill's SKILL.md has been read", async () => {
     const shell = shellWithNewSkillWaiting(true);
     const release = shell.hold("files");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
-    const decision = (name: "Accept" | "Decline") =>
-      within(review).getByRole("button", { name });
+    const review = await openReview(user);
+    await waitFor(() => {
+      expect(shell.callsTo("files")).toHaveLength(1);
+    });
 
+    const status = within(review).getByRole("status");
+    expect(status.textContent).toBe("Loading skill change");
+    const body = review.querySelector('[aria-busy="true"]');
+    expect(body).toBeInstanceOf(HTMLElement);
+    if (!(body instanceof HTMLElement)) {
+      throw new Error("expected a busy review body");
+    }
     expect(
-      await within(review).findByRole("button", { name: "SKILL.md" }),
-    ).toBeTruthy();
+      within(review).queryByText("Review a pull request before it merges."),
+    ).toBeNull();
+    expect(within(review).queryByText("Why: Tightened the steps.")).toBeNull();
+    expect(within(review).queryByText("Applies to")).toBeNull();
+    expect(within(review).queryByText("All of Acme")).toBeNull();
+    expect(
+      within(review).queryByRole("group", { name: "Once accepted" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "SKILL.md" }),
+    ).toBeNull();
+    expect(within(review).queryByText(/Read the whole diff first/)).toBeNull();
+    const footer = review.querySelector('[data-slot="dialog-footer"]');
+    expect(footer).toBeInstanceOf(HTMLElement);
+    if (!(footer instanceof HTMLElement)) {
+      throw new Error("expected the review footer to remain mounted");
+    }
+    const decision = (name: "Accept" | "Decline") =>
+      within(footer).getByRole("button", { name });
     expect(decision("Accept").hasAttribute("disabled")).toBe(true);
     expect(decision("Decline").hasAttribute("disabled")).toBe(true);
-    expect(within(review).queryByText(/Read the whole diff first/)).toBeNull();
 
     release();
 
     expect(
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
+    expect(body.getAttribute("aria-busy")).toBe("false");
+    expect(within(review).getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("");
+    expect(
+      within(review).getByText("Review a pull request before it merges."),
+    ).toBeTruthy();
+    expect(within(review).getByText("Why: Tightened the steps.")).toBeTruthy();
+    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("All of Acme")).toBeTruthy();
+    expect(
+      within(review).getByRole("group", { name: "Once accepted" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "SKILL.md" }),
+    ).toBeTruthy();
+    expect(footer.isConnected).toBe(true);
     await waitFor(() => {
       expect(decision("Accept").hasAttribute("disabled")).toBe(false);
     });
@@ -897,7 +932,7 @@ describe("the review of a new skill waiting for approval", () => {
       gcTime: Number.POSITIVE_INFINITY,
     });
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     expect(
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
@@ -916,7 +951,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(harness.queryClient.getQueryData(versionKey)).toBeDefined();
     shell.failing.set("version", { kind: "no_response" });
 
-    const again = await openReview(user, "Review");
+    const again = await openReview(user);
 
     expect(
       await within(again).findByText("Couldn't read this skill."),
@@ -939,9 +974,11 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shellWithNewSkillWaiting(false), "team", "editor");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "View");
+    const review = await openReview(user);
 
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
+    const choice = await within(review).findByRole("group", {
+      name: "Once accepted",
+    });
     expect(choice.getAttribute("aria-disabled")).toBe("true");
     expect(
       within(choice)
@@ -991,9 +1028,10 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
-    expect(within(review).getByText("Change from Scribe · 45m")).toBeTruthy();
+    expect(within(review).getByText("Change from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^New skill from/)).toBeNull();
     await accept(user, review);
     await findNotice("Accepted");

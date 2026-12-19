@@ -210,7 +210,7 @@ export function sendEnvironmentRequestWithBearer(
   path: string,
   body: unknown,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
-  return sendWithHeaders(cloud, purpose, method, path, body, {});
+  return sendWithHeaders(cloud, purpose, method, path, body, {}, null);
 }
 
 async function sendWithHeaders(
@@ -220,7 +220,14 @@ async function sendWithHeaders(
   path: string,
   body: unknown,
   extraHeaders: Readonly<Record<string, string>>,
+  signal: AbortSignal | null,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
+  if (signal !== null && signal.aborted) {
+    throw new EnvironmentTransportError(
+      NEEDS_CONNECTION_MESSAGE[purpose],
+      signal.reason,
+    );
+  }
   const bearer = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
   if (bearer === null || bearer.length === 0) {
     throw new EnvironmentCloudError(
@@ -235,7 +242,7 @@ async function sendWithHeaders(
   // platform: on the Android phone such a request is refused with 415 before
   // the route runs. Decided here, so every transport sends it.
   const sentBody = body === null && method !== "GET" ? {} : body;
-  const abort = composeRequestAbort(null, ENVIRONMENT_REQUEST_TIMEOUT_MS);
+  const abort = composeRequestAbort(signal, ENVIRONMENT_REQUEST_TIMEOUT_MS);
   try {
     const answer = await untilAborted(
       cloud.transport({
@@ -290,6 +297,7 @@ export async function writeSettingsForHost(
     path,
     body,
     expectedHostHeaders(hostId),
+    null,
   );
   return sent.answer;
 }
@@ -297,15 +305,27 @@ export async function writeSettingsForHost(
 /** Equals `HOST_CAPABILITIES_HEADER` in the internal repository. */
 export const CAPABILITIES_HEADER = "x-traycer-host-capabilities";
 
-/** Without `capabilities`, authn answers only the released value shapes. */
-export async function readSettingsWithCapabilities(
+/**
+ * One GET to `path`. Without `capabilities`, authn answers only the released
+ * value shapes and no capabilities header is sent.
+ */
+export async function readSettings(
   cloud: EnvironmentCloud,
   path: string,
   capabilities: readonly string[],
+  signal: AbortSignal | null,
 ): Promise<EnvironmentAnswer> {
-  const sent = await sendWithHeaders(cloud, "settings", "GET", path, null, {
-    [CAPABILITIES_HEADER]: capabilities.join(","),
-  });
+  const sent = await sendWithHeaders(
+    cloud,
+    "settings",
+    "GET",
+    path,
+    null,
+    capabilities.length === 0
+      ? {}
+      : { [CAPABILITIES_HEADER]: capabilities.join(",") },
+    signal,
+  );
   return sent.answer;
 }
 
