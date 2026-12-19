@@ -24,7 +24,11 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
 import { appLogger } from "@/lib/logger";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import {
+  STORE_KEYS,
+  persistKey,
+  recordMapStorageKey,
+} from "@/lib/persist/keys";
 import {
   applyComposerHostDocument,
   composerDraftRememberSynced,
@@ -54,7 +58,10 @@ const HOST_ID = OWNER_HOST_ID;
 const OTHER_HOST_ID = "host-other";
 const ADDRESS = { epicId: "epic-delete", chatId: "chat-delete" };
 const KEY = chatDraftKey(ADDRESS);
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_KEY = recordMapStorageKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+);
 
 function writesTo(
   setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },

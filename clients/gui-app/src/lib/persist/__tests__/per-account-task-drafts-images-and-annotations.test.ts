@@ -1,3 +1,4 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -357,9 +358,13 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     await coldGcMod.reconcile();
     await flushMicrotasks();
 
+    const { landingLiveImageRootHashes } =
+      await import("@/lib/composer/landing-image-budget");
+    const budgetRoots = landingLiveImageRootHashes();
     const keysAfterColdStart = await coldStoreMod.imageHashKeys();
     for (const hash of expectedAccountAHashes) {
       expect(keysAfterColdStart).toContain(hash);
+      expect(budgetRoots.has(hash)).toBe(true);
     }
 
     // 4. Once Account A returns and clears its drafts, GC reclaims those hashes cleanly.
@@ -415,7 +420,10 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       this: Storage,
       key: string,
     ): string | null {
-      if (this === window.localStorage && key === COMPOSER_DRAFTS_KEY) {
+      if (
+        this === window.localStorage &&
+        key === recordMapStorageKey(COMPOSER_DRAFTS_KEY, ACCT_A)
+      ) {
         throw new Error("SecurityError: localStorage unavailable");
       }
       return null;

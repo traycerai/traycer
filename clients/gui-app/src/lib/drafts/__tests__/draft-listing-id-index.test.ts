@@ -10,14 +10,21 @@ import {
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import {
+  STORE_KEYS,
+  persistKey,
+  recordMapStorageKey,
+} from "@/lib/persist/keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftIsDirty,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_KEY = recordMapStorageKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+);
 const PRIMER_ID = "unrelated-draft";
 
 /** Build the composer store's `DraftIdIndex` on its current `drafts` record. */

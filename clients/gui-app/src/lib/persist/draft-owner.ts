@@ -1,3 +1,5 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { StateStorage } from "zustand/middleware";
 import {
   applyDraftEntryOperation,
@@ -330,6 +332,43 @@ function parsePhoneRecord(raw: string | null): PreferenceFieldRecord | null {
   }
 }
 
+let claimingPhoneDrafts = false;
+const queuedPhoneClaims = new Set<number>();
+
+/**
+ * A first claim changes shared legacy state. Re-read it under the same
+ * exclusive lock as Clear, with the original sign-in still current. Without
+ * a lock only already-owned entries can be read or saved.
+ */
+export function mayMigratePhoneDrafts(): boolean {
+  if (claimingPhoneDrafts) return true;
+  const lifetime = captureDraftOwnerLifetime();
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (lifetime === null || browser.locks === undefined) return false;
+  const epoch = lifetime.transitionEpoch;
+  if (queuedPhoneClaims.has(epoch)) return false;
+  queuedPhoneClaims.add(epoch);
+  void Promise.resolve(
+    withAccountStorageLock(() => {
+      if (!draftOwnerLifetimeCurrent(lifetime)) return;
+      claimingPhoneDrafts = true;
+      try {
+        for (const participant of participants.values()) {
+          if (!draftOwnerLifetimeCurrent(lifetime)) break;
+          participant.rehydrate();
+        }
+      } finally {
+        claimingPhoneDrafts = false;
+      }
+    }),
+  )
+    .catch(() => {
+      // A refused lock leaves all pre-update rows for a later load.
+    })
+    .finally(() => queuedPhoneClaims.delete(epoch));
+  return false;
+}
+
 /**
  * Establish or verify the phone's single ownerless-claim decision on the
  * composer record in `local`. Returns `true` only once the composer record
@@ -345,6 +384,13 @@ export function ensurePhoneComposerClaim(
     if (raw !== null && record === null) return false;
     const existing = recordOwnerlessClaim(record);
     if (existing !== null && existing !== owner) return false;
+    if (
+      existing === owner &&
+      record !== null &&
+      !recordHasUnstampedDrafts(record, COMPOSER_DRAFTS_KEY)
+    )
+      return true;
+    if (!mayMigratePhoneDrafts()) return false;
     const next = applyDraftEntryOperation(record, {
       kind: "drafts-claim-ownerless",
       record: COMPOSER_DRAFTS_KEY,
@@ -395,116 +441,99 @@ export function claimPhoneRecordIfDue(
   }
 }
 
-/**
- * Merge a phone whole-record write for `owner` over `existingRaw`, keeping
- * every other account's raw undecoded rows, any unclaimed unstamped rows, and
- * non-draft fields such as `ownerlessClaim`.
- */
-export function mergePhoneDraftRecordWrite(
-  existingRaw: string | null,
-  incomingRaw: string,
+function phoneEntries(
+  record: PreferenceFieldRecord | null,
+  field: string,
   owner: string,
-  mapFields: readonly string[],
-): string | null {
-  const incoming = parsePhoneRecord(incomingRaw);
-  if (incoming === null) return null;
-  const existing = parsePhoneRecord(existingRaw);
-  const existingState = isFieldRecord(existing?.state) ? existing.state : {};
-  const incomingState = isFieldRecord(incoming.state) ? incoming.state : {};
-  const mergedState: Record<string, PreferenceFieldValue> = {
-    ...existingState,
-    ...incomingState,
-  };
-  for (const field of mapFields) {
-    const mergedMap = new Map<string, PreferenceFieldValue>();
-    const prior = existingState[field];
-    if (isFieldRecord(prior)) {
-      for (const [key, value] of Object.entries(prior)) {
-        if (parseStampedDraftKey(key)?.owner !== owner) {
-          mergedMap.set(key, value);
-        }
-      }
-    }
-    const next = incomingState[field];
-    if (isFieldRecord(next)) {
-      for (const [key, value] of Object.entries(next)) {
-        if (parseStampedDraftKey(key)?.owner === owner) {
-          mergedMap.set(key, value);
-        }
-      }
-    }
-    mergedState[field] = Object.fromEntries(mergedMap);
-  }
-  return JSON.stringify({
-    ...existing,
-    ...incoming,
-    state: mergedState,
-  });
+): PreferenceFieldRecord {
+  const map = isFieldRecord(record?.state) ? record.state[field] : null;
+  if (!isFieldRecord(map)) return {};
+  return Object.fromEntries(
+    Object.entries(map).filter(
+      ([key]) => parseStampedDraftKey(key)?.owner === owner,
+    ),
+  );
 }
 
 /**
- * Remove only `owner`'s stamped entries from a phone localStorage draft record,
- * removing the key itself only when nothing remains for other accounts or claims.
+ * Only the legacy claim is shared. A save or removal never replaces another
+ * document's account record. Remember the legacy entries a write supersedes
+ * so a deletion survives reload without hiding a later first claim.
  */
-export function removePhoneDraftRecordOwner(
+export function phoneDraftStorage(
   local: Storage,
-  name: string,
-  owner: string,
-  mapFields: readonly string[],
-): void {
-  const existing = parsePhoneRecord(local.getItem(name));
-  if (existing === null) return;
-  const existingState = isFieldRecord(existing.state) ? existing.state : {};
-  const nextState: Record<string, PreferenceFieldValue> = { ...existingState };
-  let hasRemaining = recordOwnerlessClaim(existing) !== null;
-  for (const field of mapFields) {
-    const prior = existingState[field];
-    if (!isFieldRecord(prior)) continue;
-    const kept = new Map<string, PreferenceFieldValue>();
-    for (const [key, value] of Object.entries(prior)) {
-      if (parseStampedDraftKey(key)?.owner !== owner) {
-        kept.set(key, value);
-      }
+  recordKey: typeof COMPOSER_DRAFTS_KEY | typeof NEW_CONVERSATION_DRAFTS_KEY,
+  fields: readonly string[],
+  beforeRead: (() => void) | null,
+): StateStorage {
+  function save(name: string, raw: string | null): void {
+    const owner = syncDraftOwnerFromAuth();
+    if (owner === null || isDraftOwnerResetting()) return;
+    const incoming = parsePhoneRecord(raw);
+    if (raw !== null && incoming === null) return;
+    const legacy = parsePhoneRecord(local.getItem(name));
+    const state: Record<string, PreferenceFieldValue> = {};
+    const replaced: Record<string, string[]> = {};
+    for (const field of fields) {
+      state[field] = phoneEntries(incoming, field, owner);
+      const keys = Object.keys(phoneEntries(legacy, field, owner));
+      if (keys.length !== 0) replaced[field] = keys;
     }
-    if (kept.size > 0) hasRemaining = true;
-    nextState[field] = Object.fromEntries(kept);
+    const key = recordMapStorageKey(name, owner);
+    if (raw === null && Object.keys(replaced).length === 0) {
+      local.removeItem(key);
+      return;
+    }
+    local.setItem(
+      key,
+      JSON.stringify({
+        version: incoming?.version ?? CURRENT_PERSIST_VERSION,
+        state,
+        replaced,
+      }),
+    );
   }
-  if (!hasRemaining) {
-    local.removeItem(name);
-  } else {
-    local.setItem(name, JSON.stringify({ ...existing, state: nextState }));
-  }
-}
 
-/**
- * Phone `StateStorage` wrapper for `new-conversation-drafts`: gates on an
- * active owner, claims pre-update rows under the composer decision on read,
- * and merges writes without dropping other accounts' raw rows.
- */
-export function phoneNewConversationDraftStorage(local: Storage): StateStorage {
-  const fields = ["draftPatchesByEpicId"] as const;
   return {
     getItem: (name) => {
       const owner = syncDraftOwnerFromAuth();
       if (owner === null) return null;
-      claimPhoneRecordIfDue(local, NEW_CONVERSATION_DRAFTS_KEY, owner);
-      return local.getItem(name);
-    },
-    setItem: (name, value) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return;
-      const merged = mergePhoneDraftRecordWrite(
-        local.getItem(name),
-        value,
-        owner,
-        fields,
+      beforeRead?.();
+      claimPhoneRecordIfDue(local, recordKey, owner);
+      const legacy = parsePhoneRecord(local.getItem(name));
+      const current = parsePhoneRecord(
+        local.getItem(recordMapStorageKey(name, owner)),
       );
-      if (merged !== null) local.setItem(name, merged);
+      if (legacy === null && current === null) return null;
+      const state: Record<string, PreferenceFieldValue> = {};
+      for (const field of fields) {
+        const prior = phoneEntries(legacy, field, owner);
+        const excluded = isFieldRecord(current?.replaced)
+          ? current.replaced[field]
+          : null;
+        const removed = new Set(Array.isArray(excluded) ? excluded : []);
+        state[field] = {
+          ...Object.fromEntries(
+            Object.entries(prior).filter(([key]) => !removed.has(key)),
+          ),
+          ...phoneEntries(current, field, owner),
+        };
+      }
+      return JSON.stringify({
+        version: current?.version ?? legacy?.version ?? CURRENT_PERSIST_VERSION,
+        state,
+      });
     },
-    removeItem: (name) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return;
-      removePhoneDraftRecordOwner(local, name, owner, fields);
-    },
+    setItem: (name, value) => save(name, value),
+    removeItem: (name) => save(name, null),
   };
+}
+
+export function phoneNewConversationDraftStorage(local: Storage): StateStorage {
+  return phoneDraftStorage(
+    local,
+    NEW_CONVERSATION_DRAFTS_KEY,
+    ["draftPatchesByEpicId"],
+    null,
+  );
 }

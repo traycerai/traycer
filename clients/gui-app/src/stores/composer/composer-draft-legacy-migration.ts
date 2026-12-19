@@ -11,10 +11,8 @@ import {
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  claimPhoneRecordIfDue,
-  mergePhoneDraftRecordWrite,
-  removePhoneDraftRecordOwner,
-  syncDraftOwnerFromAuth,
+  mayMigratePhoneDrafts,
+  phoneDraftStorage,
 } from "@/lib/persist/draft-owner";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
@@ -250,36 +248,18 @@ const COMPOSER_PHONE_MAP_FIELDS = [
 ] as const;
 
 export function composerDraftStorage(local: Storage): StateStorage {
-  return {
-    getItem: (name) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return null;
-      if (adoptLegacyComposerDrafts(local) === "none") {
+  return phoneDraftStorage(
+    local,
+    COMPOSER_DRAFTS_KEY,
+    COMPOSER_PHONE_MAP_FIELDS,
+    () => {
+      if (
+        local.getItem(persistKey(STORE_KEYS.composerDraft)) !== null &&
+        !mayMigratePhoneDrafts()
+      )
+        return;
+      if (adoptLegacyComposerDrafts(local) === "none")
         dropRetiredWindowCanvasAnnotations();
-      }
-      claimPhoneRecordIfDue(local, COMPOSER_DRAFTS_KEY, owner);
-      return local.getItem(name);
     },
-    setItem: (name, value) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return;
-      const merged = mergePhoneDraftRecordWrite(
-        local.getItem(name),
-        value,
-        owner,
-        COMPOSER_PHONE_MAP_FIELDS,
-      );
-      if (merged !== null) local.setItem(name, merged);
-    },
-    removeItem: (name) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return;
-      removePhoneDraftRecordOwner(
-        local,
-        name,
-        owner,
-        COMPOSER_PHONE_MAP_FIELDS,
-      );
-    },
-  };
+  );
 }

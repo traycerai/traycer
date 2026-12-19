@@ -8,6 +8,7 @@ import { draftsServedByMainProcess } from "@/lib/persist/desktop-drafts";
 import {
   composerCanvasAnnotationsKey,
   persistKey,
+  recordMapStoragePrefix,
   retiredComposerCanvasAnnotationsKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
@@ -66,6 +67,14 @@ function phoneTaskDraftStoredImageHashes(): ReadonlyArray<string> {
   const local = window.localStorage;
   for (const key of PHONE_TASK_DRAFT_LOCAL_KEYS) {
     addHexHashesFromText(local.getItem(key), hashes);
+  }
+  const composer = recordMapStoragePrefix(COMPOSER_DRAFTS_KEY);
+  const newChat = recordMapStoragePrefix(NEW_CONVERSATION_DRAFTS_KEY);
+  for (let index = 0; index < local.length; index += 1) {
+    const key = local.key(index);
+    if (key !== null && (key.startsWith(composer) || key.startsWith(newChat))) {
+      addHexHashesFromText(local.getItem(key), hashes);
+    }
   }
   const session = window.sessionStorage;
   for (const key of PHONE_TASK_DRAFT_SESSION_KEYS) {

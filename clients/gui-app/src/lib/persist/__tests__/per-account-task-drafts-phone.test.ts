@@ -1,3 +1,4 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
@@ -18,6 +19,7 @@ import {
   applyDevicePreferenceOperation,
 } from "@/lib/persist/apply-device-preference-operation";
 import {
+  recordMapStorageKey,
   composerCanvasAnnotationsKey,
   interviewDraftKey,
   interviewDraftKeyPrefix,
@@ -56,6 +58,36 @@ function typed(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function hashedImageDoc(
+  text: string,
+  imageId: string,
+  hash: string,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text },
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: imageId,
+              fileName: "capture.png",
+              b64content: null,
+              hash,
+              mimeType: "image/png",
+              size: 16,
+              byHashEligible: true,
+            },
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -312,12 +344,13 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       typed("B draft"),
     );
 
-    const rawDrafts = readZustandMap(COMPOSER_KEY, "drafts");
-    expect(Object.keys(rawDrafts).sort()).toEqual([
-      stampedKey(ACCT_A, CHAT_KEY),
-      stampedKey(ACCT_B, CHAT_KEY),
-    ]);
-    expect(rawDrafts[CHAT_KEY]).toBeUndefined();
+    for (const owner of [ACCT_A, ACCT_B]) {
+      const rows = readZustandMap(
+        recordMapStorageKey(COMPOSER_KEY, owner),
+        "drafts",
+      );
+      expect(Object.keys(rows)).toEqual([stampedKey(owner, CHAT_KEY)]);
+    }
   });
 
   it("isolates new-conversation drafts per account across switches and keeps @acct-a and @acct-b side by side in localStorage", async () => {
@@ -361,15 +394,13 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       ]?.content,
     ).toEqual(typed("B modal"));
 
-    const rawPatches = readZustandMap(
-      NEW_CONVERSATION_KEY,
-      "draftPatchesByEpicId",
-    );
-    expect(Object.keys(rawPatches).sort()).toEqual([
-      stampedKey(ACCT_A, EPIC_ID),
-      stampedKey(ACCT_B, EPIC_ID),
-    ]);
-    expect(rawPatches[EPIC_ID]).toBeUndefined();
+    for (const owner of [ACCT_A, ACCT_B]) {
+      const rows = readZustandMap(
+        recordMapStorageKey(NEW_CONVERSATION_KEY, owner),
+        "draftPatchesByEpicId",
+      );
+      expect(Object.keys(rows)).toEqual([stampedKey(owner, EPIC_ID)]);
+    }
   });
 
   it("isolates interview drafts per account across switches and keeps @acct-a and @acct-b side by side in localStorage", async () => {
@@ -467,6 +498,123 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       stampedKey(ACCT_B, CHAT_KEY),
     ]);
     expect(rawCanvas[CHAT_KEY]).toBeUndefined();
+  });
+
+  it.each(["save", "remove"])(
+    "keeps B's interleaved text, image and annotation after A's %s",
+    async (operation) => {
+      const a = await loadPhoneModules();
+      signInVerified(a.useAuthStore, ACCT_A, EMAIL_A);
+      const composer = a.composerMod.useComposerDraftStore;
+      const modal = a.newChatMod.useNewConversationModalStore;
+      composer
+        .getState()
+        .setSnapshot(ADDRESS, typed("A initial"), { from: 1, to: 1 });
+      modal.getState().setContent(EPIC_ID, typed("A modal initial"));
+      const b = await loadPhoneModules();
+      signInVerified(b.useAuthStore, ACCT_B, EMAIL_B);
+      const doc = hashedImageDoc("B composer", "img-b", "b".repeat(64));
+      const annotation = makeAnnotation("ann-b", "B annotation");
+      const writes = new Set<string>();
+      function interleave(key: string): void {
+        for (const record of [COMPOSER_KEY, NEW_CONVERSATION_KEY]) {
+          if (key !== record && key !== recordMapStorageKey(record, ACCT_A))
+            continue;
+          if (writes.has(record)) continue;
+          writes.add(record);
+          if (record === COMPOSER_KEY) {
+            const store = b.composerMod.useComposerDraftStore;
+            store.getState().setSnapshot(ADDRESS, doc, { from: 2, to: 2 });
+            store.getState().addBrowserAnnotation(ADDRESS, annotation);
+          } else {
+            b.newChatMod.useNewConversationModalStore
+              .getState()
+              .setContent(EPIC_ID, typed("B modal"));
+          }
+        }
+      }
+      if (operation === "save") {
+        const local = window.localStorage.setItem.bind(window.localStorage);
+        const session = window.sessionStorage.setItem.bind(
+          window.sessionStorage,
+        );
+        const spy = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation(function (this: Storage, key, value) {
+            if (this === window.localStorage) interleave(key);
+            (this === window.localStorage ? local : session)(key, value);
+          });
+        composer
+          .getState()
+          .setSnapshot(ADDRESS, typed("A new"), { from: 1, to: 1 });
+        modal.getState().setContent(EPIC_ID, typed("A modal new"));
+        spy.mockRestore();
+      } else {
+        const local = window.localStorage.removeItem.bind(window.localStorage);
+        const session = window.sessionStorage.removeItem.bind(
+          window.sessionStorage,
+        );
+        const spy = vi
+          .spyOn(Storage.prototype, "removeItem")
+          .mockImplementation(function (this: Storage, key) {
+            if (this === window.localStorage) interleave(key);
+            (this === window.localStorage ? local : session)(key);
+          });
+        composer.persist.clearStorage();
+        modal.persist.clearStorage();
+        spy.mockRestore();
+      }
+      expect(writes).toEqual(new Set([COMPOSER_KEY, NEW_CONVERSATION_KEY]));
+      const next = await loadPhoneModules();
+      signInVerified(next.useAuthStore, ACCT_B, EMAIL_B);
+      expect(next.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        doc,
+      );
+      expect(next.canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([
+        annotation,
+      ]);
+      expect(
+        next.newChatMod.useNewConversationModalStore.getState()
+          .draftPatchesByEpicId[EPIC_ID]?.content,
+      ).toEqual(typed("B modal"));
+      signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+      expect(next.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        operation === "save" ? typed("A new") : null,
+      );
+      expect(
+        next.newChatMod.useNewConversationModalStore.getState()
+          .draftPatchesByEpicId[EPIC_ID]?.content,
+      ).toEqual(operation === "save" ? typed("A modal new") : undefined);
+    },
+  );
+
+  it("retains the last durable rows after an owner write is refused", async ({
+    onTestFinished,
+  }) => {
+    const { useAuthStore, composerMod } = await loadPhoneModules();
+    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    const composer = composerMod.useComposerDraftStore;
+    composer
+      .getState()
+      .setSnapshot(ADDRESS, typed("saved"), { from: 1, to: 1 });
+    const local = window.localStorage.setItem.bind(window.localStorage);
+    const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === recordMapStorageKey(COMPOSER_KEY, ACCT_A))
+          throw new DOMException("quota", "QuotaExceededError");
+        (this === window.localStorage ? local : session)(key, value);
+      });
+    onTestFinished(() => spy.mockRestore());
+    expect(() =>
+      composer
+        .getState()
+        .setSnapshot(ADDRESS, typed("refused"), { from: 1, to: 1 }),
+    ).toThrow("quota");
+    expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("saved"),
+    );
   });
 
   it("survives sign-out, signed-out rehydration, simulated module reload, and account B writes/edits/deletes for all kinds", async () => {
@@ -825,7 +973,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         to: 2,
       });
       expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([annB]);
-      const rawDraftsB = readZustandMap(COMPOSER_KEY, "drafts");
+      const rawDraftsB = readZustandMap(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_B),
+        "drafts",
+      );
       expect(
         JSON.stringify(rawDraftsB[stampedKey(ACCT_B, CHAT_KEY)]),
       ).not.toContain("f".repeat(64));
@@ -888,7 +1039,92 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     }
   });
 
-  it("claims unstamped composer, new-conversation, interview, and canvas drafts on first verified sign-in, no-ops on reload, and hides them from account B", async () => {
+  it("serializes competing first claims before either document reads legacy text", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const grant = locks.holdGrants();
+    const first = await loadPhoneModules();
+    const second = await loadPhoneModules();
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          drafts: { [CHAT_KEY]: rawComposerRow("legacy", "legacy text") },
+        },
+      }),
+    );
+    signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+    signInVerified(second.useAuthStore, ACCT_B, EMAIL_B);
+    expect(readComposerOwnerlessClaim()).toBeUndefined();
+    expect(
+      first.composerMod.readStoredComposerDraftContent(ADDRESS),
+    ).toBeNull();
+    expect(
+      second.composerMod.readStoredComposerDraftContent(ADDRESS),
+    ).toBeNull();
+    const claimed = navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    grant();
+    await claimed;
+    expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+    expect(first.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("legacy text"),
+    );
+    expect(
+      second.composerMod.readStoredComposerDraftContent(ADDRESS),
+    ).toBeNull();
+  });
+
+  it("leaves an undecided legacy draft intact when no exclusive claim is available", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    locks.remove();
+    const { useAuthStore, composerMod } = await loadPhoneModules();
+    const record = JSON.stringify({
+      version: 1,
+      state: { drafts: { [CHAT_KEY]: rawComposerRow("held", "unclaimed") } },
+    });
+    window.localStorage.setItem(COMPOSER_KEY, record);
+    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
+    const other = { ...ADDRESS, chatId: "edited-without-lock" };
+    composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(other, typed("new text"), { from: 1, to: 1 });
+    expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(record);
+    const safe = installFakeWebLocks();
+    onTestFinished(safe.restore);
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(next.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("unclaimed"),
+    );
+    expect(next.composerMod.readStoredComposerDraftContent(other)).toEqual(
+      typed("new text"),
+    );
+    next.composerMod.useComposerDraftStore.persist.clearStorage();
+    const last = await loadPhoneModules();
+    signInVerified(last.useAuthStore, ACCT_A, EMAIL_A);
+    expect(last.composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
+    expect(last.composerMod.readStoredComposerDraftContent(other)).toBeNull();
+  });
+
+  it("claims unstamped composer, new-conversation, interview, and canvas drafts on first verified sign-in, no-ops on reload, and hides them from account B", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
     const legacyAnn = makeAnnotation("ann-legacy", "Legacy phone annotation");
     window.localStorage.setItem(
       COMPOSER_KEY,
@@ -932,6 +1168,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         await loadPhoneModules();
 
       signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
 
       expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
       expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
@@ -1004,7 +1244,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toEqual(["Legacy answer"]);
   });
 
-  it("claims unstamped phone drafts on first unverified session admission and keeps them isolated from account B", async () => {
+  it("claims unstamped phone drafts on first unverified session admission and keeps them isolated from account B", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
     const legacyAnn = makeAnnotation("ann-unverified", "Unverified annotation");
     window.localStorage.setItem(
       COMPOSER_KEY,
@@ -1040,6 +1284,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     const { useAuthStore, composerMod, canvasMod, newChatMod, interviewMod } =
       await loadPhoneModules();
     signInUnverified(useAuthStore, ACCT_A, EMAIL_A);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
 
     expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
     expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
@@ -1071,7 +1319,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toBeNull();
   });
 
-  it("prefers the claiming account's existing stamped row over an unstamped row at the same key across all kinds", async () => {
+  it("prefers the claiming account's existing stamped row over an unstamped row at the same key across all kinds", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
     const stampedAnn = makeAnnotation("ann-stamped-a", "A newer annotation");
     const unstampedAnn = makeAnnotation("ann-stale-u", "Stale annotation");
 
@@ -1124,6 +1376,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     const { useAuthStore, composerMod, canvasMod, newChatMod, interviewMod } =
       await loadPhoneModules();
     signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
 
     expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
       typed("Stamped A composer"),

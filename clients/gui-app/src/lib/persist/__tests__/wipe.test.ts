@@ -92,7 +92,7 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import { persistKey } from "@/lib/persist/keys";
+import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
@@ -280,6 +280,17 @@ afterEach(() => {
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
+    for (const owner of ["a", "b"]) {
+      for (const record of [
+        "composer-drafts-by-task",
+        "new-conversation-drafts",
+      ]) {
+        localStorageMock.setItem(
+          recordMapStorageKey(persistKey(record), owner),
+          "{}",
+        );
+      }
+    }
     await clearAllPersistedStores({ hostClear: null });
 
     expect(snapshotKeys(localStorageMock)).toEqual(
