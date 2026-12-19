@@ -65,25 +65,27 @@ interface ReplaceCall {
   readonly ignoreBlocker: boolean;
 }
 
-interface TestHistoryEntryState {
-  readonly __TSR_index: number;
-  readonly __TSR_key?: string;
-  readonly __traycerStartupNavigationIntent?: boolean;
-  readonly __traycerStartupMenuSettingsIntent?: boolean;
-}
-
-interface TestRouterLocationState {
-  readonly __TSR_index?: number;
-  readonly __TSR_key?: string;
-  readonly __traycerStartupNavigationIntent?: boolean;
-  readonly __traycerStartupMenuSettingsIntent?: boolean;
-}
+type TestEntryState =
+  | { readonly __TSR_index: number }
+  | { readonly __TSR_index: number; readonly __TSR_key: string }
+  | {
+      readonly __TSR_index: number;
+      readonly __TSR_key: string;
+      readonly [STARTUP_NAVIGATION_INTENT_KEY]: true;
+    };
 
 interface TestRouterLocation {
   readonly pathname: string;
   readonly search: Record<string, unknown>;
   readonly searchStr: string;
-  readonly state: TestRouterLocationState;
+  readonly state:
+    | TestEntryState
+    | Record<string, never>
+    | { readonly [STARTUP_NAVIGATION_INTENT_KEY]: true }
+    | {
+        readonly [STARTUP_NAVIGATION_INTENT_KEY]: true;
+        readonly __traycerStartupMenuSettingsIntent: true;
+      };
 }
 
 interface TestState {
@@ -97,7 +99,7 @@ interface TestState {
   blockerRegistered: boolean;
   historyLocation: {
     readonly href: string;
-    readonly state: TestHistoryEntryState;
+    readonly state: TestEntryState;
   };
   readonly navigate: Mock<(options: NavigateOptions) => Promise<void>>;
   readonly parseSearch: Mock<(rawSearch: string) => Record<string, unknown>>;
@@ -192,13 +194,9 @@ vi.mock("@tanstack/react-router", () => ({
         testState.replaceCalls.push({ path, ignoreBlocker });
         testState.onReplace?.();
         const url = new URL(path, "http://restored.invalid");
-        const previousIndex =
-          typeof testState.historyLocation.state.__TSR_index === "number"
-            ? testState.historyLocation.state.__TSR_index
-            : 0;
-        const nextState: TestHistoryEntryState = {
+        const nextState: TestEntryState = {
           __TSR_key: `replace-key-${++testState.replaceKeySequence}`,
-          __TSR_index: previousIndex,
+          __TSR_index: testState.historyLocation.state.__TSR_index,
         };
         const commit = (): void => {
           testState.historyLocation = { href: path, state: nextState };
@@ -1152,8 +1150,8 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
 
   function startupEventState(
     navigation: StartupNavigationEvent,
-    restoredState: TestHistoryEntryState,
-  ): TestHistoryEntryState {
+    restoredState: TestEntryState,
+  ): TestEntryState {
     if (navigation.kind === "bind-replace") return restoredState;
     if (navigation.kind === "declared-intent") {
       return {
@@ -1187,7 +1185,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     DesktopTabsPersistence.observeDesktopLandingRoute(emptyNeutralSnapshot);
 
     // The restored entry already exists when the window's bridge mounts.
-    const restoredState: TestHistoryEntryState = {
+    const restoredState: TestEntryState = {
       __TSR_key: "entry-1",
       __TSR_index: 0,
     };
@@ -1281,7 +1279,9 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
       { path: "/epics", ignoreBlocker: true },
     ]);
     expect(testState.routerLocation.pathname).toBe("/epics");
-    expect(testState.routerLocation.state.__TSR_key).toBe("replace-key-1");
+    expect(testState.routerLocation.state).toMatchObject({
+      __TSR_key: "replace-key-1",
+    });
   });
 
   it("keeps Settings opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
@@ -1360,7 +1360,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     },
   );
 
-  it("keeps focus on a saved empty split pane across a pre-replay bind REPLACE and fresh-key replay, while focusing the task on an actual navigation", () => {
+  function savedTaskSplitWithEmptyPane() {
     const emptyRightSplit = {
       kind: "split" as const,
       id: "split-task-empty",
@@ -1376,7 +1376,11 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
       activeItemId: emptyRightSplit.id,
       systemTabs: { history: historyTab, settings: null },
     };
+    return { emptyRightSplit, savedSplitStrip };
+  }
 
+  it("keeps focus on a saved empty split pane across a pre-replay bind REPLACE and fresh-key replay, while focusing the task on an actual navigation", () => {
+    const { emptyRightSplit, savedSplitStrip } = savedTaskSplitWithEmptyPane();
     restart({
       savedStrip: savedSplitStrip,
       activeRoute: "/epics/epic-a/tab-a",
@@ -1386,7 +1390,9 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     expect(testState.replaceCalls).toEqual([
       { path: "/epics/epic-a/tab-a", ignoreBlocker: true },
     ]);
-    expect(testState.routerLocation.state.__TSR_key).toBe("replace-key-1");
+    expect(testState.routerLocation.state).toMatchObject({
+      __TSR_key: "replace-key-1",
+    });
     expect(useTabsStore.getState().activeItemId).toBe(emptyRightSplit.id);
     expect(useTabsStore.getState().items).toEqual([
       tabItem(draftRef),
@@ -1426,22 +1432,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
   });
 
   it("focuses the task side of a saved empty-focused split when an unmarked fresh-key task link arrives before hydration", () => {
-    const emptyRightSplit = {
-      kind: "split" as const,
-      id: "split-task-empty",
-      left: { kind: "tab" as const, ref: taskARef },
-      right: { kind: "empty" as const },
-      focusedSide: "right" as const,
-      routeBackingSide: "left" as const,
-      leftRatio: 0.5,
-    };
-    const savedSplitStrip = {
-      version: 2,
-      items: [emptyRightSplit, tabItem(historyRef)],
-      activeItemId: emptyRightSplit.id,
-      systemTabs: { history: historyTab, settings: null },
-    };
-
+    const { emptyRightSplit, savedSplitStrip } = savedTaskSplitWithEmptyPane();
     restart({
       savedStrip: savedSplitStrip,
       activeRoute: "/epics/epic-a/tab-a",

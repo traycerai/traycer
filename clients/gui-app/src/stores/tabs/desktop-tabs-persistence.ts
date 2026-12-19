@@ -568,17 +568,25 @@ function hydrateDesktopTabsWithSelection(
 /**
  * The account's own strip with a startup navigation's selected item. Before
  * the account is admitted, the window's strip holds only what that navigation
- * opened, so its selected item, split and all, takes the place of the saved
- * items that show only its tabs, and it never stands in for the saved strip.
- * A saved item that also shows another tab stays, focused on the navigation's.
+ * opened. Selecting a single tab focuses it in its saved split, even if
+ * the other pane is empty. An incoming split can replace saved items that
+ * show only its tabs, but must leave unrelated tabs in their original split.
  */
 function withStartupNavigationSelection(
   saved: PersistedTabStripLayout,
   navigation: PersistedTabStripLayout,
 ): PersistedTabStripLayout {
+  function systemTab(kind: SystemTab["kind"]): SystemTab | null {
+    const existing = saved.systemTabs[kind];
+    const incoming = navigation.systemTabs[kind];
+    if (existing === null) return incoming;
+    return incoming?.openedAsTab === true
+      ? { ...existing, openedAsTab: true }
+      : existing;
+  }
   const systemTabs = {
-    history: saved.systemTabs.history ?? navigation.systemTabs.history,
-    settings: saved.systemTabs.settings ?? navigation.systemTabs.settings,
+    history: systemTab("history"),
+    settings: systemTab("settings"),
   };
   const selected = navigation.items.find(
     (item) => item.id === navigation.activeItemId,
@@ -587,10 +595,12 @@ function withStartupNavigationSelection(
   const shown = new Set(flattenStripItemRefs(selected).map(refKey));
   const overlaps = (item: StripItem): boolean =>
     flattenStripItemRefs(item).some((ref) => shown.has(refKey(ref)));
-  const sharesAnother = (item: StripItem): boolean =>
+  const keepSavedSplit = (item: StripItem): boolean =>
+    item.kind === "split" &&
     overlaps(item) &&
-    flattenStripItemRefs(item).some((ref) => !shown.has(refKey(ref)));
-  if (saved.items.some(sharesAnother)) {
+    (selected.kind === "tab" ||
+      flattenStripItemRefs(item).some((ref) => !shown.has(refKey(ref))));
+  if (saved.items.some(keepSavedSplit)) {
     const ref = routeBackingRef(selected);
     const layout = { ...saved, systemTabs };
     return ref === null
