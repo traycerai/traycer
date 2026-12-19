@@ -1475,6 +1475,7 @@ function loadScrollRuntime(source: string): {
 } {
   const functions = [
     "scrollTo",
+    "releaseScrollSourceLock",
     "yieldInitialScrollToCommand",
     "setInitialRenderState",
     "syncInitialScrollNativeWatchdog",
@@ -2287,7 +2288,7 @@ describe("@legendapp/list web patch", () => {
       expect(delivered).toEqual([250]);
     });
 
-    it(`${file} clears prior mvcpAnchorLock on a moving command before animated recalc while keeping initial, noScrollingTo, and same-offset locks`, () => {
+    it(`${file} clears prior mvcpAnchorLock on a moving offset command before animated recalc while keeping initial, noScrollingTo, and same-offset locks`, () => {
       const { scrollTo, writes, updateScrollLocks } = loadScrollRuntime(
         readFileSync(join(packageDir, file), "utf8"),
       );
@@ -2328,6 +2329,44 @@ describe("@legendapp/list web patch", () => {
       expect(state.mvcpAnchorLock).toBe(tailLock);
       scrollTo(ctx, { offset: 1200, noScrollingTo: true });
       expect(state.mvcpAnchorLock).toBe(tailLock);
+    });
+
+    it(`${file} retires only the source lock when an indexed command is replaced at the same offset`, () => {
+      const { scrollTo, writes, updateScrollLocks } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.didFinishInitialScroll = true;
+      state.scrollingTo = undefined;
+      state.scroll = 1400;
+
+      const tailLock = {
+        id: "tail",
+        position: 1400,
+        quietPasses: 0,
+        expiresAt: 2000,
+      };
+      state.mvcpAnchorLock = tailLock;
+      scrollTo(ctx, { index: 20, offset: 400, animated: false });
+      expect(updateScrollLocks).toEqual([tailLock]);
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+      expect(writes).toEqual([400]);
+
+      scrollTo(ctx, { offset: 400, animated: false });
+      expect(state.mvcpAnchorLock).toBeUndefined();
+
+      const middleLock = { ...tailLock, id: "middle", position: 400 };
+      state.mvcpAnchorLock = middleLock;
+      scrollTo(ctx, { index: 0, offset: 0, animated: false });
+      expect(updateScrollLocks).toEqual([tailLock, middleLock]);
+      expect(state.mvcpAnchorLock).toBe(middleLock);
+
+      // The reader can reclaim the same row with a fresh lock.
+      const readerLock = { ...middleLock };
+      state.mvcpAnchorLock = readerLock;
+      scrollTo(ctx, { offset: 0, animated: false });
+      expect(state.mvcpAnchorLock).toBe(readerLock);
+      expect(writes).toEqual([400, 400, 0, 0]);
     });
 
     it(`${file} leaves a takeover owner's mvcpAnchorLock intact when yielding an initial scroll`, () => {
