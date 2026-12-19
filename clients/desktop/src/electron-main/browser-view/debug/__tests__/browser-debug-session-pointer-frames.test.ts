@@ -1,0 +1,1886 @@
+import { describe, expect, it } from "vitest";
+import type {
+  BrowserCdpCommand,
+  BrowserCdpTarget,
+} from "@traycer/protocol/host/browser/contracts";
+import { BrowserDebugSession } from "../browser-debug-session";
+import {
+  FakeWebContents,
+  type RecordedCommand,
+} from "./browser-debug-session-test-support";
+
+const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
+
+interface Rect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface AffineTransform {
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly rotateRad: number;
+}
+
+interface FrameNode {
+  readonly kind: "iframe";
+  readonly backendNodeId: number;
+  readonly frameId: string;
+  readonly borderBox: Rect;
+  readonly inset: number;
+  readonly transform: AffineTransform | null;
+  readonly pointerEventsNone: boolean;
+  readonly shadowHosted: boolean;
+}
+
+interface ElementNode {
+  readonly kind: "element";
+  readonly backendNodeId: number;
+  readonly rect: Rect;
+  readonly pointerEventsNone: boolean;
+}
+
+type SceneNode = FrameNode | ElementNode;
+
+interface DocumentScene {
+  readonly frameId: string;
+  readonly parentFrameId: string | null;
+  readonly outOfProcess: boolean;
+  scrollX: number;
+  scrollY: number;
+  scale: number;
+  nodes: SceneNode[];
+}
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+function transformPoint(
+  origin: Point,
+  local: Point,
+  transform: AffineTransform | null,
+): Point {
+  if (transform === null) {
+    return { x: origin.x + local.x, y: origin.y + local.y };
+  }
+  const sx = local.x * transform.scaleX;
+  const sy = local.y * transform.scaleY;
+  const cos = Math.cos(transform.rotateRad);
+  const sin = Math.sin(transform.rotateRad);
+  return {
+    x: origin.x + sx * cos - sy * sin,
+    y: origin.y + sx * sin + sy * cos,
+  };
+}
+
+function boxQuad(
+  origin: Point,
+  offsetX: number,
+  offsetY: number,
+  width: number,
+  height: number,
+  transform: AffineTransform | null,
+): readonly number[] {
+  const tl = transformPoint(origin, { x: offsetX, y: offsetY }, transform);
+  const tr = transformPoint(
+    origin,
+    { x: offsetX + width, y: offsetY },
+    transform,
+  );
+  const br = transformPoint(
+    origin,
+    { x: offsetX + width, y: offsetY + height },
+    transform,
+  );
+  const bl = transformPoint(
+    origin,
+    { x: offsetX, y: offsetY + height },
+    transform,
+  );
+  return [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y];
+}
+
+function pointInQuad(quad: readonly number[], x: number, y: number): boolean {
+  const ax = quad[2] - quad[0];
+  const ay = quad[3] - quad[1];
+  const bx = quad[6] - quad[0];
+  const by = quad[7] - quad[1];
+  const det = ax * by - ay * bx;
+  if (det === 0) return false;
+  const dx = x - quad[0];
+  const dy = y - quad[1];
+  const u = (dx * by - dy * bx) / det;
+  const v = (ax * dy - ay * dx) / det;
+  return u >= 0 && u < 1 && v >= 0 && v < 1;
+}
+
+/**
+ * Frame-tree-driven debugger double for `BrowserDebugSession`: serves layout
+ * metrics, hit-testing, box models, and child target attachments from live
+ * document scenes so pointer routing is exercised at the real CDP dispatch seam.
+ */
+class FrameTreeHarness {
+  readonly webContents = new FakeWebContents();
+  readonly session: BrowserDebugSession;
+  readonly documents = new Map<string, DocumentScene>();
+  readonly sessionByFrameId = new Map<string, string>();
+  readonly frameIdBySessionId = new Map<string, string>();
+  private nextSessionSeq = 0;
+  private failNextDispatchSession: string | null = null;
+  private failBoxModel = false;
+  private onBeforeHitTest: (() => void) | null = null;
+  private hitTestGate: Promise<void> | null = null;
+  private onNextHoverMove: (() => Promise<void>) | null = null;
+
+  constructor(scenes: readonly DocumentScene[]) {
+    for (const scene of scenes) {
+      this.documents.set(scene.frameId, scene);
+    }
+    this.session = new BrowserDebugSession({
+      webContents: this.webContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+    });
+    const fakeDebugger = this.webContents.debugger;
+    fakeDebugger.sendCommand = (
+      method: string,
+      params: Record<string, unknown>,
+      sessionId: string | undefined,
+    ) => this.handleSendCommand(method, params, sessionId);
+  }
+
+  async ready(): Promise<() => void> {
+    const lease = this.session.acquire();
+    await lease.ready();
+    return () => lease.release();
+  }
+
+  setBeforeHitTest(callback: (() => void) | null): void {
+    this.onBeforeHitTest = callback;
+  }
+
+  setFailBoxModel(fail: boolean): void {
+    this.failBoxModel = fail;
+  }
+
+  deferNextHitTest(): () => void {
+    let release!: () => void;
+    this.hitTestGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.hitTestGate = null;
+      release();
+    };
+  }
+
+  setOnNextHoverMove(handler: (() => Promise<void>) | null): void {
+    this.onNextHoverMove = handler;
+  }
+
+  failNextDispatchAndDetach(frameId: string): void {
+    const sid = this.sessionByFrameId.get(frameId);
+    if (sid === undefined)
+      throw new Error(`No session attached for ${frameId}`);
+    this.failNextDispatchSession = sid;
+  }
+
+  removeFrame(frameId: string, parentFrameId: string): void {
+    const parent = this.documents.get(parentFrameId);
+    if (parent !== undefined) {
+      parent.nodes = parent.nodes.filter(
+        (node) => !(node.kind === "iframe" && node.frameId === frameId),
+      );
+    }
+    this.documents.delete(frameId);
+    const parentSession = this.sessionByFrameId.get(parentFrameId);
+    this.webContents.debugger.emitMessage(
+      "Page.frameDetached",
+      { frameId },
+      parentSession,
+    );
+    const childSession = this.sessionByFrameId.get(frameId);
+    if (childSession !== undefined) {
+      this.sessionByFrameId.delete(frameId);
+      this.frameIdBySessionId.delete(childSession);
+    }
+  }
+
+  swapFrameProcess(
+    oldFrameId: string,
+    replacement: DocumentScene,
+    parentFrameId: string,
+  ): void {
+    const oldSession = this.sessionByFrameId.get(oldFrameId);
+    const parent = this.documents.get(parentFrameId);
+    if (parent !== undefined) {
+      parent.nodes = parent.nodes.map((node) =>
+        node.kind === "iframe" && node.frameId === oldFrameId
+          ? { ...node, frameId: replacement.frameId }
+          : node,
+      );
+    }
+    this.documents.delete(oldFrameId);
+    this.documents.set(replacement.frameId, replacement);
+    if (oldSession !== undefined) {
+      this.sessionByFrameId.delete(oldFrameId);
+      this.frameIdBySessionId.delete(oldSession);
+      this.webContents.debugger.emitMessage(
+        "Target.detachedFromTarget",
+        { sessionId: oldSession, targetId: oldFrameId },
+        undefined,
+      );
+    }
+  }
+
+  navigateFrameSameOrigin(frameId: string, parentFrameId: string): void {
+    const childSession = this.sessionByFrameId.get(frameId);
+    this.webContents.debugger.emitMessage(
+      "Page.frameNavigated",
+      {
+        frame: {
+          id: frameId,
+          parentId: parentFrameId,
+          url: "https://frame.test/next",
+        },
+      },
+      childSession,
+    );
+  }
+
+  dispatchedMouseCommands(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (command) => command.method === "Input.dispatchMouseEvent",
+    );
+  }
+
+  private documentForSession(sessionId: string | undefined): DocumentScene {
+    if (sessionId === undefined) {
+      const root = [...this.documents.values()].find(
+        (doc) => doc.parentFrameId === null,
+      );
+      if (root === undefined) throw new Error("Missing root document");
+      return root;
+    }
+    const frameId = this.frameIdBySessionId.get(sessionId);
+    if (frameId === undefined) {
+      throw new Error(`Session ${sessionId} is detached`);
+    }
+    const doc = this.documents.get(frameId);
+    if (doc === undefined) {
+      throw new Error(`Document ${frameId} is gone`);
+    }
+    return doc;
+  }
+
+  private handleSendCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const command: RecordedCommand = { method, params, sessionId };
+    this.webContents.debugger.commands.push(command);
+    this.webContents.debugger.onSendCommand?.(command);
+
+    if (
+      method === "Input.dispatchMouseEvent" &&
+      sessionId !== undefined &&
+      this.failNextDispatchSession === sessionId
+    ) {
+      this.failNextDispatchSession = null;
+      const frameId = this.frameIdBySessionId.get(sessionId);
+      if (frameId !== undefined) {
+        this.sessionByFrameId.delete(frameId);
+        this.frameIdBySessionId.delete(sessionId);
+        this.documents.delete(frameId);
+      }
+      this.webContents.debugger.emitMessage(
+        "Target.detachedFromTarget",
+        { sessionId, targetId: frameId ?? "unknown" },
+        undefined,
+      );
+      return Promise.reject(new Error("Target closed"));
+    }
+
+    if (method === "Input.dispatchMouseEvent") {
+      if (sessionId !== undefined && !this.frameIdBySessionId.has(sessionId)) {
+        return Promise.reject(new Error(`Session ${sessionId} is detached`));
+      }
+      if (params["type"] === "mouseMoved" && this.onNextHoverMove !== null) {
+        const handler = this.onNextHoverMove;
+        this.onNextHoverMove = null;
+        return handler().then(() => ({}));
+      }
+      return Promise.resolve({});
+    }
+
+    if (method === "Page.getFrameTree") {
+      const doc = this.documentForSession(sessionId);
+      const childFrames = [...this.documents.values()]
+        .filter(
+          (child) => child.parentFrameId === doc.frameId && !child.outOfProcess,
+        )
+        .map((child) => ({
+          frame: {
+            id: child.frameId,
+            parentId: child.parentFrameId,
+            url: `https://example.test/${child.frameId}`,
+            name: "",
+          },
+        }));
+      return Promise.resolve({
+        frameTree: {
+          frame: {
+            id: doc.frameId,
+            url: `https://example.test/${doc.frameId}`,
+            name: "",
+          },
+          childFrames,
+        },
+      });
+    }
+
+    if (method === "Target.getTargets") {
+      const targetInfos = [...this.documents.values()]
+        .filter((doc) => doc.outOfProcess)
+        .map((doc) => ({
+          targetId: doc.frameId,
+          type: "iframe",
+          url: `https://frame.test/${doc.frameId}`,
+        }));
+      return Promise.resolve({ targetInfos });
+    }
+
+    if (method === "Target.attachToTarget") {
+      const targetId = String(params["targetId"] ?? "");
+      const doc = this.documents.get(targetId);
+      if (doc === undefined || !doc.outOfProcess) {
+        return Promise.reject(new Error(`No iframe target ${targetId}`));
+      }
+      this.nextSessionSeq += 1;
+      const newSessionId = `session-${targetId}-${this.nextSessionSeq}`;
+      this.sessionByFrameId.set(targetId, newSessionId);
+      this.frameIdBySessionId.set(newSessionId, targetId);
+      return Promise.resolve({ sessionId: newSessionId });
+    }
+
+    if (method === "Target.detachFromTarget") {
+      const sid = String(params["sessionId"] ?? "");
+      const frameId = this.frameIdBySessionId.get(sid);
+      if (frameId !== undefined) {
+        this.frameIdBySessionId.delete(sid);
+        if (this.sessionByFrameId.get(frameId) === sid) {
+          this.sessionByFrameId.delete(frameId);
+        }
+      }
+      return Promise.resolve({});
+    }
+
+    if (method === "Page.getLayoutMetrics") {
+      const doc = this.documentForSession(sessionId);
+      return Promise.resolve({
+        cssVisualViewport: {
+          pageX: doc.scrollX,
+          pageY: doc.scrollY,
+          scale: doc.scale,
+        },
+      });
+    }
+
+    if (method === "DOM.getNodeForLocation") {
+      const gate = this.hitTestGate;
+      if (gate !== null) {
+        return gate.then(() => this.resolveHitTest(params, sessionId));
+      }
+      return this.resolveHitTest(params, sessionId);
+    }
+
+    if (method === "DOM.describeNode") {
+      const doc = this.documentForSession(sessionId);
+      const backendNodeId = Number(params["backendNodeId"]);
+      const node = doc.nodes.find(
+        (entry) => entry.backendNodeId === backendNodeId,
+      );
+      if (node === undefined) {
+        return Promise.reject(new Error(`No node ${backendNodeId}`));
+      }
+      if (node.kind === "iframe") {
+        return Promise.resolve({
+          node: { nodeName: "IFRAME", frameId: node.frameId },
+        });
+      }
+      return Promise.resolve({ node: { nodeName: "DIV" } });
+    }
+
+    if (method === "DOM.getBoxModel") {
+      if (this.failBoxModel) {
+        return Promise.reject(new Error("Could not compute box model."));
+      }
+      const doc = this.documentForSession(sessionId);
+      const backendNodeId = Number(params["backendNodeId"]);
+      const node = doc.nodes.find(
+        (entry) => entry.backendNodeId === backendNodeId,
+      );
+      if (node === undefined || node.kind !== "iframe") {
+        return Promise.reject(new Error(`No box model for ${backendNodeId}`));
+      }
+      const origin = {
+        x: node.borderBox.left - doc.scrollX,
+        y: node.borderBox.top - doc.scrollY,
+      };
+      const border = boxQuad(
+        origin,
+        0,
+        0,
+        node.borderBox.width,
+        node.borderBox.height,
+        node.transform,
+      );
+      const content = boxQuad(
+        origin,
+        node.inset,
+        node.inset,
+        node.borderBox.width - node.inset * 2,
+        node.borderBox.height - node.inset * 2,
+        node.transform,
+      );
+      return Promise.resolve({
+        model: {
+          border,
+          content,
+          width: node.borderBox.width,
+          height: node.borderBox.height,
+        },
+      });
+    }
+
+    return Promise.resolve({});
+  }
+
+  private resolveHitTest(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    this.onBeforeHitTest?.();
+    const doc = this.documentForSession(sessionId);
+    const docX = Number(params["x"]);
+    const docY = Number(params["y"]);
+    const includeShadow = params["includeUserAgentShadowDOM"] === true;
+    const viewX = docX - doc.scrollX;
+    const viewY = docY - doc.scrollY;
+    // Paint order: last node in `nodes` is drawn on top.
+    for (let i = doc.nodes.length - 1; i >= 0; i -= 1) {
+      const node = doc.nodes[i];
+      if (node === undefined || node.pointerEventsNone) continue;
+      if (node.kind === "iframe") {
+        if (node.shadowHosted && !includeShadow) continue;
+        const borderQuad = boxQuad(
+          {
+            x: node.borderBox.left - doc.scrollX,
+            y: node.borderBox.top - doc.scrollY,
+          },
+          0,
+          0,
+          node.borderBox.width,
+          node.borderBox.height,
+          node.transform,
+        );
+        if (pointInQuad(borderQuad, viewX, viewY)) {
+          return Promise.resolve({
+            backendNodeId: node.backendNodeId,
+            frameId: doc.frameId,
+          });
+        }
+      } else {
+        const left = node.rect.left - doc.scrollX;
+        const top = node.rect.top - doc.scrollY;
+        if (
+          viewX >= left &&
+          viewX < left + node.rect.width &&
+          viewY >= top &&
+          viewY < top + node.rect.height
+        ) {
+          return Promise.resolve({
+            backendNodeId: node.backendNodeId,
+            frameId: doc.frameId,
+          });
+        }
+      }
+    }
+    return Promise.reject(new Error("No node found at given location"));
+  }
+}
+
+function pointerCommand(
+  type: "mouseMoved" | "mousePressed" | "mouseReleased" | "mouseWheel",
+  x: number,
+  y: number,
+  extra: {
+    readonly button: "none" | "left" | "right" | "middle";
+    readonly buttons: number;
+    readonly clickCount: number | null;
+    readonly deltaX: number | null;
+    readonly deltaY: number | null;
+  },
+): BrowserCdpCommand {
+  return {
+    kind: "cdpDispatchPointerEvent",
+    type,
+    x,
+    y,
+    button: extra.button,
+    buttons: extra.buttons,
+    modifiers: 0,
+    clickCount: extra.clickCount,
+    deltaX: extra.deltaX,
+    deltaY: extra.deltaY,
+    frameDocument: null,
+  };
+}
+
+function mouseCommand(
+  type: "mouseMoved" | "mousePressed" | "mouseReleased" | "mouseWheel",
+  x: number,
+  y: number,
+): BrowserCdpCommand {
+  return {
+    kind: "cdpDispatchMouseEvent",
+    type,
+    x,
+    y,
+    button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left",
+    clickCount: type === "mouseMoved" || type === "mouseWheel" ? null : 1,
+    deltaX: type === "mouseWheel" ? 0 : null,
+    deltaY: type === "mouseWheel" ? 120 : null,
+  };
+}
+
+function simpleCrossOriginHarness(): FrameTreeHarness {
+  return new FrameTreeHarness([
+    {
+      frameId: "root",
+      parentFrameId: null,
+      outOfProcess: false,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "element",
+          backendNodeId: 10,
+          rect: { left: 0, top: 0, width: 800, height: 600 },
+          pointerEventsNone: false,
+        },
+        {
+          kind: "iframe",
+          backendNodeId: 20,
+          frameId: "oopif-a",
+          borderBox: { left: 40, top: 200, width: 340, height: 200 },
+          inset: 0,
+          transform: null,
+          pointerEventsNone: false,
+          shadowHosted: false,
+        },
+      ],
+    },
+    {
+      frameId: "oopif-a",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "element",
+          backendNodeId: 101,
+          rect: { left: 0, top: 0, width: 340, height: 200 },
+          pointerEventsNone: false,
+        },
+      ],
+    },
+  ]);
+}
+
+describe("BrowserDebugSession OOPIF pointer routing", () => {
+  it("routes remote pointer and agent mouse press/move/release into a cross-origin iframe at local coordinates", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    const move = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 210, 250, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const press = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const release = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 210, 250, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    const agentPress = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 100, 260),
+    );
+    const agentRelease = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 100, 260),
+    );
+
+    expect(move).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    expect(press).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    expect(release).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    expect(agentPress).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+    expect(agentRelease).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      // Root hover move before entering the OOPIF.
+      { sessionId: undefined, type: "mouseMoved", x: 210, y: 250 },
+      { sessionId: oopifSession, type: "mouseMoved", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mouseReleased", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mousePressed", x: 60, y: 60 },
+      { sessionId: oopifSession, type: "mouseReleased", x: 60, y: 60 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("routes through nested OOPIFs, shadow-hosted iframes, scrolled parents, and CSS transforms", async () => {
+    const angle = (4 * Math.PI) / 180;
+    const scale = 0.75;
+    // Target point (170, 50) inside a scaled+rotated iframe at (420, 200).
+    const transformedPoint = transformPoint(
+      { x: 420, y: 200 },
+      { x: 170, y: 50 },
+      { scaleX: scale, scaleY: scale, rotateRad: angle },
+    );
+
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 1000,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 21,
+            frameId: "mid",
+            borderBox: { left: 40, top: 1200, width: 340, height: 280 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: true,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 22,
+            frameId: "xform",
+            borderBox: { left: 420, top: 1200, width: 340, height: 200 },
+            inset: 0,
+            transform: { scaleX: scale, scaleY: scale, rotateRad: angle },
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "mid",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 50,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 31,
+            frameId: "inner",
+            borderBox: { left: 60, top: 110, width: 260, height: 160 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "inner",
+        parentFrameId: "mid",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 400,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 41,
+            rect: { left: 0, top: 400, width: 260, height: 160 },
+            pointerEventsNone: false,
+          },
+        ],
+      },
+      {
+        frameId: "xform",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 51,
+            rect: { left: 0, top: 0, width: 340, height: 200 },
+            pointerEventsNone: false,
+          },
+        ],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // First hit the transformed iframe on top at (transformedPoint).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", transformedPoint.x, transformedPoint.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", transformedPoint.x, transformedPoint.y),
+    );
+
+    // Now hit a point only covered by the scrolled, shadow-hosted nested OOPIF:
+    // viewport (230, 360) -> doc (230, 1360) -> mid local (190, 160) -> mid doc (190, 210)
+    // -> inner border top in mid viewport is 110 - 50 = 60 -> inner local (130, 100).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 230, 360),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 230, 360),
+    );
+
+    const xformSession = harness.sessionByFrameId.get("xform");
+    const innerSession = harness.sessionByFrameId.get("inner");
+    expect(xformSession).toBeTruthy();
+    expect(innerSession).toBeTruthy();
+
+    const dispatched = harness.dispatchedMouseCommands();
+    expect(dispatched[0]?.sessionId).toBe(xformSession);
+    expect(Number(dispatched[0]?.params["x"])).toBeCloseTo(170, 5);
+    expect(Number(dispatched[0]?.params["y"])).toBeCloseTo(50, 5);
+    expect(dispatched[2]?.sessionId).toBe(innerSession);
+    expect(dispatched[2]?.params["x"]).toBe(130);
+    expect(dispatched[2]?.params["y"]).toBe(100);
+
+    releaseLease();
+  });
+
+  it("matches native hit testing for overlays, pointer-events:none, borders, and same-process children", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 10,
+            rect: { left: 0, top: 0, width: 800, height: 600 },
+            pointerEventsNone: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "bordered",
+            borderBox: { left: 40, top: 200, width: 376, height: 236 },
+            inset: 18,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+          {
+            kind: "element",
+            backendNodeId: 21,
+            rect: { left: 40, top: 200, width: 170, height: 60 },
+            pointerEventsNone: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 22,
+            frameId: "penone",
+            borderBox: { left: 450, top: 200, width: 200, height: 150 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: true,
+            shadowHosted: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 23,
+            frameId: "inproc-root",
+            borderBox: { left: 40, top: 460, width: 200, height: 100 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "bordered",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 30,
+            frameId: "inproc-in-oopif",
+            borderBox: { left: 10, top: 10, width: 100, height: 80 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "inproc-in-oopif",
+        parentFrameId: "bordered",
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "penone",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "inproc-root",
+        parentFrameId: "root",
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // 1. Parent overlay over the top-left of `bordered`: stays on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 100, 230),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 100, 230),
+    );
+    // 2. Border/padding area of `bordered` (45, 290 is inside borderBox [40..416] but left of content [58..398]): stays on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 45, 290),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 45, 290),
+    );
+    // 3. `pointer-events: none` iframe: stays on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 500, 250),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 500, 250),
+    );
+    // 4. Same-process iframe under root: stays on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 100, 500),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 100, 500),
+    );
+
+    // None of the four above should attach any OOPIF session.
+    expect(harness.sessionByFrameId.size).toBe(0);
+
+    // 5. Inside `bordered`'s content box AND over its same-process child `inproc-in-oopif`:
+    // viewport (108, 288) -> content box starts at (58, 218) -> `bordered` local (50, 70),
+    // which stays on `bordered`'s session (not shifted into `inproc-in-oopif`).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 108, 288),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 108, 288),
+    );
+
+    const borderedSession = harness.sessionByFrameId.get("bordered");
+    expect(borderedSession).toBeTruthy();
+
+    const dispatched = harness.dispatchedMouseCommands().map((cmd) => ({
+      sessionId: cmd.sessionId,
+      type: cmd.params["type"],
+      x: cmd.params["x"],
+      y: cmd.params["y"],
+    }));
+    expect(dispatched).toEqual([
+      { sessionId: undefined, type: "mousePressed", x: 100, y: 230 },
+      { sessionId: undefined, type: "mouseReleased", x: 100, y: 230 },
+      { sessionId: undefined, type: "mousePressed", x: 45, y: 290 },
+      { sessionId: undefined, type: "mouseReleased", x: 45, y: 290 },
+      { sessionId: undefined, type: "mousePressed", x: 500, y: 250 },
+      { sessionId: undefined, type: "mouseReleased", x: 500, y: 250 },
+      { sessionId: undefined, type: "mousePressed", x: 100, y: 500 },
+      { sessionId: undefined, type: "mouseReleased", x: 100, y: 500 },
+      { sessionId: borderedSession, type: "mousePressed", x: 50, y: 70 },
+      { sessionId: borderedSession, type: "mouseReleased", x: 50, y: 70 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("keeps the press owner across drag moves and release, then sends hover leave on the next unpressed move", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Press inside the OOPIF, drag outside to the parent at (140, 70), and release there.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 140, 70),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 140, 70),
+    );
+    // First unpressed move after release tells the OOPIF the pointer left it, then moves on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 145, 75),
+    );
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mouseMoved", x: 100, y: -130 },
+      { sessionId: oopifSession, type: "mouseReleased", x: 100, y: -130 },
+      { sessionId: oopifSession, type: "mouseMoved", x: 105, y: -125 },
+      { sessionId: undefined, type: "mouseMoved", x: 145, y: 75 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("releases once on the root and resolves the next press fresh when the frame is removed mid-press", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    harness.removeFrame("oopif-a", "root");
+
+    const release = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(release).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+      { sessionId: undefined, type: "mousePressed", x: 210, y: 250 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("releases once on the root (never into a replacement frame) when the frame swaps process mid-press", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const firstSession = harness.sessionByFrameId.get("oopif-a");
+    expect(firstSession).toBeTruthy();
+
+    harness.swapFrameProcess(
+      "oopif-a",
+      {
+        frameId: "oopif-b",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 201,
+            rect: { left: 0, top: 0, width: 340, height: 200 },
+            pointerEventsNone: false,
+          },
+        ],
+      },
+      "root",
+    );
+
+    const release = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(release).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    // Next press resolves fresh into the replacement frame.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+
+    const secondSession = harness.sessionByFrameId.get("oopif-b");
+    expect(secondSession).toBeTruthy();
+    expect(secondSession).not.toBe(firstSession);
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: firstSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+      { sessionId: secondSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: secondSession, type: "mouseReleased", x: 170, y: 50 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("releases once on the root when the frame navigates same-origin mid-press or detaches in flight", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Case A: same-origin navigation between press and release.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const sessionA = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionA).toBeTruthy();
+
+    harness.navigateFrameSameOrigin("oopif-a", "root");
+
+    const releaseAfterNav = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(releaseAfterNav).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: true,
+    });
+
+    // Case B: press resolves fresh again, then the child target detaches while release is in flight.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    harness.failNextDispatchAndDetach("oopif-a");
+    const releaseAfterInFlightDetach = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(releaseAfterInFlightDetach).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: true,
+    });
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: sessionA, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+      { sessionId: sessionA, type: "mousePressed", x: 170, y: 50 },
+      // Failed in-flight attempt on detached sessionA, followed by single root fallback.
+      { sessionId: sessionA, type: "mouseReleased", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("routes wheel events to the OOPIF at local coordinates with guestScale preserved, and keeps top-document drags on root", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    const wheel = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 210, 250, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 10,
+        deltaY: 120,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(2),
+      () => null,
+    );
+    expect(wheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    // Top-document press at (140, 70), dragged over the OOPIF at (210, 250), released there:
+    // stays on root byte-for-byte with no extra OOPIF routing.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 140, 70),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 210, 250),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+        deltaX: cmd.params["deltaX"],
+        deltaY: cmd.params["deltaY"],
+      })),
+    ).toEqual([
+      {
+        sessionId: oopifSession,
+        type: "mouseWheel",
+        x: 170,
+        y: 50,
+        deltaX: 20,
+        deltaY: 240,
+      },
+      {
+        sessionId: undefined,
+        type: "mousePressed",
+        x: 140,
+        y: 70,
+        deltaX: undefined,
+        deltaY: undefined,
+      },
+      {
+        sessionId: undefined,
+        type: "mouseMoved",
+        x: 210,
+        y: 250,
+        deltaX: undefined,
+        deltaY: undefined,
+      },
+      {
+        sessionId: undefined,
+        type: "mouseReleased",
+        x: 210,
+        y: 250,
+        deltaX: undefined,
+        deltaY: undefined,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("does not leave a press held when a refusal fires during frame lookup", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+    let refusal: string | null = null;
+    harness.setBeforeHitTest(() => {
+      refusal = "the page navigated";
+      harness.setBeforeHitTest(null);
+    });
+
+    const refused = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+      harness.session.inputResetCount(),
+      (send) => send(1),
+      () => refusal,
+    );
+    expect(refused).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "the page navigated",
+        code: null,
+      },
+    });
+
+    // A later move on top document resolves to root with no stuck capture or spurious leave move.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 140, 70),
+    );
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([{ sessionId: undefined, type: "mouseMoved", x: 140, y: 70 }]);
+
+    releaseLease();
+  });
+
+  it("issues the CDP pointer command synchronously inside around's focus bracket after awaiting frame resolution", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+    const releaseHitTest = harness.deferNextHitTest();
+    const timeline: string[] = [];
+
+    harness.webContents.debugger.onSendCommand = (command) => {
+      if (command.method === "Input.dispatchMouseEvent") {
+        timeline.push(`send:${command.sessionId ?? "root"}`);
+      }
+    };
+
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+      harness.session.inputResetCount(),
+      (send) => {
+        // Mirrors BrowserViewAgentFocus's synchronous marker -> send() -> hand-back queue.
+        timeline.push("marker");
+        const done = send(1);
+        timeline.push("hand-back");
+        return done;
+      },
+      () => null,
+    );
+
+    // Hit test is still pending: around must not have entered yet.
+    await Promise.resolve();
+    expect(timeline).toEqual([]);
+
+    releaseHitTest();
+    const result = await pending;
+    expect(result).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+    expect(timeline).toEqual(["marker", `send:${oopifSession}`, "hand-back"]);
+
+    releaseLease();
+  });
+
+  it("preserves off-page release sentinel (-1, -1) unchanged on a live OOPIF whose origin is negative", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-neg",
+            borderBox: { left: -40, top: -20, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-neg",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 101,
+            rect: { left: 0, top: 0, width: 340, height: 200 },
+            pointerEventsNone: false,
+          },
+        ],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50) -> local (90, 70).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 50, 50),
+    );
+    // Host sends off-page release sentinel (-1, -1): must stay (-1, -1), never remapped to (39, 19).
+    const released = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", -1, -1),
+    );
+    expect(released).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-neg");
+    expect(oopifSession).toBeTruthy();
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 90, y: 70 },
+      { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("releases off-page (-1, -1) on a still-live OOPIF when DOM.getBoxModel fails during release", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    // Box read fails transiently while the OOPIF session is still live.
+    harness.setFailBoxModel(true);
+    const released = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(released).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("does not redirect an explicit same-process frame target into an overlapping OOPIF", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-a",
+            borderBox: { left: 40, top: 200, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "same-proc",
+        parentFrameId: "root",
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Record the root frame tree (which includes `same-proc`).
+    const tree = await harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpGetFrameTree",
+    });
+    expect(tree.ok).toBe(true);
+
+    const sameProcTarget: BrowserCdpTarget = {
+      kind: "frame",
+      frameId: "same-proc",
+      parentFrameId: "root",
+    };
+    const press = await harness.session.dispatch(
+      sameProcTarget,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const release = await harness.session.dispatch(
+      sameProcTarget,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(press).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+    expect(release).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    // `same-proc` inherits sessionId: null, but target.kind !== "root", so oopif-a is never attached or targeted.
+    expect(harness.sessionByFrameId.size).toBe(0);
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+      })),
+    ).toEqual([
+      { sessionId: undefined, type: "mousePressed", x: 210, y: 250 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("retains OOPIF press ownership across multi-button chords until the last held button releases", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Left down in OOPIF, right down in OOPIF, right up outside, move outside, then left up outside.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "right",
+        buttons: 3,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 140, 70, {
+        button: "right",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 150, 80, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 150, 80, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    // Unpressed move after the last button released sends leave move to OOPIF, then moves on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 155, 85, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        button: cmd.params["button"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "left",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "right",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "right",
+        x: 100,
+        y: -130,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseMoved",
+        button: "none",
+        x: 110,
+        y: -120,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "left",
+        x: 110,
+        y: -120,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseMoved",
+        button: "none",
+        x: 115,
+        y: -115,
+      },
+      {
+        sessionId: undefined,
+        type: "mouseMoved",
+        button: "none",
+        x: 155,
+        y: 85,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("re-checks child session liveness after around waits and sendability after awaited hover moves", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Case 1: OOPIF detaches while `around` waits for its turn before calling `send()`.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    let detachedOnce = false;
+    const releaseAfterDetach = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+      harness.session.inputResetCount(),
+      async (send) => {
+        if (!detachedOnce) {
+          detachedOnce = true;
+          harness.removeFrame("oopif-a", "root");
+        }
+        return send(1);
+      },
+      () => null,
+    );
+    expect(releaseAfterDetach).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: true,
+    });
+    // The detached child session must never receive `mouseReleased`; the retry falls back once to root.
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+
+    // Case 2: Refusal turns non-null while a hover move awaits before entering `around`.
+    const hoverHarness = simpleCrossOriginHarness();
+    const releaseHoverLease = await hoverHarness.ready();
+    await hoverHarness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 210, 250),
+    );
+    const beforeCount = hoverHarness.dispatchedMouseCommands().length;
+
+    let refusal: string | null = null;
+    hoverHarness.setOnNextHoverMove(async () => {
+      await Promise.resolve();
+      refusal = "page navigated during hover leave";
+    });
+    const refusedMove = await hoverHarness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 140, 70),
+      hoverHarness.session.inputResetCount(),
+      (send) => send(1),
+      () => refusal,
+    );
+    expect(refusedMove).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "page navigated during hover leave",
+        code: null,
+      },
+    });
+    // Only the leave hover move ran; the main root move at (140, 70) was refused unsent.
+    expect(
+      hoverHarness
+        .dispatchedMouseCommands()
+        .slice(beforeCount)
+        .map((cmd) => ({
+          sessionId: cmd.sessionId,
+          type: cmd.params["type"],
+          x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+          y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+        })),
+    ).toEqual([
+      {
+        sessionId: hoverHarness.sessionByFrameId.get("oopif-a"),
+        type: "mouseMoved",
+        x: 100,
+        y: -130,
+      },
+    ]);
+
+    releaseHoverLease();
+  });
+
+  it("applies non-1 visual viewport scale to hit-test lookups and scales wheel deltas without mutating across retries", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 20,
+        scrollY: 100,
+        scale: 1.5,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-scaled",
+            borderBox: { left: 40, top: 200, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-scaled",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Point (210, 270) at visual scale 1.5:
+    // DOM.getNodeForLocation receives (20 + 210/1.5, 100 + 270/1.5) = (160, 280),
+    // which maps to view (140, 180) inside borderBox view [20..360] x [100..300].
+    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so local is (190, 170).
+    const wheel = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 210, 270, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 10,
+        deltaY: 80,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(1.5),
+      () => null,
+    );
+    expect(wheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    const hitTestCalls = harness.webContents.debugger.commands.filter(
+      (cmd) =>
+        cmd.method === "DOM.getNodeForLocation" && cmd.sessionId === undefined,
+    );
+    expect(hitTestCalls[0]?.params["x"]).toBe(160);
+    expect(hitTestCalls[0]?.params["y"]).toBe(280);
+
+    // Trigger an in-flight detach retry on a second wheel at guestScale = 2:
+    // the retried root fallback must carry single-scaled deltas (20, 160), never double-scaled (40, 320).
+    harness.failNextDispatchAndDetach("oopif-scaled");
+    const retriedWheel = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 210, 270, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 10,
+        deltaY: 80,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(2),
+      () => null,
+    );
+    expect(retriedWheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    const dispatched = harness.dispatchedMouseCommands();
+    expect(dispatched[0]?.params["deltaX"]).toBe(15);
+    expect(dispatched[0]?.params["deltaY"]).toBe(120);
+    // Final retried fallback on root has single-scaled deltas (20, 160).
+    const last = dispatched[dispatched.length - 1];
+    expect(last?.sessionId).toBeUndefined();
+    expect(last?.params["deltaX"]).toBe(20);
+    expect(last?.params["deltaY"]).toBe(160);
+
+    releaseLease();
+  });
+});
