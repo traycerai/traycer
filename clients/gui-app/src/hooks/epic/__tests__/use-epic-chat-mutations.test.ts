@@ -892,6 +892,8 @@ function currentPress(): WritePress {
   return pressOf(true);
 }
 
+const pendingOwner = "user-1";
+
 function pendingCreateVariables(): PendingChatMutationInput {
   return {
     request: {
@@ -914,7 +916,7 @@ function pendingCreateVariables(): PendingChatMutationInput {
         messageId: "message-2",
         clientActionId: "action-2",
         content: hashOnlyAttachmentDoc("a".repeat(64)),
-        sender: { type: "user", userId: "user-1" },
+        sender: { type: "user", userId: pendingOwner },
         settings: {
           ultracode: false,
           harnessId: "codex",
@@ -1044,16 +1046,20 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(invalidation).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
-  function mountPendingCreate(owner: string, hostUser: string) {
-    signInAs(owner);
+  function mountPendingCreate(hostUser: string) {
+    signInAs(pendingOwner);
     const { wrapper, queryClient } = makeWrapperWithClient();
     const dispatchHost = makeChatMutationClient(
-      "host-test",
+      pendingCreateVariables().request.hostId,
       queryClient,
       hostUser,
     );
     renderHook(
-      () => useEpicCreateChatForPendingSandbox(dispatchHost.requester, owner),
+      () =>
+        useEpicCreateChatForPendingSandbox(
+          dispatchHost.requester,
+          pendingOwner,
+        ),
       { wrapper },
     );
     const mutation = getCapturedMutation("epic.createChat");
@@ -1087,16 +1093,13 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   };
 
   it("sends nothing while the dispatch host's context is another account's, though the owner is still the profile", () => {
-    const { mapVariables } = mountPendingCreate("user-1", "user-2");
+    const { mapVariables } = mountPendingCreate("user-2");
 
     expect(() => mapVariables(pendingCreateVariables())).toThrow(HostRpcError);
   });
 
   it("creates when the dispatch host's context is the owner's", async () => {
-    const { mapVariables, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { mapVariables, resolveResponse } = mountPendingCreate(pendingOwner);
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
 
     expect(() => mapVariables(pendingCreateVariables())).not.toThrow();
@@ -1111,7 +1114,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("re-uploads nothing and sends no second create once the claimed send is no longer current at the attachment redispatch", async () => {
-    const { resolveResponse } = mountPendingCreate("user-1", "user-1");
+    const { resolveResponse } = mountPendingCreate(pendingOwner);
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
 
     await expect(
@@ -1129,7 +1132,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
 
   it("gives the redispatched create a dispatch signal that is no longer current when the claimed send stops being current during the re-upload", async () => {
     const mutation = getCapturedMutationAfter(() =>
-      mountPendingCreate("user-1", "user-1"),
+      mountPendingCreate(pendingOwner),
     );
     let current = true;
     const variables: PendingChatMutationInput = {
@@ -1159,10 +1162,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const upload = Promise.withResolvers<void>();
     const redispatchStarted = Promise.withResolvers<void>();
     const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
@@ -1186,7 +1186,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
 
     dispatchHost.signInAs("user-2");
     expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-2");
-    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(pendingOwner);
     expect(press.signIn?.isCurrent()).toBe(true);
     terminalResponse.resolve(MISSING_BYTES);
 
@@ -1195,10 +1195,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("reports the terminal refusal when the requester remains its queue owner and the viewer press is live", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const upload = Promise.withResolvers<void>();
     const redispatchStarted = Promise.withResolvers<void>();
     const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
@@ -1220,8 +1217,8 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     upload.resolve();
     await redispatchStarted.promise;
 
-    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-1");
-    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe(pendingOwner);
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(pendingOwner);
     expect(press.signIn?.isCurrent()).toBe(true);
     terminalResponse.resolve(MISSING_BYTES);
 
@@ -1233,10 +1230,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("does not resend after the upload when the host's context moved to another account meanwhile", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
     const upload = Promise.withResolvers<void>();
     putDraftBlobs.mockImplementationOnce(() => upload.promise);
@@ -1256,10 +1250,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
   });
 
   it("uploads the images only on the press's own sign-in", async () => {
-    const { dispatchHost, resolveResponse } = mountPendingCreate(
-      "user-1",
-      "user-1",
-    );
+    const { dispatchHost, resolveResponse } = mountPendingCreate(pendingOwner);
     const uploads = () =>
       dispatchHost.messenger.calls.filter(
         (call) => call.method === "drafts.putBlob",

@@ -1,3 +1,4 @@
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { expect, it, onTestFinished } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -113,11 +114,16 @@ it("cancelling an in-flight list read via recordSandboxRowAnswer stops its late 
     useAuthStore.getState().setSignedOut();
   });
   useSetupAfter.setState(new Map(), true);
+  const {
+    id: userId,
+    name,
+    email,
+  } = createAuthenticatedUserFixture(undefined).user;
   useAuthStore
     .getState()
     .setSignedIn(
-      { userId: "user-a", userName: "user-a", email: "user-a@example.com" },
-      { userId: "user-a", username: "user-a" },
+      { userId, userName: name ?? userId, email: email ?? "" },
+      { userId, username: name ?? userId },
       [],
     );
   const client = new QueryClient();
@@ -131,7 +137,7 @@ it("cancelling an in-flight list read via recordSandboxRowAnswer stops its late 
   let answer = (): Promise<SandboxListFetchResult> =>
     Promise.resolve({ kind: "ok", response: { sandboxes: [initialRow] } });
   const auth = { listSandboxes: () => answer() };
-  const own = sandboxListQueryOptions(auth, "user-a", true);
+  const own = sandboxListQueryOptions(auth, userId, true);
   await client.fetchQuery(own);
   useSetupAfter.setState(new Map(), true);
 

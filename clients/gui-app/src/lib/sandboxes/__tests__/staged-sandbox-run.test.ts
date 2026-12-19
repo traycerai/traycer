@@ -2143,6 +2143,66 @@ describe("runStagedSandbox settling", () => {
       },
     );
 
+    it("discards a ready settings answer when the directory changes after validation", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
+      const entryE2 = {
+        ...entryE1,
+        websocketUrl: "wss://relay-e2.invalid/attach",
+      };
+      let liveEntry = entryE1;
+      const { directory, deps } = harness({ entries: [entryE1] }, true);
+      vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
+      const firstStarted = Promise.withResolvers<void>();
+      const firstAnswer = Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+      const secondStarted = Promise.withResolvers<void>();
+      const secondAnswer =
+        Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+      onTestFinished(() => {
+        firstAnswer.resolve(LEGACY_READY_SETTINGS);
+        secondAnswer.resolve(LEGACY_READY_SETTINGS);
+      });
+      let calls = 0;
+      const readSettings = vi.fn(() => {
+        calls += 1;
+        if (calls === 1) {
+          firstStarted.resolve();
+          return firstAnswer.promise;
+        }
+        secondStarted.resolve();
+        return secondAnswer.promise;
+      });
+      const running = run(false, { ...deps, readSettings });
+      await firstStarted.promise;
+
+      firstAnswer.resolve(LEGACY_READY_SETTINGS);
+      queueMicrotask(() => {
+        liveEntry = entryE2;
+        observeSandboxSetup([entryE2], new Set());
+      });
+      const outcome = await Promise.race([
+        secondStarted.promise.then(() => "reread-started" as const),
+        running.then(() => "run-settled-without-reread" as const),
+      ]);
+      expect(
+        outcome,
+        "consumed a ready answer after the directory published a new registration",
+      ).toBe("reread-started");
+      expect(stageOf().phase).not.toBe("handoff");
+      expect(stageOf().failure).toBeNull();
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBeUndefined();
+
+      secondAnswer.resolve(LEGACY_READY_SETTINGS);
+      await running;
+      expect(stageOf().phase).toBe("handoff");
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBe(NEW_HOST_ID);
+      expect(readSettings).toHaveBeenCalledTimes(2);
+    });
+
     it("does not fail the stage on an in-flight failed settings receipt from a replaced registration", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
       const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);

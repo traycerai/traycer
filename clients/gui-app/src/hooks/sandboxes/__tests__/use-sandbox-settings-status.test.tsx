@@ -28,6 +28,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -64,6 +65,9 @@ import {
   nextListRead,
   recordSetupRead,
   useSetupAfter,
+  readHostRegistrationEpoch,
+  useHostRegistrationEpoch,
+  type HostRegistrationDirectory,
 } from "../use-sandbox-setup-held";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 
@@ -892,6 +896,41 @@ it("never reuses a settings episode token when host registration returns A -> B 
   expect(returnedRemounted.result.current.episode).not.toBe(secondB);
 });
 
+it("does not let a mounted registration snapshot restore A after the directory emits B", () => {
+  const entryA = sandboxHostEntry(HOST_ID, null);
+  const entryB = {
+    ...entryA,
+    websocketUrl: "wss://relay-b.invalid/attach",
+  };
+  let current = entryA;
+  const listeners = new Set<(entries: readonly HostDirectoryEntry[]) => void>();
+  const directory: HostRegistrationDirectory = {
+    findById: () => current,
+    snapshot: () => [current],
+    onChange: (listener) => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    },
+  };
+  const first = renderHook(() =>
+    useHostRegistrationEpoch(HOST_ID, directory, entryA),
+  );
+  const epochA = first.result.current;
+  const second = renderHook(() =>
+    useHostRegistrationEpoch(HOST_ID, directory, entryA),
+  );
+  expect(second.result.current).toBe(epochA);
+
+  act(() => {
+    current = entryB;
+    for (const listener of [...listeners]) listener([entryB]);
+  });
+
+  expect(readHostRegistrationEpoch(HOST_ID)).toBe(epochA + 1);
+  expect(first.result.current).toBe(epochA + 1);
+  expect(second.result.current).toBe(epochA + 1);
+});
+
 it.each(["websocketUrl", "publicKey"] as const)(
   "starts a new settings episode when host registration flaps A -> B -> A on %s between observations, while mounted and across unmount",
   async (field) => {
@@ -915,9 +954,7 @@ it.each(["websocketUrl", "publicKey"] as const)(
     const firstA = view.result.current.episode;
     const { statusNow, readyNow, episodeNow } = view.result.current;
     expect(statusNow()).toBe("ready");
-    if (typeof episodeNow === "function") {
-      expect(episodeNow()).toBe(firstA);
-    }
+    expect(episodeNow()).toBe(firstA);
 
     // Two synchronous registration changes return to A before React renders.
     observeSandboxSetup([entryB], new Set());

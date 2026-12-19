@@ -1501,6 +1501,52 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
     expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
   });
 
+  it("does not record a failed settings receipt from the prior registration while the next read is pending", async () => {
+    seed({
+      ...SEEDED,
+      send: SEND_BY_KIND.chat,
+      phase: "handoff",
+      created: true,
+    });
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockReturnValue(entryA);
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+
+    mocks.settingsStatus = ENVIRONMENT_FAILED;
+    mocks.settingsReady = false;
+    mocks.afterSettingsRender = () => {
+      mocks.findById.mockReturnValue(entryB);
+      mocks.settingsStatus = undefined;
+      mocks.settingsReady = false;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+
+    expect(
+      readStagedSandbox(SURFACE)?.failure,
+      "the prior registration's failed receipt was attached while the new read was pending",
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
   async function mountStalled(
     guestConfigured: boolean | null,
     environmentFailed: boolean,

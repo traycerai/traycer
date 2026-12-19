@@ -1735,8 +1735,7 @@ function liveClaimSettingsReady(
   sendId: string,
   settings: {
     readonly statusNow: () => SandboxSettingsStatusNow;
-    readonly episode: string;
-    readonly episodeNow?: () => string;
+    readonly episodeNow: () => string;
   },
   dispatch: PendingSandboxSendDispatch,
   row: SandboxSummary | null,
@@ -1744,13 +1743,9 @@ function liveClaimSettingsReady(
   if (row?.guestConfigured === false) return false;
   const status = settings.statusNow();
   if (status === "ready") return true;
-  const liveEpisode =
-    settings.episodeNow === undefined
-      ? settings.episode
-      : settings.episodeNow();
   return (
     status === "pending" &&
-    claimedStartCurrent(sendId, liveEpisode, dispatch, row)
+    claimedStartCurrent(sendId, settings.episodeNow(), dispatch, row)
   );
 }
 
@@ -1776,10 +1771,12 @@ function useWatchedSandboxRow(
   const settings = useSandboxSettingsStatus(row.row);
   const rowState = row.row?.state ?? null;
   const stamp = useReadyStamp(row.row);
-  const steps = settings.failure;
+  const { episode, episodeNow } = settings;
+  const steps = settings.isError ? null : settings.failure;
   useEffect(() => {
-    if (!row.ready || settings.isError || !steps) return;
+    if (!row.ready || !steps) return;
     if (!stage || !row.row || readStagedSandbox(surfaceKey) !== stage) return;
+    if (row.row.guestConfigured !== false && episodeNow() !== episode) return;
     // A setup changed since this render is a new admission: its own render records its failure.
     const live = setup.setupFor(row.row.hostId);
     if (!live?.proof || live.stamp !== stamp || !setup.admitted(row.row))
@@ -1796,7 +1793,16 @@ function useWatchedSandboxRow(
     };
     proof.add(failure);
     useStagedSandboxStore.getState().report(surfaceKey, { failure });
-  }, [steps, settings.isError, row.ready, row.row, stage, stamp, surfaceKey]);
+  }, [
+    row.ready,
+    steps,
+    episode,
+    episodeNow,
+    row.row,
+    stage,
+    stamp,
+    surfaceKey,
+  ]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     settingsReady: settingsAnswered(settings),

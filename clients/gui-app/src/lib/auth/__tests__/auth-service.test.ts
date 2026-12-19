@@ -3018,7 +3018,7 @@ describe("AuthService", () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "outgoing-token", refreshToken: "outgoing-refresh" },
-      { id: "user-1", email: "test@example.com", name: "Test User" },
+      DEFAULT_IDENTITY,
     );
     await service.start();
     vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
@@ -3078,7 +3078,7 @@ describe("AuthService", () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "outgoing-token", refreshToken: "outgoing-refresh" },
-      { id: "user-1", email: "test@example.com", name: "Test User" },
+      DEFAULT_IDENTITY,
     );
     await service.start();
     vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
@@ -3106,7 +3106,7 @@ describe("AuthService", () => {
     await vi.waitFor(() => {
       expect(
         run.queryClient.getQueryData(
-          sandboxListQueryOptions(service, "user-1", true).queryKey,
+          sandboxListQueryOptions(service, DEFAULT_IDENTITY.id, true).queryKey,
         )?.sandboxes,
       ).toMatchObject([{ state: "awake", guestConfigured: null }]);
     });
@@ -3133,7 +3133,7 @@ describe("AuthService", () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "outgoing-token", refreshToken: "outgoing-refresh" },
-      { id: "user-1", email: "test@example.com", name: "Test User" },
+      DEFAULT_IDENTITY,
     );
     await service.start();
     vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
@@ -3157,7 +3157,7 @@ describe("AuthService", () => {
       run.release();
       settingsAnswer.resolve("unsupported");
     });
-    const own = sandboxListQueryOptions(service, "user-1", true);
+    const own = sandboxListQueryOptions(service, DEFAULT_IDENTITY.id, true);
     await vi.waitFor(() => {
       expect(
         run.queryClient.getQueryData(own.queryKey)?.sandboxes,

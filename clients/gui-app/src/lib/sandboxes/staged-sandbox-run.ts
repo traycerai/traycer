@@ -1562,19 +1562,22 @@ async function settleRow(
 
 const MAX_IMMEDIATE_SETTINGS_REREADS = 3;
 
-type VerifiedSettingsRead =
-  | { readonly kind: "waiting" }
-  | { readonly kind: "cancelled" }
-  | {
-      readonly kind: "settled";
-      readonly settings: EnvironmentStatusResponseV11 | "unsupported";
-      readonly proof: WeakSet<object> | null | undefined;
-    };
+/** Carry the registration that issued the read alongside its answer. */
+async function readRegisteredSettings(
+  deps: StagedSandboxRunDeps,
+  hostId: string,
+  entry: HostDirectoryEntry | null,
+) {
+  const registration = setup.observeHostRegistration(hostId, entry);
+  const settings = await deps.readSettings(hostId);
+  return { registration, settings };
+}
 
-async function readSettingsOnStableRegistration(
+/** A connected host must prove configuration delivery before its message is handed off. */
+async function settleSettings(
   input: SandboxSettlement,
   initialEntry: HostDirectoryEntry | null,
-): Promise<VerifiedSettingsRead> {
+): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   setup.observeHostDirectory(deps.directory);
   let entry = initialEntry;
@@ -1585,15 +1588,13 @@ async function readSettingsOnStableRegistration(
   ) {
     const after = setup.setupFor(started.hostId);
     if (!after?.stamp || after.report?.id !== started.sandboxId)
-      return { kind: "waiting" };
-    if (dialableHostEndpoint(entry) === null) return { kind: "waiting" };
-    const startedRegistration = setup.observeHostRegistration(
+      return "waiting";
+    const { registration, settings } = await readRegisteredSettings(
+      deps,
       started.hostId,
       entry,
     );
-    const settings = await deps.readSettings(started.hostId);
-    if (!stillCurrent(surfaceKey, clientRequestId))
-      return { kind: "cancelled" };
+    if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
     const nextEntry = deps.directory.findById(started.hostId);
     const nextRegistration = setup.observeHostRegistration(
       started.hostId,
@@ -1603,47 +1604,38 @@ async function readSettingsOnStableRegistration(
       setup.setupFor(started.hostId)?.stamp !== after.stamp ||
       dialableHostEndpoint(nextEntry) === null
     )
-      return { kind: "waiting" };
-    if (
-      nextRegistration.epoch !== startedRegistration.epoch ||
-      nextRegistration.signature !== startedRegistration.signature
-    ) {
+      return "waiting";
+    if (nextRegistration.epoch !== registration.epoch) {
       entry = nextEntry;
       continue;
     }
-    return settings === null
-      ? { kind: "waiting" }
-      : { kind: "settled", settings, proof: after.proof };
-  }
-  return { kind: "waiting" };
-}
-
-/** A connected host must prove configuration delivery before its message is handed off. */
-async function settleSettings(
-  input: SandboxSettlement,
-  initialEntry: HostDirectoryEntry | null,
-): Promise<"waiting" | "finished"> {
-  const { surfaceKey, started, deps } = input;
-  const outcome = await readSettingsOnStableRegistration(input, initialEntry);
-  if (outcome.kind === "waiting") return "waiting";
-  if (outcome.kind === "cancelled") return "finished";
-  if (outcome.settings !== "unsupported") {
-    const { ready, failure } = sandboxSettingsReadiness(outcome.settings);
-    if (failure !== null) {
-      const problem: StagedSandboxFailure = {
-        kind: "settings",
-        code: "SBX-0520",
-        steps: failure,
-      };
-      outcome.proof?.add(problem);
-      fail(surfaceKey, problem);
-      return "finished";
+    // A registration can change in the next microtask. Consume the answer
+    // in the same turn as the final registration and stage checks.
+    if (settings === null) return "waiting";
+    if (settings !== "unsupported") {
+      const { ready, failure } = sandboxSettingsReadiness(settings);
+      if (failure !== null) {
+        const problem: StagedSandboxFailure = {
+          kind: "settings",
+          code: "SBX-0520",
+          steps: failure,
+        };
+        after.proof?.add(problem);
+        fail(surfaceKey, problem);
+        return "finished";
+      }
+      if (!ready) return "waiting";
     }
-    if (!ready) return "waiting";
+    report(surfaceKey, "delivering", deps.now());
+    handOff(
+      surfaceKey,
+      started.hostId,
+      deps.windowSurfaceKey(),
+      input.lifetime,
+    );
+    return "finished";
   }
-  report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
-  return "finished";
+  return "waiting";
 }
 
 /**

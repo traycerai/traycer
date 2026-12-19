@@ -1,12 +1,7 @@
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import {
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
 
 export interface HostRegistrationFields {
@@ -30,7 +25,7 @@ export interface HostRegistrationSnapshot {
   readonly epoch: number;
 }
 
-let nextHostRegistrationEpoch = 0;
+const noRegistration: HostRegistrationSnapshot = { signature: null, epoch: 0 };
 const hostRegistrations = new Map<string, HostRegistrationSnapshot>();
 const hostRegistrationListeners = new Map<string, Set<() => void>>();
 const observedDirectories = new WeakMap<object, Set<string>>();
@@ -48,28 +43,14 @@ export function hostRegistrationSignature(
   ]);
 }
 
-function recordHostRegistrationInPlace(
-  hostId: string,
+function registrationFor(
+  current: HostRegistrationSnapshot,
   entry: HostRegistrationFields | null | undefined,
 ): HostRegistrationSnapshot {
   const signature = hostRegistrationSignature(entry);
-  const current = hostRegistrations.get(hostId);
-  if (current === undefined) {
-    if (signature === null) return { signature: null, epoch: 0 };
-    const created: HostRegistrationSnapshot = {
-      signature,
-      epoch: ++nextHostRegistrationEpoch,
-    };
-    hostRegistrations.set(hostId, created);
-    return created;
-  }
-  if (current.signature === signature) return current;
-  const updated: HostRegistrationSnapshot = {
-    signature,
-    epoch: ++nextHostRegistrationEpoch,
-  };
-  hostRegistrations.set(hostId, updated);
-  return updated;
+  return signature === current.signature
+    ? current
+    : { signature, epoch: current.epoch + 1 };
 }
 
 function notifyHostRegistrationListeners(hostId: string): void {
@@ -85,9 +66,10 @@ export function observeHostRegistration(
   hostId: string,
   entry: HostRegistrationFields | null | undefined,
 ): HostRegistrationSnapshot {
-  const before = hostRegistrations.get(hostId)?.epoch ?? 0;
-  const next = recordHostRegistrationInPlace(hostId, entry);
-  if (next.epoch !== before) {
+  const before = hostRegistrations.get(hostId) ?? noRegistration;
+  const next = registrationFor(before, entry);
+  if (next !== before) {
+    hostRegistrations.set(hostId, next);
     notifyHostRegistrationListeners(hostId);
   }
   return next;
@@ -153,36 +135,36 @@ export function useHostRegistrationEpoch(
   directory: HostRegistrationDirectory | null,
   observedEntry: HostRegistrationFields | null,
 ): number {
-  const effectiveEntry =
-    observedEntry ??
-    (hostId !== null &&
-    directory !== null &&
-    typeof directory.onChange !== "function"
-      ? (directory.findById(hostId) ?? null)
-      : null);
   useLayoutEffect(() => {
+    if (hostId === null) return;
     observeHostDirectory(directory);
-  }, [directory]);
+    observeHostRegistration(
+      hostId,
+      directory === null ? observedEntry : directory.findById(hostId),
+    );
+  }, [directory, hostId, observedEntry]);
   const subscribe = useCallback(
-    (listener: () => void) => {
-      if (hostId === null) return () => undefined;
-      observeHostDirectory(directory);
-      return subscribeHostRegistration(hostId, listener);
-    },
-    [directory, hostId],
+    (listener: () => void) =>
+      hostId === null
+        ? () => undefined
+        : subscribeHostRegistration(hostId, listener),
+    [hostId],
   );
-  const getSnapshot = useCallback(() => {
-    if (hostId === null) return 0;
-    return recordHostRegistrationInPlace(hostId, effectiveEntry).epoch;
-  }, [effectiveEntry, hostId]);
-  const epoch = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const notifiedEpochRef = useRef(epoch);
-  useLayoutEffect(() => {
-    if (hostId === null || notifiedEpochRef.current === epoch) return;
-    notifiedEpochRef.current = epoch;
-    notifyHostRegistrationListeners(hostId);
-  }, [epoch, hostId]);
-  return epoch;
+  // A subscriber can still have the previous render's entry during a
+  // synchronous directory notification. Only read the published epoch here.
+  const getSnapshot = useCallback(
+    () =>
+      hostId === null
+        ? noRegistration
+        : (hostRegistrations.get(hostId) ?? noRegistration),
+    [hostId],
+  );
+  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  if (hostId === null) return 0;
+  // The initial read must use the same key that the layout effect will publish.
+  // Otherwise subscribing starts a second settings request on the same host.
+  const entry = directory === null ? observedEntry : directory.findById(hostId);
+  return registrationFor(current, entry).epoch;
 }
 
 let sequence = 0;
@@ -229,7 +211,7 @@ export const admitted = (r: SandboxSummary) =>
 
 export function useSandboxSetupHeld(
   row: SandboxSummary | null | undefined,
-  list: { isError: boolean; data?: object | null } | null,
+  list: { isError: boolean } | null,
   stage: StagedSandbox | null,
 ): "held" | "recovered" | null {
   const guard = useSetupAfter((state) =>

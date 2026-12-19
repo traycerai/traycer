@@ -36,7 +36,7 @@ it("a remount cannot admit an in-flight answer", async () => {
   const mount = () =>
     renderHook(
       ({ data, isError }) =>
-        useSandboxSetupHeld(data?.sandboxes[0], { data, isError }, null),
+        useSandboxSetupHeld(data?.sandboxes[0], { isError }, null),
       { initialProps: { data: old, isError: false } },
     );
   const first = mount();
@@ -85,7 +85,7 @@ it("offline evidence starts with a dead lease alone and survives directory omiss
   observeSandboxSetup([], new Set([hostId]));
   const view = renderHook(
     ({ data }) =>
-      useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),
+      useSandboxSetupHeld(data?.sandboxes[0], { isError: false }, null),
     { initialProps: { data: old } },
   );
   expect(view.result.current, "omission lost outage").toBe("held");
@@ -136,7 +136,7 @@ it.each([true, null])(
     observeSandboxSetup([], new Set([hostId]));
     const data = await read(false);
     const view = renderHook(() =>
-      useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),
+      useSandboxSetupHeld(data?.sandboxes[0], { isError: false }, null),
     );
     expect(view.result.current, "dead lease admitted guest failure").toBe(
       "held",
@@ -189,7 +189,7 @@ it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
     expect(admitted?.stamp).toBeUndefined();
     const data = await read(null);
     const view = renderHook(() =>
-      useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),
+      useSandboxSetupHeld(data?.sandboxes[0], { isError: false }, null),
     );
     expect(view.result.current, "obsolete response erased guest failure").toBe(
       "held",
