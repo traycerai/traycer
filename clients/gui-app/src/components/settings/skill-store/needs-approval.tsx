@@ -44,7 +44,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
-import { CUSTOMIZED_MARK } from "./skill-dialog-words";
+import { CUSTOMIZED_MARK, FROZEN } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
@@ -220,7 +220,8 @@ function NeedsApprovalNewSkillsLine(props: {
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start Frozen, so new ones wait here.
+      New skills in {props.environmentName} start {FROZEN}, so new ones wait
+      here.
       {props.reviewer ? (
         <>
           {" "}
