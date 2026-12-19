@@ -1153,22 +1153,22 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     await waitFor(() => {
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     });
-    expect(
-      useLandingDraftStore.getState().drafts.at(0)?.content,
-    ).toMatchObject({
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "text",
-              text: "acme/skills updated deploy-checks, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
-            },
-          ],
-        },
-      ],
-    });
+    expect(useLandingDraftStore.getState().drafts.at(0)?.content).toMatchObject(
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "acme/skills updated deploy-checks, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
+              },
+            ],
+          },
+        ],
+      },
+    );
   });
 
   it("asks before a bulk accept replaces a customized repository skill's edits, naming the repository", async () => {
