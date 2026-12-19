@@ -21,6 +21,7 @@ const FRAME = { width: 520, height: 800 } as const;
 /** One long press's touch UI, as the tile would hand it to the layer. */
 interface TouchBarScene {
   readonly platform: TouchUiPlatform;
+  readonly frameSize?: { readonly width: number; readonly height: number };
   readonly gestures: ScreencastTouchGestures;
   readonly fieldCaret: FrameRegion | null;
 }
@@ -65,7 +66,7 @@ export function TouchBarFixture() {
         <BrowserTouchLayer
           key={JSON.stringify(scene)}
           gestures={scene.gestures}
-          frameSize={FRAME}
+          frameSize={scene.frameSize ?? FRAME}
           platform={scene.platform}
           interactive
           fieldCaret={scene.fieldCaret}

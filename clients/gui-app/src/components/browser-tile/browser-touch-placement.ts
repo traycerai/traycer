@@ -177,6 +177,7 @@ export function floatPlacement(input: {
 }
 
 interface RawAndroidHandle {
+  readonly anchorX: number;
   readonly boxLeft: number;
   readonly boxTop: number;
   readonly boxWidth: number;
@@ -222,6 +223,7 @@ function rawAndroidHandle(
     Math.max(0, frame.height - ANDROID_HANDLE_DROP_PX),
   );
   return {
+    anchorX,
     boxLeft,
     boxTop,
     boxWidth,
@@ -273,14 +275,60 @@ function trimY(
 }
 
 /**
+ * When two visible teardrops overlap or collapse onto the same point (e.g.
+ * reversed carets on the same row or bottom-clamped adjacent rows), nudges
+ * them apart horizontally inside `[0, frameW]`—keeping the left-most caret on
+ * the left (or `start` left on an exact tie)—and realigns each handle's hit
+ * box around its nudged teardrop before partitioning.
+ */
+function separateOverlappingDrops(
+  start: RawAndroidHandle,
+  end: RawAndroidHandle,
+  frameW: number,
+): readonly [RawAndroidHandle, RawAndroidHandle] {
+  const drop = ANDROID_HANDLE_DROP_PX;
+  const dropsOverlap =
+    Math.abs(start.dropX - end.dropX) < drop &&
+    Math.abs(start.dropY - end.dropY) < drop;
+  if (!dropsOverlap) return [start, end];
+
+  const startFirst = start.anchorX <= end.anchorX;
+  const left = startFirst ? start : end;
+  const right = startFirst ? end : start;
+  const mid = (left.dropX + right.dropX) / 2 + drop / 2;
+  const leftDropX =
+    frameW >= 2 * drop ? clamp(mid - drop, 0, frameW - 2 * drop) : 0;
+  const rightDropX =
+    frameW >= 2 * drop ? leftDropX + drop : Math.max(0, frameW - drop);
+
+  const nextLeft: RawAndroidHandle = {
+    ...left,
+    dropX: leftDropX,
+    boxLeft: clamp(
+      leftDropX + drop - left.boxWidth,
+      0,
+      Math.max(0, frameW - left.boxWidth),
+    ),
+  };
+  const nextRight: RawAndroidHandle = {
+    ...right,
+    dropX: rightDropX,
+    boxLeft: clamp(rightDropX, 0, Math.max(0, frameW - right.boxWidth)),
+  };
+  return startFirst ? [nextLeft, nextRight] : [nextRight, nextLeft];
+}
+
+/**
  * Partitions two overlapping handle hit boxes at the midpoint between their
  * visible teardrop centers along the dominant separation axis so neither
  * handle's transparent hit padding can cover the other's knob.
  */
 function separateHandlePair(
-  start: RawAndroidHandle,
-  end: RawAndroidHandle,
+  startInput: RawAndroidHandle,
+  endInput: RawAndroidHandle,
+  frameW: number,
 ): readonly [RawAndroidHandle, RawAndroidHandle] {
+  const [start, end] = separateOverlappingDrops(startInput, endInput, frameW);
   const overlapsX =
     Math.max(start.boxLeft, end.boxLeft) <
     Math.min(start.boxLeft + start.boxWidth, end.boxLeft + end.boxWidth);
@@ -378,7 +426,11 @@ export function androidHandlePlacements(input: {
     start !== null ? rawAndroidHandle("start", start, frame) : null;
   const rawEnd = end !== null ? rawAndroidHandle("end", end, frame) : null;
   if (rawStart !== null && rawEnd !== null) {
-    const [sepStart, sepEnd] = separateHandlePair(rawStart, rawEnd);
+    const [sepStart, sepEnd] = separateHandlePair(
+      rawStart,
+      rawEnd,
+      frame.width,
+    );
     return {
       start: toAndroidPlacement(sepStart),
       end: toAndroidPlacement(sepEnd),

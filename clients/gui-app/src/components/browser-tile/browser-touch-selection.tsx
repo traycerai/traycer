@@ -225,8 +225,8 @@ interface HeldHandle {
   ) => boolean;
   readonly move: (pointerId: number, point: ScreencastClientPoint) => void;
   readonly end: (pointerId: number) => void;
-  /** Ends whatever hold there is; a handle unmounting runs it. */
-  readonly release: () => void;
+  /** Ends the hold only if `which` owns it; a handle unmounting runs it. */
+  readonly releaseFor: (which: ScreencastSelectionHandle) => void;
 }
 
 /**
@@ -234,8 +234,9 @@ interface HeldHandle {
  * ignored. The hold ends where that finger last moved: a lift, a cancel or a
  * lost capture brings no sample of its own. A handle that unmounts mid-drag
  * (the selection goes, the page stops taking input, the frame is unknown for
- * a moment) never sees its finger's lift, so it releases the hold as it goes
- * (`release`), or the layer would keep refusing every handle press.
+ * a moment, or that endpoint scrolls offscreen) never sees its finger's lift,
+ * so it releases the hold only if it owns it (`releaseFor`), leaving an
+ * active drag on the opposite handle intact.
  */
 function useHeldHandle(callbacks: {
   readonly onBeginHandle: (
@@ -250,36 +251,46 @@ function useHeldHandle(callbacks: {
   readonly onEndHandle: (pointerId: number) => void;
 }): HeldHandle {
   const [active, setActive] = useState(false);
-  const holder = useRef<number | null>(null);
+  const holder = useRef<{
+    readonly which: ScreencastSelectionHandle;
+    readonly pointerId: number;
+  } | null>(null);
   const latest = useRef(callbacks);
   useEffect(() => {
     latest.current = callbacks;
   });
   const release = useCallback(() => {
-    const pointerId = holder.current;
-    if (pointerId === null) return;
+    const current = holder.current;
+    if (current === null) return;
     holder.current = null;
     setActive(false);
-    latest.current.onEndHandle(pointerId);
+    latest.current.onEndHandle(current.pointerId);
   }, []);
+  const releaseFor = useCallback(
+    (which: ScreencastSelectionHandle) => {
+      if (holder.current?.which !== which) return;
+      release();
+    },
+    [release],
+  );
   return {
     active,
     begin: (which, pointerId, point) => {
       if (holder.current !== null) return false;
-      holder.current = pointerId;
+      holder.current = { which, pointerId };
       setActive(true);
       callbacks.onBeginHandle(which, pointerId, point);
       return true;
     },
     move: (pointerId, point) => {
-      if (holder.current !== pointerId) return;
+      if (holder.current?.pointerId !== pointerId) return;
       callbacks.onMoveHandle(pointerId, point);
     },
     end: (pointerId) => {
-      if (holder.current !== pointerId) return;
+      if (holder.current?.pointerId !== pointerId) return;
       release();
     },
-    release,
+    releaseFor,
   };
 }
 
@@ -544,8 +555,14 @@ function SelectionHandle(props: {
   readonly held: HeldHandle;
 }): ReactElement {
   const { rect, frameSize, androidPlaced, which, held } = props;
+  const { releaseFor } = held;
   const start = which === "start";
-  useEffect(() => held.release, [held.release]);
+  useEffect(
+    () => () => {
+      releaseFor(which);
+    },
+    [releaseFor, which],
+  );
   const point = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): ScreencastClientPoint => ({
@@ -560,7 +577,7 @@ function SelectionHandle(props: {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
         // The pointer is not active, so no lift or cancel will follow.
-        held.release();
+        held.releaseFor(which);
       }
     },
     onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {

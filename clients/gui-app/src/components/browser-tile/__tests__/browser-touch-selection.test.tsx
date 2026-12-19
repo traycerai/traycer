@@ -443,6 +443,73 @@ describe("BrowserTouchLayer handles", () => {
     },
   );
 
+  it("separates Android teardrops and hit boxes on reversed same-row and bottom-clamped multi-row carets", () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(390);
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(600);
+    onTestFinished(() => {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+    });
+    const frame: ScreencastFrameSize = { width: 390, height: 600 };
+
+    for (const pair of [
+      {
+        start: { x: 200, y: 200, width: 2, height: 20 },
+        end: { x: 178, y: 200, width: 2, height: 20 },
+      },
+      {
+        start: { x: 200, y: 565, width: 2, height: 20 },
+        end: { x: 178, y: 580, width: 2, height: 20 },
+      },
+    ] as const) {
+      cleanup();
+      const { container } = mountWith(
+        selected({ start: pair.start, end: pair.end, editable: false }),
+        {
+          platform: "android",
+          frameSize: frame,
+          interactive: true,
+          fieldCaret: null,
+        },
+      );
+      const startHandle = handle(container, "start");
+      const endHandle = handle(container, "end");
+      const startDrop = startHandle.firstElementChild;
+      const endDrop = endHandle.firstElementChild;
+      if (
+        !(startDrop instanceof HTMLElement) ||
+        !(endDrop instanceof HTMLElement)
+      ) {
+        throw new Error("expected handle teardrops");
+      }
+
+      const startLeft = Number.parseFloat(startHandle.style.left);
+      const startWidth = Number.parseFloat(startHandle.style.width);
+      const endLeft = Number.parseFloat(endHandle.style.left);
+      const endWidth = Number.parseFloat(endHandle.style.width);
+      const startDropLeft = startLeft + Number.parseFloat(startDrop.style.left);
+      const endDropLeft = endLeft + Number.parseFloat(endDrop.style.left);
+      const startKnobCx = startDropLeft + 10;
+      const endKnobCx = endDropLeft + 10;
+
+      // Visible teardrops stay separated inside the frame, with end on the left.
+      expect(endDropLeft).toBeGreaterThanOrEqual(0);
+      expect(startDropLeft + 20).toBeLessThanOrEqual(390);
+      expect(startDropLeft - endDropLeft).toBeGreaterThanOrEqual(20);
+
+      // Hit boxes stay disjoint and each strictly encloses its own knob center.
+      expect(endLeft + endWidth).toBeLessThanOrEqual(startLeft);
+      expect(endKnobCx).toBeGreaterThan(endLeft);
+      expect(endKnobCx).toBeLessThan(endLeft + endWidth);
+      expect(startKnobCx).toBeGreaterThan(startLeft);
+      expect(startKnobCx).toBeLessThan(startLeft + startWidth);
+    }
+  });
+
   it("keeps the vertical fallback anchor inside a short tile on iOS so a menu does not overflow vertically", () => {
     const placement = floatPlacement({
       anchor: { x: 500, y: 0, width: 20, height: 100 },
@@ -633,6 +700,52 @@ describe("BrowserTouchLayer handle drag", () => {
       clientY: 24,
     });
   });
+
+  it.each(["android", "ios"] as const)(
+    "keeps an active %s handle drag alive when the opposite handle scrolls offscreen and unmounts",
+    (platform) => {
+      const { calls, rerender, container } = mount(
+        selected(SELECTION),
+        platform,
+      );
+
+      fireEvent.pointerDown(handle(container, "end"), {
+        pointerId: 7,
+        clientX: 120,
+        clientY: 260,
+      });
+
+      rerender(
+        selected({
+          start: { x: 40, y: -100, width: 2, height: 20 },
+          end: SELECTION.end,
+          editable: false,
+        }),
+      );
+      expect(
+        container.querySelector('[data-selection-handle="start"]'),
+      ).toBeNull();
+      expect(calls.onEndHandle).not.toHaveBeenCalled();
+
+      const endHandle = handle(container, "end");
+      fireEvent.pointerMove(endHandle, {
+        pointerId: 7,
+        clientX: 150,
+        clientY: 280,
+      });
+      expect(calls.onMoveHandle).toHaveBeenCalledExactlyOnceWith(7, {
+        clientX: 150,
+        clientY: 280,
+      });
+
+      fireEvent.pointerUp(endHandle, {
+        pointerId: 7,
+        clientX: 150,
+        clientY: 280,
+      });
+      expect(calls.onEndHandle).toHaveBeenCalledExactlyOnceWith(7);
+    },
+  );
 
   it("shows the bar for the next selection when the held handle's selection went before its lift", () => {
     const { rerender, container } = mount(selected(SELECTION), "android");

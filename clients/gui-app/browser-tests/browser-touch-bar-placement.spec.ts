@@ -16,6 +16,7 @@ interface Region {
 
 interface Scene {
   readonly platform: "android" | "ios";
+  readonly frameSize?: { readonly width: number; readonly height: number };
   readonly gestures: {
     readonly gesture: number;
     readonly menu: {
@@ -405,6 +406,46 @@ test("Android omits offscreen endpoints during scroll while keeping an on-screen
     () => window.__touchBarHandleBegins ?? [],
   );
   expect(startBegins.at(-1)?.which).toBe("start");
+});
+
+test("Android separates reversed same-row carets at 1:1 so pressing each visible knob hits its own handle", async ({
+  page,
+}) => {
+  await show(page, {
+    ...selectionScene(
+      "android",
+      { x: 200, y: 200, width: 2, height: 20 },
+      { x: 178, y: 200, width: 2, height: 20 },
+    ),
+    frameSize: { width: 390, height: 600 },
+  });
+  const layer = await placed(page, page.getByRole("toolbar"));
+  const startDropBox = await boxOf(
+    page.locator('[data-selection-handle="start"] > div'),
+  );
+  const endDropBox = await boxOf(
+    page.locator('[data-selection-handle="end"] > div'),
+  );
+  expectInside(startDropBox, layer, "reversed start drop");
+  expectInside(endDropBox, layer, "reversed end drop");
+  expect(Math.abs(startDropBox.x - endDropBox.x)).toBeGreaterThanOrEqual(19.5);
+
+  for (const which of ["start", "end"] as const) {
+    const drop = page.locator(`[data-selection-handle="${which}"] > div`);
+    const dropBox = await boxOf(drop);
+    const cx = dropBox.x + dropBox.width / 2;
+    const cy = dropBox.y + dropBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.up();
+    const begins = await page.evaluate(
+      () => window.__touchBarHandleBegins ?? [],
+    );
+    const last = begins.at(-1);
+    expect(last?.which, `reversed ${which} knob hit`).toBe(which);
+    expect(Math.abs((last?.clientX ?? -999) - cx)).toBeLessThanOrEqual(1);
+    expect(Math.abs((last?.clientY ?? -999) - cy)).toBeLessThanOrEqual(1);
+  }
 });
 
 for (const platform of ["android", "ios"] as const) {
