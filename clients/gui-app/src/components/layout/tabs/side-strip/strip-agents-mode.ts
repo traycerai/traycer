@@ -1,4 +1,7 @@
-import { useSideStripDrawnCollapsed } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  useMobileStripForm,
+  useSideStripDrawnCollapsed,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import {
@@ -52,10 +55,15 @@ export function useLiveAgentsInStrip(): boolean {
 /**
  * Whether the strip draws the Activity view's sections: expanded as a list,
  * collapsed as the rail's runs of tiles. The Layered view never does, and
- * neither does a strip at the top.
+ * neither does a strip at the top. The phone shell's strip does not either:
+ * it is a plain list of task rows, each with the desktop task row's counts,
+ * and still lists its agents.
  */
 export function useSectionedStrip(): boolean {
   const placement = useTabStripPlacement();
   const view = useSideStripView();
+  const phone = useMobileStripForm() !== null;
+  // Off on the phone for now, until the task list's own grouping replaces it.
+  if (phone) return false;
   return liveAgentsInStrip(placement, false, view);
 }

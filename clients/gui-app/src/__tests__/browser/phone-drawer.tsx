@@ -38,12 +38,17 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
   PHONE_HISTORY_TASK_COUNT,
+  phoneHistoryTaskId,
+  seedLocalHomeTasks,
   seedPhoneDrawerHistory,
 } from "./phone-drawer-history-seed";
+import { feedRowInChat } from "./side-tab-strip-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -54,7 +59,10 @@ import "@/index.css";
  * in History, every one still an open tab, with pins, recent use and a working
  * task; History answers its first page of 20 rows (`?history=all` answers all
  * 175). `?theme=dark` switches to dark mode; `?home=1` turns Home on; `?app=1`
- * switches to the installed mobile app's drawer surface.
+ * switches to the installed mobile app's drawer surface. `?pings=1`, with
+ * `?history=1`, has the cloud feed hold requests and failures for the first
+ * tasks, which their rows draw as needs-you and failed pills; the one waiting
+ * on two and failed is a local-only task, marked "Not synced".
  */
 declare global {
   interface Window {
@@ -157,6 +165,9 @@ useLayoutStore.setState({
 if (params.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 }
+const PINGS = params.get("pings") === "1";
+// The pings scene's task waiting on two and failed is kept on this computer only.
+if (PINGS) seedLocalHomeTasks([phoneHistoryTaskId(6)]);
 const HISTORY_PARAM = params.get("history");
 if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
   void seedPhoneDrawerHistory({
@@ -169,13 +180,78 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
 if (params.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 if (params.get("app") === "1") setMobileApp(true);
+if (PINGS) seedPhoneDrawerPings();
 useMobileNavStore.getState().setOpen(true);
 
 window.__phoneDrawerProbe = {
   ready: true,
 };
 
+/**
+ * The `pings` scene's feed: a pinned task waiting on one conversation, one
+ * waiting on three, one failed, one waiting on two and failed, one with an
+ * unread reply.
+ */
+function seedPhoneDrawerPings(): void {
+  const approval = (agentTitle: string) =>
+    ({ prompt: "approval", agentTitle }) as const;
+  const waiting = (index: number, chats: ReadonlyArray<string>) =>
+    chats.map((chat, at) =>
+      feedRowInChat(
+        {
+          epicId: phoneHistoryTaskId(index),
+          minutesAgo: 3 + index + at,
+          kind: approval(`Agent ${chat}`),
+        },
+        chat,
+      ),
+    );
+  const failed = (index: number) =>
+    feedRowInChat(
+      {
+        epicId: phoneHistoryTaskId(index),
+        minutesAgo: 20 + index,
+        kind: { stopped: "failed" },
+      },
+      "failed",
+    );
+  const rows = [
+    ...waiting(0, ["a"]),
+    ...waiting(3, ["a", "b", "c"]),
+    failed(5),
+    ...waiting(6, ["a", "b"]),
+    failed(6),
+    feedRowInChat(
+      {
+        epicId: phoneHistoryTaskId(7),
+        minutesAgo: 30,
+        kind: { stopped: "done" },
+      },
+      "done",
+    ),
+  ];
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows,
+    summary: {
+      totalCount: rows.length,
+      unreadCount: rows.length,
+      attentionCount: rows.length - 1,
+    },
+    version: 1,
+  });
+}
+
 export function Fixture(): ReactNode {
+  return PINGS ? (
+    <NotificationFeedModeContext.Provider value="cloud">
+      <DrawerScene />
+    </NotificationFeedModeContext.Provider>
+  ) : (
+    <DrawerScene />
+  );
+}
+
+function DrawerScene(): ReactNode {
   return (
     <FixtureOrganizationContext>
       <TabNavigationRouteBridge />
