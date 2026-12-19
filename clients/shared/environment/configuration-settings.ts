@@ -505,6 +505,7 @@ function mcpServerItemValue(
 
 export type ConfigurationConnectorServer =
   EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
+    updatedAt: number | undefined;
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
     oauthConnected: boolean;
     oauthPresent: boolean;
@@ -535,6 +536,7 @@ export async function listConfigurationMcpServers(
       const item = items.find((row) => row.mcpServerId === server.id);
       return {
         serverId: server.id,
+        updatedAt: server.updatedAt,
         name: server.name,
         transport: server.transport,
         url: server.url,
