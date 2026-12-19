@@ -422,7 +422,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     ): string | null {
       if (
         this === window.localStorage &&
-        key === recordMapStorageKey(COMPOSER_DRAFTS_KEY, ACCT_A)
+        key.startsWith(recordMapStorageKey(COMPOSER_DRAFTS_KEY, ACCT_A))
       ) {
         throw new Error("SecurityError: localStorage unavailable");
       }

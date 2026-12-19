@@ -286,7 +286,10 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
         "new-conversation-drafts",
       ]) {
         localStorageMock.setItem(
-          recordMapStorageKey(persistKey(record), owner),
+          recordMapStorageKey(
+            recordMapStorageKey(persistKey(record), owner),
+            JSON.stringify(["drafts", "row"]),
+          ),
           "{}",
         );
       }

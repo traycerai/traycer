@@ -15,6 +15,7 @@ import {
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   isDraftOwnerResetting,
+  restoringPhoneDrafts,
   ownerScopedEntries,
   registerDraftOwnerParticipant,
   stampRecordEntries,
@@ -997,6 +998,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
+        // A delayed legacy claim can finish after a paste. Only memory has
+        // the pending image and the selection around it.
+        if (draftHome.kind === "local" && restoringPhoneDrafts())
+          Object.assign(drafts, currentState.drafts);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
         sendFenceMoves(movedFences, owner);

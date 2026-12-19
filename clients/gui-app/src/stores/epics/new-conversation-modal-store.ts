@@ -17,6 +17,7 @@ import {
   ownerGatedStateStorage,
   ownerScopedEntries,
   phoneNewConversationDraftStorage,
+  restoringPhoneDrafts,
   registerDraftOwnerParticipant,
   syncDraftOwnerFromAuth,
 } from "@/lib/persist/draft-owner";
@@ -582,6 +583,9 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           ...currentState,
           draftPatchesByEpicId: {
             ...draftPatchesByEpicId,
+            ...(!draftsOnDesktop && restoringPhoneDrafts()
+              ? currentState.draftPatchesByEpicId
+              : {}),
             ...patchesServedAsHeld(
               { draftPatchesByEpicId: scopedRaw },
               currentState.draftPatchesByEpicId,

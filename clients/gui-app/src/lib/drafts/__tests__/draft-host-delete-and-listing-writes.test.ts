@@ -18,6 +18,7 @@ import {
   stashEntryDocument,
   storedInterview,
   typed,
+  savedDraftEntries,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -67,7 +68,10 @@ function writesTo(
   setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
   key: string,
 ): number {
-  return setItem.mock.calls.filter((call) => call[0] === key).length;
+  return setItem.mock.calls.filter(
+    (call) =>
+      typeof call[0] === "string" && call[0].startsWith(key + ":records:"),
+  ).length;
 }
 
 interface HostLog {
@@ -282,10 +286,10 @@ describe("a host delete landing on a synced composer row", () => {
     const otherId =
       useComposerDraftStore.getState().drafts[chatDraftKey(other)]?.draftId;
     await listDrafts([], [draftId]);
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
 
     await useComposerDraftStore.persist.rehydrate();
 
@@ -356,7 +360,7 @@ describe("a listing of several live composer rows", () => {
     const seeded = useComposerDraftStore.getState().drafts;
 
     await listDrafts(documents(), []);
-    const batched = window.localStorage.getItem(COMPOSER_KEY);
+    const batched = savedDraftEntries(COMPOSER_KEY);
 
     useComposerDraftStore.setState({ drafts: seeded });
     for (const document of documents()) {
@@ -369,8 +373,8 @@ describe("a listing of several live composer rows", () => {
       );
     }
 
-    expect(batched).not.toBeNull();
-    expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(batched);
+    expect(batched.size).toBeGreaterThan(0);
+    expect(savedDraftEntries(COMPOSER_KEY)).toEqual(batched);
   });
 
   it("shows a reader every row installed, then every row acknowledged", async () => {
@@ -487,10 +491,10 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(0), "old-id", 1);
     await listDrafts([], ["old-id"]);
     expect(rowAt(0)?.draftId).toBeNull();
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
     await useComposerDraftStore.persist.rehydrate();
 
     bindComposerDraftHost(address(0), HOST_ID);
@@ -673,7 +677,7 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
-  it("writes the composer store twice for chat-composer rows alternating with interview rows, and lands every row", async () => {
+  it("writes each changed composer row once for chat-composer rows alternating with interview rows, and lands every row", async () => {
     const composerRows = [0, 1, 2, 3];
     for (const n of composerRows)
       seedComposerRow(address(n), `mixed-${String(n)}`, 1);
@@ -693,7 +697,7 @@ describe("listed and streamed documents against a host delete", () => {
       [],
     );
 
-    expect(writesTo(setItem, COMPOSER_KEY)).toBe(2);
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(composerRows.length);
     for (const n of composerRows) {
       expect(rowAt(n)?.content).toEqual(typed("listed"));
       expect(rowAt(n)?.hostRevision).toBe(2);
@@ -892,7 +896,7 @@ describe("listed and streamed documents against a host delete", () => {
     ];
     let composerWrites = 0;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation((key) => {
-      if (key !== COMPOSER_KEY) return;
+      if (!key.startsWith(COMPOSER_KEY + ":records:")) return;
       composerWrites += 1;
       if (composerWrites === 2) throw new Error("composer store unwritable");
     });

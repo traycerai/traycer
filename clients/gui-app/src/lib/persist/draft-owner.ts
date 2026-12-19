@@ -1,4 +1,7 @@
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { StateStorage } from "zustand/middleware";
 import {
@@ -455,74 +458,114 @@ function phoneEntries(
   );
 }
 
-/**
- * Only the legacy claim is shared. A save or removal never replaces another
- * document's account record. Remember the legacy entries a write supersedes
- * so a deletion survives reload without hiding a later first claim.
- */
+export function restoringPhoneDrafts(): boolean {
+  return claimingPhoneDrafts;
+}
+
+/** Per-entry writes keep edits to unrelated chats independent, even in two
+ * documents signed in to the same account. A missing entry is a deletion
+ * only if this store previously held it. */
 export function phoneDraftStorage(
   local: Storage,
   recordKey: typeof COMPOSER_DRAFTS_KEY | typeof NEW_CONVERSATION_DRAFTS_KEY,
   fields: readonly string[],
   beforeRead: (() => void) | null,
 ): StateStorage {
+  let observed = new Map<string, string>();
+  let active: DraftOwnerLifetime | null = null;
+
+  function rowKey(
+    name: string,
+    owner: string,
+    field: string,
+    key: string,
+  ): string {
+    return recordMapStorageKey(
+      recordMapStorageKey(name, owner),
+      JSON.stringify([field, key]),
+    );
+  }
+
+  function entries(
+    name: string,
+    owner: string,
+    record: PreferenceFieldRecord | null,
+  ) {
+    const rows = new Map<string, string>();
+    for (const field of fields) {
+      for (const [key, value] of Object.entries(
+        phoneEntries(record, field, owner),
+      )) {
+        const id = rowKey(name, owner, field, key);
+        rows.set(id, JSON.stringify({ state: { [field]: { [key]: value } } }));
+      }
+    }
+    return rows;
+  }
+
   function save(name: string, raw: string | null): void {
-    const owner = syncDraftOwnerFromAuth();
-    if (owner === null || isDraftOwnerResetting()) return;
+    const lifetime = readDraftOwnerLifetimeSnapshot();
+    if (lifetime === null || isDraftOwnerResetting()) return;
     const incoming = parsePhoneRecord(raw);
     if (raw !== null && incoming === null) return;
-    const legacy = parsePhoneRecord(local.getItem(name));
-    const state: Record<string, PreferenceFieldValue> = {};
-    const replaced: Record<string, string[]> = {};
-    for (const field of fields) {
-      state[field] = phoneEntries(incoming, field, owner);
-      const keys = Object.keys(phoneEntries(legacy, field, owner));
-      if (keys.length !== 0) replaced[field] = keys;
+    const { owner } = lifetime;
+    const current = entries(name, owner, incoming);
+    if (active !== lifetime) {
+      active = lifetime;
+      observed = new Map();
     }
-    const key = recordMapStorageKey(name, owner);
-    if (raw === null && Object.keys(replaced).length === 0) {
-      local.removeItem(key);
-      return;
+    for (const [key, value] of current) {
+      if (observed.get(key) !== value) local.setItem(key, value);
     }
-    local.setItem(
-      key,
-      JSON.stringify({
-        version: incoming?.version ?? CURRENT_PERSIST_VERSION,
-        state,
-        replaced,
-      }),
-    );
+    const legacy = entries(name, owner, parsePhoneRecord(local.getItem(name)));
+    for (const [key, previous] of observed) {
+      if (current.has(key)) continue;
+      const durable = local.getItem(key);
+      if ((durable ?? legacy.get(key)) !== previous) continue;
+      if (legacy.has(key)) local.setItem(key, "null");
+      else local.removeItem(key);
+    }
+    observed = current;
   }
 
   return {
     getItem: (name) => {
-      const owner = syncDraftOwnerFromAuth();
-      if (owner === null) return null;
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      if (lifetime === null) return null;
+      const { owner } = lifetime;
       beforeRead?.();
       claimPhoneRecordIfDue(local, recordKey, owner);
       const legacy = parsePhoneRecord(local.getItem(name));
-      const current = parsePhoneRecord(
-        local.getItem(recordMapStorageKey(name, owner)),
-      );
-      if (legacy === null && current === null) return null;
-      const state: Record<string, PreferenceFieldValue> = {};
-      for (const field of fields) {
-        const prior = phoneEntries(legacy, field, owner);
-        const excluded = isFieldRecord(current?.replaced)
-          ? current.replaced[field]
-          : null;
-        const removed = new Set(Array.isArray(excluded) ? excluded : []);
-        state[field] = {
-          ...Object.fromEntries(
-            Object.entries(prior).filter(([key]) => !removed.has(key)),
-          ),
-          ...phoneEntries(current, field, owner),
-        };
+      const rows = entries(name, owner, legacy);
+      const prefix = recordMapStoragePrefix(recordMapStorageKey(name, owner));
+      for (let i = 0; i < local.length; i++) {
+        const key = local.key(i);
+        if (key === null || !key.startsWith(prefix)) continue;
+        const value = local.getItem(key);
+        if (value === "null") rows.delete(key);
+        else if (value !== null) rows.set(key, value);
       }
-      return JSON.stringify({
-        version: current?.version ?? legacy?.version ?? CURRENT_PERSIST_VERSION,
-        state,
-      });
+      if (active !== lifetime || claimingPhoneDrafts) {
+        active = lifetime;
+        observed = rows;
+      }
+      const maps = new Map(
+        fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
+      );
+      for (const [id, raw] of rows) {
+        const row = parsePhoneRecord(raw);
+        for (const [field, map] of maps) {
+          for (const [key, value] of Object.entries(
+            phoneEntries(row, field, owner),
+          )) {
+            if (id === rowKey(name, owner, field, key)) map.set(key, value);
+          }
+        }
+      }
+      const state = Object.fromEntries(
+        [...maps].map(([field, rows]) => [field, Object.fromEntries(rows)]),
+      );
+      return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
     setItem: (name, value) => save(name, value),
     removeItem: (name) => save(name, null),

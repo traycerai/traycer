@@ -3,6 +3,7 @@ import {
   composerDocument,
   listDrafts,
   seedComposerRow,
+  savedDraftEntries,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import {
@@ -119,10 +120,10 @@ describe("two composer rows carrying one draft id", () => {
       "shared-id",
       1,
     );
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
 
     await useComposerDraftStore.persist.rehydrate();
 
