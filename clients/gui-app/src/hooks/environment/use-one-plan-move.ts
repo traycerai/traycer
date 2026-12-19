@@ -3,12 +3,15 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type Query,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  OnePlanMoveAcceptanceAmbiguousError,
   OnePlanMovePlacedElsewhereError,
   OnePlanMovePlanStaleError,
   readOnePlanMovePlan,
@@ -46,7 +49,7 @@ import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
 import { isUnknownOutcomeTransportFailure } from "@/lib/host-error-toast";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import { authQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { onePlanMoveKeys } from "@/lib/query-keys/one-plan-move-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
@@ -267,6 +270,7 @@ export function useMoveVerdict(
 export interface OnePlanMoveConfirm {
   readonly onDispatch: (acceptanceId: string) => void;
   readonly reading: OnePlanMoveReading;
+  readonly sourceEnvironmentId: string | null;
   readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
   readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
 }
@@ -285,6 +289,13 @@ export interface OnePlanMoveConfirm {
  * - `conflict`: the host refused the move, or answered a conflict that does
  *   not say the cloud committed it.
  */
+export interface PlacementQueryBaseline {
+  readonly dataCount: number;
+  readonly errorCount: number;
+}
+
+export type PlacementReadFence = ReadonlyMap<string, PlacementQueryBaseline>;
+
 export type OnePlanMoveOutcome =
   | {
       readonly kind: "completed";
@@ -302,7 +313,15 @@ export type OnePlanMoveOutcome =
       readonly commitKnown: boolean;
     }
   | { readonly kind: "stale" }
-  | { readonly kind: "placed" }
+  | {
+      readonly kind: "placed";
+      /**
+       * Non-null when an ambiguous `commitNow` acceptance requires fresh
+       * post-acceptance catalog and host-list answers before deciding
+       * placement.
+       */
+      readonly placementFence: PlacementReadFence | null;
+    }
   | {
       readonly kind: "sign_ins_stale";
       readonly staleSignIns: NonNullable<
@@ -342,6 +361,7 @@ export function useOnePlanMoveConfirmMutation(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
 }): UseMutationResult<OnePlanMoveOutcome, Error, OnePlanMoveConfirm> {
   const { hostId, hostVersion, client } = args;
+  const queryClient = useQueryClient();
   const source = useEnvironmentCloud();
   const refresh = useRefreshAfterMove();
   return usePressCapturedMutation<
@@ -381,7 +401,19 @@ export function useOnePlanMoveConfirmMutation(args: {
           if (error instanceof OnePlanMovePlanStaleError)
             return { kind: "stale" };
           if (error instanceof OnePlanMovePlacedElsewhereError)
-            return { kind: "placed" };
+            return { kind: "placed", placementFence: null };
+          if (claim && error instanceof OnePlanMoveAcceptanceAmbiguousError) {
+            return resolveAmbiguousClaimAcceptance({
+              cloud: pressed.cloud,
+              queryClient,
+              hostId,
+              plan,
+              target,
+              sourceEnvironmentId: confirm.sourceEnvironmentId,
+              acceptanceId: error.acceptanceId,
+              refresh,
+            });
+          }
           throw error;
         }
         if (claim) return { kind: "completed", profileResults: [] };
@@ -393,6 +425,69 @@ export function useOnePlanMoveConfirmMutation(args: {
       },
     },
   );
+}
+
+function isPlacementCacheQuery(query: Query): boolean {
+  return (
+    hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, "environment.list") ||
+    hostQueryKeys.matchesMethodOnAnyHost(
+      query.queryKey,
+      "environment.host.list",
+    )
+  );
+}
+
+async function resolveAmbiguousClaimAcceptance(input: {
+  readonly cloud: EnvironmentCloud;
+  readonly queryClient: QueryClient;
+  readonly hostId: string;
+  readonly plan: OnePlanMovePlan;
+  readonly target: OnePlanMoveTarget;
+  readonly sourceEnvironmentId: string | null;
+  readonly acceptanceId: string | null;
+  readonly refresh: (hostId: string) => void;
+}): Promise<OnePlanMoveOutcome> {
+  const {
+    cloud,
+    queryClient,
+    hostId,
+    plan,
+    target,
+    sourceEnvironmentId,
+    acceptanceId,
+    refresh,
+  } = input;
+  if (acceptanceId !== null) {
+    try {
+      const verdict = await readOnePlanMoveVerdict(cloud, {
+        hostId,
+        acceptanceId,
+        direction: target.direction,
+        sourceEnvironmentId,
+        targetEnvironmentId: plan.targetEnvironmentId,
+        commitGeneration: plan.sharingGeneration + 1,
+      });
+      if (verdict.kind === "committed") {
+        return { kind: "completed", profileResults: [] };
+      }
+    } catch {
+      // Fall through to placement refresh and re-read.
+    }
+  }
+  await queryClient.cancelQueries(
+    { predicate: isPlacementCacheQuery },
+    { revert: true },
+  );
+  const placementFence = new Map<string, PlacementQueryBaseline>();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (!isPlacementCacheQuery(query)) continue;
+    placementFence.set(query.queryHash, {
+      dataCount: query.state.dataUpdateCount,
+      errorCount: query.state.errorUpdateCount,
+    });
+  }
+  refresh(hostId);
+  return { kind: "placed", placementFence };
 }
 
 async function executeOnHost(

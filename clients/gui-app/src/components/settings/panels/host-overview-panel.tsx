@@ -84,6 +84,7 @@ import { useOverviewInventoryBinding } from "@/components/settings/panels/use-ov
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import {
   useCanEditConfiguration,
+  useCanEditConfigurationNow,
   useConfigurationEnvironmentId,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
@@ -270,6 +271,7 @@ export function HostOverviewPanel(props: {
   const isMobile = useIsMobileViewport();
   const servedByCloud = useServedByCloud();
   const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
@@ -449,8 +451,10 @@ export function HostOverviewPanel(props: {
   // restart - arms it for the route the page routes Restart to at that
   // moment. The dialog's dispatch and its close rules read the armed route,
   // not the live fact, so the two cannot tear under an open dialog.
-  const openRestartConfirm = (): void =>
+  const openRestartConfirm = (): void => {
+    if (!canEditNow()) return;
     setRestartConfirm(restartViaForceFallback ? "bridge" : "cooperative");
+  };
 
   const statusQuery = useHostOverviewStatusQuery({
     client,
@@ -1418,7 +1422,11 @@ export function HostOverviewPanel(props: {
   // dispatch — this dialog deliberately stays open through its own dispatch
   // to show its spinner (and, on the cooperative leg, route the busy
   // verdict). Adjust-during-render so the close lands in the arming commit.
-  if (restartConfirm !== null && anyPending && !restartDialogOwnDispatch) {
+  if (
+    restartConfirm !== null &&
+    (anyPending || !canEdit) &&
+    !restartDialogOwnDispatch
+  ) {
     closeRestartConfirm();
   }
   // A COOPERATIVE confirm answers a `host.restart` the handshake can withdraw
@@ -1463,8 +1471,7 @@ export function HostOverviewPanel(props: {
   // `anyPending` to begin with).
   if (
     forceRestartOffer !== null &&
-    anyPending &&
-    !restart.isPending &&
+    ((anyPending && !restart.isPending) || !canEdit) &&
     !forceRestartInFlight
   ) {
     setForceRestartOffer(null);
@@ -1781,7 +1788,7 @@ export function HostOverviewPanel(props: {
       restartDegrade={restartDegrade}
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
-      anyPending={anyPending || !canEdit}
+      anyPending={anyPending}
       // Only offered when there is an override to clear. A host running
       // under its own default name has nothing to reset, and the write
       // would be the no-op `submitRename` already guards.
@@ -2364,6 +2371,10 @@ export function HostOverviewPanel(props: {
         }}
         isPending={restartDialogOwnDispatch}
         onConfirm={() => {
+          if (!canEditNow()) {
+            closeRestartConfirm();
+            return;
+          }
           // A host whose handshake refused `host.restart` has no cooperative
           // leg to dispatch — the only restart this page can perform is the
           // bridge respawn, and this dialog's copy already states the force
@@ -2410,7 +2421,7 @@ export function HostOverviewPanel(props: {
                   // `toastHostRestartDeclined` is the same "deliberately not
                   // restarted, this clears on its own" register the declined
                   // respawn uses, deliberately not an error toast.
-                  if (forceRestartLocalHostId === null) {
+                  if (forceRestartLocalHostId === null || !canEditNow()) {
                     toastHostRestartDeclined(
                       busyRestartMessage(response.verdict, false),
                     );
@@ -2466,6 +2477,10 @@ export function HostOverviewPanel(props: {
         forceDestructive
         onForce={() => {
           if (forceRestartOffer === null) return;
+          if (!canEditNow()) {
+            setForceRestartOffer(null);
+            return;
+          }
           // Refuse on a POSITIVE mismatch only. `null` here is "cannot tell"
           // (no binding, or the local entry went away because the host is
           // down) - not evidence of a swap, and the state where a respawn is
@@ -2623,7 +2638,7 @@ export function HostOverviewPanel(props: {
                 // gate, same cross-surface mutation key. A one-click Doctor
                 // dispatch here was the one surface skipping all three.
                 onBridgeRestart: () => {
-                  if (anyPending) return;
+                  if (anyPending || !canEditNow()) return;
                   openRestartConfirm();
                 },
                 bridgeRestartPending: forceRestartInFlight || anyPending,

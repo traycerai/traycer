@@ -638,6 +638,29 @@ function PendingMoveWatch({
   );
 }
 
+type PendingPlacementVerdict = "waiting" | "matched" | "mismatched";
+
+function evaluatePendingPlacementBinding(input: {
+  readonly move: PendingMove["move"];
+  readonly statusGeneration: number | null;
+  readonly binding: EnvironmentHostBinding;
+}): PendingPlacementVerdict {
+  const { move, statusGeneration, binding } = input;
+  if (binding.hostId !== move.hostId) return "waiting";
+  const bindingGeneration = sharingGenerationOf(binding);
+  if (
+    statusGeneration !== null &&
+    bindingGeneration !== null &&
+    bindingGeneration !== statusGeneration
+  ) {
+    return "waiting";
+  }
+  const matches =
+    binding.explicit === (move.destinationKind === "team") &&
+    binding.environment.environmentId === move.targetEnvironmentId;
+  return matches ? "matched" : "mismatched";
+}
+
 /** The generation alone cannot distinguish two moves to different teams.
  * Read the exact host or pool binding afresh after the qualifying status.
  */
@@ -661,25 +684,44 @@ function ConfirmPlacement({
     query,
     JSON.stringify([move.acceptanceId, generation]),
   );
+  const verdict: PendingPlacementVerdict =
+    answer !== null && answer.isCurrent()
+      ? evaluatePendingPlacementBinding({
+          move,
+          statusGeneration: generation,
+          binding: answer.data,
+        })
+      : "waiting";
   const refetch = query?.refetch;
-  const failed = query?.isError === true && !query.isFetching;
+  const isError = query?.isError === true;
+  const dataUpdatedAt = query?.dataUpdatedAt ?? 0;
+  const errorUpdatedAt = query?.errorUpdatedAt ?? 0;
+  const shouldRetry =
+    query?.isFetching === false &&
+    (isError || (verdict === "waiting" && answer !== null));
   useEffect(() => {
-    if (!failed || refetch === undefined) return;
+    if (!shouldRetry || refetch === undefined) return;
     const timer = setTimeout(
       () => void refetch({ cancelRefetch: false }),
-      5000,
+      isError ? 5000 : LATER_TEAM_BINDING_RETRY_MS,
     );
     return () => clearTimeout(timer);
-  }, [failed, refetch]);
+  }, [shouldRetry, refetch, isError, dataUpdatedAt, errorUpdatedAt]);
   useEffect(() => {
-    if (answer === null || !answer.isCurrent() || !statusCurrent()) return;
-    const binding = answer.data;
-    if (binding.hostId !== move.hostId) return;
-    const matches =
-      binding.explicit === (move.destinationKind === "team") &&
-      binding.environment.environmentId === move.targetEnvironmentId;
-    if (!matches || committed) resolvePendingMove(pending, matches);
-  }, [pending, move, answer, statusCurrent, committed]);
+    if (
+      answer === null ||
+      !answer.isCurrent() ||
+      !statusCurrent() ||
+      verdict === "waiting"
+    ) {
+      return;
+    }
+    if (verdict === "mismatched") {
+      resolvePendingMove(pending, false);
+      return;
+    }
+    if (committed) resolvePendingMove(pending, true);
+  }, [pending, answer, verdict, statusCurrent, committed]);
   return null;
 }
 

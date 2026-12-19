@@ -90,8 +90,12 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
+  FreePortAndRestartInput,
+  FreePortAndRestartResult,
+  HostDoctorReport,
   IHostManagement,
   IRunnerHost,
+  QueuedDoctorRepairResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -99,6 +103,11 @@ import {
   resetHostServiceWriteLatchesForTest,
   useHostServiceWriteLatchStore,
 } from "@/components/settings/panels/host-service-write-latch-store";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -1560,5 +1569,533 @@ describe("<HostSettingsPanel /> Overview per-button capability degrade", () => {
     expect(restart.getAttribute("aria-disabled")).not.toBe("true");
     expect(doctor.getAttribute("data-degraded")).toBeNull();
     expect(doctor.getAttribute("aria-disabled")).not.toBe("true");
+  });
+});
+
+function teamConfigSource(role: ConfigurationRole): ConfigurationSource {
+  return {
+    kind: "pool",
+    configuration: "team",
+    environmentId: "env-team",
+    roomId: "room-team",
+    providerHandle: null,
+    effectiveRole: role,
+  };
+}
+
+describe("<HostSettingsPanel /> Overview restart permission demotion", () => {
+  it("closes an open cooperative restart confirm on editor -> viewer demotion and keeps Run doctor enabled", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const restartHostIfIdle = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const management = buildOverviewManagement({ restartHostIfIdle });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    expect(
+      await screen.findByRole("button", { name: "Restart host" }),
+    ).toBeTruthy();
+
+    view.rerender(tree("viewer"));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
+    });
+    expect(fixture.restartCalls()).toBe(0);
+    expect(restartHostIfIdle).not.toHaveBeenCalled();
+
+    // Viewer cannot restart from the header menu, but can still run Doctor.
+    await openHostOverviewMenu();
+    expect(
+      screen.getByTestId("host-overview-restart").getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByTestId("host-overview-run-doctor")
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+  });
+
+  it("closes an open bridge fallback restart confirm on editor -> viewer demotion without respawning", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+    });
+    recordNegotiatedHostMethods(
+      "host-local",
+      ALL_OVERVIEW_METHODS.filter((method) => method !== "host.restart"),
+    );
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const restartHostIfIdle = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const management = buildOverviewManagement({ restartHostIfIdle });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    expect(
+      await screen.findByRole("button", { name: "Restart host" }),
+    ).toBeTruthy();
+
+    view.rerender(tree("viewer"));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
+    });
+    expect(fixture.restartCalls()).toBe(0);
+    expect(restartHostIfIdle).not.toHaveBeenCalled();
+  });
+
+  it("closes an open busy Force-restart offer on editor -> viewer demotion without respawning", async () => {
+    let restartCalls = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.restart": () => {
+          restartCalls += 1;
+          return Promise.resolve({
+            outcome: "busy" as const,
+            verdict: {
+              busySessionCount: 2,
+              blockers: null,
+              busyBreakdown: null,
+            },
+          });
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const restartHostIfIdle = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const management = buildOverviewManagement({ restartHostIfIdle });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restart host" }),
+    );
+    expect(
+      await screen.findByTestId("host-busy-force-defer-dialog"),
+    ).toBeTruthy();
+
+    view.rerender(tree("viewer"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    });
+    expect(restartCalls).toBe(1);
+    expect(restartHostIfIdle).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending restart settling on demotion and suppresses a late busy Force offer", async () => {
+    let restartCalls = 0;
+    const gate = Promise.withResolvers<{
+      readonly outcome: "busy";
+      readonly verdict: {
+        readonly busySessionCount: number;
+        readonly blockers: null;
+        readonly busyBreakdown: null;
+      };
+    }>();
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.restart": () => {
+          restartCalls += 1;
+          return gate.promise;
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const restartHostIfIdle = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const management = buildOverviewManagement({ restartHostIfIdle });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restart host" }),
+    );
+    await waitFor(() => {
+      expect(restartCalls).toBe(1);
+    });
+
+    // Demote while the cooperative restart is in flight: own dispatch stays pending.
+    view.rerender(tree("viewer"));
+    expect(screen.getByRole("button", { name: "Restart host" })).toBeTruthy();
+
+    await act(async () => {
+      gate.resolve({
+        outcome: "busy",
+        verdict: {
+          busySessionCount: 1,
+          blockers: null,
+          busyBreakdown: null,
+        },
+      });
+      await gate.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
+    });
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    const infoCalls = vi.mocked(toast.info).mock.calls;
+    expect(infoCalls).toHaveLength(1);
+    expect(infoCalls[0][0]).toBe("Host not restarted");
+    const description = infoCalls[0][1]?.description;
+    expect(typeof description).toBe("string");
+    if (typeof description === "string") {
+      expect(description).not.toContain("Force restart");
+    }
+    expect(restartCalls).toBe(1);
+    expect(restartHostIfIdle).not.toHaveBeenCalled();
+  });
+
+  it.each(["rpc", "bridge"] as const)(
+    "disables Doctor's %s restart action on editor -> viewer demotion and sends no new restart",
+    async (route) => {
+      const fixture = buildOverviewHostFixture({
+        hostId: "host-local",
+        isLocalMachine: true,
+        overrideHandlers: {
+          "host.doctor": () =>
+            Promise.resolve({
+              status: "ok" as const,
+              triviallyGreenIssueCodes: [],
+              issues: [
+                {
+                  code: "HOST_STALE",
+                  severity: "warning" as const,
+                  title: "Host needs restart",
+                  message: "Restart this host to apply changes.",
+                  fixAction: "host-restart" as const,
+                  terminalCommand: null,
+                  details: null,
+                },
+              ],
+            }),
+        },
+      });
+      recordNegotiatedHostMethods(
+        "host-local",
+        route === "rpc"
+          ? ALL_OVERVIEW_METHODS
+          : ALL_OVERVIEW_METHODS.filter((method) => method !== "host.restart"),
+      );
+      hostBindingMock.current = bindingWith(fixture.client);
+      localHostIdMock.current = "host-local";
+      scopeOverrides.current = scopeFromWithLocality(
+        "host-local",
+        fixture,
+        true,
+      );
+      const restartHostIfIdle = vi.fn(() =>
+        Promise.resolve({ kind: "restarted" as const }),
+      );
+      const management = buildOverviewManagement({ restartHostIfIdle });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const runnerHost = makeRunnerHostWithManagement(management);
+      const tree = (role: ConfigurationRole) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+              <HostSettingsPanel />
+            </ConfigurationSourceContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+
+      const view = render(tree("editor"));
+      await openHostOverviewMenu();
+      fireEvent.click(screen.getByTestId("host-overview-run-doctor"));
+      const fixButton = await screen.findByTestId("host-doctor-fix-HOST_STALE");
+      expect(fixButton.hasAttribute("disabled")).toBe(false);
+
+      view.rerender(tree("viewer"));
+      await waitFor(() => {
+        expect(
+          screen
+            .getByTestId("host-doctor-fix-HOST_STALE")
+            .hasAttribute("disabled"),
+        ).toBe(true);
+      });
+      fireEvent.click(screen.getByTestId("host-doctor-fix-HOST_STALE"));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(fixture.restartCalls()).toBe(0);
+      expect(restartHostIfIdle).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes an open bridge Doctor Free port + restart prompt and disables bridge repairs on editor -> viewer demotion", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+    });
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = {
+      host: hostScopeOptionFixture({
+        hostId: "host-local",
+        isLocalMachine: true,
+        connectable: false,
+      }),
+      hostId: "host-local",
+      status: "unreachable",
+      client: null,
+    };
+    const runDoctor = vi.fn(() =>
+      Promise.resolve<HostDoctorReport>({
+        ranAt: "2026-12-19T12:00:00.000Z",
+        issues: [
+          {
+            code: "PORT_CONFLICT",
+            severity: "error" as const,
+            title: "Port 4123 in use",
+            message: "Another process is holding port 4123.",
+            fixAction: "host-free-port-and-restart" as const,
+            terminalCommand: null,
+            details: {
+              port: 4123,
+              conflictingPid: 999,
+              conflictingProcess: "node",
+            },
+          },
+          {
+            code: "HOST_DOWN",
+            severity: "warning" as const,
+            title: "Host not running",
+            message: "Start the host to reconnect.",
+            fixAction: "host-restart" as const,
+            terminalCommand: null,
+            details: null,
+          },
+        ],
+      }),
+    );
+    const runDoctorRepairQueued = vi.fn(() =>
+      Promise.resolve<QueuedDoctorRepairResult>({ kind: "applied" }),
+    );
+    const freePortAndRestart = vi.fn(
+      (input: FreePortAndRestartInput & { readonly expectedHostId: string }) =>
+        Promise.resolve<FreePortAndRestartResult>({
+          kind: "applied",
+          port: input.port,
+          pid: input.pid,
+          processName: input.processName,
+        }),
+    );
+    const management = buildOverviewManagement({
+      runDoctor,
+      runDoctorRepairQueued,
+      freePortAndRestart,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
+    const freePortBtn = await screen.findByRole("button", {
+      name: "Free port + restart",
+    });
+    expect(freePortBtn.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(freePortBtn);
+    expect(
+      await screen.findByTestId("confirm-destructive-dialog"),
+    ).toBeTruthy();
+
+    view.rerender(tree("viewer"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    });
+    const viewerFreePort = screen.getByRole("button", {
+      name: "Free port + restart",
+    });
+    const viewerRestart = screen.getByRole("button", {
+      name: "Restart host",
+    });
+    expect(viewerFreePort.hasAttribute("disabled")).toBe(true);
+    expect(viewerRestart.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(viewerFreePort);
+    fireEvent.click(viewerRestart);
+    expect(freePortAndRestart).not.toHaveBeenCalled();
+    expect(runDoctorRepairQueued).not.toHaveBeenCalled();
+  });
+
+  it("lets an already-dispatched bridge Doctor Free port + restart settle normally after editor -> viewer demotion", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+    });
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = {
+      host: hostScopeOptionFixture({
+        hostId: "host-local",
+        isLocalMachine: true,
+        connectable: false,
+      }),
+      hostId: "host-local",
+      status: "unreachable",
+      client: null,
+    };
+    const gate = Promise.withResolvers<FreePortAndRestartResult>();
+    const runDoctor = vi.fn(() =>
+      Promise.resolve<HostDoctorReport>({
+        ranAt: "2026-12-19T12:00:00.000Z",
+        issues: [
+          {
+            code: "PORT_CONFLICT",
+            severity: "error" as const,
+            title: "Port 4123 in use",
+            message: "Another process is holding port 4123.",
+            fixAction: "host-free-port-and-restart" as const,
+            terminalCommand: null,
+            details: {
+              port: 4123,
+              conflictingPid: 999,
+              conflictingProcess: "node",
+            },
+          },
+        ],
+      }),
+    );
+    const freePortAndRestart = vi.fn(
+      (_input: FreePortAndRestartInput & { readonly expectedHostId: string }) =>
+        gate.promise,
+    );
+    const management = buildOverviewManagement({
+      runDoctor,
+      freePortAndRestart,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(management);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree("editor"));
+    fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Free port + restart" }),
+    );
+    const confirmButton = await screen.findByTestId("confirm-action");
+    fireEvent.click(confirmButton);
+    await waitFor(() => {
+      expect(freePortAndRestart).toHaveBeenCalledTimes(1);
+    });
+
+    // Demote while the free-port repair is in flight: dialog stays open until settlement.
+    view.rerender(tree("viewer"));
+    expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
+
+    await act(async () => {
+      gate.resolve({
+        kind: "applied",
+        port: 4123,
+        pid: 999,
+        processName: "node",
+      });
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    });
+    expect(toast.success).toHaveBeenCalledWith("Restarted with port freed");
+    expect(freePortAndRestart).toHaveBeenCalledTimes(1);
   });
 });

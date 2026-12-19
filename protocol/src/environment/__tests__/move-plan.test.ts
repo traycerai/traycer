@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJsonSha256,
   canonicalJsonStringify,
@@ -964,8 +964,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       "keep:shell",
       "keep:conn:github",
       "keep:xconn:claude::local-mcp",
-      "keep:xskill:codex::local-skill",
       "keep:skill:review",
+      "keep:xskill:codex::local-skill",
       "keep:cli:claude",
       "keep:perm:claude",
       "keep:poptions:claude",
@@ -2268,5 +2268,726 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(plan.rows.some((r) => r.key === "penv:opencode::OC_VAR")).toBe(
       false,
     );
+  });
+
+  it("compares normalized same-name connector definitions across UUIDs, reports safe changed-settings text without leaking URLs/args/headers or overwriting, rejects unknown definitions as unequal, and preserves toggle-only and skill grouping", () => {
+    const SECRET_SRC_TOKEN = "SECRET_SRC_QUERY_TOKEN_991";
+    const SECRET_DEST_TOKEN = "SECRET_DEST_QUERY_TOKEN_992";
+    const SECRET_HEADER_ARG = "Authorization: Bearer SECRET_BEARER_993";
+
+    const source = makeDeclarative({
+      providerEnabled: {
+        claude: true,
+        codex: true,
+        antigravity: true,
+        opencode: true,
+      },
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "same-http",
+          mcpServerId: "11111111-1111-4111-8111-111111111111",
+          transport: "http",
+          url: "https://docs.example.test/mcp",
+          enabledByHarness: {
+            claude: true,
+            codex: false,
+            antigravity: true,
+            opencode: false,
+          },
+          toolToggles: {
+            claude: { search: true, write: false },
+            codex: {},
+          },
+        },
+        {
+          scope: "environment",
+          name: "same-stdio",
+          mcpServerId: "11111111-1111-4111-8111-111111111112",
+          transport: "stdio",
+          command: "/usr/local/bin/fs-mcp",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+        {
+          scope: "environment",
+          name: "diff-url",
+          mcpServerId: "11111111-1111-4111-8111-111111111113",
+          transport: "http",
+          url: `https://v1.docs.example.test/mcp?token=${SECRET_SRC_TOKEN}`,
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+        {
+          scope: "environment",
+          name: "diff-args",
+          mcpServerId: "11111111-1111-4111-8111-111111111114",
+          transport: "stdio",
+          command: "/usr/local/bin/remote-mcp",
+          args: ["--header", SECRET_HEADER_ARG, "--mode", "a"],
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+        {
+          scope: "environment",
+          name: "diff-tools",
+          mcpServerId: "11111111-1111-4111-8111-111111111115",
+          transport: "http",
+          url: "https://tools.example.test/mcp",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+          toolToggles: { claude: { dangerous_exec: true } },
+        },
+        {
+          scope: "environment",
+          name: "missing-def",
+          mcpServerId: "11111111-1111-4111-8111-111111111116",
+          transport: "http",
+          url: "https://known.example.test/mcp",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+        {
+          scope: "environment",
+          name: "toggle-all",
+          mcpServerId: "11111111-1111-4111-8111-111111111117",
+          transport: "http",
+          url: "https://toggle-all.example.test/mcp",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+        {
+          scope: "environment",
+          name: "toggle-codex",
+          mcpServerId: "11111111-1111-4111-8111-111111111118",
+          transport: "http",
+          url: "https://toggle-codex.example.test/mcp",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "grouped-skill",
+          name: "Grouped Skill",
+          enabledByHarness: { claude: true, codex: true, antigravity: true },
+        },
+      ],
+    });
+
+    const dest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      label: "Personal",
+      hostCount: 0,
+      skills: [{ skillKey: "grouped-skill", name: "Grouped Skill" }],
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          os: "any",
+          value: { enabled: false },
+        },
+        {
+          kind: "mcp_server",
+          key: "same-http",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222221",
+            transport: "http",
+            url: "https://docs.example.test/mcp",
+            toolToggles: { claude: { write: false, search: true } },
+            offFor: ["codex"],
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "same-stdio",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222222",
+            transport: "stdio",
+            command: "/usr/local/bin/fs-mcp",
+            args: [],
+            toolToggles: {},
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "diff-url",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222223",
+            transport: "http",
+            url: `https://v2.docs.example.test/mcp?token=${SECRET_DEST_TOKEN}`,
+            toolToggles: {},
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "diff-args",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222224",
+            transport: "stdio",
+            command: "/usr/local/bin/remote-mcp",
+            args: ["--mode", "a", "--header", SECRET_HEADER_ARG],
+            toolToggles: {},
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "diff-tools",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222225",
+            transport: "http",
+            url: "https://tools.example.test/mcp",
+            toolToggles: { claude: { dangerous_exec: false } },
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "missing-def",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222226",
+            toolToggles: {},
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "toggle-all",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222227",
+            transport: "http",
+            url: "https://toggle-all.example.test/mcp",
+            toolToggles: {},
+            offFor: ["claude", "codex", "antigravity"],
+          },
+        },
+        {
+          kind: "mcp_server",
+          key: "toggle-codex",
+          os: "any",
+          value: {
+            mcpServerId: "22222222-2222-4222-8222-222222222228",
+            transport: "http",
+            url: "https://toggle-codex.example.test/mcp",
+            toolToggles: {},
+            offFor: ["codex"],
+          },
+        },
+        {
+          kind: "skill_provider_toggle",
+          key: "codex:builtin:grouped-skill",
+          os: "any",
+          value: { enabled: false },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        dest,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+
+    // Equal config with different UUIDs and ignored disabled-harness offFor -> same
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        settingKind: "connector",
+        key: "conn:same-http",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        settingKind: "connector",
+        key: "conn:same-stdio",
+      }),
+    );
+
+    // Changed URL / args / toolToggles / missing definition -> safe replaced text, never same
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:diff-url",
+        before: "On · Current HTTP URL",
+        after: "On · Personal HTTP URL",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:diff-args",
+        before: "On · Current args",
+        after: "On · Personal args",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:diff-tools",
+        before: "On · Current tool toggles",
+        after: "On · Personal tool toggles",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:missing-def",
+        before: "On · Current settings",
+        after: "On · Personal settings",
+      }),
+    );
+
+    // Toggle-only and skill grouping remain preserved
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:toggle-all",
+        before: "On",
+        after: "Off",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "connector",
+        key: "conn:codex::toggle-codex",
+        harnessId: "codex",
+        label: "Codex · toggle-codex",
+        before: "On",
+        after: "Off",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "skill",
+        key: "skill:codex::grouped-skill",
+        harnessId: "codex",
+        label: "Codex · Grouped Skill",
+        before: "On",
+        after: "Off",
+      }),
+    );
+
+    // Zero raw URLs, args, headers, tool names, or secret tokens in rows, and zero mcp_server overwrite ops
+    const serializedRows = canonicalJsonStringify(plan.rows);
+    expect(serializedRows).not.toContain(SECRET_SRC_TOKEN);
+    expect(serializedRows).not.toContain(SECRET_DEST_TOKEN);
+    expect(serializedRows).not.toContain(SECRET_HEADER_ARG);
+    expect(serializedRows).not.toContain("example.test");
+    expect(serializedRows).not.toContain("remote-mcp");
+    expect(serializedRows).not.toContain("dangerous_exec");
+    expect(
+      plan.operations.some(
+        (op) => op.op === "put_environment_item" && op.kind === "mcp_server",
+      ),
+    ).toBe(false);
+  });
+
+  it("orders rows, operations, and planHash by code units and deterministic tie-breakers across z/ä and permuted inputs with hostile localeCompare", () => {
+    const forwardDeclarative = makeDeclarative({
+      providerEnabled: { claude: true, codex: true, opencode: true },
+      providerAccounts: [
+        {
+          harnessId: "claude",
+          label: "z@example.com",
+          profileId: "prof-z",
+        },
+        {
+          harnessId: "claude",
+          label: "ä@example.com",
+          profileId: "prof-ae",
+        },
+        {
+          harnessId: "claude",
+          label: "shared-label",
+          profileId: "prof-2",
+        },
+        {
+          harnessId: "claude",
+          label: "shared-label",
+          profileId: "prof-1",
+        },
+      ],
+      shell: { path: "/bin/zsh", args: ["-z", "-a"] },
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "ä-conn",
+          transport: "http",
+          url: "https://ae.example.test",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "environment",
+          name: "z-conn",
+          transport: "stdio",
+          command: "npx",
+          args: ["--z", "--a"],
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "same-name",
+          transport: "http",
+          url: "http://127.0.0.1:5002",
+          enabled: true,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "same-name",
+          transport: "http",
+          url: "http://127.0.0.1:5001",
+          enabled: true,
+        },
+        {
+          scope: "environment",
+          name: "same-name",
+          transport: "http",
+          url: "https://env.example.test",
+          enabledByHarness: { claude: true, codex: true },
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "store:2",
+          name: "ä-skill",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "environment",
+          skillKey: "store:1",
+          name: "z-skill",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "dup-skill",
+          enabled: true,
+          origin: "folder",
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "dup-skill",
+          enabled: true,
+          origin: "added",
+        },
+        {
+          scope: "environment",
+          skillKey: "store:b",
+          name: "dup-skill",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "environment",
+          skillKey: "store:a",
+          name: "dup-skill",
+          enabledByHarness: { claude: true, codex: true },
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "ä-mp",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "z-mp",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+      ],
+    });
+
+    const permutedDeclarative = makeDeclarative({
+      ...forwardDeclarative,
+      providerAccounts: [
+        ...(forwardDeclarative.providerAccounts ?? []),
+      ].reverse(),
+      mcpServers: [...forwardDeclarative.mcpServers].reverse(),
+      skills: [...forwardDeclarative.skills].reverse(),
+      modelProviders: [...forwardDeclarative.modelProviders].reverse(),
+    });
+
+    const emptyPersonal = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      label: "Personal",
+      hostCount: 0,
+    });
+
+    const localeSpy = vi
+      .spyOn(String.prototype, "localeCompare")
+      .mockImplementation(function hostileLocaleCompare(
+        this: string,
+        that: string,
+      ): number {
+        return this < that ? 1 : this > that ? -1 : 0;
+      });
+
+    try {
+      // Cloud move (`local_to_personal`): `z` (0x7a) < `ä` (0xe4), account stage ops permutation-invariant
+      const l2pA = parsePlan(
+        computeMovePlan(
+          forwardDeclarative,
+          emptyPersonal,
+          makeContext({ direction: "local_to_personal" }),
+        ),
+      );
+      const l2pB = parsePlan(
+        computeMovePlan(
+          permutedDeclarative,
+          emptyPersonal,
+          makeContext({ direction: "local_to_personal" }),
+        ),
+      );
+
+      expect(l2pA.planHash).toBe(l2pB.planHash);
+      expect(l2pA.rows).toEqual(l2pB.rows);
+      expect(l2pA.operations).toEqual(l2pB.operations);
+
+      const stagedAccounts = l2pA.operations.filter(
+        (op) => op.op === "stage_provider_account",
+      );
+      expect(
+        stagedAccounts.map((op) =>
+          op.op === "stage_provider_account"
+            ? `${op.label}:${op.profileId ?? ""}`
+            : "",
+        ),
+      ).toEqual([
+        "shared-label:prof-1",
+        "shared-label:prof-2",
+        "z@example.com:prof-z",
+        "ä@example.com:prof-ae",
+      ]);
+
+      const xconnKeys = l2pA.rows
+        .filter((r) => r.settingKind === "machine_connector")
+        .map((r) => r.key);
+      expect(xconnKeys).toEqual([
+        "xconn:claude::same-name",
+        "xconn:codex::same-name",
+      ]);
+
+      const connKeys = l2pA.rows
+        .filter((r) => r.settingKind === "connector")
+        .map((r) => r.key);
+      expect(connKeys).toEqual([
+        "conn:same-name",
+        "conn:z-conn",
+        "conn:ä-conn",
+      ]);
+
+      // Argument order and operation phase order remain preserved
+      const shellOp = l2pA.operations.find(
+        (op) => op.op === "put_environment_item" && op.kind === "shell",
+      );
+      expect(shellOp).toMatchObject({
+        value: { path: "/bin/zsh", args: ["-z", "-a"] },
+      });
+      const zConnOp = l2pA.operations.find(
+        (op) =>
+          op.op === "put_environment_item" &&
+          op.kind === "mcp_server" &&
+          op.key === "z-conn",
+      );
+      expect(zConnOp).toMatchObject({
+        value: expect.objectContaining({ args: ["--z", "--a"] }),
+      });
+      expect(l2pA.operations.at(-1)?.op).toBe("bind_host_to_environment");
+
+      // Personal -> Local (`personal_to_local`): rows, ops, and planHash are permutation-invariant
+      const p2lA = parsePlan(
+        computeMovePlan(
+          forwardDeclarative,
+          null,
+          makeContext({
+            direction: "personal_to_local",
+            sourceEnvironmentId: "env-personal",
+            isThisHost: true,
+          }),
+        ),
+      );
+      const p2lB = parsePlan(
+        computeMovePlan(
+          permutedDeclarative,
+          null,
+          makeContext({
+            direction: "personal_to_local",
+            sourceEnvironmentId: "env-personal",
+            isThisHost: true,
+          }),
+        ),
+      );
+
+      expect(p2lA.planHash).toBe(p2lB.planHash);
+      expect(p2lA.rows).toEqual(p2lB.rows);
+      expect(p2lA.operations).toEqual(p2lB.operations);
+      expect(p2lA.operations.map((op) => op.op)).toEqual([
+        "delete_all_host_overrides",
+        "materialize_local_settings",
+        "unbind_host_to_local",
+      ]);
+
+      expect(
+        p2lA.rows
+          .filter((r) => r.settingKind === "provider_account")
+          .map((r) => r.id),
+      ).toEqual([
+        "keep:acct:claude:prof-1",
+        "keep:acct:claude:prof-2",
+        "keep:acct:claude:prof-z",
+        "keep:acct:claude:prof-ae",
+      ]);
+      expect(
+        p2lA.rows
+          .filter(
+            (r) =>
+              r.settingKind === "connector" ||
+              r.settingKind === "machine_connector",
+          )
+          .map((r) => r.key),
+      ).toEqual([
+        "conn:same-name",
+        "xconn:claude::same-name",
+        "xconn:codex::same-name",
+        "conn:z-conn",
+        "conn:ä-conn",
+      ]);
+      expect(
+        p2lA.rows
+          .filter(
+            (r) =>
+              r.settingKind === "skill" || r.settingKind === "machine_skill",
+          )
+          .map((r) => r.key),
+      ).toEqual([
+        "skill:store:a",
+        "skill:store:b",
+        "xskill:claude::dup-skill",
+        "xskill:codex::dup-skill",
+        "skill:store:1",
+        "skill:store:2",
+      ]);
+      expect(
+        p2lA.rows
+          .filter((r) => r.settingKind === "model_provider")
+          .map((r) => r.key),
+      ).toEqual(["mprov:opencode::z-mp", "mprov:opencode::ä-mp"]);
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
+
+  it("reads only own properties of sourceDeclarative.variables so prototype keys like constructor serialize cleanly", () => {
+    const destOnlyCtor = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team",
+      label: "Acme",
+      teamId: "team-1",
+      hostCount: 1,
+      items: [
+        {
+          kind: "variable",
+          key: "constructor",
+          os: "any",
+          value: { value: "dest-ctor" },
+        },
+      ],
+    });
+
+    const gainPlan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({ variables: {} }),
+        destOnlyCtor,
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+    expect(gainPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        settingKind: "variable",
+        key: "var:constructor",
+        before: null,
+        after: "dest-ctor",
+      }),
+    );
+    expect(() => canonicalJsonStringify(gainPlan)).not.toThrow();
+
+    // Matching own empty string `""` for `constructor` => `same`
+    const destEmptyCtor = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team",
+      label: "Acme",
+      teamId: "team-1",
+      hostCount: 1,
+      items: [
+        {
+          kind: "variable",
+          key: "constructor",
+          os: "any",
+          value: { value: "" },
+        },
+      ],
+    });
+    const ownEmptySource: Record<string, string> = {};
+    Object.defineProperty(ownEmptySource, "constructor", {
+      value: "",
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const samePlan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({ variables: ownEmptySource }),
+        destEmptyCtor,
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+    expect(samePlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        settingKind: "variable",
+        key: "var:constructor",
+        before: "",
+        after: "",
+      }),
+    );
+    expect(() => canonicalJsonStringify(samePlan)).not.toThrow();
+
+    // Differing own string (`""` vs `"dest-ctor"`) for `constructor` => `replaced`
+    const replacedPlan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({ variables: ownEmptySource }),
+        destOnlyCtor,
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+    expect(replacedPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "variable",
+        key: "var:constructor",
+        before: "",
+        after: "dest-ctor",
+      }),
+    );
+    expect(() => canonicalJsonStringify(replacedPlan)).not.toThrow();
   });
 });

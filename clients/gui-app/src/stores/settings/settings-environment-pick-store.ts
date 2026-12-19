@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
@@ -37,6 +38,13 @@ export interface PendingMove {
   readonly act: number;
   /** Only in the pressing window, never persisted. */
   readonly onLocal?: () => void;
+  /** The exact progress target for this press; only in memory, never persisted. */
+  readonly progressTarget?: MoveProgressDialogTarget;
+}
+
+interface InFlightMoveStart {
+  readonly userId: string;
+  readonly act: number;
 }
 
 /**
@@ -78,7 +86,19 @@ interface SettingsEnvironmentPickState {
   readonly followMove: (move: ConfirmedMove) => void;
   /** The last Confirm on each computer, independent of later navigation. */
   readonly moveActs: ReadonlyMap<string, number>;
+  /** Confirms currently in flight before execute settles, keyed by hostId. */
+  readonly inFlightMoves: ReadonlyMap<string, InFlightMoveStart>;
   readonly startMove: (hostId: string) => number;
+  /**
+   * Starts a move only when no executing or unresolved pending move exists for
+   * this account and computer; returns null without mutating store state when
+   * blocked.
+   */
+  readonly tryStartMove: (
+    hostId: string,
+    userId: string | null,
+  ) => number | null;
+  readonly finishMoveAttempt: (hostId: string, act: number) => void;
   readonly waitForMove: (pending: PendingMove) => void;
   readonly forgetMove: (pending: PendingMove) => void;
   /** The person's act: a row, an Accept, a link or a card they pressed. */
@@ -123,6 +143,7 @@ function endFollowsOnAccountChange(): void {
       useSettingsEnvironmentPickStore.setState((state) => ({
         acts: state.acts + 1,
         moveActs: new Map(),
+        inFlightMoves: new Map(),
         confirmedMove: null,
         pendingMoves: [],
       }));
@@ -156,16 +177,49 @@ export const useSettingsEnvironmentPickStore =
           : state,
       ),
     moveActs: new Map(),
+    inFlightMoves: new Map(),
     startMove: (hostId) => {
       const act = get().startFollow();
-      set((state) => ({
-        moveActs: new Map(state.moveActs).set(hostId, act),
-        pendingMoves: state.pendingMoves.filter(
-          ({ move }) => move.hostId !== hostId,
-        ),
-      }));
+      set((state) => {
+        const nextInFlight = new Map(state.inFlightMoves);
+        nextInFlight.delete(hostId);
+        return {
+          moveActs: new Map(state.moveActs).set(hostId, act),
+          inFlightMoves: nextInFlight,
+          pendingMoves: state.pendingMoves.filter(
+            ({ move }) => move.hostId !== hostId,
+          ),
+        };
+      });
       return act;
     },
+    tryStartMove: (hostId, userId) => {
+      const current = get();
+      if (hasActiveMoveForHost(current, hostId, userId)) return null;
+      const act = current.startFollow();
+      set((state) => {
+        const nextInFlight = new Map(state.inFlightMoves);
+        if (userId !== null && userId.length > 0) {
+          nextInFlight.set(hostId, { userId, act });
+        }
+        return {
+          moveActs: new Map(state.moveActs).set(hostId, act),
+          inFlightMoves: nextInFlight,
+          pendingMoves: state.pendingMoves.filter(
+            ({ move }) => move.hostId !== hostId,
+          ),
+        };
+      });
+      return act;
+    },
+    finishMoveAttempt: (hostId, act) =>
+      set((state) => {
+        const entry = state.inFlightMoves.get(hostId);
+        if (entry === undefined || entry.act !== act) return state;
+        const nextInFlight = new Map(state.inFlightMoves);
+        nextInFlight.delete(hostId);
+        return { inFlightMoves: nextInFlight };
+      }),
     waitForMove: (pending) =>
       set((state) =>
         state.moveActs.get(pending.move.hostId) !== pending.act
@@ -206,6 +260,69 @@ export const useSettingsEnvironmentPickStore =
     setDefaultPick: (defaultPick, defaultHostId) =>
       set({ defaultPick, defaultHostId }),
   }));
+
+/** The current account's executing or unresolved pending move for `hostId`. */
+export function activePendingMoveForHost(
+  state: Pick<SettingsEnvironmentPickState, "pendingMoves">,
+  hostId: string,
+  userId: string | null,
+): PendingMove | null {
+  if (userId === null || userId.length === 0) return null;
+  return (
+    state.pendingMoves.find(
+      (entry) => entry.userId === userId && entry.move.hostId === hostId,
+    ) ?? null
+  );
+}
+
+/** Whether `hostId` has an active confirm or unresolved pending move for `userId`. */
+export function hasActiveMoveForHost(
+  state: Pick<SettingsEnvironmentPickState, "pendingMoves" | "inFlightMoves">,
+  hostId: string,
+  userId: string | null,
+): boolean {
+  const inFlight = state.inFlightMoves.get(hostId);
+  if (
+    inFlight !== undefined &&
+    (userId === null || userId.length === 0 || inFlight.userId === userId)
+  ) {
+    return true;
+  }
+  return state.pendingMoves.some(
+    (entry) =>
+      entry.move.hostId === hostId &&
+      (userId === null || userId.length === 0 || entry.userId === userId),
+  );
+}
+
+function defaultDestinationLabel(kind: SavedMove["destinationKind"]): string {
+  switch (kind) {
+    case "local":
+      return "Local";
+    case "team":
+      return "Team";
+    case "personal":
+      return "Personal";
+  }
+}
+
+/** Resumes the exact progress target recorded for a pending move. */
+export function progressTargetFromPendingMove(
+  pending: PendingMove,
+): MoveProgressDialogTarget {
+  if (pending.progressTarget !== undefined) return pending.progressTarget;
+  const { move } = pending;
+  return {
+    hostId: move.hostId,
+    hostName: move.hostName,
+    acceptanceId: move.acceptanceId,
+    commitGeneration: move.commitGeneration,
+    destinationKind: move.destinationKind,
+    destinationLabel: defaultDestinationLabel(move.destinationKind),
+    targetEnvironmentId: move.targetEnvironmentId,
+    commitKnown: false,
+  };
+}
 
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {

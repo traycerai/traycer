@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   isRpcErrorCode,
   validateVersionedRpcRegistry,
@@ -362,6 +362,201 @@ describe("host.effectiveSettings.read@1.0", () => {
       ],
     });
     expect(withOmittedMcpId).toBe(withNullMcpId);
+  });
+
+  it("hashes declarative settings deterministically under reversed arrays, accented names, mixed case, equal keys, ordered args, and hostile localeCompare", () => {
+    const forwardDeclarative: HostEffectiveDeclarativeSettings = {
+      ...makeDeclarativeFixture(),
+      providerAccounts: [
+        {
+          harnessId: "claude",
+          label: "z@example.com",
+          profileId: "prof-1",
+          shared: false,
+        },
+        {
+          harnessId: "claude",
+          label: "z@example.com",
+          profileId: "prof-1",
+          shared: true,
+        },
+        {
+          harnessId: "claude",
+          label: "ä@example.com",
+          profileId: null,
+          shared: false,
+        },
+        {
+          harnessId: "claude",
+          label: "Alpha@example.com",
+          profileId: "prof-2",
+        },
+        {
+          harnessId: "claude",
+          label: "alpha@example.com",
+          profileId: "prof-2",
+        },
+      ],
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "z-server",
+          mcpServerId: "mcp-1",
+          transport: "http",
+          url: "https://z.example",
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "environment",
+          name: "ä-server",
+          mcpServerId: "mcp-2",
+          transport: "stdio",
+          command: "npx",
+          args: ["--alpha", "--beta"],
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "dup-mcp",
+          transport: "http",
+          url: "http://127.0.0.1:4100",
+          enabled: false,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "dup-mcp",
+          transport: "http",
+          url: "http://127.0.0.1:4200",
+          enabled: true,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "MixedCase",
+          transport: "stdio",
+          command: "node",
+          args: ["a.js", "b.js"],
+          enabled: true,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "mixedCase",
+          transport: "stdio",
+          command: "node",
+          args: ["a.js", "b.js"],
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "z-skill",
+          name: "Zeta",
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "environment",
+          skillKey: "ä-skill",
+          name: "Älpha",
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "dup-skill",
+          enabled: false,
+          origin: "added",
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "dup-skill",
+          enabled: true,
+          origin: "folder",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "z-provider",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "ä-provider",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "dup-provider",
+          origin: "local_native",
+          hidden: false,
+          sourceKind: "api_key",
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "dup-provider",
+          origin: "local_native",
+          hidden: true,
+          sourceKind: "env",
+        },
+      ],
+      shell: { path: "/bin/zsh", args: ["-l", "-i"] },
+    };
+
+    const reversedDeclarative: HostEffectiveDeclarativeSettings = {
+      ...forwardDeclarative,
+      providerAccounts: [
+        ...(forwardDeclarative.providerAccounts ?? []),
+      ].reverse(),
+      mcpServers: [...forwardDeclarative.mcpServers].reverse(),
+      skills: [...forwardDeclarative.skills].reverse(),
+      modelProviders: [...forwardDeclarative.modelProviders].reverse(),
+    };
+
+    const baselineHash =
+      computeEffectiveSettingsSnapshotHash(forwardDeclarative);
+
+    const localeSpy = vi
+      .spyOn(String.prototype, "localeCompare")
+      .mockImplementation(function hostileLocaleCompare(
+        this: string,
+        that: string,
+      ): number {
+        throw new Error(`Unexpected localeCompare(${this}, ${that})`);
+      });
+    try {
+      expect(computeEffectiveSettingsSnapshotHash(forwardDeclarative)).toBe(
+        baselineHash,
+      );
+      expect(computeEffectiveSettingsSnapshotHash(reversedDeclarative)).toBe(
+        baselineHash,
+      );
+    } finally {
+      localeSpy.mockRestore();
+    }
+
+    // Ordered args in shell and stdio MCP servers remain order-sensitive
+    const reorderedShellArgsHash = computeEffectiveSettingsSnapshotHash({
+      ...forwardDeclarative,
+      shell: { path: "/bin/zsh", args: ["-i", "-l"] },
+    });
+    expect(reorderedShellArgsHash).not.toBe(baselineHash);
+
+    const reorderedMcpArgsHash = computeEffectiveSettingsSnapshotHash({
+      ...forwardDeclarative,
+      mcpServers: forwardDeclarative.mcpServers.map((entry) =>
+        entry.scope === "environment" && entry.name === "ä-server"
+          ? { ...entry, args: ["--beta", "--alpha"] }
+          : entry,
+      ),
+    });
+    expect(reorderedMcpArgsHash).not.toBe(baselineHash);
   });
 });
 

@@ -16,6 +16,7 @@ import {
   type EnvironmentTransportRequest,
 } from "../environment-cloud";
 import {
+  OnePlanMoveAcceptanceAmbiguousError,
   OnePlanMovePlacedElsewhereError,
   OnePlanMovePlanStaleError,
   readOnePlanMovePlan,
@@ -320,9 +321,9 @@ describe("one-plan-move authn client", () => {
       commit: {
         acceptanceId: ACCEPTANCE_ID,
         direction: "team_to_local" as const,
-        environmentId: "env-team-src",
+        environmentId: null,
         targetEnvironmentId: null,
-        teamId: TEAM_ID,
+        teamId: null,
         sharingGeneration: 3,
         destRevision: null,
         overrideRevision: "2",
@@ -351,6 +352,182 @@ describe("one-plan-move authn client", () => {
     expect(sentBody.sourceSnapshot).toBeNull();
     expect(sentBody.profileMode).toBeNull();
     expect(Object.hasOwn(sentBody, "operations")).toBe(false);
+  });
+
+  it("surfaces OnePlanMoveAcceptanceAmbiguousError on commitNow malformed 201 and absent/inconsistent commit, while preserving non-claim behavior", async () => {
+    const plan = buildPlanFixture({
+      direction: "team_to_local",
+      sourceSnapshot: null,
+      targetTeamId: null,
+    });
+    const claimTarget: OnePlanMoveTarget = {
+      direction: "team_to_local",
+      targetEnvironmentId: null,
+      targetTeamId: null,
+      sourceSnapshot: null,
+      isThisHost: false,
+    };
+    const validCommit = {
+      acceptanceId: ACCEPTANCE_ID,
+      direction: "team_to_local" as const,
+      environmentId: null,
+      targetEnvironmentId: null,
+      teamId: null,
+      sharingGeneration: plan.sharingGeneration + 1,
+      destRevision: null,
+      overrideRevision: "2",
+      credentialHandoff: null,
+      profileMode: null,
+      hostOperations: [],
+    };
+    const validEnvelope = {
+      acceptanceId: ACCEPTANCE_ID,
+      expiresAt: "2026-12-18T00:10:00.000Z",
+      planHash: plan.planHash,
+      requiresExecutableWrite: false,
+      commit: validCommit,
+    };
+
+    const malformedWithValidId = fakeCloud(() => ({
+      status: 201,
+      text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID, broken: true }),
+    })).cloud;
+    const errWithId = await recordOnePlanMoveAcceptance(
+      malformedWithValidId,
+      HOST_ID,
+      {
+        target: claimTarget,
+        plan,
+        attemptId: ATTEMPT_ID,
+        hostVersion: "unknown",
+        profileMode: null,
+        commitNow: true,
+      },
+    ).catch((error: unknown) => error);
+    expect(errWithId).toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
+    if (errWithId instanceof OnePlanMoveAcceptanceAmbiguousError) {
+      expect(errWithId.kind).toBe("unavailable");
+      expect(errWithId.acceptanceId).toBe(ACCEPTANCE_ID);
+    }
+
+    const malformedWithoutValidId = fakeCloud(() => ({
+      status: 201,
+      text: JSON.stringify({ acceptanceId: "not-a-uuid", broken: true }),
+    })).cloud;
+    const errWithoutId = await recordOnePlanMoveAcceptance(
+      malformedWithoutValidId,
+      HOST_ID,
+      {
+        target: claimTarget,
+        plan,
+        attemptId: ATTEMPT_ID,
+        hostVersion: "unknown",
+        profileMode: null,
+        commitNow: true,
+      },
+    ).catch((error: unknown) => error);
+    expect(errWithoutId).toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
+    if (errWithoutId instanceof OnePlanMoveAcceptanceAmbiguousError) {
+      expect(errWithoutId.acceptanceId).toBeNull();
+    }
+
+    const ambiguousPayloads: readonly Record<string, unknown>[] = [
+      { ...validEnvelope, commit: null },
+      {
+        ...validEnvelope,
+        commit: {
+          ...validCommit,
+          acceptanceId: "99999999-9999-4999-8999-999999999999",
+        },
+      },
+      {
+        ...validEnvelope,
+        commit: { ...validCommit, direction: "team_to_personal" },
+      },
+      {
+        ...validEnvelope,
+        commit: { ...validCommit, sharingGeneration: plan.sharingGeneration },
+      },
+      {
+        ...validEnvelope,
+        commit: { ...validCommit, environmentId: "env-team-src" },
+      },
+      {
+        ...validEnvelope,
+        commit: { ...validCommit, teamId: TEAM_ID },
+      },
+    ];
+    for (const payload of ambiguousPayloads) {
+      const cloud = fakeCloud(() => ({
+        status: 201,
+        text: JSON.stringify(payload),
+      })).cloud;
+      const err = await recordOnePlanMoveAcceptance(cloud, HOST_ID, {
+        target: claimTarget,
+        plan,
+        attemptId: ATTEMPT_ID,
+        hostVersion: "unknown",
+        profileMode: null,
+        commitNow: true,
+      }).catch((error: unknown) => error);
+      expect(err).toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
+      if (err instanceof OnePlanMoveAcceptanceAmbiguousError) {
+        expect(err.acceptanceId).toBe(ACCEPTANCE_ID);
+      }
+    }
+
+    // Known 409 stale/placed refusals remain intact even with commitNow: true.
+    const claimStaleCloud = fakeCloud(() => ({
+      status: 409,
+      text: JSON.stringify({ code: "E_MOVE_PLAN_STALE" }),
+    })).cloud;
+    const claimStaleErr = await recordOnePlanMoveAcceptance(
+      claimStaleCloud,
+      HOST_ID,
+      {
+        target: claimTarget,
+        plan,
+        attemptId: ATTEMPT_ID,
+        hostVersion: "unknown",
+        profileMode: null,
+        commitNow: true,
+      },
+    ).catch((error: unknown) => error);
+    expect(claimStaleErr).toBeInstanceOf(OnePlanMovePlanStaleError);
+    expect(claimStaleErr).not.toBeInstanceOf(
+      OnePlanMoveAcceptanceAmbiguousError,
+    );
+
+    // Non-claim control (commitNow: false): malformed 201 stays plain unavailable.
+    const liveSnapshot = makeSnapshot(
+      {},
+      { bindingKind: "team", environmentId: "env-team-src", teamId: TEAM_ID },
+    );
+    const livePlan = buildPlanFixture({
+      direction: "team_to_local",
+      sourceSnapshot: liveSnapshot,
+      targetTeamId: null,
+    });
+    const nonClaimErr = await recordOnePlanMoveAcceptance(
+      malformedWithValidId,
+      HOST_ID,
+      {
+        target: {
+          direction: "team_to_local",
+          targetEnvironmentId: null,
+          targetTeamId: null,
+          sourceSnapshot: liveSnapshot,
+          isThisHost: false,
+        },
+        plan: livePlan,
+        attemptId: ATTEMPT_ID,
+        hostVersion: "1.6.0",
+        profileMode: null,
+        commitNow: false,
+      },
+    ).catch((error: unknown) => error);
+    expect(nonClaimErr).toBeInstanceOf(EnvironmentCloudError);
+    expect(nonClaimErr).not.toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
   });
 
   it("maps 409 E_MOVE_PLAN_STALE to OnePlanMovePlanStaleError and other errors to EnvironmentCloudError", async () => {

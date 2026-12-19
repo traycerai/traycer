@@ -16,7 +16,10 @@ import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxControlFailure } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxControlFailure,
+  SandboxDestroyGuard,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -130,6 +133,11 @@ export function useSandboxDestroy(
   return useAccountFencedMutation(mutation);
 }
 
+function destroyGuardFor(request: SandboxDestroyRequest): SandboxDestroyGuard {
+  if (request === undefined) return false;
+  return request.guard === "offline" ? "offline" : true;
+}
+
 const DESTROY_METHOD = "sandboxes.destroy";
 
 /** Shared per-row state; the batch owns its feedback and refreshes together. */
@@ -194,7 +202,7 @@ export function sandboxDestroyMutationOptions(
               }
               return binding.auth.destroySandbox(
                 sandboxId,
-                request !== undefined,
+                destroyGuardFor(request),
                 true,
               );
             },

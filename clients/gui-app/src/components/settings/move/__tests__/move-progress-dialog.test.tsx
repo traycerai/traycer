@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import {
   emptyHostDirectory,
   type EmptyHostDirectory,
@@ -6,6 +7,7 @@ import {
   focusManager,
   QueryClient,
   QueryClientProvider,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -31,7 +33,10 @@ import type {
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentHostBinding,
+  EnvironmentHostReadResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { fakeEnvironmentCloud } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -48,6 +53,7 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -221,12 +227,24 @@ const poolMock = vi.hoisted((): { readsPool: boolean } => ({
 }));
 vi.mock(
   "@/hooks/environment/use-host-environment-bindings-query",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/environment/use-host-environment-bindings-query")
-    >()),
-    readsHostBindingsFromPool: () => poolMock.readsPool,
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-environment-bindings-query")
+      >();
+    return {
+      ...actual,
+      readsHostBindingsFromPool: () => poolMock.readsPool,
+      hostEnvironmentBindingQueryKey: (hostId: string, viewerUserId: string) =>
+        poolMock.readsPool
+          ? hostQueryKeys.environmentBindingForViewer(
+              hostId,
+              hostId,
+              viewerUserId,
+            )
+          : actual.hostEnvironmentBindingQueryKey(hostId, viewerUserId),
+    };
+  },
 );
 // The file a no-binding export saves, observed where it leaves the app.
 const saveMock = vi.hoisted(() => ({
@@ -397,8 +415,12 @@ interface StatusFeed {
   /** While set, a status request waits on it before the computer answers. */
   hold: Promise<void> | null;
   binding: EnvironmentHostReadResponseV11;
+  /** Pool binding answer (no sharingGeneration field) when readsPool is enabled. */
+  poolBinding: EnvironmentHostBinding | null;
   /** While set, a binding request waits on it before the computer answers. */
   bindingHold: Promise<void> | null;
+  /** Optional explicit verdict override for move-acceptances/:id. */
+  verdictOverride: "committed" | "closed" | "waiting" | null;
 }
 
 interface Harness {
@@ -431,12 +453,38 @@ function mountOn(
   answer: EnvironmentStatusResponseV14,
   queryClient: QueryClient,
 ): Harness {
+  return mountOnWithExtra(answer, queryClient, null);
+}
+
+function mountWithExtra(
+  answer: EnvironmentStatusResponseV14,
+  extraChild: ReactNode,
+): Harness {
+  return mountOnWithExtra(
+    answer,
+    new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0 },
+        mutations: { retry: false },
+      },
+    }),
+    extraChild,
+  );
+}
+
+function mountOnWithExtra(
+  answer: EnvironmentStatusResponseV14,
+  queryClient: QueryClient,
+  extraChild: ReactNode,
+): Harness {
   const feed: StatusFeed = {
     answer,
     attempts: [],
     hold: null,
     binding: DEFAULT_PERSONAL_BINDING,
+    poolBinding: null,
     bindingHold: null,
+    verdictOverride: null,
   };
   const statusReadTimes: number[] = [];
   const { client, messenger } = buildEnvironmentClient({
@@ -452,6 +500,13 @@ function mountOn(
         feed.bindingHold === null
           ? feed.binding
           : feed.bindingHold.then(() => feed.binding),
+      "environment.binding.read": () => {
+        const { sharingGeneration: _omitted, ...fallback } = feed.binding;
+        const response: EnvironmentHostBinding = feed.poolBinding ?? fallback;
+        return feed.bindingHold === null
+          ? response
+          : feed.bindingHold.then(() => response);
+      },
       "environment.setup.retry": () => ({ attemptId: "retry-1" }),
       "environment.setup.attempts": () => ({ attempts: [...feed.attempts] }),
     },
@@ -463,10 +518,15 @@ function mountOn(
         .getState()
         .pendingMoves.at(0)?.move;
       if (move === undefined) return { status: 404, body: {} };
+      if (feed.verdictOverride === "waiting") {
+        return { status: 404, body: {} };
+      }
       const committed =
-        feed.answer.sharingGeneration === move.commitGeneration ||
-        (move.destinationKind === "local" &&
-          feed.answer.planes.records === "local");
+        feed.verdictOverride !== null
+          ? feed.verdictOverride === "committed"
+          : feed.answer.sharingGeneration === move.commitGeneration ||
+            (move.destinationKind === "local" &&
+              feed.answer.planes.records === "local");
       return {
         status: 200,
         body: committed
@@ -516,6 +576,7 @@ function mountOn(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
       <QueryClientProvider client={queryClient}>
         <MoveProgressDialog />
+        {extraChild}
       </QueryClientProvider>
     </RunnerHostProvider>,
   );
@@ -3027,6 +3088,299 @@ describe("<MoveProgressDialog />", () => {
         FORMER_TEAM_PICK,
       );
       expect(onLocal).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("lost reply placement confirmation checks binding sharingGeneration", () => {
+    function teamBinding(
+      environmentId: string,
+      label: string,
+      sharingGeneration: number | null,
+    ): EnvironmentHostReadResponseV11 {
+      return {
+        hostId: HOST_ID,
+        environment: {
+          environmentId,
+          ownerKind: "organization",
+          ownerId: `team-${environmentId}`,
+          roomId: `room-${environmentId}`,
+          label,
+        },
+        explicit: true,
+        canUnbind: false,
+        enrolledByUserId: "user-me",
+        sharingGeneration,
+      };
+    }
+
+    function settledTeam(
+      teamName: string,
+      sharingGeneration: number,
+    ): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal: { kind: "team", teamName },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration,
+        moveDestination: null,
+      });
+    }
+
+    function openLostTeamB(initialPick: {
+      readonly kind: "team";
+      readonly environmentId: string;
+    }): void {
+      act(() => {
+        const picks = useSettingsEnvironmentPickStore.getState();
+        picks.setPick(initialPick);
+        useHostsPageStore.getState().reset();
+        const actNumber = picks.startMove(HOST_ID);
+        picks.waitForMove({
+          userId: "user-me",
+          act: actNumber,
+          move: {
+            hostId: HOST_ID,
+            hostName: "Old laptop",
+            acceptanceId: ACCEPTANCE_ID,
+            direction: "team_to_team",
+            sourceEnvironmentId: "env-team-a",
+            targetEnvironmentId: "env-team-b",
+            commitGeneration: 5,
+            destinationKind: "team",
+          },
+        });
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-lost-b5",
+          acceptanceId: ACCEPTANCE_ID,
+          movedCount: 2,
+          destinationLabel: "Beta",
+          destinationKind: "team",
+          targetEnvironmentId: "env-team-b",
+          commitGeneration: 5,
+          commitKnown: false,
+        });
+      });
+    }
+
+    it("waits on stale B5 binding for settled status 6 without showing Done or following, retries, and retires only on C6", async () => {
+      const sourcePick = {
+        kind: "team",
+        environmentId: "env-team-a",
+      } as const;
+      const harness = mount(settledTeam("Charlie", 6));
+      harness.feed.verdictOverride = "committed";
+      harness.feed.binding = teamBinding("env-team-b", "Beta", 5);
+      openLostTeamB(sourcePick);
+      await settle();
+
+      // Stale B5 does not confirm generation 6: stay pending, no Done, no follow.
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(false);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(1);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        sourcePick,
+      );
+      expect(useHostsPageStore.getState().reveal).toBeNull();
+      const readsBeforeRetry = harness.requests("environment.host.read").length;
+      expect(readsBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      // Update binding to C6; the idle mismatch retry re-reads and retires.
+      harness.feed.binding = teamBinding("env-team-c", "Charlie", 6);
+      await advance(2_100);
+
+      expect(harness.requests("environment.host.read").length).toBeGreaterThan(
+        readsBeforeRetry,
+      );
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(true);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        sourcePick,
+      );
+      expect(useHostsPageStore.getState().reveal).toBeNull();
+    });
+
+    it("waits on stale source A4 binding for settled status 5, retries, and finishes once on matching B5", async () => {
+      const sourcePick = {
+        kind: "team",
+        environmentId: "env-team-a",
+      } as const;
+      const harness = mount(settledTeam("Beta", 5));
+      harness.feed.verdictOverride = "committed";
+      harness.feed.binding = teamBinding("env-team-a", "Alpha", 4);
+      openLostTeamB(sourcePick);
+      await settle();
+
+      // Stale source A4 must not retire a move that landed at generation 5.
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(dialogIsGone()).toBe(false);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(1);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        sourcePick,
+      );
+
+      harness.feed.binding = teamBinding("env-team-b", "Beta", 5);
+      await advance(2_100);
+
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(screen.getByText("Old laptop is on Beta")).toBeTruthy();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-b",
+      });
+      expect(useHostsPageStore.getState().reveal?.hostId).toBe(HOST_ID);
+    });
+
+    it("keeps missing-generation compatibility for older host reads (null) and pool binding.read (omitted field)", async () => {
+      // 1) Older host read returning sharingGeneration: null.
+      const sourcePick = {
+        kind: "team",
+        environmentId: "env-team-a",
+      } as const;
+      const nullHarness = mount(settledTeam("Beta", 5));
+      nullHarness.feed.verdictOverride = "committed";
+      nullHarness.feed.binding = teamBinding("env-team-b", "Beta", null);
+      openLostTeamB(sourcePick);
+      await settle();
+
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-b",
+      });
+
+      cleanup();
+      useSettingsEnvironmentPickStore.setState({
+        pick: null,
+        pendingMoves: [],
+        moveActs: new Map(),
+      });
+      useMoveProgressDialogStore.setState({ target: null });
+      useHostsPageStore.getState().reset();
+
+      // 2) Pool binding.read whose payload omits sharingGeneration.
+      poolMock.readsPool = true;
+      const poolHarness = mount(settledTeam("Beta", 5));
+      poolHarness.feed.verdictOverride = "committed";
+      poolHarness.feed.poolBinding = {
+        hostId: HOST_ID,
+        environment: {
+          environmentId: "env-team-b",
+          ownerKind: "organization",
+          ownerId: "team-env-team-b",
+          roomId: "room-env-team-b",
+          label: "Beta",
+        },
+        explicit: true,
+        canUnbind: false,
+        enrolledByUserId: "user-me",
+      };
+      openLostTeamB(sourcePick);
+      await settle();
+
+      const poolReads = poolHarness.requests("environment.binding.read");
+      expect(poolReads.length).toBeGreaterThanOrEqual(1);
+      expect(poolReads[0]).toEqual({ hostId: HOST_ID });
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-b",
+      });
+    });
+
+    it("ignores a binding verdict revoked between render and passive effect, then resolves on the subsequent current answer", async () => {
+      const sourcePick = {
+        kind: "team",
+        environmentId: "env-team-a",
+      } as const;
+      let revokeWhileActive = true;
+      let revokedCount = 0;
+      const bindingKey = hostEnvironmentBindingQueryKey(HOST_ID, "user-me");
+
+      function RevokeFirstBindingBeforePassiveEffect(): ReactNode {
+        const queryClient = useQueryClient();
+        const [seenSuccess, setSeenSuccess] = useState(0);
+        useEffect(() => {
+          const hash = queryClient.defaultQueryOptions({
+            queryKey: bindingKey,
+          }).queryHash;
+          return queryClient.getQueryCache().subscribe((event) => {
+            if (
+              revokeWhileActive &&
+              event.query.queryHash === hash &&
+              event.type === "updated" &&
+              event.action.type === "success" &&
+              !event.action.manual
+            ) {
+              setSeenSuccess((count) => count + 1);
+            }
+          });
+        }, [queryClient]);
+        useLayoutEffect(() => {
+          if (!revokeWhileActive || seenSuccess === 0) return;
+          revokedCount += 1;
+          void queryClient.invalidateQueries({
+            queryKey: bindingKey,
+            refetchType: "none",
+          });
+        }, [seenSuccess, queryClient]);
+        return null;
+      }
+
+      const harness = mountWithExtra(
+        settledTeam("Beta", 5),
+        <RevokeFirstBindingBeforePassiveEffect />,
+      );
+      harness.feed.verdictOverride = "committed";
+      // First accepted answer is mismatched C5; layout effect revokes it before ConfirmPlacement's passive effect runs.
+      harness.feed.binding = teamBinding("env-team-c", "Charlie", 5);
+      openLostTeamB(sourcePick);
+      await settle();
+
+      expect(revokedCount).toBeGreaterThanOrEqual(1);
+      // Because the mismatched verdict was revoked before passive effect, it must NOT retire the pending move.
+      expect(dialogIsGone()).toBe(false);
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(1);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        sourcePick,
+      );
+
+      // Stop revoking and deliver a subsequent current answer (matching B5); ConfirmPlacement resolves cleanly.
+      revokeWhileActive = false;
+      harness.feed.binding = teamBinding("env-team-b", "Beta", 5);
+      await act(async () => {
+        await harness.queryClient.refetchQueries({ queryKey: bindingKey });
+      });
+      await settle();
+
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(screen.getByText("Old laptop is on Beta")).toBeTruthy();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-b",
+      });
     });
   });
 });

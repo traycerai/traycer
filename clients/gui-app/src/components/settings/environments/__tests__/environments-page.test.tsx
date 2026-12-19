@@ -55,6 +55,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -389,6 +390,7 @@ function resetStores(): void {
   );
   useAddHostDialogStore.getState().closeDialog();
   useMoveSheetStore.getState().closeSheet();
+  useOnePlanMoveStore.getState().close();
   setSystemTabModalApi(null);
 }
 
@@ -1076,10 +1078,12 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(moveOnlineBtn).toHaveProperty("disabled", false);
     expect(moveOnlineBtn.textContent).toContain("Move to Personal");
     fireEvent.click(moveOnlineBtn);
-    expect(useMoveSheetStore.getState().target).toEqual({
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
       hostId: "host-online",
-      hostName: "Online Box",
+      from: "local",
+      to: { kind: "personal" },
     });
+    expect(useMoveSheetStore.getState().target).toBeNull();
 
     // Local offline detail: no host preview, disabled "Move when online".
     fireEvent.click(screen.getByTestId("environments-row-local-host-offline"));

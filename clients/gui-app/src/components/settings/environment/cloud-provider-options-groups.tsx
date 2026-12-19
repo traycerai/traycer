@@ -59,7 +59,9 @@ const NATIVE_MEMORY_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "codex",
 ]);
 
-const OPTION_KEYS: readonly (keyof ProviderOptionsValue)[] = [
+type ProviderOptionKey = keyof ProviderOptionsValue;
+
+const OPTION_KEYS: readonly ProviderOptionKey[] = [
   "nativeSubagents",
   "nativeMemory",
   "claudeArtifacts",
@@ -76,6 +78,21 @@ function stripUndefinedFields(
   for (const key of OPTION_KEYS) {
     // Absent and null are the same on the wire: the key is not sent.
     // A cleared template and "Same for all" both omit their key.
+    const val: unknown = value[key];
+    if (val === undefined || val === null) continue;
+    entries.push([key, val]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function omitOptionKeys(
+  value: ProviderOptionsValue,
+  keysToRemove: readonly ProviderOptionKey[],
+): ProviderOptionsValue {
+  const removeSet = new Set<ProviderOptionKey>(keysToRemove);
+  const entries: [string, unknown][] = [];
+  for (const key of OPTION_KEYS) {
+    if (removeSet.has(key)) continue;
     const val: unknown = value[key];
     if (val === undefined || val === null) continue;
     entries.push([key, val]);
@@ -179,7 +196,7 @@ function NativeToggleOptionGroups(props: {
   readonly writeOptions: (
     patch: Partial<ProviderOptionsValue>,
   ) => Promise<boolean>;
-  readonly onReset: () => void;
+  readonly onReset: (keys: readonly ProviderOptionKey[]) => Promise<boolean>;
 }): ReactNode {
   const {
     providerId,
@@ -209,7 +226,9 @@ function NativeToggleOptionGroups(props: {
           mode={mode}
           canEdit={canEdit}
           pending={pending}
-          onReset={onReset}
+          onReset={() => {
+            void onReset(["nativeSubagents"]);
+          }}
         >
           <SettingsGroup
             group={PROVIDERS.definitions.nativeSubagents}
@@ -251,7 +270,9 @@ function NativeToggleOptionGroups(props: {
           mode={mode}
           canEdit={canEdit}
           pending={pending}
-          onReset={onReset}
+          onReset={() => {
+            void onReset(["nativeMemory"]);
+          }}
         >
           <SettingsGroup
             group={PROVIDERS.definitions.nativeMemory}
@@ -294,7 +315,7 @@ function ClaudeSessionNameOptionGroup(props: {
   readonly writeOptions: (
     patch: Partial<ProviderOptionsValue>,
   ) => Promise<boolean>;
-  readonly onReset: () => void;
+  readonly onReset: () => Promise<boolean>;
 }): ReactNode {
   const { effectiveTemplate, mode, canEdit, pending, writeOptions } = props;
   const sessionTemplateInputId = useId();
@@ -320,7 +341,11 @@ function ClaudeSessionNameOptionGroup(props: {
       mode={mode}
       canEdit={canEdit}
       pending={pending}
-      onReset={props.onReset}
+      onReset={() => {
+        void props.onReset().then((ok) => {
+          if (ok) setTemplateDraft(null);
+        });
+      }}
     >
       <SettingsGroup
         group={PROVIDERS.definitions.sessionName}
@@ -388,7 +413,7 @@ function ClaudeOnlyOptionsGroups(props: {
   readonly writeOptions: (
     patch: Partial<ProviderOptionsValue>,
   ) => Promise<boolean>;
-  readonly onReset: () => void;
+  readonly onReset: (keys: readonly ProviderOptionKey[]) => Promise<boolean>;
 }): ReactNode {
   const {
     effective,
@@ -422,7 +447,9 @@ function ClaudeOnlyOptionsGroups(props: {
         mode={mode}
         canEdit={canEdit}
         pending={pending}
-        onReset={onReset}
+        onReset={() => {
+          void onReset(["claudeArtifacts"]);
+        }}
       >
         <SettingsGroup
           group={PROVIDERS.definitions.claudeArtifacts}
@@ -459,7 +486,12 @@ function ClaudeOnlyOptionsGroups(props: {
         mode={mode}
         canEdit={canEdit}
         pending={pending}
-        onReset={onReset}
+        onReset={() => {
+          void onReset([
+            "claudeAgentLaunchNativeMemory",
+            "claudeAgentLaunchLeanSkills",
+          ]);
+        }}
       >
         <SettingsGroup
           group={PROVIDERS.definitions.claudeAgentLaunch}
@@ -521,7 +553,7 @@ function ClaudeOnlyOptionsGroups(props: {
         canEdit={canEdit}
         pending={pending}
         writeOptions={writeOptions}
-        onReset={onReset}
+        onReset={() => onReset(["claudeSessionNameTemplate"])}
       />
     </>
   );
@@ -592,7 +624,9 @@ function ModelListTimeoutGroup(props: {
               data-testid="cloud-provider-timeout-same-for-all"
               onCheckedChange={(checked) => {
                 void writeOptions({
-                  catalogProbeTimeoutSeconds: checked ? undefined : shownTimeout,
+                  catalogProbeTimeoutSeconds: checked
+                    ? undefined
+                    : shownTimeout,
                 });
               }}
             />
@@ -628,6 +662,23 @@ export function CloudProviderOptionsGroups(
   const pending = putEnv.isPending || putHost.isPending || deleteHost.isPending;
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
 
+  const putHostOptionsValue = async (
+    hostId: string,
+    nextValue: ProviderOptionsValue,
+    revision: string | null,
+  ): Promise<boolean> => {
+    const answer = await putHost.mutateAsync({
+      environmentId,
+      hostId,
+      kind: "provider_options",
+      key: harnessId,
+      value: nextValue,
+      revision,
+    });
+    setIssue(hostOverrideIssue(answer));
+    return answer.outcome === "saved";
+  };
+
   const writeOptions = async (
     patch: Partial<ProviderOptionsValue>,
   ): Promise<boolean> => {
@@ -654,31 +705,46 @@ export function CloudProviderOptionsGroups(
         );
         return answer.outcome === "saved";
       }
-      const answer = await putHost.mutateAsync({
-        environmentId,
-        hostId: mode.hostId,
-        kind: "provider_options",
-        key: harnessId,
-        value: stripUndefinedFields({ ...hostOptions, ...patch }),
-        revision: hostOverrideRow?.revision ?? null,
-      });
-      setIssue(hostOverrideIssue(answer));
-      return answer.outcome === "saved";
+      return await putHostOptionsValue(
+        mode.hostId,
+        stripUndefinedFields({ ...hostOptions, ...patch }),
+        hostOverrideRow?.revision ?? null,
+      );
     } catch {
       setIssue({ kind: "refused", line: failedLine });
       return false;
     }
   };
 
-  const resetHostOptions = (): void => {
-    if (!canEdit || mode.kind !== "host" || hostOverrideRow === null) return;
-    deleteHost.mutate({
-      environmentId,
-      hostId: mode.hostId,
-      kind: "provider_options",
-      key: harnessId,
-      revision: hostOverrideRow.revision,
-    });
+  const resetHostOptions = async (
+    keys: readonly ProviderOptionKey[],
+  ): Promise<boolean> => {
+    if (!canEdit || mode.kind !== "host" || hostOverrideRow === null) {
+      return false;
+    }
+    setIssue(null);
+    try {
+      const remaining = omitOptionKeys(hostOptions, keys);
+      if (Object.keys(remaining).length > 0) {
+        return await putHostOptionsValue(
+          mode.hostId,
+          remaining,
+          hostOverrideRow.revision,
+        );
+      }
+      const answer = await deleteHost.mutateAsync({
+        environmentId,
+        hostId: mode.hostId,
+        kind: "provider_options",
+        key: harnessId,
+        revision: hostOverrideRow.revision,
+      });
+      setIssue(hostOverrideIssue(answer));
+      return answer.outcome === "saved";
+    } catch {
+      setIssue({ kind: "refused", line: OVERRIDE_WRITE_FAILED });
+      return false;
+    }
   };
 
   const diffingIds =
@@ -750,7 +816,9 @@ export function CloudProviderOptionsGroups(
         canEdit={canEdit}
         pending={pending}
         writeOptions={writeOptions}
-        onReset={resetHostOptions}
+        onReset={() => {
+          void resetHostOptions(["catalogProbeTimeoutSeconds"]);
+        }}
       />
     </div>
   );

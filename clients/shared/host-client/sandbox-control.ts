@@ -923,27 +923,45 @@ function parseCreate(raw: RawCall): SandboxCreateFetchResult {
 }
 
 /**
+ * Precondition on `DELETE /api/sandboxes/:id`:
+ * - `false`: unrestricted single-sandbox destroy.
+ * - `true`: `onlyIfIdle=true` (`suspended`, `stopped`, `failed`, or `released`).
+ * - `"offline"`: `onlyIfIdle=offline` (`stopped` or `failed` only — never
+ *   `suspended`; fails closed with 400 on older servers that only validate
+ *   `true`/`false`).
+ */
+export type SandboxDestroyGuard = boolean | "offline";
+
+/**
  * `DELETE /api/sandboxes/:id`: `200` destroyed, `202` still destroying (both
  * `ok`; the list shows the rest), `404 sandbox_not_found` when it is already
- * gone, which the caller decides how to read. `onlyIfIdle` asks the server
- * to refuse unless its state CAS still starts from suspended, stopped,
- * failed, or released.
+ * gone, which the caller decides how to read. `onlyIfIdle` (`true`) asks the
+ * server to refuse unless its state CAS still starts from suspended, stopped,
+ * failed, or released; `"offline"` sends `onlyIfIdle=offline` so the server
+ * refuses unless the row is strictly `stopped` or `failed` (and older servers
+ * reject the unknown enum value rather than falling back to unrestricted
+ * destroy).
  * `answerOnceRecorded` asks it to answer once the destroy is recorded; the
  * answer's row, when it carries one, comes back as `sandbox`.
  */
+function destroyPreconditionQuery(onlyIfIdle: SandboxDestroyGuard): string {
+  if (onlyIfIdle === "offline") return "?onlyIfIdle=offline";
+  return onlyIfIdle ? "?onlyIfIdle=true" : "";
+}
+
 export async function destroySandboxViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
   proxyToken: string | null,
   sandboxId: string,
-  onlyIfIdle: boolean,
+  onlyIfIdle: SandboxDestroyGuard,
   answerOnceRecorded: boolean | void,
 ): Promise<SandboxVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
     sandboxesUrl(
       serverBaseUrl,
-      `/${sandboxId}${onlyIfIdle ? "?onlyIfIdle=true" : ""}`,
+      `/${sandboxId}${destroyPreconditionQuery(onlyIfIdle)}`,
     ),
     {
       method: "DELETE",

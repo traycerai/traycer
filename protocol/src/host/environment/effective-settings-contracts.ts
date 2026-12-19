@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { canonicalJsonSha256 } from "@traycer/protocol/environment/canonical-sha256";
+import {
+  canonicalJsonSha256,
+  canonicalJsonStringify,
+} from "@traycer/protocol/environment/canonical-sha256";
 import { HOST_OS_VALUES } from "@traycer/protocol/host/environment/host-os";
 
 /**
@@ -281,16 +284,104 @@ export const hostEffectiveSettingsReadV10 = defineRpcContract({
   responseSchema: hostEffectiveSettingsSnapshotSchemaV10,
 });
 
-function mcpSortKey(entry: HostEffectiveMcpServer): string {
-  return entry.scope === "environment"
-    ? `0:${entry.name}`
-    : `1:${entry.harnessId}:${entry.name}`;
+/** Locale-independent UTF-16 code-unit string comparator. */
+export function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function skillSortKey(entry: HostEffectiveSkill): string {
-  return entry.scope === "environment"
-    ? `0:${entry.skillKey}`
-    : `1:${entry.harnessId}:${entry.name}`;
+function compareNullableCodeUnits(
+  left: string | null,
+  right: string | null,
+): number {
+  if (left === right) return 0;
+  if (left === null) return -1;
+  if (right === null) return 1;
+  return compareCodeUnits(left, right);
+}
+
+function compareBooleans(left: boolean, right: boolean): number {
+  return left === right ? 0 : left ? 1 : -1;
+}
+
+function compareSnapshotMcpServers(
+  left: HostEffectiveMcpServer,
+  right: HostEffectiveMcpServer,
+): number {
+  if (left.scope !== right.scope) {
+    return left.scope === "environment" ? -1 : 1;
+  }
+  if (left.scope === "environment" && right.scope === "environment") {
+    const byName = compareCodeUnits(left.name, right.name);
+    if (byName !== 0) return byName;
+    const byId = compareNullableCodeUnits(
+      left.mcpServerId ?? null,
+      right.mcpServerId ?? null,
+    );
+    if (byId !== 0) return byId;
+  } else if (left.scope === "machine_only" && right.scope === "machine_only") {
+    const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+    if (byHarness !== 0) return byHarness;
+    const byName = compareCodeUnits(left.name, right.name);
+    if (byName !== 0) return byName;
+  }
+  const byTransport = compareCodeUnits(left.transport, right.transport);
+  if (byTransport !== 0) return byTransport;
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
+}
+
+function compareSnapshotSkills(
+  left: HostEffectiveSkill,
+  right: HostEffectiveSkill,
+): number {
+  if (left.scope !== right.scope) {
+    return left.scope === "environment" ? -1 : 1;
+  }
+  if (left.scope === "environment" && right.scope === "environment") {
+    const byKey = compareCodeUnits(left.skillKey, right.skillKey);
+    if (byKey !== 0) return byKey;
+    const byName = compareCodeUnits(left.name, right.name);
+    if (byName !== 0) return byName;
+  } else if (left.scope === "machine_only" && right.scope === "machine_only") {
+    const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+    if (byHarness !== 0) return byHarness;
+    const byName = compareCodeUnits(left.name, right.name);
+    if (byName !== 0) return byName;
+    const byOrigin = compareCodeUnits(left.origin, right.origin);
+    if (byOrigin !== 0) return byOrigin;
+  }
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
+}
+
+function compareSnapshotModelProviders(
+  left: HostEffectiveModelProvider,
+  right: HostEffectiveModelProvider,
+): number {
+  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+  if (byHarness !== 0) return byHarness;
+  const byProvider = compareCodeUnits(
+    left.modelProviderId,
+    right.modelProviderId,
+  );
+  if (byProvider !== 0) return byProvider;
+  const byOrigin = compareCodeUnits(left.origin, right.origin);
+  if (byOrigin !== 0) return byOrigin;
+  const byHidden = compareBooleans(left.hidden, right.hidden);
+  if (byHidden !== 0) return byHidden;
+  const bySourceKind = compareNullableCodeUnits(
+    left.sourceKind ?? null,
+    right.sourceKind ?? null,
+  );
+  if (bySourceKind !== 0) return bySourceKind;
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
 }
 
 /**
@@ -308,13 +399,16 @@ export function computeEffectiveSettingsSnapshotHash(
       shared: account.shared ?? false,
     }))
     .sort((left, right) => {
-      const byHarness = left.harnessId.localeCompare(right.harnessId);
+      const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
       if (byHarness !== 0) return byHarness;
-      const byProfile = (left.profileId ?? "").localeCompare(
-        right.profileId ?? "",
+      const byProfile = compareNullableCodeUnits(
+        left.profileId,
+        right.profileId,
       );
       if (byProfile !== 0) return byProfile;
-      return left.label.localeCompare(right.label);
+      const byLabel = compareCodeUnits(left.label, right.label);
+      if (byLabel !== 0) return byLabel;
+      return compareBooleans(left.shared, right.shared);
     });
 
   const normalizedCliSelections: Record<string, unknown> = {};
@@ -325,7 +419,7 @@ export function computeEffectiveSettingsSnapshotHash(
       pinnedVersion: cli.pinnedVersion,
       ...(cli.line !== undefined ? { line: cli.line } : {}),
       ...(cli.customPaths !== undefined && cli.customPaths.length > 0
-        ? { customPaths: [...cli.customPaths].sort() }
+        ? { customPaths: [...cli.customPaths].sort(compareCodeUnits) }
         : {}),
     };
   }
@@ -339,22 +433,12 @@ export function computeEffectiveSettingsSnapshotHash(
           }
         : entry,
     )
-    .sort((left, right) => mcpSortKey(left).localeCompare(mcpSortKey(right)));
+    .sort(compareSnapshotMcpServers);
 
-  const normalizedSkills = [...declarative.skills].sort((left, right) =>
-    skillSortKey(left).localeCompare(skillSortKey(right)),
-  );
+  const normalizedSkills = [...declarative.skills].sort(compareSnapshotSkills);
 
   const normalizedModelProviders = [...declarative.modelProviders].sort(
-    (left, right) => {
-      const byHarness = left.harnessId.localeCompare(right.harnessId);
-      if (byHarness !== 0) return byHarness;
-      const byProvider = left.modelProviderId.localeCompare(
-        right.modelProviderId,
-      );
-      if (byProvider !== 0) return byProvider;
-      return left.origin.localeCompare(right.origin);
-    },
+    compareSnapshotModelProviders,
   );
 
   return canonicalJsonSha256({

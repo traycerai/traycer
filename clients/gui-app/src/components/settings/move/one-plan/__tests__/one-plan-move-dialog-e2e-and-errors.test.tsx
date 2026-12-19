@@ -41,6 +41,10 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import { MonitorUp } from "lucide-react";
+import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
+import { GettingStartedCards } from "@/components/onboarding/getting-started-cards";
+import type { GettingStartedEntry } from "@/components/onboarding/getting-started-checklist";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import {
   buildEnvironmentClient,
@@ -215,6 +219,23 @@ vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: vi.fn(),
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useNavigate: () => vi.fn(),
+}));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => vi.fn(),
+}));
+
+vi.mock("@/components/settings/move/this-computer", () => ({
+  useThisComputer: () => ({
+    hostId: TEST_HOST_ID,
+    hostName: TEST_HOST_NAME,
+    client: boundary.client,
+  }),
+}));
+
 interface E2eHarness {
   /** How many times the account's environment list has been read. */
   readonly environmentListReads: () => number;
@@ -336,9 +357,9 @@ function handleE2eMoveAcceptance(
           ? {
               acceptanceId: TEST_ACCEPTANCE_ID,
               direction: body.direction,
-              environmentId: TEST_TEAM_A_ENV_ID,
+              environmentId: null,
               targetEnvironmentId: null,
-              teamId: TEST_TEAM_A_ID,
+              teamId: null,
               sharingGeneration: 3,
               destRevision: null,
               overrideRevision: "2",
@@ -374,7 +395,12 @@ function mountE2eDialog(input: {
     attemptNumber: number,
     body: Record<string, unknown>,
   ) => { readonly status: number; readonly body: unknown } | null;
+  readonly verdictResponder?: () => {
+    readonly status: number;
+    readonly body: unknown;
+  } | null;
   readonly watchMove?: boolean;
+  readonly showMoveCard?: boolean;
   readonly executeResponder:
     | ((
         attemptNumber: number,
@@ -484,7 +510,8 @@ function mountE2eDialog(input: {
         const listed = listedHosts(request.url, input.hostsByEnvironmentId);
         if (listed !== null) return jsonEnvironmentAnswer({ hosts: listed });
         if (pathname.endsWith("/move-acceptances/" + TEST_ACCEPTANCE_ID)) {
-          return handleE2eAcceptanceRead(
+          return resolveE2eVerdictAnswer(
+            input.verdictResponder,
             input.initialSnapshot.bindingKind,
             plansServed.at(-1)?.sharingGeneration ?? 0,
             acceptanceRequests.at(-1)?.direction,
@@ -529,9 +556,26 @@ function mountE2eDialog(input: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const moveCardEntry: GettingStartedEntry = {
+    card: {
+      id: "move",
+      icon: MonitorUp,
+      row: GETTING_STARTED.definitions.move,
+      action: "Move to Personal",
+    },
+    presentation: {
+      done: false,
+      status: "Not started",
+      action: "Move to Personal",
+    },
+  };
+
   render(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
       <QueryClientProvider client={queryClient}>
+        {input.showMoveCard === true ? (
+          <GettingStartedCards entries={[moveCardEntry]} surface="settings" />
+        ) : null}
         <OnePlanMoveDialog />
         {input.watchMove === true ? <MoveProgressDialog /> : null}
       </QueryClientProvider>
@@ -630,6 +674,21 @@ function mountConfirmableLocalToPersonal(): E2eHarness {
   });
 }
 
+function resolveE2eVerdictAnswer(
+  verdictResponder:
+    | (() => { readonly status: number; readonly body: unknown } | null)
+    | undefined,
+  bindingKind: HostEffectiveSettingsSnapshot["bindingKind"],
+  sharingGeneration: number,
+  direction: unknown,
+) {
+  const custom = verdictResponder?.() ?? null;
+  if (custom !== null) {
+    return { status: custom.status, text: JSON.stringify(custom.body) };
+  }
+  return handleE2eAcceptanceRead(bindingKind, sharingGeneration, direction);
+}
+
 function handleE2eAcceptanceRead(
   bindingKind: HostEffectiveSettingsSnapshot["bindingKind"],
   sharingGeneration: number,
@@ -707,7 +766,12 @@ beforeEach(() => {
     keptLocalHostIds: new Set(),
     keptLocalByAccount: {},
   });
-  useSettingsEnvironmentPickStore.setState({ pick: null, pendingMoves: [] });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    pendingMoves: [],
+    moveActs: new Map(),
+    inFlightMoves: new Map(),
+  });
   useMoveProgressDialogStore.setState({ target: null });
   useMoveSheetStore.setState({ target: null });
   useStopNotesStore.setState({ notes: [] });
@@ -725,7 +789,12 @@ afterEach(() => {
     keptLocalHostIds: new Set(),
     keptLocalByAccount: {},
   });
-  useSettingsEnvironmentPickStore.setState({ pick: null, pendingMoves: [] });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    pendingMoves: [],
+    moveActs: new Map(),
+    inFlightMoves: new Map(),
+  });
   useMoveProgressDialogStore.setState({ target: null });
   useMoveSheetStore.setState({ target: null });
   useStopNotesStore.setState({ notes: [] });
@@ -2760,5 +2829,556 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       });
       expect(harness.executeRequests).toEqual([]);
     });
+  });
+
+  describe("running and unresolved move guards (4988158514)", () => {
+    it("preserves the running and lost move across dismissal, card reopen, and fresh review, allows another host independently, and recovers once", async () => {
+      const OTHER_HOST_ID = "9f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a61";
+      let releaseExecute = (): void => undefined;
+      const heldExecute = new Promise<void>((resolve) => {
+        releaseExecute = resolve;
+      });
+      let releaseSettledStatus = (): void => undefined;
+      const heldSettledStatus = new Promise<void>((resolve) => {
+        releaseSettledStatus = resolve;
+      });
+      let executeLost = false;
+      const initialSnapshot = localMoveSnapshot();
+      const harness = mountE2eDialog({
+        watchMove: true,
+        showMoveCard: true,
+        initialSnapshot,
+        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        verdictResponder: () => ({
+          status: 200,
+          body: {
+            state: "consumed",
+            acceptanceId: TEST_ACCEPTANCE_ID,
+            result: {
+              targetKind: "one_plan",
+              commit: {
+                acceptanceId: TEST_ACCEPTANCE_ID,
+                direction: "local_to_personal",
+                sharingGeneration: 3,
+                targetEnvironmentId: TEST_PERSONAL_ENV_ID,
+                environmentId: TEST_PERSONAL_ENV_ID,
+              },
+            },
+          },
+        }),
+        executeResponder: async (attempt, request) => {
+          if (attempt === 1) {
+            await heldExecute;
+            executeLost = true;
+            const lostError = new RetryableTransportError({
+              replaySafetyFromKey: false,
+              code: "RPC_ERROR",
+              message: "The relay did not answer.",
+              requestId: "req-lost-card-reopen",
+              method: "environment.move.execute",
+              fatalDetails: null,
+            });
+            markMayHaveReachedHost(lostError);
+            throw lostError;
+          }
+          return {
+            outcome: "completed",
+            newEnvironmentId: request.targetEnvironmentId,
+            newSharingGeneration: 3,
+            profileResults: [],
+          };
+        },
+        extraHostHandlers: {
+          "environment.status": async () => {
+            if (!executeLost) {
+              return environmentStatusFixture({
+                principal: null,
+                planes: {
+                  records: "local",
+                  broker: "local",
+                  room: "local",
+                },
+                sharingGeneration: 2,
+                setup: { stage: "moving_settings", state: "running" },
+                moveDestination: { kind: "personal" },
+              });
+            }
+            await heldSettledStatus;
+            return environmentStatusFixture({
+              principal: { kind: "personal" },
+              planes: {
+                records: "moved",
+                broker: "moved",
+                room: "moved",
+              },
+              sharingGeneration: 3,
+              setup: { stage: "done", state: "done" },
+              moveDestination: null,
+            });
+          },
+          "environment.host.read": () => ({
+            hostId: TEST_HOST_ID,
+            environment: {
+              environmentId: TEST_PERSONAL_ENV_ID,
+              ownerKind: "user",
+              ownerId: TEST_USER_ID,
+              roomId: "room-personal",
+              label: "Personal",
+            },
+            explicit: false,
+            canUnbind: false,
+            enrolledByUserId: TEST_USER_ID,
+            sharingGeneration: 3,
+          }),
+        },
+      });
+      recordNegotiatedHostManifest(OTHER_HOST_ID, fullHostManifest());
+
+      // Start move from the Getting Started card and hold execute.
+      fireEvent.click(screen.getByTestId("getting-started-card-move"));
+      await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+      await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+
+      const originalAct = useSettingsEnvironmentPickStore
+        .getState()
+        .moveActs.get(TEST_HOST_ID);
+      expect(originalAct).toBeDefined();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(1);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move
+          .acceptanceId,
+      ).toBe(TEST_ACCEPTANCE_ID);
+
+      // Dismiss the review dialog while execute is still held.
+      fireEvent.click(
+        within(screen.getByTestId("one-plan-move-dialog")).getByRole("button", {
+          name: "Close",
+        }),
+      );
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+
+      // Reopen via Getting Started card: resumes progress target, never opens a second review.
+      fireEvent.click(screen.getByTestId("getting-started-card-move"));
+      expect(useOnePlanMoveStore.getState().request).toBeNull();
+      expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+        hostId: TEST_HOST_ID,
+        acceptanceId: TEST_ACCEPTANCE_ID,
+        destinationKind: "personal",
+        commitKnown: false,
+      });
+      expect(
+        useSettingsEnvironmentPickStore.getState().moveActs.get(TEST_HOST_ID),
+      ).toBe(originalAct);
+      expect(harness.acceptanceRequests).toHaveLength(1);
+      expect(harness.executeRequests).toHaveLength(1);
+
+      // Reopen via fresh review (another entry point): Confirm is blocked and original record survives.
+      act(() => {
+        useMoveProgressDialogStore.getState().closeDialog();
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      const freshConfirmWhileExecuting = await screen.findByTestId(
+        "one-plan-move-confirm",
+      );
+      expect(freshConfirmWhileExecuting.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(freshConfirmWhileExecuting);
+      expect(harness.acceptanceRequests).toHaveLength(1);
+      expect(harness.executeRequests).toHaveLength(1);
+      expect(
+        useSettingsEnvironmentPickStore.getState().moveActs.get(TEST_HOST_ID),
+      ).toBe(originalAct);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move
+          .acceptanceId,
+      ).toBe(TEST_ACCEPTANCE_ID);
+
+      // Dismiss the fresh review, then let execute fail with a lost transport response.
+      act(() => {
+        useOnePlanMoveStore.getState().close();
+      });
+      releaseExecute();
+      await waitFor(() =>
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves[0],
+        ).toMatchObject({
+          executing: false,
+          act: originalAct,
+          move: { acceptanceId: TEST_ACCEPTANCE_ID },
+        }),
+      );
+
+      // Repeat after lost response: card resumes progress target; fresh review still blocks duplicate Confirm.
+      fireEvent.click(screen.getByTestId("getting-started-card-move"));
+      expect(useOnePlanMoveStore.getState().request).toBeNull();
+      expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+        hostId: TEST_HOST_ID,
+        acceptanceId: TEST_ACCEPTANCE_ID,
+        destinationKind: "personal",
+        commitKnown: false,
+      });
+
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      const freshConfirmAfterLost = await screen.findByTestId(
+        "one-plan-move-confirm",
+      );
+      expect(freshConfirmAfterLost.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(freshConfirmAfterLost);
+      expect(harness.acceptanceRequests).toHaveLength(1);
+      expect(harness.executeRequests).toHaveLength(1);
+      expect(
+        useSettingsEnvironmentPickStore.getState().moveActs.get(TEST_HOST_ID),
+      ).toBe(originalAct);
+      act(() => {
+        useOnePlanMoveStore.getState().close();
+      });
+
+      // Another host remains independent while TEST_HOST_ID is still unresolved.
+      openFor({
+        hostId: OTHER_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      const otherConfirm = await screen.findByTestId("one-plan-move-confirm");
+      expect(otherConfirm.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(otherConfirm);
+      await waitFor(() => expect(harness.executeRequests).toHaveLength(2));
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      // TEST_HOST_ID's original act and pending acceptance are still intact.
+      expect(
+        useSettingsEnvironmentPickStore.getState().moveActs.get(TEST_HOST_ID),
+      ).toBe(originalAct);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move
+          .acceptanceId,
+      ).toBe(TEST_ACCEPTANCE_ID);
+
+      // Eventual recovery: host settles on Personal, watcher verifies and marks Done.
+      releaseSettledStatus();
+      await waitFor(() =>
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves,
+        ).toHaveLength(0),
+      );
+      expect(screen.getByText(`${TEST_HOST_NAME} is on Personal`)).toBeTruthy();
+      expect(harness.acceptanceRequests).toHaveLength(2);
+      expect(harness.executeRequests).toHaveLength(2);
+    });
+
+    it("preserves explicit retry after a settled refusal clears the move attempt", async () => {
+      const harness = mountE2eDialog({
+        initialSnapshot: localMoveSnapshot(),
+        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: (attempt, request) =>
+          attempt === 1
+            ? {
+                outcome: "conflict",
+                newEnvironmentId: null,
+                reason: "refused",
+              }
+            : {
+                outcome: "completed",
+                newEnvironmentId: request.targetEnvironmentId,
+                newSharingGeneration: 3,
+                profileResults: [],
+              },
+        extraHostHandlers: {},
+      });
+
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(confirmBtn);
+
+      await screen.findByTestId("one-plan-move-error");
+      expect(confirmBtn.hasAttribute("disabled")).toBe(false);
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+
+      fireEvent.click(confirmBtn);
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      expect(harness.acceptanceRequests).toHaveLength(2);
+      expect(harness.executeRequests).toHaveLength(2);
+    });
+    it.each([
+      { reason: "owed" as const, withNewerPick: false },
+      { reason: "owed" as const, withNewerPick: true },
+      { reason: "not_followed" as const, withNewerPick: false },
+      { reason: "not_followed" as const, withNewerPick: true },
+    ])(
+      "reopened progress on $reason conflict (newerPick=$withNewerPick) upgrades commitKnown, invokes act-guarded follow, and keeps known-commit Done checks",
+      async ({ reason, withNewerPick }) => {
+        let releaseExecute = (): void => undefined;
+        const heldExecute = new Promise<void>((resolve) => {
+          releaseExecute = resolve;
+        });
+        let settled = false;
+        const harness = mountE2eDialog({
+          initialSnapshot: localMoveSnapshot(),
+          destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+          storedSourceTeamSnapshot: null,
+          environments: [personalDescriptor(0)],
+          registeredOwner: undefined,
+          manifest: fullHostManifest(),
+          acceptanceResponder: () => null,
+          executeResponder: async () => {
+            await heldExecute;
+            return {
+              outcome: "conflict",
+              newEnvironmentId: null,
+              reason,
+              newSharingGeneration: 7,
+            };
+          },
+          extraHostHandlers: {
+            "environment.status": () =>
+              settled
+                ? environmentStatusFixture({
+                    principal: { kind: "personal" },
+                    planes: {
+                      records: "moved",
+                      broker: "moved",
+                      room: "moved",
+                    },
+                    sharingGeneration: 7,
+                    setup: { stage: "done", state: "done" },
+                    moveDestination: null,
+                  })
+                : environmentStatusFixture({
+                    principal: null,
+                    planes: {
+                      records: "local",
+                      broker: "local",
+                      room: "local",
+                    },
+                    sharingGeneration: 2,
+                    setup: { stage: "moving_settings", state: "running" },
+                    moveDestination: { kind: "personal" },
+                  }),
+          },
+          showMoveCard: true,
+          watchMove: true,
+        });
+
+        fireEvent.click(screen.getByTestId("getting-started-card-move"));
+        await screen.findByTestId("one-plan-move-confirm");
+        fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+        await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+
+        // Dismiss review, then reopen progress via the Getting Started card.
+        fireEvent.click(
+          within(screen.getByTestId("one-plan-move-dialog")).getByRole(
+            "button",
+            { name: "Close" },
+          ),
+        );
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toBeNull(),
+        );
+        fireEvent.click(screen.getByTestId("getting-started-card-move"));
+        expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+          hostId: TEST_HOST_ID,
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          commitKnown: false,
+        });
+
+        const newerPick = {
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+        } as const;
+        if (withNewerPick) {
+          act(() => {
+            useSettingsEnvironmentPickStore.getState().setPick(newerPick);
+          });
+        }
+
+        // Execute returns owed / not_followed with commitGeneration 7.
+        releaseExecute();
+        await waitFor(() =>
+          expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+            hostId: TEST_HOST_ID,
+            acceptanceId: TEST_ACCEPTANCE_ID,
+            commitKnown: true,
+            commitGeneration: 7,
+          }),
+        );
+
+        // Act-guarded follow moves the sidebar unless a newer pick superseded it.
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          withNewerPick ? newerPick : { kind: "personal" },
+        );
+        // Normal known-commit Done checks still hold while the host is moving.
+        expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+        // Once the host settles on Personal at generation 7, Done appears.
+        settled = true;
+        await waitFor(
+          () =>
+            expect(
+              screen.getByText(`${TEST_HOST_NAME} is on Personal`),
+            ).toBeTruthy(),
+          { timeout: 5_000 },
+        );
+      },
+    );
+  });
+
+  describe("personal_to_local stopPreview failure and inline retry (4988175541)", () => {
+    it.each(["profiles", "empty"] as const)(
+      "blocks Confirm on failed stopPreview, holds Retry with zero acceptance/execute, then enables Confirm on %s",
+      async (mode) => {
+        let previewAttempts = 0;
+        let releaseRetry = (): void => undefined;
+        const retryHold = new Promise<void>((resolve) => {
+          releaseRetry = resolve;
+        });
+        const workProfile: EnvironmentMovePersonalProfile = {
+          providerId: "codex",
+          profileId: "work",
+          label: "Work",
+          signIn: "offered",
+          shared: true,
+        };
+        const snapshot = makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "personal",
+          environmentId: TEST_PERSONAL_ENV_ID,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: { variables: { API_BASE: "https://api.example" } },
+        });
+
+        const harness = mountE2eDialog({
+          initialSnapshot: snapshot,
+          destSnapshot: null,
+          storedSourceTeamSnapshot: null,
+          environments: [personalDescriptor(1)],
+          registeredOwner: undefined,
+          manifest: fullHostManifest(),
+          acceptanceResponder: () => null,
+          executeResponder: (_attempt, request) => ({
+            outcome: "completed",
+            newEnvironmentId: request.targetEnvironmentId,
+            newSharingGeneration: 3,
+            profileResults: [],
+          }),
+          extraHostHandlers: {
+            "environment.move.stopPreview": async () => {
+              previewAttempts += 1;
+              if (previewAttempts === 1) {
+                throw new Error("RAW_PREVIEW_SENTINEL_4988175541");
+              }
+              await retryHold;
+              return {
+                managed: [],
+                needsChoice: [],
+                personalProfiles: mode === "profiles" ? [workProfile] : [],
+              };
+            },
+            "providers.list": () => ({
+              providers: [],
+              native: null,
+              removedProfiles: [],
+            }),
+          },
+        });
+
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "personal",
+          to: { kind: "local" },
+        });
+
+        // Initial preview fails: inline alert with Retry appears, Confirm stays disabled.
+        const previewError = await screen.findByTestId(
+          "one-plan-move-preview-error",
+        );
+        expect(previewError.textContent).not.toContain(
+          "RAW_PREVIEW_SENTINEL_4988175541",
+        );
+        expect(previewError.textContent).toContain(
+          "Could not read provider sign-ins on this computer.",
+        );
+        const confirmBtn = screen.getByTestId("one-plan-move-confirm");
+        expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(confirmBtn);
+        expect(harness.acceptanceRequests).toHaveLength(0);
+        expect(harness.executeRequests).toHaveLength(0);
+
+        // Press Retry and hold the second stopPreview: Confirm stays disabled, 0 acceptance/execute.
+        const retryBtn = within(previewError).getByRole("button", {
+          name: "Retry",
+        });
+        fireEvent.click(retryBtn);
+        await waitFor(() => expect(previewAttempts).toBe(2));
+        await waitFor(() =>
+          expect(
+            screen.queryByTestId("one-plan-move-preview-error"),
+          ).toBeNull(),
+        );
+        expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(confirmBtn);
+        expect(harness.acceptanceRequests).toHaveLength(0);
+        expect(harness.executeRequests).toHaveLength(0);
+
+        // Release Retry: Retry alone never executes; choices appear (or empty list) and explicit Confirm is allowed.
+        releaseRetry();
+        if (mode === "profiles") {
+          const workRow = await screen.findByTestId(
+            "personal-leave-codex-work",
+          );
+          expect(
+            within(workRow).getByRole("button", { name: "Sign in" }),
+          ).toBeTruthy();
+          expect(
+            within(workRow).getByRole("button", { name: "Skip" }),
+          ).toBeTruthy();
+        }
+        await waitFor(() =>
+          expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+        );
+        expect(harness.acceptanceRequests).toHaveLength(0);
+        expect(harness.executeRequests).toHaveLength(0);
+
+        // Explicit Confirm now succeeds.
+        fireEvent.click(confirmBtn);
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toBeNull(),
+        );
+        expect(harness.acceptanceRequests).toHaveLength(1);
+        expect(harness.executeRequests).toHaveLength(1);
+      },
+    );
   });
 });

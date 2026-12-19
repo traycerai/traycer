@@ -5,10 +5,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import {
+  notifyManager,
+  useQueryClient,
+  type QueryCache,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
-import { SETTINGS_REFUSED_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  NEEDS_CONNECTION_MESSAGE,
+  SETTINGS_REFUSED_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   OnePlanMovePlacedElsewhereError,
   OnePlanMovePlanStaleError,
@@ -38,6 +48,7 @@ import {
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import {
+  hasActiveMoveForHost,
   useSettingsEnvironmentPickStore,
   type PendingMove,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -89,8 +100,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import {
+  useEnvironmentHostLists,
+  type EnvironmentHostLists,
+} from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  environmentCloudQuery,
+} from "@/hooks/environment/use-environment-cloud";
 import {
   moveDirectionOf,
   useMoveHost,
@@ -100,14 +119,19 @@ import {
   type OnePlanMoveMode,
   type OnePlanMoveOutcome,
   type OnePlanMoveReading,
+  type PlacementQueryBaseline,
+  type PlacementReadFence,
 } from "@/hooks/environment/use-one-plan-move";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
+import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
+import { compareAscending } from "@/lib/home-focus/focus-identity";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -126,6 +150,13 @@ interface PendingProfileEntry {
 
 const SIGN_INS_STALE_NOTICE =
   "A sign-in expired before the move ran. Sign in again or skip it to continue.";
+const LEAVE_PREVIEW_FAILED_MESSAGE =
+  "Could not read provider sign-ins on this computer.";
+const ZERO_PLACEMENT_BASELINE: PlacementQueryBaseline = {
+  dataCount: 0,
+  errorCount: 0,
+};
+const EMPTY_ENV_LIST_PARAMS = {};
 
 /**
  * The unified one-plan move dialog ("Move to Personal…" / "Move to…"),
@@ -353,6 +384,19 @@ function OnePlanMoveRouteBody(props: {
   );
 }
 
+function leavePreviewErrorMessage(
+  requiresPreview: boolean,
+  isError: boolean,
+  isFetching: boolean,
+  error: HostRpcError | null,
+): string | null {
+  if (!requiresPreview || !isError || isFetching) return null;
+  if (error !== null && computerNeedsConnection(error)) {
+    return NEEDS_CONNECTION_MESSAGE.settings;
+  }
+  return LEAVE_PREVIEW_FAILED_MESSAGE;
+}
+
 function usePersonalLeaveForOnePlan(
   client: HostClient<HostRpcRegistry> | null,
   active: boolean,
@@ -383,8 +427,18 @@ function usePersonalLeaveForOnePlan(
       staleTime: Number.POSITIVE_INFINITY,
     },
   });
+  const requiresPreview = active && offersLeave;
+  const previewReady =
+    !requiresPreview ||
+    (client !== null && leavePreview.isSuccess && !leavePreview.isFetching);
+  const previewError = leavePreviewErrorMessage(
+    requiresPreview,
+    leavePreview.isError,
+    leavePreview.isFetching,
+    leavePreview.error,
+  );
   const personalProfiles =
-    active && offersLeave
+    requiresPreview && previewReady
       ? (leavePreview.data?.personalProfiles ?? null)
       : null;
   const leaveMetadata = usePersonalLeaveProviders(
@@ -396,7 +450,11 @@ function usePersonalLeaveForOnePlan(
     personalProfiles,
     leaveMetadata,
     leaveAccounts,
-    previewPending: active && offersLeave && leavePreview.isPending,
+    previewReady,
+    previewError,
+    retryPreview: () => {
+      void leavePreview.refetch();
+    },
   };
 }
 
@@ -508,7 +566,7 @@ interface ConfirmOutcomeInput {
   readonly leaveAccounts: PersonalLeaveAccountsHandle;
   readonly keepLocal: (hostId: string) => void;
   readonly setStaleNotice: (stale: boolean) => void;
-  readonly setConfirmPlaced: (placed: boolean) => void;
+  readonly onConfirmPlaced: (fence: PlacementReadFence | null) => void;
   readonly setConfirmError: (message: string | null) => void;
   readonly refetchPlan: () => void;
   readonly onClose: () => void;
@@ -556,7 +614,34 @@ function handleLostOutcome(
       commitGeneration: outcome.commitGeneration,
     });
   }
-  if (!current) return;
+  if (!current) {
+    if (outcome.commitKnown) {
+      const progress = useMoveProgressDialogStore.getState();
+      const target = progress.target;
+      if (
+        target?.hostId === input.hostId &&
+        target.acceptanceId === outcome.acceptanceId &&
+        target.commitKnown === false
+      ) {
+        useMoveProgressDialogStore.setState({
+          target: {
+            ...target,
+            commitGeneration: outcome.commitGeneration,
+            commitKnown: true,
+          },
+        });
+        followMovedComputer({
+          hostId: input.hostId,
+          hostName: input.hostName,
+          destination: input.destination,
+          targetEnvironmentId,
+          commitGeneration: outcome.commitGeneration,
+          act: input.act,
+        });
+      }
+    }
+    return;
+  }
   useMoveProgressDialogStore.getState().openDialog({
     hostId: input.hostId,
     hostName: input.hostName,
@@ -585,18 +670,56 @@ function handleCompletedOutcome(
       onPending: input.onPending,
     });
   }
+  const targetEnvironmentId =
+    input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
+  const commitGeneration = input.reading.plan.sharingGeneration + 1;
   finishCompletedMove({
     act: input.act,
-    commitGeneration: input.reading.plan.sharingGeneration + 1,
+    commitGeneration,
     hostId: input.hostId,
     hostName: input.hostName,
     destination: input.destination,
-    targetEnvironmentId:
-      input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId,
+    targetEnvironmentId,
     keepLocal: input.keepLocal,
     onClose: input.onClose,
     openingCurrent: input.openingCurrent,
   });
+  if (input.openingCurrent || input.dispatched === null) return;
+  const progress = useMoveProgressDialogStore.getState();
+  const target = progress.target;
+  if (
+    target?.hostId === input.hostId &&
+    target.acceptanceId === input.dispatched.move.acceptanceId &&
+    target.commitKnown === false
+  ) {
+    useMoveProgressDialogStore.setState({
+      target: { ...target, verified: true },
+    });
+    followMovedComputer({
+      hostId: input.hostId,
+      hostName: input.hostName,
+      destination: input.destination,
+      targetEnvironmentId,
+      commitGeneration,
+      act: input.act,
+    });
+  }
+}
+
+function closeReopenedProgressDialog(
+  hostId: string,
+  dispatched: PendingMove | null,
+): void {
+  if (dispatched === null) return;
+  const progress = useMoveProgressDialogStore.getState();
+  const target = progress.target;
+  if (
+    target?.hostId === hostId &&
+    target.acceptanceId === dispatched.move.acceptanceId &&
+    target.commitKnown === false
+  ) {
+    progress.closeDialog();
+  }
 }
 
 function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
@@ -614,6 +737,7 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
     handleCompletedOutcome(input, outcome);
     return;
   }
+  closeReopenedProgressDialog(input.hostId, input.dispatched);
   if (!input.openingCurrent) return;
   switch (outcome.kind) {
     case "stale":
@@ -621,7 +745,7 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
       input.refetchPlan();
       return;
     case "placed":
-      input.setConfirmPlaced(true);
+      input.onConfirmPlaced(outcome.placementFence);
       return;
     case "sign_ins_stale":
       input.leaveAccounts.releaseStale(outcome.staleSignIns);
@@ -683,6 +807,17 @@ function usePlannedRouteEnvironments(
   };
 }
 
+interface AmbiguousPlacementCheck {
+  readonly id: number;
+  readonly fence: PlacementReadFence;
+}
+
+function placementFenceOf(
+  ambiguousPlacement: AmbiguousPlacementCheck | null,
+): PlacementReadFence | null {
+  return ambiguousPlacement === null ? null : ambiguousPlacement.fence;
+}
+
 function PlannedRouteSession(props: {
   readonly request: MoveDialogRequest;
   readonly hostName: string;
@@ -713,6 +848,10 @@ function PlannedRouteSession(props: {
     onPending,
   } = props;
   const isThisHost = useReactiveLocalHostId() === request.hostId;
+  const signedInAccount = useAuthStore(signedInUserId);
+  const hasActiveMove = useSettingsEnvironmentPickStore((state) =>
+    hasActiveMoveForHost(state, request.hostId, signedInAccount),
+  );
   const keepLocal = useOnePlanMoveStore((state) => state.keepLocal);
   const noteComputerPlacement = useOnePlanMoveStore(
     (state) => state.noteComputerPlacement,
@@ -748,6 +887,10 @@ function PlannedRouteSession(props: {
   const [staleNotice, setStaleNotice] = useState(relocated);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [confirmPlaced, setConfirmPlaced] = useState(false);
+  const [ambiguousPlacement, setAmbiguousPlacement] =
+    useState<AmbiguousPlacementCheck | null>(null);
+  const nextAmbiguousPlacementId = useRef(0);
+  const consumedAmbiguousPlacementId = useRef<number | null>(null);
   const [stalePlanReads, setStalePlanReads] = useState(0);
   const [reloadingPlacement, setReloadingPlacement] = useState(false);
   const planPlaced = planQuery.error instanceof OnePlanMovePlacedElsewhereError;
@@ -755,8 +898,13 @@ function PlannedRouteSession(props: {
     planPlaced,
     confirmPlaced,
     placementAttempted,
+    ambiguousPlacement !== null,
   );
-  const placement = useComputerPlacement(request.hostId, asking);
+  const placement = useComputerPlacement(
+    request.hostId,
+    asking,
+    placementFenceOf(ambiguousPlacement),
+  );
   const placementNoted = useRef(false);
   const sameSideReload = useRef(false);
   const placedReloadSettled = useRef(false);
@@ -770,16 +918,29 @@ function PlannedRouteSession(props: {
   }, [request.hostId, request.opening]);
 
   useEffect(() => {
-    if (!asking || placementNoted.current) return;
-    if (placement.kind === "pending") return;
-    placementNoted.current = true;
+    if (!asking || placement.kind === "pending") return;
+    const isAmbiguous = ambiguousPlacement !== null;
+    if (isAmbiguous) {
+      if (consumedAmbiguousPlacementId.current === ambiguousPlacement.id) {
+        return;
+      }
+      consumedAmbiguousPlacementId.current = ambiguousPlacement.id;
+      setAmbiguousPlacement(null);
+    } else {
+      if (placementNoted.current) return;
+      placementNoted.current = true;
+    }
     const giveUp = (): void => {
-      noteComputerPlacement({
-        from: request.from,
-        clearFixedDestination: false,
-        environmentChanged: false,
-      });
-      if (confirmPlaced) setConfirmError(SETTINGS_REFUSED_MESSAGE);
+      if (!isAmbiguous) {
+        noteComputerPlacement({
+          from: request.from,
+          clearFixedDestination: false,
+          environmentChanged: false,
+        });
+      }
+      if (confirmPlaced || isAmbiguous) {
+        setConfirmError(SETTINGS_REFUSED_MESSAGE);
+      }
     };
     if (placement.kind === "unknown") {
       giveUp();
@@ -813,6 +974,7 @@ function PlannedRouteSession(props: {
     setReloadingPlacement(true);
     void planQuery.refetch();
   }, [
+    ambiguousPlacement,
     asking,
     confirmPlaced,
     destination,
@@ -886,13 +1048,18 @@ function PlannedRouteSession(props: {
   const providers = leave.leaveMetadata.list?.providers ?? [];
   const confirmPending = confirmSlot.holder !== null;
   const handleConfirm = (): void => {
+    if (!leave.previewReady || asking) return;
     const release = confirmSlot.take("confirm");
     if (release === null) return;
     const life = openingLife.current;
     const pressedBy = signedInUserId(useAuthStore.getState());
     const act = useSettingsEnvironmentPickStore
       .getState()
-      .startMove(request.hostId);
+      .tryStartMove(request.hostId, pressedBy);
+    if (act === null) {
+      release();
+      return;
+    }
     setConfirmError(null);
     const rows = leave.personalProfiles ?? [];
     const states = leave.leaveAccounts.states;
@@ -916,10 +1083,25 @@ function PlannedRouteSession(props: {
     let dispatched: PendingMove | null = null;
     const onDispatch = (acceptanceId: string) => {
       if (pressedBy === null || !ownsPress()) return;
+      const targetEnvironmentId =
+        reading.plan.targetEnvironmentId ?? targetTeamEnvId;
+      const commitGeneration = reading.plan.sharingGeneration + 1;
       dispatched = {
         userId: pressedBy,
         act,
         executing: true,
+        progressTarget: {
+          hostId: request.hostId,
+          hostName,
+          acceptanceId,
+          commitGeneration,
+          destinationKind: destination.kind,
+          targetEnvironmentId,
+          planId: reading.plan.planId,
+          movedCount: plannedMoveCount(reading.plan),
+          commitKnown: false,
+          destinationLabel: dn,
+        },
         onLocal: isPersonalToLocal
           ? stopNoteAfterMove({
               act,
@@ -935,16 +1117,21 @@ function PlannedRouteSession(props: {
           sourceEnvironmentId,
           hostId: request.hostId,
           hostName,
-          commitGeneration: reading.plan.sharingGeneration + 1,
+          commitGeneration,
           destinationKind: destination.kind,
-          targetEnvironmentId:
-            reading.plan.targetEnvironmentId ?? targetTeamEnvId,
+          targetEnvironmentId,
         },
       };
       useSettingsEnvironmentPickStore.getState().waitForMove(dispatched);
     };
     void confirm
-      .mutateAsync({ reading, profileMode, profileSignIns, onDispatch })
+      .mutateAsync({
+        reading,
+        sourceEnvironmentId,
+        profileMode,
+        profileSignIns,
+        onDispatch,
+      })
       .then((outcome) => {
         const current = pressCurrent();
         const open = current && openingLife.current === life;
@@ -969,7 +1156,17 @@ function PlannedRouteSession(props: {
           leaveAccounts: leave.leaveAccounts,
           keepLocal,
           setStaleNotice,
-          setConfirmPlaced,
+          onConfirmPlaced: (fence) => {
+            if (fence !== null) {
+              nextAmbiguousPlacementId.current += 1;
+              setAmbiguousPlacement({
+                id: nextAmbiguousPlacementId.current,
+                fence,
+              });
+              return;
+            }
+            setConfirmPlaced(true);
+          },
           setConfirmError,
           refetchPlan: () => {
             void planQuery.refetch();
@@ -981,13 +1178,16 @@ function PlannedRouteSession(props: {
         });
       })
       .catch((error: unknown) => {
-        const open = pressCurrent() && openingLife.current === life;
+        const current = pressCurrent();
+        const open = current && openingLife.current === life;
         returnClaims(open);
+        if (current) closeReopenedProgressDialog(request.hostId, dispatched);
         if (open && error instanceof Error) setConfirmError(error.message);
       })
       .finally(() => {
-        if (dispatched !== null)
-          useSettingsEnvironmentPickStore.getState().forgetMove(dispatched);
+        const picks = useSettingsEnvironmentPickStore.getState();
+        if (dispatched !== null) picks.forgetMove(dispatched);
+        picks.finishMoveAttempt(request.hostId, act);
         release();
       });
   };
@@ -999,7 +1199,9 @@ function PlannedRouteSession(props: {
         destination={reviewDestination}
         staleNotice={staleNotice}
         confirmPending={confirmPending}
-        confirmDisabled={leave.previewPending || planQuery.isFetching || asking}
+        confirmDisabled={
+          !leave.previewReady || planQuery.isFetching || asking || hasActiveMove
+        }
         confirmError={confirmError}
         footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
         extraContent={
@@ -1008,6 +1210,8 @@ function PlannedRouteSession(props: {
             direction={direction}
             currentEnvironmentId={currentEnvironmentId ?? targetTeamEnvId}
             personalProfiles={leave.personalProfiles}
+            previewError={leave.previewError}
+            onRetryPreview={leave.retryPreview}
             providers={providers}
             states={leave.leaveAccounts.states}
             pending={confirmPending}
@@ -1053,6 +1257,8 @@ function RouteExtraContent(props: {
    */
   readonly currentEnvironmentId: string | null;
   readonly personalProfiles: readonly EnvironmentMovePersonalProfile[] | null;
+  readonly previewError: string | null;
+  readonly onRetryPreview: () => void;
   readonly providers: ProvidersListResponse["providers"];
   readonly states: PersonalLeaveAccountStates;
   readonly pending: boolean;
@@ -1073,6 +1279,24 @@ function RouteExtraContent(props: {
           hostId={props.hostId}
           environmentId={props.currentEnvironmentId}
         />
+      ) : null}
+      {props.previewError !== null ? (
+        <div
+          role="alert"
+          data-testid="one-plan-move-preview-error"
+          className="flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-ui-xs text-warning-foreground"
+        >
+          <span>{props.previewError}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={props.pending}
+            onClick={props.onRetryPreview}
+          >
+            Retry
+          </Button>
+        </div>
       ) : null}
       {personalProfiles !== null && personalProfiles.length > 0 ? (
         <div className="rounded-xl border border-border/60 bg-foreground/3 p-3.5">
@@ -1101,8 +1325,12 @@ function shouldReadPlacement(
   planPlaced: boolean,
   confirmPlaced: boolean,
   placementAttempted: boolean,
+  hasAmbiguousPlacement: boolean,
 ): boolean {
-  return (planPlaced || confirmPlaced) && !placementAttempted;
+  return (
+    hasAmbiguousPlacement ||
+    ((planPlaced || confirmPlaced) && !placementAttempted)
+  );
 }
 
 function renderUnreadPlan(input: {
@@ -1150,21 +1378,266 @@ function renderUnreadPlan(input: {
   return null;
 }
 
+function useEnvironmentListQueryHash(viewerId: string): string {
+  const queryClient = useQueryClient();
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const teamsRead = useMemo(
+    () =>
+      [...teams]
+        .sort((a, b) => compareAscending(a.teamId, b.teamId))
+        .map((team) => [team.teamId, team.slug]),
+    [teams],
+  );
+  return useMemo(
+    () =>
+      queryClient.defaultQueryOptions({
+        queryKey: [
+          ...hostQueryKeys.method<HostRpcRegistry, "environment.list">(
+            ENVIRONMENT_CLOUD_QUERY_SCOPE,
+            "environment.list",
+            EMPTY_ENV_LIST_PARAMS,
+          ),
+          viewerId,
+          teamsRead,
+        ],
+      }).queryHash,
+    [queryClient, viewerId, teamsRead],
+  );
+}
+
+function readFencedHostLists(input: {
+  readonly cache: QueryCache;
+  readonly ids: readonly string[];
+  readonly hostListHashes: readonly string[];
+  readonly placementFence: PlacementReadFence;
+  readonly lists: EnvironmentHostLists;
+}): {
+  readonly hostsByEnvironmentId: ReadonlyMap<
+    string,
+    readonly { readonly hostId: string }[]
+  >;
+  readonly failedEnvironmentIds: ReadonlySet<string>;
+} {
+  const hostsByEnvironmentId = new Map<
+    string,
+    readonly { readonly hostId: string }[]
+  >();
+  const failedEnvironmentIds = new Set<string>();
+  for (let index = 0; index < input.ids.length; index += 1) {
+    const id = input.ids[index];
+    const hash = input.hostListHashes[index];
+    const entry = input.cache.get(hash);
+    if (entry === undefined || entry.state.fetchStatus === "fetching") {
+      continue;
+    }
+    if (entry.state.fetchStatus === "paused") {
+      failedEnvironmentIds.add(id);
+      continue;
+    }
+    const baseline = input.placementFence.get(hash) ?? ZERO_PLACEMENT_BASELINE;
+    if (
+      entry.state.status === "error" &&
+      entry.state.errorUpdateCount > baseline.errorCount
+    ) {
+      failedEnvironmentIds.add(id);
+      continue;
+    }
+    if (
+      entry.state.status === "success" &&
+      entry.state.dataUpdateCount > baseline.dataCount
+    ) {
+      const hosts = input.lists.hostsByEnvironmentId.get(id);
+      if (hosts !== undefined) hostsByEnvironmentId.set(id, hosts);
+    }
+  }
+  return { hostsByEnvironmentId, failedEnvironmentIds };
+}
+
+function cacheEntrySignature(cache: QueryCache, hash: string): string {
+  const entry = cache.get(hash);
+  if (entry === undefined) return "none";
+  return `${entry.state.status}:${entry.state.fetchStatus}:${String(entry.state.dataUpdateCount)}:${String(entry.state.errorUpdateCount)}`;
+}
+
+type FencedCatalogState = "answered" | "failed" | "refetch" | "pending";
+
+function classifyFencedCatalogState(input: {
+  readonly fenced: boolean;
+  readonly isSuccess: boolean;
+  readonly isError: boolean;
+  readonly isFetching: boolean;
+  readonly isPaused: boolean;
+  readonly dataCount: number;
+  readonly errorCount: number;
+  readonly baselineDataCount: number;
+  readonly baselineErrorCount: number;
+}): FencedCatalogState {
+  if (!input.fenced) {
+    if (input.isSuccess) return "answered";
+    return input.isError ? "failed" : "pending";
+  }
+  if (input.isFetching) return "pending";
+  if (input.isSuccess && input.dataCount > input.baselineDataCount) {
+    return "answered";
+  }
+  if (
+    input.isPaused ||
+    (input.isError && input.errorCount > input.baselineErrorCount)
+  ) {
+    return "failed";
+  }
+  if (
+    input.dataCount <= input.baselineDataCount &&
+    input.errorCount <= input.baselineErrorCount
+  ) {
+    return "refetch";
+  }
+  return "pending";
+}
+
+function useFencedEnvironmentList(
+  enabled: boolean,
+  placementFence: PlacementReadFence | null,
+  viewerId: string,
+): {
+  readonly listAnswered: boolean;
+  readonly listFailed: boolean;
+  readonly environments: readonly EnvironmentDescriptorV11[];
+} {
+  const queryClient = useQueryClient();
+  const cache = queryClient.getQueryCache();
+  const envListHash = useEnvironmentListQueryHash(viewerId);
+  const envList = useEnvironmentListQuery(enabled);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      cache.subscribe(notifyManager.batchCalls(onChange)),
+    [cache],
+  );
+  const getEnvListSignature = useCallback((): string => {
+    if (!enabled || placementFence === null) return "";
+    return cacheEntrySignature(cache, envListHash);
+  }, [cache, enabled, envListHash, placementFence]);
+  useSyncExternalStore(subscribe, getEnvListSignature);
+
+  const listBaseline =
+    placementFence === null
+      ? ZERO_PLACEMENT_BASELINE
+      : (placementFence.get(envListHash) ?? ZERO_PLACEMENT_BASELINE);
+  const envListEntry =
+    placementFence === null ? undefined : cache.get(envListHash);
+  const catalogState = classifyFencedCatalogState({
+    fenced: placementFence !== null,
+    isSuccess: envList.isSuccess,
+    isError: envList.isError,
+    isFetching: envList.isFetching,
+    isPaused: envList.isPaused,
+    dataCount: envListEntry?.state.dataUpdateCount ?? 0,
+    errorCount: envListEntry?.state.errorUpdateCount ?? 0,
+    baselineDataCount: listBaseline.dataCount,
+    baselineErrorCount: listBaseline.errorCount,
+  });
+
+  useEffect(() => {
+    if (!enabled || catalogState !== "refetch") return;
+    void envList.refetch();
+  }, [catalogState, enabled, envList]);
+
+  const listAnswered = catalogState === "answered";
+  const listFailed = catalogState === "failed";
+  const environments = useMemo(
+    () => (listAnswered ? (envList.data?.environments ?? []) : []),
+    [listAnswered, envList.data?.environments],
+  );
+  return { listAnswered, listFailed, environments };
+}
+
 function useComputerPlacement(
   hostId: string,
   enabled: boolean,
+  placementFence: PlacementReadFence | null,
 ): ComputerPlacement {
-  const envList = useEnvironmentListQuery(enabled);
-  const environments = envList.data?.environments ?? [];
-  const ids = environments.map((env) => env.environmentId);
-  const lists = useEnvironmentHostLists(ids, enabled && envList.isSuccess);
+  const queryClient = useQueryClient();
+  const cache = queryClient.getQueryCache();
+  const viewerId = useCloudChatViewerId();
+  const { listAnswered, listFailed, environments } = useFencedEnvironmentList(
+    enabled,
+    placementFence,
+    viewerId,
+  );
+  const ids = useMemo(
+    () => environments.map((env) => env.environmentId),
+    [environments],
+  );
+  const lists = useEnvironmentHostLists(ids, enabled && listAnswered);
+  const hostListHashes = useMemo(
+    () =>
+      ids.map(
+        (environmentId) =>
+          queryClient.defaultQueryOptions({
+            queryKey: environmentCloudQuery(
+              "environment.host.list",
+              { environmentId },
+              viewerId,
+              [],
+            ).queryKey,
+          }).queryHash,
+      ),
+    [ids, queryClient, viewerId],
+  );
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      cache.subscribe(notifyManager.batchCalls(onChange)),
+    [cache],
+  );
+  const getCacheSignature = useCallback((): string => {
+    if (!enabled || placementFence === null || !listAnswered) return "";
+    return hostListHashes
+      .map((hash) => cacheEntrySignature(cache, hash))
+      .join("|");
+  }, [cache, enabled, hostListHashes, listAnswered, placementFence]);
+  useSyncExternalStore(subscribe, getCacheSignature);
+
+  useEffect(() => {
+    if (!enabled || placementFence === null || !listAnswered) return;
+    for (const hash of hostListHashes) {
+      const entry = cache.get(hash);
+      if (entry === undefined || entry.state.fetchStatus !== "idle") continue;
+      const baseline = placementFence.get(hash) ?? ZERO_PLACEMENT_BASELINE;
+      if (
+        entry.state.dataUpdateCount <= baseline.dataCount &&
+        entry.state.errorUpdateCount <= baseline.errorCount
+      ) {
+        void queryClient.invalidateQueries({
+          predicate: (query) => query.queryHash === hash,
+        });
+      }
+    }
+  }, [
+    cache,
+    enabled,
+    hostListHashes,
+    listAnswered,
+    placementFence,
+    queryClient,
+  ]);
+
+  const resolvedLists =
+    placementFence === null
+      ? lists
+      : readFencedHostLists({
+          cache,
+          ids,
+          hostListHashes,
+          placementFence,
+          lists,
+        });
   return computerPlacement({
     hostId,
-    environmentsAnswered: envList.isSuccess,
-    environmentsFailed: envList.isError,
+    environmentsAnswered: listAnswered,
+    environmentsFailed: listFailed,
     environments,
-    hostsByEnvironmentId: lists.hostsByEnvironmentId,
-    failedEnvironmentIds: lists.failedEnvironmentIds,
+    hostsByEnvironmentId: resolvedLists.hostsByEnvironmentId,
+    failedEnvironmentIds: resolvedLists.failedEnvironmentIds,
   });
 }
 

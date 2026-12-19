@@ -8,10 +8,22 @@ import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { openHostPage } from "@/stores/settings/hosts-page-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import {
+  activePendingMoveForHost,
+  hasActiveMoveForHost,
+  progressTargetFromPendingMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import { useThisComputer } from "@/components/settings/move/this-computer";
+import {
+  useThisComputersMove,
+  type ThisComputersMove,
+} from "@/components/settings/move/use-this-computers-move";
 import {
   type GettingStartedCardId,
   type GettingStartedEntry,
@@ -34,6 +46,8 @@ export function GettingStartedCards(props: {
   const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
   // The computer the move card offers to move, and the one its dialog is for.
   const computer = useThisComputer();
+  const hasMoveCard = props.entries.some((entry) => entry.card.id === "move");
+  const thisComputersMove = useThisComputersMove(computer, hasMoveCard);
   const moveTarget =
     computer.hostId === null
       ? null
@@ -58,6 +72,7 @@ export function GettingStartedCards(props: {
               openLink,
               setPick,
               moveTarget,
+              thisComputersMove,
               downloadUrl,
               event,
             });
@@ -76,6 +91,7 @@ function openGettingStartedCard(
     readonly setPick: (pick: EnvironmentPick | null) => void;
     /** `null` on a shell with no computer of its own to move. */
     readonly moveTarget: MoveSheetTarget | null;
+    readonly thisComputersMove: ThisComputersMove;
     readonly downloadUrl: string;
     readonly event: {
       readonly altKey: boolean;
@@ -104,11 +120,7 @@ function openGettingStartedCard(
       // The move dialog is mounted app-wide (`EnvironmentSheetsHost`), so the card
       // works the same from Settings and from Home.
       if (ctx.moveTarget !== null) {
-        openMoveDialog({
-          hostId: ctx.moveTarget.hostId,
-          from: "local",
-          to: { kind: "personal" },
-        });
+        openMoveCardTarget(ctx.moveTarget.hostId, ctx.thisComputersMove);
       }
       return;
     case "install":
@@ -124,6 +136,45 @@ function openGettingStartedCard(
       navigateToSettingsSection("credits");
       return;
   }
+}
+
+function openMoveCardTarget(
+  hostId: string,
+  thisComputersMove: ThisComputersMove,
+): void {
+  const progress = useMoveProgressDialogStore.getState();
+  if (progress.target !== null && progress.target.hostId === hostId) {
+    progress.openDialog(progress.target);
+    return;
+  }
+  const picks = useSettingsEnvironmentPickStore.getState();
+  const userId = signedInUserId(useAuthStore.getState());
+  const pending = activePendingMoveForHost(picks, hostId, userId);
+  if (pending !== null) {
+    progress.openDialog(progressTargetFromPendingMove(pending));
+    return;
+  }
+  if (
+    thisComputersMove === "moving" ||
+    hasActiveMoveForHost(picks, hostId, userId)
+  ) {
+    openHostPage({
+      hostId,
+      tab: "overview",
+      providerId: null,
+      segment: null,
+      focusKey: null,
+      returnTo: null,
+      hostFilter: null,
+      hostFilterLabel: null,
+    });
+    return;
+  }
+  openMoveDialog({
+    hostId,
+    from: "local",
+    to: { kind: "personal" },
+  });
 }
 
 type CardSurface = "settings" | "home";
