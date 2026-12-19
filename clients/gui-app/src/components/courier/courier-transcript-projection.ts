@@ -937,8 +937,10 @@ function projectToolCard(
   nested: boolean,
 ): ReadonlyArray<ToolSegment> {
   if (
-    segment.triggerProposal !== undefined ||
-    segment.connectorProposal !== undefined
+    segment.request === undefined &&
+    segment.agentMessageSend === null &&
+    (segment.triggerProposal !== undefined ||
+      segment.connectorProposal !== undefined)
   ) {
     return [timed(segment, segment.startedAt)];
   }

@@ -734,7 +734,11 @@ function courierRequestItem(
   blockId: string,
   segment: MessageSegment,
 ): ReactNode {
-  if (segment.kind === "tool") {
+  if (
+    segment.kind === "tool" &&
+    segment.request === undefined &&
+    segment.agentMessageSend === null
+  ) {
     const renderRequest: RenderProposalRequest = ({
       kind,
       readOnly,
