@@ -669,6 +669,7 @@ function createDirtyEpicHandle(
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
     applyChatRecordRefs: () => undefined,
+    applyChatRecordSnapshot: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {

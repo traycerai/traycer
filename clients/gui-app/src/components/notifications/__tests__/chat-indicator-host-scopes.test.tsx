@@ -1812,6 +1812,53 @@ describe("ChatIndicatorHostScopes", () => {
     });
   });
 
+  it("builds the same indicator request for every fleet over the same chats and owners", async () => {
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+    ]);
+    const owners = { "chat-a": "epic-a" };
+    const scopes = chatIndicatorHostScopes([
+      { hostId: HOST_A, chatId: "chat-a" },
+    ]);
+    const optionsSpy = vi.spyOn(hostQueries, "hostQueryOptions");
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={scopes}
+          chatEpicIds={owners}
+        >
+          <Probe hostId={HOST_A} chatId="chat-a" />
+        </ChatIndicatorHostScopes>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={scopes}
+          chatEpicIds={owners}
+        >
+          {null}
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
+        "approval",
+      );
+    });
+    const requests = optionsSpy.mock.calls
+      .filter((call) => call[2].readiness.hostId === HOST_A)
+      .map((call) => call[1]);
+    expect(requests.length).toBeGreaterThan(1);
+    expect(requests[0].params).toEqual(
+      indicatorRequests([], ["chat-a"], owners, undefined)[0],
+    );
+    for (const request of requests) {
+      expect(request).toBe(requests[0]);
+    }
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
+  });
+
   it("does not let one host light a tab bound to another that shares its host-minted id", async () => {
     const harness = createHarness([
       // Both hosts have a chat called `shared` - `chatId` is host-minted and

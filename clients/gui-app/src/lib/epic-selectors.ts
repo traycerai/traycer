@@ -20,7 +20,12 @@
  * to satisfy `@typescript-eslint/no-unnecessary-condition` while keeping
  * runtime safety.
  */
-import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createSelector, lruMemoize } from "reselect";
@@ -1397,18 +1402,46 @@ export function epicNodeRecency(
   return recency;
 }
 
+// Dense ordered arrays keep their published reference when a changed input
+// yields the same rows.
+function retainRows<T>(
+  previous: readonly T[],
+  next: readonly T[],
+): readonly T[] {
+  if (previous.length !== next.length) return next;
+  for (let i = 0; i < next.length; i++) {
+    if (!Object.is(previous[i], next[i])) return next;
+  }
+  return previous;
+}
+
+function makeChatReader() {
+  let previous: OpenEpicState["chats"] | undefined;
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  // The immutable slice determines every row. The optional session can
+  // disappear while this hook stays mounted, so never retain its store.
+  return ({ chats }: OpenEpicState): readonly ChatProjection[] => {
+    if (chats !== previous) {
+      records =
+        chats.allIds.length === 0
+          ? EMPTY_CHAT_PROJECTIONS
+          : retainRows(
+              records,
+              chats.allIds.map((id) => chats.byId[id]),
+            );
+      previous = chats;
+    }
+    return records;
+  };
+}
+
 /**
  * Projected chat records for the sidebar / tabs and the initial-chat-handoff
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  return useMaybeEpicStore(
-    useShallow((s): ReadonlyArray<ChatProjection> => {
-      if (s.chats.allIds.length === 0) return EMPTY_CHAT_PROJECTIONS;
-      return s.chats.allIds.map((id) => s.chats.byId[id]);
-    }),
-    EMPTY_CHAT_PROJECTIONS,
-  );
+  const [select] = useState(makeChatReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
 /**
@@ -2476,7 +2509,11 @@ export type { AgentActivityTier };
 
 const registeredLiveAgentIdsCache = new WeakMap<
   OpenEpicStoreHandle,
-  { readonly ids: ReadonlySet<string>; readonly key: string }
+  {
+    readonly source: readonly string[];
+    readonly ids: ReadonlySet<string>;
+    readonly key: string;
+  }
 >();
 
 /**
@@ -2563,14 +2600,17 @@ export function liveAgentIdsSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
-  const state = handle.store.getState();
-  const key = [...state.chats.allIds].sort().join("\x00");
+  const source = handle.store.getState().chats.allIds;
   const cached = registeredLiveAgentIdsCache.get(handle);
-  if (cached !== undefined && cached.key === key) return cached.ids;
-  const ids = new Set<string>(state.chats.allIds);
-  const entry = { ids, key };
-  registeredLiveAgentIdsCache.set(handle, entry);
-  return entry.ids;
+  // Store updates that preserve the immutable ID list also preserve membership.
+  if (cached?.source === source) return cached.ids;
+  const key = [...source].sort().join("\x00");
+  const ids =
+    cached !== undefined && cached.key === key
+      ? cached.ids
+      : new Set<string>(source);
+  registeredLiveAgentIdsCache.set(handle, { source, ids, key });
+  return ids;
 }
 
 // ─── Tree slice hooks ─────────────────────────────────────────────────────
