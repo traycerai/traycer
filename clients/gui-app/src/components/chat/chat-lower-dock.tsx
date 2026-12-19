@@ -939,6 +939,7 @@ function pinnedPanel(
         chatId={dock.chatId}
         goal={dock.codexGoal}
         canAct={!viewerOnly}
+        scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
         separated={separated}
       />
     );

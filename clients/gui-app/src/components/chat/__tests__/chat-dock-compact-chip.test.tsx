@@ -166,9 +166,14 @@ describe("<ChatDockCompactChip />", () => {
     const chip = screen.getByTestId("chip");
     const count = part(chip, "data-chip-count");
     const caption = part(chip, "data-chip-caption");
+    const captionTrack = caption.parentElement;
+    if (captionTrack === null) throw new Error("caption has no track wrapper");
     expect(caption.textContent).toBe("Ship the release notes");
     expect(count.compareDocumentPosition(caption)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(classesOf(captionTrack)).toEqual(
+      expect.arrayContaining(["inline-grid", "grid-cols-[minmax(0,1fr)]"]),
     );
     expect(classesOf(caption)).toEqual(
       expect.arrayContaining(["min-w-0", "truncate"]),
@@ -176,6 +181,7 @@ describe("<ChatDockCompactChip />", () => {
     expect(classesOf(count)).toContain("shrink-0");
     expect(classesOf(chip)).toContain("shrink");
     expect(classesOf(chip)).not.toContain("shrink-0");
+    expect(classesOf(chip)).not.toContain("min-w-0");
   });
 
   it("draws no caption, and keeps its width, for a chip with none", () => {

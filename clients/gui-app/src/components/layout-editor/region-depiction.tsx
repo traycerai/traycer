@@ -923,6 +923,7 @@ function depictGoal(values: SizedValues): ReactNode {
       goal={SAMPLE_GOAL}
       open={false}
       onOpenChange={noop}
+      scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
       separated={false}
       body={null}
     />

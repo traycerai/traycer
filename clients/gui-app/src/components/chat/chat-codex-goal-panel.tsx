@@ -49,6 +49,7 @@ export function ChatCodexGoalPanel(props: {
   readonly goal: CodexGoal;
   /** The person may act on this chat; otherwise the goal is read-only. */
   readonly canAct: boolean;
+  readonly scrollRegionMaxHeightClass: string;
   /** A hairline above this row, because a sibling drew before it. */
   readonly separated: boolean;
 }) {
@@ -108,6 +109,9 @@ export function ChatCodexGoalPanel(props: {
           size="xs"
           aria-label="Goal"
           value={draft.text}
+          // Locked while Save runs: Save sent what it held, and an applied
+          // answer closes the editor, which would drop an edit made meanwhile.
+          disabled={busy}
           onChange={(event) => {
             setDraft({ base: draft.base, text: event.target.value });
           }}
@@ -181,6 +185,7 @@ export function ChatCodexGoalPanel(props: {
       goal={goal}
       open={open}
       onOpenChange={setOpen}
+      scrollRegionMaxHeightClass={props.scrollRegionMaxHeightClass}
       separated={props.separated}
       body={body}
     />
@@ -227,6 +232,7 @@ export function CodexGoalRow(props: {
   readonly goal: CodexGoal;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly scrollRegionMaxHeightClass: string;
   readonly separated: boolean;
   readonly body: ReactNode;
 }) {
@@ -283,7 +289,15 @@ export function CodexGoalRow(props: {
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent>
-        <div className="border-t border-border/50">{props.body}</div>
+        <div
+          data-native-scrollbar="true"
+          className={cn(
+            "overflow-y-auto border-t border-border/50",
+            props.scrollRegionMaxHeightClass,
+          )}
+        >
+          {props.body}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -291,6 +305,8 @@ export function CodexGoalRow(props: {
 
 /**
  * What the goal shows opened, on the dock's shared list and row metric: its
+ * full wrapping objective (so both an expanded full row and the attached panel
+ * opened from a Goal chip show the complete text, including for viewers), its
  * usage, then its controls. Its own touch scope, so on a phone the 24px
  * controls get a finger-sized hit area.
  */
@@ -300,6 +316,17 @@ function CodexGoalBody(props: {
 }) {
   return (
     <div data-mobile-shell-touch-scope="" className={CHAT_DOCK_PANEL_LIST}>
+      <div className={CHAT_DOCK_PANEL_ROW}>
+        <p
+          data-testid="codex-goal-body-objective"
+          className={cn(
+            "m-0 min-w-0 flex-1 text-foreground/85 wrap-break-word whitespace-pre-wrap",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {props.goal.objective}
+        </p>
+      </div>
       <div className={CHAT_DOCK_PANEL_ROW}>
         <span
           data-testid="codex-goal-usage"

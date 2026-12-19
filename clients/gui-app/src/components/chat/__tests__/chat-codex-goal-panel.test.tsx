@@ -29,6 +29,7 @@ interface HeldRequest {
   readonly method: string;
   readonly params: unknown;
   readonly answer: (response: ChatCodexGoalResponse) => void;
+  readonly reject: (error: Error) => void;
 }
 
 // The tab's host is the one boundary faked: each `chat.codexGoal` request is
@@ -38,8 +39,8 @@ const host = vi.hoisted(() => ({ requests: [] as HeldRequest[] }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => ({
     request: (method: string, params: unknown) =>
-      new Promise((resolve) => {
-        host.requests.push({ method, params, answer: resolve });
+      new Promise<ChatCodexGoalResponse>((resolve, reject) => {
+        host.requests.push({ method, params, answer: resolve, reject });
       }),
   }),
 }));
@@ -72,6 +73,7 @@ function panelElement(goal: CodexGoal, canAct: boolean, attached: boolean) {
             chatId="chat-1"
             goal={goal}
             canAct={canAct}
+            scrollRegionMaxHeightClass="max-h-40"
             separated={false}
           />
         </ChatDockCompactStripProvider>
@@ -92,6 +94,13 @@ function openPanel(): HTMLElement {
 
 function rowTrigger(panel: HTMLElement): HTMLElement {
   return within(panel).getByRole("button", { name: /^Goal/ });
+}
+
+const LONG_MULTILINE_OBJECTIVE =
+  "Ship_the_release_notes_and_verify_every_artifact_signature_before_tagging_main\nPublish the release announcement";
+
+function classesOf(element: Element): ReadonlyArray<string> {
+  return element.getAttribute("class")?.split(/\s+/).filter(Boolean) ?? [];
 }
 
 function isDisabled(scope: HTMLElement, name: string): boolean {
@@ -188,6 +197,31 @@ describe("<ChatCodexGoalPanel />", () => {
     expect(within(panel).getByTestId("codex-goal-usage")).toBeTruthy();
     expect(controlNames(panel)).toEqual([]);
   });
+
+  it.each([true, false])(
+    "truncates the objective in the collapsed row header and wraps it once expanded (canAct=%s)",
+    (canAct) => {
+      renderPanel(
+        codexGoal({ status: "paused", objective: LONG_MULTILINE_OBJECTIVE }),
+        canAct,
+      );
+
+      expect(screen.queryByTestId("codex-goal-body-objective")).toBeNull();
+      const headerObjective = screen.getByTestId("codex-goal-objective");
+      expect(headerObjective.textContent).toBe(LONG_MULTILINE_OBJECTIVE);
+      expect(classesOf(headerObjective)).toContain("truncate");
+
+      const panel = openPanel();
+      const bodyObjective = within(panel).getByTestId(
+        "codex-goal-body-objective",
+      );
+      expect(bodyObjective.textContent).toBe(LONG_MULTILINE_OBJECTIVE);
+      expect(classesOf(bodyObjective)).toEqual(
+        expect.arrayContaining(["wrap-break-word", "whitespace-pre-wrap"]),
+      );
+      expect(classesOf(bodyObjective)).not.toContain("truncate");
+    },
+  );
 
   it.each<{
     readonly status: CodexGoalStatus;
@@ -340,6 +374,105 @@ describe("<ChatCodexGoalPanel />", () => {
       },
     ]);
   });
+
+  it.each<{
+    readonly kind: string;
+    readonly settle: (request: HeldRequest) => void;
+  }>([
+    {
+      kind: "refuses",
+      settle: (request) => {
+        request.answer({ outcome: "refused", reason: "no_session" });
+      },
+    },
+    {
+      kind: "rejects at transport",
+      settle: (request) => {
+        request.reject(new Error("transport closed"));
+      },
+    },
+  ])(
+    "locks the input and Save while keeping Cancel enabled, then retries after the host $kind",
+    async ({ settle }) => {
+      renderPanel(codexGoal({ status: "paused", tokenBudget: 48_500 }), true);
+      const panel = openPanel();
+      fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+      fireEvent.change(within(panel).getByRole("textbox", { name: "Goal" }), {
+        target: { value: "  Ship the notes and tag the build  " },
+      });
+
+      fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(host.requests).toHaveLength(1));
+
+      expect(
+        within(panel)
+          .getByRole("textbox", { name: "Goal" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(isDisabled(panel, "Save")).toBe(true);
+      expect(isDisabled(panel, "Cancel")).toBe(false);
+
+      await act(async () => {
+        settle(host.requests[0]);
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(
+          within(panel)
+            .getByRole("textbox", { name: "Goal" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+        expect(isDisabled(panel, "Save")).toBe(false);
+      });
+      expect(isDisabled(panel, "Cancel")).toBe(false);
+      expect(
+        within(panel).getByDisplayValue(
+          "  Ship the notes and tag the build  ",
+          { normalizer: (value) => value },
+        ),
+      ).toBe(within(panel).getByRole("textbox", { name: "Goal" }));
+
+      fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(host.requests).toHaveLength(2));
+      await act(async () => {
+        host.requests[1].answer(APPLIED);
+        await Promise.resolve();
+      });
+
+      await waitFor(() =>
+        expect(within(panel).queryByRole("textbox")).toBeNull(),
+      );
+      expect(
+        host.requests.map(({ method, params }) => ({ method, params })),
+      ).toEqual([
+        {
+          method: "chat.codexGoal",
+          params: {
+            epicId: "epic-1",
+            chatId: "chat-1",
+            action: {
+              kind: "set",
+              objective: "Ship the notes and tag the build",
+              tokenBudget: null,
+            },
+          },
+        },
+        {
+          method: "chat.codexGoal",
+          params: {
+            epicId: "epic-1",
+            chatId: "chat-1",
+            action: {
+              kind: "set",
+              objective: "Ship the notes and tag the build",
+              tokenBudget: null,
+            },
+          },
+        },
+      ]);
+    },
+  );
   it("drops the draft when the goal's objective changes while editing", () => {
     const { rerender } = renderPanel(codexGoal({ status: "active" }), true);
     const panel = openPanel();
@@ -383,20 +516,161 @@ describe("<ChatCodexGoalPanel />", () => {
     expect(isDisabled(panel, "Save")).toBe(true);
   });
 
-  it("draws the body with its controls, and no row, as the open pill's panel", () => {
-    render(panelElement(codexGoal({ status: "paused" }), true, true));
+  it.each([true, false])(
+    "draws the full wrapping objective beside usage in the open pill's panel (canAct=%s)",
+    (canAct) => {
+      render(
+        panelElement(
+          codexGoal({ status: "paused", objective: LONG_MULTILINE_OBJECTIVE }),
+          canAct,
+          true,
+        ),
+      );
 
-    expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
-    const attached = screen.getByTestId("chat-dock-attached-panel");
-    expect(attached.getAttribute("data-dock-section")).toBe("goal");
-    const body = within(attached).getByTestId("codex-goal-body");
-    expect(within(body).getByTestId("codex-goal-usage").textContent).toBe(
-      "1.2k tokens · 1m 30s",
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      const attached = screen.getByTestId("chat-dock-attached-panel");
+      expect(attached.getAttribute("data-dock-section")).toBe("goal");
+      const body = within(attached).getByTestId("codex-goal-body");
+      const bodyObjective = within(body).getByTestId(
+        "codex-goal-body-objective",
+      );
+      expect(bodyObjective.textContent).toBe(LONG_MULTILINE_OBJECTIVE);
+      expect(classesOf(bodyObjective)).toEqual(
+        expect.arrayContaining(["wrap-break-word", "whitespace-pre-wrap"]),
+      );
+      expect(classesOf(bodyObjective)).not.toContain("truncate");
+      expect(within(body).getByTestId("codex-goal-usage").textContent).toBe(
+        "1.2k tokens · 1m 30s",
+      );
+      expect(
+        within(body)
+          .queryAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(canAct ? ["Resume", "Edit", "Clear"] : []);
+    },
+  );
+
+  it("serializes distinct actions per chat across tiles while another chat dispatches immediately", async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TabHostProvider hostId="host-1">
+          <ChatDockCompactStripProvider
+            value={{
+              chips: [],
+              openSection: null,
+              panelId: "dock-panel-1",
+              onToggle: () => undefined,
+            }}
+          >
+            <div data-testid="tile-a">
+              <ChatCodexGoalPanel
+                epicId="epic-1"
+                chatId="chat-1"
+                goal={codexGoal({ status: "active" })}
+                canAct
+                scrollRegionMaxHeightClass="max-h-40"
+                separated={false}
+              />
+            </div>
+            <div data-testid="tile-b">
+              <ChatCodexGoalPanel
+                epicId="epic-1"
+                chatId="chat-1"
+                goal={codexGoal({ status: "active" })}
+                canAct
+                scrollRegionMaxHeightClass="max-h-40"
+                separated={false}
+              />
+            </div>
+            <div data-testid="tile-other-chat">
+              <ChatCodexGoalPanel
+                epicId="epic-1"
+                chatId="chat-2"
+                goal={codexGoal({ status: "active" })}
+                canAct
+                scrollRegionMaxHeightClass="max-h-40"
+                separated={false}
+              />
+            </div>
+          </ChatDockCompactStripProvider>
+        </TabHostProvider>
+      </QueryClientProvider>,
     );
+
+    const tileA = screen.getByTestId("tile-a");
+    fireEvent.click(rowTrigger(within(tileA).getByTestId("codex-goal-panel")));
+    fireEvent.click(within(tileA).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(tileA).getByRole("textbox", { name: "Goal" }), {
+      target: { value: "Updated objective" },
+    });
+    fireEvent.click(within(tileA).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.requests).toHaveLength(1));
+
+    const tileB = screen.getByTestId("tile-b");
+    fireEvent.click(rowTrigger(within(tileB).getByTestId("codex-goal-panel")));
+    await act(async () => {
+      fireEvent.click(within(tileB).getByRole("button", { name: "Clear" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.requests).toHaveLength(1);
+
+    const tileOtherChat = screen.getByTestId("tile-other-chat");
+    fireEvent.click(
+      rowTrigger(within(tileOtherChat).getByTestId("codex-goal-panel")),
+    );
+    fireEvent.click(
+      within(tileOtherChat).getByRole("button", { name: "Pause" }),
+    );
+    await waitFor(() => expect(host.requests).toHaveLength(2));
+
+    await act(async () => {
+      host.requests[0].answer(APPLIED);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(host.requests).toHaveLength(3));
+
+    await act(async () => {
+      host.requests[1].answer(APPLIED);
+      host.requests[2].answer(APPLIED);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(within(tileA).queryByRole("textbox")).toBeNull();
+      expect(isDisabled(tileB, "Clear")).toBe(false);
+    });
+
     expect(
-      within(body)
-        .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["Resume", "Edit", "Clear"]);
+      host.requests.map(({ method, params }) => ({ method, params })),
+    ).toEqual([
+      {
+        method: "chat.codexGoal",
+        params: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          action: {
+            kind: "set",
+            objective: "Updated objective",
+            tokenBudget: null,
+          },
+        },
+      },
+      {
+        method: "chat.codexGoal",
+        params: {
+          epicId: "epic-1",
+          chatId: "chat-2",
+          action: { kind: "pause" },
+        },
+      },
+      {
+        method: "chat.codexGoal",
+        params: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          action: { kind: "clear" },
+        },
+      },
+    ]);
   });
 });

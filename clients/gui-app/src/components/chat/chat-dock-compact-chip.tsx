@@ -303,15 +303,22 @@ function chipShrinkClass(caption: string | null): string | null {
   return caption === null ? null : "shrink";
 }
 
-/** The caption, truncated to whatever room the chip is given. */
+/**
+ * The caption, truncated to whatever room the chip is given. A `minmax(0, 1fr)`
+ * grid track gives it a zero min-content contribution while keeping its full
+ * max-content width, so the chip's automatic minimum width still covers its
+ * icon, short form, gaps and padding.
+ */
 function ChipCaption(props: { readonly caption: string | null }): ReactNode {
   if (props.caption === null) return null;
   return (
-    <span
-      data-chip-caption
-      className="min-w-0 truncate text-ui-xs text-muted-foreground"
-    >
-      {props.caption}
+    <span className="inline-grid items-center grid-cols-[minmax(0,1fr)]">
+      <span
+        data-chip-caption
+        className="min-w-0 truncate text-ui-xs text-muted-foreground"
+      >
+        {props.caption}
+      </span>
     </span>
   );
 }
@@ -444,7 +451,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         }}
         onClick={props.onClick}
         className={cn(
-          "inline-flex min-w-0 shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
+          "inline-flex shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
           "text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
           "motion-reduce:transition-none",
           chipShrinkClass(props.caption),

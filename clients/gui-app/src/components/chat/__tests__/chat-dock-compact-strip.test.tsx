@@ -480,10 +480,9 @@ describe("<ChatDockCompactStrip />", () => {
     const classes = (section: string): ReadonlyArray<string> =>
       pillBox(section).getAttribute("class")?.split(/\s+/) ?? [];
 
-    expect(classes("goal")).toEqual(
-      expect.arrayContaining(["min-w-0", "shrink"]),
-    );
+    expect(classes("goal")).toContain("shrink");
     expect(classes("goal")).not.toContain("shrink-0");
+    expect(classes("goal")).not.toContain("min-w-0");
     for (const section of ["filesChanged", "todo"]) {
       expect(classes(section)).toContain("shrink-0");
       expect(classes(section)).not.toContain("shrink");

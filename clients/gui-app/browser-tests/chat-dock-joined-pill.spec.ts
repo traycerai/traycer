@@ -401,13 +401,12 @@ test.describe("the Goal pill in a narrow desktop pane", () => {
     }, PILL);
   }
 
-  test("truncates a long objective while every other pill keeps its width", async ({
-    page,
-  }) => {
-    await openDock(page, NARROW_PANE);
+  async function assertGoalNarrowPane(page: Page, pane: string): Promise<void> {
+    const base = { ...NARROW_PANE, pane };
+    await openDock(page, base);
     const without = await otherPillWidths(page);
 
-    await openDock(page, { ...NARROW_PANE, goal: "1" });
+    await openDock(page, { ...base, goal: "1" });
     const beside = await otherPillWidths(page);
 
     expect(Object.keys(beside).sort()).toEqual(Object.keys(without).sort());
@@ -418,22 +417,67 @@ test.describe("the Goal pill in a narrow desktop pane", () => {
     const goal = page.getByTestId("chat-dock-chip-goal");
     await expect(goal.locator("[data-chip-count]")).toHaveText("Active");
     const fit = await goal.evaluate((chip) => {
+      const icon = chip.querySelector("svg");
       const status = chip.querySelector("[data-chip-count]");
       const caption = chip.querySelector("[data-chip-caption]");
-      if (status === null || caption === null) {
-        throw new Error("the Goal pill drew no status or no caption");
+      if (icon === null || status === null || caption === null) {
+        throw new Error("the Goal pill drew no icon, no status or no caption");
       }
+      const style = getComputedStyle(chip);
+      const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const padRight = Number.parseFloat(style.paddingRight) || 0;
+      const gap = Number.parseFloat(style.columnGap) || 0;
+      const chipRect = chip.getBoundingClientRect();
+      const iconRect = icon.getBoundingClientRect();
+      const statusRect = status.getBoundingClientRect();
       return {
         statusClipped: status.scrollWidth > status.clientWidth + 1,
         captionClipped: caption.scrollWidth > caption.clientWidth + 1,
+        iconLeftInset: iconRect.left - chipRect.left,
+        iconStatusGap: statusRect.left - iconRect.right,
+        statusRightInset: chipRect.right - statusRect.right,
+        padLeft,
+        padRight,
+        gap,
       };
     });
     expect(fit.statusClipped).toBe(false);
     expect(fit.captionClipped).toBe(true);
+    expect(fit.iconLeftInset).toBeGreaterThanOrEqual(fit.padLeft - 0.5);
+    expect(fit.iconStatusGap).toBeGreaterThanOrEqual(fit.gap - 0.5);
+    expect(fit.statusRightInset).toBeGreaterThanOrEqual(fit.padRight - 0.5);
 
     const line = await boxOf(page.locator(CHIP_ROW));
     const pill = await boxOf(page.locator(PILL));
     expect(line.height).toBeLessThanOrEqual(pill.height + 1);
+  }
+
+  test("truncates a long objective while every other pill keeps its width", async ({
+    page,
+  }) => {
+    await assertGoalNarrowPane(page, NARROW_PANE.pane);
+  });
+
+  test("keeps status inside the Goal button and preserves pill-run scrolling at 320px", async ({
+    page,
+  }) => {
+    await assertGoalNarrowPane(page, "320");
+
+    const runScroll = await page
+      .locator(`${PILL} [data-pill-run]`)
+      .evaluate((node) => {
+        const before = node.scrollLeft;
+        node.scrollLeft = node.scrollWidth;
+        const scrolled = node.scrollLeft > 0;
+        node.scrollLeft = before;
+        return {
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+          scrolled,
+        };
+      });
+    expect(runScroll.scrollWidth).toBeGreaterThan(runScroll.clientWidth + 1);
+    expect(runScroll.scrolled).toBe(true);
   });
 });
 

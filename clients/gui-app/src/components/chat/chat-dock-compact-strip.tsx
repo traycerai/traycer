@@ -256,7 +256,7 @@ function ChatDockCompactPill(props: {
       // `contents` at rest, a real box while a session is live: the hotspot
       // ref lands here, and a `display: contents` node has no rect for the
       // hover outline or the travelling ring to measure.
-      className={cn(props.editing ? "inline-flex min-w-0" : "contents")}
+      className={cn(props.editing ? "inline-flex" : "contents")}
       ref={hotspotRef}
     >
       <ChatDockCompactChip
@@ -340,11 +340,11 @@ function ChatDockCompactPillItem(props: {
     <m.span
       ref={itemRef}
       data-dock-focus-key={chip.section}
-      // A pill with a caption is the one that gives up width, so the line's
-      // other pills keep theirs.
+      // A pill with a caption is the one that gives up width, down to its
+      // own icon and short form, so the line's other pills keep theirs.
       className={cn(
         "pointer-events-auto inline-flex",
-        chip.caption === undefined ? "shrink-0" : "min-w-0 shrink",
+        chip.caption === undefined ? "shrink-0" : "shrink",
       )}
       initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
       animate={PILL_SHOWN}
@@ -571,7 +571,7 @@ export function ChatDockPhoneChip(props: {
       data-dock-focus-key={(open ?? top).key}
       className={cn(
         "pointer-events-auto inline-flex",
-        top.caption === null ? "shrink-0" : "min-w-0 shrink",
+        top.caption === null ? "shrink-0" : "shrink",
       )}
     >
       {lineSectionChip(top, {

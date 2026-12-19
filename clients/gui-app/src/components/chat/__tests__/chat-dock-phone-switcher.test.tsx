@@ -745,9 +745,9 @@ describe("phone single chip and switcher", () => {
     expect(goal.querySelector("[data-chip-caption]")?.textContent).toBe(
       GOAL_CAPTION,
     );
-    expect(wrapperClasses()).toEqual(
-      expect.arrayContaining(["min-w-0", "shrink"]),
-    );
+    expect(wrapperClasses()).toContain("shrink");
+    expect(wrapperClasses()).not.toContain("shrink-0");
+    expect(wrapperClasses()).not.toContain("min-w-0");
 
     // With the todo on top, the phone chip is the todo's: no caption, and
     // its width kept.
