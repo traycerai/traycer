@@ -18,7 +18,13 @@ function reportFailure(): void {
       id: failureToast,
       description: "Keep this tab open and try saving again.",
       duration: Infinity,
-      action: { label: "Retry", onClick: retry },
+      action: {
+        label: "Retry",
+        onClick: (event) => {
+          event.preventDefault();
+          retry();
+        },
+      },
     },
     {
       title: "Could not save a draft",

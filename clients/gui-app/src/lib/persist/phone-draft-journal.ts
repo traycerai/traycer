@@ -33,16 +33,13 @@ const changeSchema = z.object({
 });
 type Change = z.infer<typeof changeSchema>;
 const batchSchema = z.object({
-  id: z.string(),
-  writer: z.string(),
-  sequence: z.number(),
   lifetime: z.string(),
   changes: z.array(changeSchema),
 });
 type Batch = z.infer<typeof batchSchema>;
 
 export const phoneDraftLifetimeKey = persistKey("phone-draft-lifetime");
-export function phoneDraftLifetime(local: Storage): string {
+function phoneDraftLifetime(local: Storage): string {
   const key = local.getItem(phoneDraftLifetimeKey);
   if (key?.startsWith("clearing:"))
     throw new Error("Draft storage clear is incomplete");
@@ -160,11 +157,9 @@ interface JournalOptions {
   readonly admitted: () => boolean;
 }
 
-/** Only immutable, owner-bound pending operations are written outside the
- * shared grant. A grant may arrive after the originating document closes. */
+/** Pending edits live in this document until the storage grant. A durable
+ * operation must complete before any subsequent holder changes the row. */
 export class PhoneDraftJournal {
-  private readonly writer = uuid();
-  private sequence = 0;
   private readonly lifetime: string;
   private readonly prefix: string;
   private readonly commits = new PhoneDraftCommits(() => this.current());
@@ -211,7 +206,7 @@ export class PhoneDraftJournal {
       local.setItem(id, "null");
     else local.removeItem(id);
   }
-  retired(id: string): boolean {
+  private retired(id: string): boolean {
     const { owner, local } = this.options;
     const canonical = migratedLegacyComposerDraftId(id);
     return (
@@ -233,6 +228,13 @@ export class PhoneDraftJournal {
       ) === true ||
       this.retired(canonical)
     );
+  }
+  replacement(id: string): string {
+    const previous = this.replacements.get(id);
+    if (previous !== undefined && !this.blocked(previous)) return previous;
+    const fresh = uuid();
+    this.replacements.set(id, fresh);
+    return fresh;
   }
   private parseBatch(id: string): Batch | null {
     const raw = this.options.local.getItem(id);
@@ -335,6 +337,22 @@ export class PhoneDraftJournal {
       return freshDraft(saved, fresh);
     return freshDraft(saved ?? row, null);
   }
+  private hasOtherLiveRow(
+    live: string | null,
+    incoming: string | null,
+    prior: string | null,
+    replacement: string,
+  ): boolean {
+    // Later keystrokes queued before the first grant still carry the submitted
+    // ID. They advance this writer's replacement, rather than displacing it.
+    return (
+      live !== null &&
+      live !== replacement &&
+      live !== incoming &&
+      live !== prior &&
+      !this.blocked(live)
+    );
+  }
   private compose(
     change: Change,
     row: PreferenceFieldRecord,
@@ -349,12 +367,7 @@ export class PhoneDraftJournal {
     if (incoming === null && prior !== null && this.blocked(prior)) {
       return this.detach(change, row, current, prior);
     }
-    if (
-      live !== null &&
-      live !== incoming &&
-      live !== prior &&
-      !this.blocked(live)
-    ) {
+    if (this.hasOtherLiveRow(live, incoming, prior, fresh)) {
       if (authored)
         this.saveConflict(
           key,
@@ -433,9 +446,6 @@ export class PhoneDraftJournal {
         });
     }
     const batch: Batch = {
-      id: uuid(),
-      writer: this.writer,
-      sequence: ++this.sequence,
       lifetime: this.lifetime,
       changes,
     };
@@ -443,9 +453,7 @@ export class PhoneDraftJournal {
       if (change.field !== DRAFTS) continue;
       const id = checkedId(change.value, change.key);
       if (id === null) continue;
-      const replacement = this.replacements.get(id) ?? change.fresh;
-      this.replacements.set(id, replacement);
-      change.fresh = replacement;
+      change.fresh = this.replacement(id);
     }
     this.deferred.push(batch);
   }

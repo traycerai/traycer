@@ -1016,7 +1016,7 @@ export class DraftMirrorSession {
     if (this.writeIsRetired(draftId)) return;
     try {
       const response = await this.prepareAndSend(entry, signal);
-      if (response === null) return;
+      if (response === null || !this.isCurrentWrite(signal)) return;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.

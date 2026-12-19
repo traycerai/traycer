@@ -570,6 +570,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           return { ...currentState, draftPatchesByEpicId: {} };
         }
         if (!isRecord(persistedState)) return currentState;
+        if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopNewChatDrafts(persistedState, owner);
         if (!isRecord(persistedState.draftPatchesByEpicId)) return currentState;
         const scopedRaw = ownerScopedEntries(

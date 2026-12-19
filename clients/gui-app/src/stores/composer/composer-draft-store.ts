@@ -645,6 +645,29 @@ function recoverInterruptedDetaches(
   return detached;
 }
 
+function keepPendingPastes(
+  drafts: Partial<Record<string, DraftState>>,
+  current: ComposerDraftStore["drafts"],
+  scopedState: unknown,
+): void {
+  // A delayed legacy claim can finish after a paste. Only memory has
+  // the pending image and the selection around it.
+  if (
+    draftHome.kind === "local" &&
+    restoringPhoneDrafts() &&
+    hasDraftMap(scopedState)
+  ) {
+    for (const [key, heldDraft] of Object.entries(current)) {
+      if (
+        heldDraft !== undefined &&
+        JSON.stringify(scopedState.drafts[key]) ===
+          JSON.stringify(savedRow(heldDraft))
+      )
+        drafts[key] = heldDraft;
+    }
+  }
+}
+
 let phoneStorage: PhoneDraftStorage | null = null;
 
 function savedComposerRows(
@@ -1010,6 +1033,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             pendingSubmittedDraftDeletes: {},
           };
         }
+        if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopComposerDrafts(persistedState, owner);
         const scopedState = scopePersistedComposerState(persistedState, owner);
         const windowAnnotations = savedWindowAnnotations(persistedState, owner);
@@ -1042,22 +1066,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
-        // A delayed legacy claim can finish after a paste. Only memory has
-        // the pending image and the selection around it.
-        if (
-          draftHome.kind === "local" &&
-          restoringPhoneDrafts() &&
-          hasDraftMap(scopedState)
-        ) {
-          for (const [key, heldDraft] of Object.entries(currentState.drafts)) {
-            if (
-              heldDraft !== undefined &&
-              JSON.stringify(scopedState.drafts[key]) ===
-                JSON.stringify(savedRow(heldDraft))
-            )
-              drafts[key] = heldDraft;
-          }
-        }
+        keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
         if (phoneStorage !== null) {
@@ -1755,11 +1764,12 @@ function touchLocalComposerDraft(
   let draftId = "";
   useComposerDraftStore.setState((state) => {
     const held = ensureDraft(state.drafts, key);
-    const current =
-      held.draftId !== null && phoneStorage?.blocked(held.draftId)
-        ? detachedSubmittedRow(held)
-        : held;
-    draftId = current.draftId ?? mintSendableComposerDraftId();
+    const replacement =
+      held.draftId === null
+        ? null
+        : (phoneStorage?.replacementIfRetired(held.draftId) ?? null);
+    const current = replacement === null ? held : detachedSubmittedRow(held);
+    draftId = replacement ?? current.draftId ?? mintSendableComposerDraftId();
     return {
       drafts: {
         ...state.drafts,

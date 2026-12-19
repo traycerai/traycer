@@ -2322,6 +2322,38 @@ describe("DraftMirrorSession", () => {
     session.close();
   });
 
+  it("ignores a successful upsert that answers after close", async () => {
+    const draftId = "row-after-close";
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<{ readonly draft: DraftDocument }>();
+    const sink = createSink({
+      dirty: new Set(),
+      writes: [{ write: landingWrite(draftId, 4), generation: 1 }],
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 0, EMPTY_LIST_TOMBSTONES)),
+        delete: () => Promise.resolve({ deleted: true }),
+        upsert: () => {
+          started.resolve();
+          return response.promise;
+        },
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+    session.start();
+    const flushed = session.flush([draftId]);
+    await started.promise;
+    session.close();
+    response.resolve({ draft: landingDocument({ draftId, revision: 7 }) });
+    await flushed;
+    expect(sink.synced).toEqual([]);
+  });
+
   it("advances the committed upsert frontier before acknowledging deletion", async () => {
     const draftId = "late-success-after-delete";
     const heldRow = landingDocument({ draftId, revision: 4 });

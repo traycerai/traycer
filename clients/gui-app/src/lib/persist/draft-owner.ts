@@ -476,8 +476,10 @@ interface ComposerRecovery {
 }
 
 export interface PhoneDraftStorage extends StateStorage {
+  readonly keepUnsaved: () => boolean;
   readonly hydrated: (state: object, recovery: ComposerRecovery | null) => void;
   readonly blocked: (id: string) => boolean;
+  readonly replacementIfRetired: (id: string) => string | null;
   readonly settle: (id: string, retract: boolean, done: () => void) => void;
 }
 
@@ -502,6 +504,7 @@ export function phoneDraftStorage(
   const detached = new Set<string>();
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
+  let heldAtRead = false;
 
   function bind(lifetime: DraftOwnerLifetime): PhoneDraftJournal {
     if (active === lifetime && journal !== null) return journal;
@@ -612,6 +615,9 @@ export function phoneDraftStorage(
   }
 
   return {
+    // An ungranted read must not replace an in-memory edit with older bytes.
+    keepUnsaved: () =>
+      heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
     getItem: () => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (lifetime === null) return null;
@@ -621,6 +627,7 @@ export function phoneDraftStorage(
       claimPhoneRecordIfDue(local, recordKey, owner);
       let rows = readRows(owner);
       const queued = storage.unsaved;
+      heldAtRead = queued && !claimingPhoneDrafts;
       if (
         storage.recover(rows, claimingPhoneDrafts) ||
         (queued && claimingPhoneDrafts)
@@ -671,6 +678,12 @@ export function phoneDraftStorage(
     blocked: (id) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       return lifetime !== null && bind(lifetime).blocked(id);
+    },
+    replacementIfRetired: (id) => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      if (lifetime === null) return null;
+      const storage = bind(lifetime);
+      return storage.blocked(id) ? storage.replacement(id) : null;
     },
     settle: (id, retract, done) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
