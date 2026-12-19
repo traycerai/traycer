@@ -26,6 +26,13 @@ import {
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { objectAccess } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
+import {
+  holdReadsOf,
+  payloads,
+  resetSessionReads,
+  sessionReads,
+  sessionRequester,
+} from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -156,6 +163,7 @@ describe("useIndexArtifactContent on the index lane", () => {
   afterEach(() => {
     cleanup();
     disposeIndexLaneRig();
+    resetSessionReads();
     mocks.client = null;
   });
 
@@ -392,6 +400,90 @@ describe("useIndexArtifactContent on the index lane", () => {
         rig.lane.upsert([headEntry(OTHER_HEAD)]);
       });
       expect(objectAccess(reader, SHA)).toBe("refused");
+    });
+  });
+
+  describe("waiting for the answer a request waits for", () => {
+    async function retainedUnavailable() {
+      rig.lane.upsert([headEntry(HEAD)]);
+      const view = mountHook();
+      await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+      const shown = view.result.current;
+      if (shown?.state !== "shown") throw new Error("not shown");
+      act(() => {
+        rig.lane.upsert([headEntry(null)]);
+      });
+      expect(pinnedCoverage()).toBe("unavailable");
+      return shown.shown.reader;
+    }
+
+    it("settles only once an answer comes, and lets the answer say whether the object may be sent", async () => {
+      const reader = await retainedUnavailable();
+      let settled = false;
+      const waiting = reader
+        .awaitAnswer(SHA, new AbortController().signal)
+        .then(() => {
+          settled = true;
+        });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(settled).toBe(false);
+      act(() => {
+        rig.lane.upsert([headEntry(HEAD)]);
+      });
+      await waiting;
+
+      expect(settled).toBe(true);
+      expect(reader.maySend(SHA)).toBe(true);
+    });
+
+    it("settles at once when its signal aborts, and when nothing is waited for", async () => {
+      const reader = await retainedUnavailable();
+      const controller = new AbortController();
+      const waiting = reader.awaitAnswer(SHA, controller.signal);
+
+      controller.abort();
+      await waiting;
+
+      act(() => {
+        rig.lane.upsert([headEntry(HEAD)]);
+      });
+      await reader.awaitAnswer(SHA, new AbortController().signal);
+    });
+  });
+
+  describe("a read held across a replacement of the artifact", () => {
+    it("is dropped, whatever bytes it carries, when the id is answered again as another incarnation without content", async () => {
+      payloads.set(SHA, new TextEncoder().encode("<p>held</p>"));
+      mocks.client = sessionRequester(rig.questions.hostClient, sessionReads);
+      rig.lane.upsert([headEntry(HEAD)]);
+      const view = mountHook();
+      await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+      const shown = view.result.current;
+      if (shown?.state !== "shown") throw new Error("not shown");
+      const held = holdReadsOf(SHA);
+      const late = shown.shown.reader.readSpan(
+        SHA,
+        0,
+        8,
+        new AbortController().signal,
+      );
+      await held.received;
+
+      const replacement = entryOf("page", { kind: "html", createdAt: 2 });
+      act(() => {
+        rig.lane.upsert([
+          {
+            artifact: { ...replacement.artifact, layout: "folder" },
+            content: null,
+          },
+        ]);
+      });
+      held.open();
+
+      expect(await late).toEqual({ unavailable: "failed" });
     });
   });
 

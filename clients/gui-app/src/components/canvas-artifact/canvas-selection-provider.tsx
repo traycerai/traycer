@@ -38,7 +38,10 @@ import type {
   CanvasPageError,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
-import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import {
+  canvasQueryKeys,
+  canvasSourceAuthority,
+} from "@/lib/query-keys/canvas-query-keys";
 import type { CanvasBoardDocument } from "./canvas-board-document";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
@@ -239,7 +242,7 @@ export function CanvasSelectionProvider(
           ),
         )?.text ??
         null;
-      const adoptedText =
+      const adopted =
         beforeText === null
           ? null
           : await computeAdoptedText(
@@ -247,6 +250,12 @@ export function CanvasSelectionProvider(
               insertion.splices,
               insertion.sha256After,
             );
+      // Derived from text read under the frame's source: it stands only
+      // while the board is read under the same authority.
+      const adoptedText =
+        adopted === null
+          ? null
+          : { ...adopted, authority: canvasSourceAuthority(entry.source) };
       // Revalidate against the live frame: a replacement document that
       // mounted during the awaits above owns the registry now.
       const current = registry.get(insertion.boardPath);

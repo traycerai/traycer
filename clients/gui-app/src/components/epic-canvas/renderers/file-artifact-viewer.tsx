@@ -246,7 +246,7 @@ export function FileArtifactViewer(props: {
       if (
         route === "download" &&
         cloudDownload !== null &&
-        (await cloudDownload())
+        (await cloudDownload(lifetime.current ?? AbortSignal.abort()))
       )
         return;
       const blob =
@@ -403,7 +403,7 @@ function useCloudDownload(input: {
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
   readonly guard: ArtifactObjectGuard | null;
-}): (() => Promise<boolean>) | null {
+}): ((signal: AbortSignal) => Promise<boolean>) | null {
   const { guard, epicId } = input;
   const { sha256 } = input.object;
   const hostClient = useHostClientForHostId(input.hostId);
@@ -420,8 +420,12 @@ function useCloudDownload(input: {
   // Under a guard, an address is asked for only on the press's own answer
   // naming the object.
   const mayAsk = (): boolean => guard === null || guard.maySend(sha256);
-  return async () => {
-    if (!mayAsk()) return false;
+  return async (signal) => {
+    // A press made while the answer is still to come takes its route on
+    // that answer: never the bytes in its place, which would read a whole
+    // recording into memory.
+    await guard?.awaitAnswer(sha256, signal);
+    if (signal.aborted || !mayAsk()) return false;
     const minted = await mintAddress(client, { epicId, sha256 }, mayAsk);
     // The host may answer this request together with another viewer's
     // identical one, sent under that viewer's answer: the address is handed

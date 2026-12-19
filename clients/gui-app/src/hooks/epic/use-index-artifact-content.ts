@@ -388,6 +388,10 @@ function createIndexContentReader(input: {
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
       maySend,
       waits,
+      awaitAnswer: async (sha256, signal) => {
+        if (waits(sha256))
+          await liveAnswerNames(session, artifactId, sha256, signal);
+      },
       holds: authorityHolds,
     },
     setHandedOut: (next) => {

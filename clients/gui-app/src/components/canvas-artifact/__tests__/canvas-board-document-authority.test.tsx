@@ -14,6 +14,7 @@ import { CanvasCommentPins } from "@/components/canvas-artifact/canvas-comments"
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { useCanvasBoardDocument } from "@/components/canvas-artifact/use-canvas-board-document";
 import { createAppQueryClient } from "@/lib/query-client";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import {
   fenceArtifactReadSpan,
   type ArtifactReadSpan,
@@ -253,6 +254,69 @@ describe("<CanvasCommentPins /> across a change of reader", () => {
     release();
     await waitFor(() => {
       expect(mocks.pinSources.at(-1)).toBe(SECOND);
+    });
+  });
+
+  describe("text adopted in place", () => {
+    const ADOPTED = "<p>adopted</p>";
+
+    /** The board served at `SHA`, with `ADOPTED` as the text its document adopted under `source`. */
+    function adoptedUnder(source: SandboxSource) {
+      return {
+        source,
+        sha256: SHA,
+        adoptedText: {
+          sha256: SHA,
+          text: ADOPTED,
+          authority: canvasSourceAuthority(source),
+        },
+      };
+    }
+
+    it("is no longer the pins' or the index's text once the board is read through another reader, and is again the new reader's text once it loads", async () => {
+      mocks.threads = [boardThread];
+      const first = readerOf(FIRST, true);
+      const second = readerOf(SECOND, true);
+      registry.update(BOARD, adoptedUnder(sourceOf(first)));
+      mountPins();
+      await waitFor(() => {
+        expect(mocks.pinSources.at(-1)).toBe(ADOPTED);
+      });
+      expect(registry.getAdoptedTexts().get(BOARD)).toBe(ADOPTED);
+
+      const release = second.hold();
+      act(() => {
+        registry.update(BOARD, { source: sourceOf(second) });
+      });
+      await waitFor(() => {
+        expect(second.reads()).toBe(1);
+      });
+
+      expect(mocks.pinSources.at(-1)).toBeNull();
+      expect(registry.getAdoptedTexts().has(BOARD)).toBe(false);
+      release();
+      await waitFor(() => {
+        expect(mocks.pinSources.at(-1)).toBe(SECOND);
+      });
+    });
+
+    it("stays the text while the board is read through the same reader", async () => {
+      mocks.threads = [boardThread];
+      const first = readerOf(FIRST, true);
+      registry.update(BOARD, adoptedUnder(sourceOf(first)));
+      mountPins();
+      await waitFor(() => {
+        expect(mocks.pinSources.at(-1)).toBe(ADOPTED);
+      });
+
+      act(() => {
+        registry.update(BOARD, {
+          source: { ...sourceOf(first), resolveOutsideReference: () => null },
+        });
+      });
+
+      expect(mocks.pinSources.at(-1)).toBe(ADOPTED);
+      expect(registry.getAdoptedTexts().get(BOARD)).toBe(ADOPTED);
     });
   });
 

@@ -785,6 +785,58 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     });
   });
 
+  describe("a canvas replaced under the same id by another canvas", () => {
+    /** The same placement, answered as a canvas created at another time. */
+    function replacement(content: EpicIndexContentRefs | null) {
+      const [plan, board] = placement(content, AT_DESIGNS);
+      return [
+        plan,
+        { ...board, artifact: { ...board.artifact, createdAt: 2 } },
+      ];
+    }
+
+    it("inherits nothing of the old head: it names its own content as unavailable, and a read held across the replacement is cancelled with the editor", async () => {
+      const first = await showBoards();
+      const held = holdReadsOf(SHA_A);
+      const late = read(first, SHA_A).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await held.received;
+
+      act(() => {
+        rig.lane.upsert(replacement(null));
+      });
+      held.open();
+
+      expect(
+        await screen.findByText("Its content can't be shown here yet."),
+      ).toBeTruthy();
+      expect(screen.getByText("board")).toBeTruthy();
+      expect(screen.queryByTestId("canvas-editor")).toBeNull();
+      expect(mocks.editorUnmounts).toBe(1);
+      const cancelled = await late;
+      expect(cancelled instanceof Error ? cancelled.name : null).toBe(
+        "AbortError",
+      );
+    });
+
+    it("draws the replacement's own head once it is answered", async () => {
+      await showBoards();
+      act(() => {
+        rig.lane.upsert(replacement(null));
+      });
+      await screen.findByText("Its content can't be shown here yet.");
+
+      act(() => {
+        rig.lane.upsert(replacement(confirmedHead({ [B_PATH]: SHA_B }, 2)));
+      });
+
+      await screen.findByTestId("canvas-editor");
+      expect(latestEditor().boardFiles).toEqual(new Set([B_PATH]));
+    });
+  });
+
   describe("a board first read while the answer is unavailable but retains the head", () => {
     async function retainHeadUnavailable(): Promise<ArtifactSource> {
       const source = await showBoards();
@@ -842,28 +894,28 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     });
   });
 
-  describe("a board whose address is longer than the sandbox serves", () => {
+  describe("a board at an address longer than the sandbox serves", () => {
     const FOLDER = "x".repeat(62);
     const LONG_AT = {
       parentId: "plan",
       relativePath: Array.from({ length: 16 }, () => FOLDER).join("/"),
     };
     // `plan/` and the 16 folders: a folder the sandbox serves, but not with
-    // `boards/overview.html` under it.
+    // `boards/overview.html` or `images/diagram.png` under it.
     const FOLDER_PATH = `plan/${LONG_AT.relativePath}`;
 
-    it("gives no source for it, while a board whose address fits still has one", async () => {
+    it("still gives board documents and image notes their source: only a board's frame drops it", async () => {
       expect(FOLDER_PATH.length).toBeLessThanOrEqual(1024);
       expect(`${FOLDER_PATH}/boards/overview.html`.length).toBeGreaterThan(
         1024,
       );
-      expect(`${FOLDER_PATH}/a.html`.length).toBeLessThanOrEqual(1024);
+      expect(`${FOLDER_PATH}/images/diagram.png`.length).toBeGreaterThan(1024);
       rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), LONG_AT));
       mountCanvas();
       await screen.findByTestId("canvas-editor");
 
-      expect(latestEditor().sourceForBoard("boards/overview.html")).toBeNull();
-      expect(boardSource("a.html").treePath).toBe(FOLDER_PATH);
+      expect(boardSource("boards/overview.html").treePath).toBe(FOLDER_PATH);
+      expect(boardSource("images/diagram.png").treePath).toBe(FOLDER_PATH);
     });
   });
 

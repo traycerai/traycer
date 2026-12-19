@@ -1820,14 +1820,35 @@ function guardOver(
   initial: { maySend: boolean; waits: boolean; holds: boolean },
 ) {
   const state = { ...initial };
+  // While set, `awaitAnswer` waits for it, as a request does for an answer
+  // still to come.
+  let answer: Promise<void> | null = null;
   const guard: ArtifactObjectGuard = {
     scope: "guard-scope",
     client,
     maySend: () => state.maySend,
     waits: () => state.waits,
+    awaitAnswer: (_sha256, signal) =>
+      new Promise<void>((resolve) => {
+        if (answer === null) {
+          resolve();
+          return;
+        }
+        void answer.then(resolve);
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      }),
     holds: () => state.holds,
   };
-  return { guard, state };
+  /** Makes the answer wait until the returned `settle` is called. */
+  const awaitAnswerLater = (): (() => void) => {
+    const pending = Promise.withResolvers<void>();
+    answer = pending.promise;
+    return () => {
+      answer = null;
+      pending.resolve();
+    };
+  };
+  return { guard, state, awaitAnswerLater };
 }
 
 function switchableGuard(initial: {
@@ -1886,6 +1907,78 @@ describe("<FileArtifactViewer /> under an object guard", () => {
 
   afterEach(() => {
     resetHostConnectionRegistryForTest();
+  });
+
+  describe("a Download pressed while the guard's answer is still to come", () => {
+    function pressed() {
+      const downloadUrl = nativeDownloadShell();
+      mocks.urlAnswer = () =>
+        Promise.resolve({
+          kind: "url",
+          url: SIGNED,
+          expiresAt: Date.now() + 60_000,
+        });
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: true,
+        holds: true,
+      });
+      const settle = guarded.awaitAnswerLater();
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+        readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      return { downloadUrl, guarded, settle, view };
+    }
+
+    it("asks for the address once the answer names the object and downloads it natively, reading no bytes", async () => {
+      const { downloadUrl, guarded, settle } = pressed();
+      expect(mocks.urlRequests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(1);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+    });
+
+    it("asks for no address and says it could not save when the answer refuses the object", async () => {
+      const { downloadUrl, guarded, settle } = pressed();
+
+      guarded.state.waits = false;
+      guarded.state.holds = false;
+      settle();
+
+      expect(await screen.findByText(SAVE_ERROR)).toBeTruthy();
+      expect(mocks.urlRequests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("asks for nothing and downloads nothing when the viewer closes while waiting", async () => {
+      const { downloadUrl, guarded, settle, view } = pressed();
+
+      view.unmount();
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      await act(() => {
+        settle();
+        return Promise.resolve();
+      });
+
+      expect(mocks.urlRequests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
   });
 
   it("sends no address request for a Download while the guard refuses new requests, and saves the bytes instead", async () => {
