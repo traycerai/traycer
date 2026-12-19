@@ -238,6 +238,7 @@ test("Add a bot refocuses the empty draft and opens another after it has text", 
     window.__threadMarkProbe?.frontTileId(),
   );
   expect(secondDraft).not.toBe(firstDraft);
+  await expect(front).toContainText("New bot");
   expect(await openTileIds(page)).toEqual(
     expect.arrayContaining([firstDraft, secondDraft]),
   );
