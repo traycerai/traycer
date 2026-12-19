@@ -106,7 +106,7 @@ import {
   type StagedSandboxRunner,
 } from "@/components/composer/use-staged-sandbox-send";
 import {
-  mintPendingSandboxTerminalTile,
+  placePendingSandboxTerminalTile,
   type TerminalLaunchTarget,
 } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { chatForkTargetSupport } from "@/components/chat/chat-fork-target";
@@ -5001,17 +5001,19 @@ function PendingStagedSendItem(props: {
         target: TerminalLaunchTarget,
         provenance: NestedFocusProvenance,
       ) => {
-        const { placement } = openTileReportingPlacement(
-          tileIntent(
-            mintPendingSandboxTerminalTile({ ...target, epicId }, send.id),
-            { tabId: props.tabId },
-            "explicit",
-            "direct_ui",
-          ),
-          provenance,
-        );
-        return (
-          placement.kind === "created" || placement.kind === "focused-existing"
+        return placePendingSandboxTerminalTile(
+          { ...target, epicId },
+          send.id,
+          (ref) => {
+            const { placement } = openTileReportingPlacement(
+              tileIntent(ref, { tabId: props.tabId }, "explicit", "direct_ui"),
+              provenance,
+            );
+            return (
+              placement.kind === "created" ||
+              placement.kind === "focused-existing"
+            );
+          },
         );
       },
     }),
@@ -5232,7 +5234,6 @@ function usePendingTerminalSandbox(
   stage: StagedSandbox | null,
   owned: boolean,
 ): {
-  readonly hostId: string | null;
   readonly ready: boolean;
   readonly confirmedStart: () => ConfirmedClaim | null;
   readonly environment: PendingSendFacts;
@@ -5245,7 +5246,6 @@ function usePendingTerminalSandbox(
     sendId !== null &&
     send?.epicConfirmed === true &&
     sandboxId !== null;
-  const hostId = stage?.createdHostId ?? null;
   const sandboxRow = useWatchedSandboxRow(
     watching ? sandboxId : null,
     surfaceKey,
@@ -5264,11 +5264,24 @@ function usePendingTerminalSandbox(
   }, [refetchSandboxes, watching]);
   // An endpoint alone cannot open a terminal. The row and handoff must agree.
   return {
-    hostId,
     ready: watching && stage?.phase === "handoff" && sandboxRow.ready,
     environment: sandboxRow.environment,
     confirmedStart: sandboxRow.confirmedStart,
   };
+}
+
+function isCurrentTerminalHandoff(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): boolean {
+  const live = readStagedSandbox(surfaceKey);
+  return (
+    stage?.phase === "handoff" &&
+    live?.phase === "handoff" &&
+    live.clientRequestId === stage.clientRequestId &&
+    live.createdSandboxId === stage.createdSandboxId &&
+    live.createdHostId === stage.createdHostId
+  );
 }
 
 /**
@@ -5284,32 +5297,37 @@ function useOpenTerminalWhenUp(
   const userId = send?.userId ?? null;
   const surfaceKey = sendId === null ? "" : pendingSendSurfaceKey(sendId);
   const owned = usePendingTerminalOwnership(sendId, userId, surfaceKey);
-  const { hostId, ready, environment, confirmedStart } =
-    usePendingTerminalSandbox(send, stage, owned);
+  const { ready, environment, confirmedStart } = usePendingTerminalSandbox(
+    send,
+    stage,
+    owned,
+  );
   const terminalReady = ready && openTerminal !== null;
   useEffect(() => {
     if (!terminalReady || sendId === null || confirmedStart() === null) return;
     const { sends } = usePendingSandboxSendStore.getState();
     if (!Object.hasOwn(sends, sendId)) return;
     const current = sends[sendId];
-    const currentStage = readStagedSandbox(surfaceKey);
+    if (!isCurrentTerminalHandoff(surfaceKey, stage)) return;
     const decision = transitionPendingSend(
-      pendingSendState(current, stageBlocker(currentStage)),
+      pendingSendState(current, stageBlocker(stage)),
       "observe",
       pendingSandboxSendFacts(sendId, {
         ...environment,
         clientReady: true,
-        stageStatus: currentStage?.phase ?? "missing",
-        stageCurrent:
-          currentStage?.createdHostId === hostId &&
-          currentStage.phase === "handoff",
+        stageStatus: "handoff",
+        stageCurrent: true,
       }),
     );
     if (!decision.effects.includes("open-terminal")) return;
     // Readiness may resume a persisted ask; it is not a new button click.
-    if (openTerminal("automatic")) completePendingSandboxTerminal(sendId);
+    if (
+      openTerminal("automatic") &&
+      isCurrentTerminalHandoff(surfaceKey, stage)
+    )
+      completePendingSandboxTerminal(sendId);
   }, [
-    hostId,
+    stage,
     openTerminal,
     environment,
     confirmedStart,

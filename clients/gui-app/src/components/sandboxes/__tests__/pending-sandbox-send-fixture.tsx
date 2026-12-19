@@ -42,6 +42,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   GuiHarnessOption,
@@ -903,22 +904,6 @@ export const sandboxListState = {
   pending: false,
   failed: false,
 };
-
-vi.mock("@/components/epic-canvas/sidebar/new-terminal-tile-ref", () => ({
-  mintNewEpicTerminalTile: (target: {
-    readonly hostId: string;
-    readonly cwd: string;
-  }) => ({ type: "terminal", hostId: target.hostId, cwd: target.cwd }),
-  mintPendingSandboxTerminalTile: (
-    target: { readonly hostId: string; readonly cwd: string },
-    sendId: string,
-  ) => ({
-    type: "terminal",
-    hostId: target.hostId,
-    cwd: target.cwd,
-    sendId,
-  }),
-}));
 
 vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
@@ -1902,6 +1887,7 @@ beforeEach(() => {
   mocks.createChatMissingAttachmentRetry = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();
+  mocks.terminalPlaced = true;
   mocks.createSandbox.mockReset();
   mocks.stopSandbox.mockReset();
   toastSpies.show.mockClear();
@@ -2002,6 +1988,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetEpicTerminalDurableCreatesForTests();
+  useEpicCanvasStore.setState({
+    pendingCreateTerminalIdentities: new Set<string>(),
+  });
   mocks.useRuntimeBinding = false;
   mocks.hostClient = null;
   useAuthStore.getState().setSignedOut();

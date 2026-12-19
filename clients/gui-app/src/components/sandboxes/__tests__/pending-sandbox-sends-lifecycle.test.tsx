@@ -171,6 +171,7 @@ import {
 } from "../pending-sandbox-sends";
 
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
+import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -2766,9 +2767,9 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     mount();
     await settleAsyncWork();
 
+    expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
     expect(mocks.openTile).toHaveBeenCalledTimes(1);
     expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
-    expect(createChatCalls()).toEqual([]);
 
     mocks.terminalPlaced = true;
     answerSandboxRows([row], FRESH + 1);
@@ -2778,7 +2779,37 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID],
     ).toBeUndefined();
-    expect(createChatCalls()).toEqual([]);
+    expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+      { request: { hostId: SANDBOX_HOST }, status: "accepted" },
+    ]);
+  });
+
+  it("does not open a ready terminal target after this send's stage is replaced post-render", async () => {
+    await mountWaitingOnSettings("terminal");
+    const rows = [
+      ...mocks.sandboxes,
+      sandboxSummaryFixture({
+        id: "newer-sandbox-id",
+        hostId: TASK_PIN_HOST,
+        state: "awake",
+        guestConfigured: false,
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+    mocks.listSandboxes.mockResolvedValue(listAnswers(rows));
+    answerSandboxRows(rows, FRESH + 1);
+    answerReadySettings();
+    mocks.afterSettingsRender = () => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        createdSandboxId: "newer-sandbox-id",
+        createdHostId: TASK_PIN_HOST,
+      });
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(TASK_PIN_HOST);
   });
 
   it.each(BLOCKERS)(
