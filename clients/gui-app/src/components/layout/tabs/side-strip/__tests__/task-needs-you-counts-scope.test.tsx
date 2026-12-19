@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { TaskNeedsYouCountsScope } from "../task-needs-you-counts-scope";
@@ -50,6 +52,94 @@ describe("TaskNeedsYouCountsScope", () => {
     cleanup();
     coolAllEpics();
     useCloudNotificationsStore.getState().reset();
+  });
+
+  it("counts a missing-parent team ask when its provisional row retires, and clears it when restored", async () => {
+    const epicId = "team-task";
+    const chatId = "chat-team-ask";
+    const chat = chatProjection(chatId, {
+      title: "Team bot",
+      parentId: "not-arrived-parent",
+      userId: "owner-1",
+      hostId: "host-a",
+    });
+    warmEpic(epicId, [chat]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error("the team task did not open");
+    const chatRecords = { byId: { [chatId]: chat }, allIds: [chatId] };
+    const status: ChatMigrationResult = {
+      runId: 0,
+      quiet: false,
+      outcome: "done",
+      reason: null,
+      kindlessAreUpdating: false,
+      chatCreateReadiness: "ready",
+      uncheckedChatIds: [],
+      setAsideChatIds: [],
+      counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+    };
+    act(() => {
+      handle.store.setState({
+        ordinaryTeamCensusHostId: "host-a",
+        chatRecords,
+        recordStandIns: {
+          pendingChatIds: [chatId],
+          provisionalChatSourceHosts: {},
+        },
+        chatRecordListAuthoritative: true,
+        hostTransportStatus: "open",
+        snapshotLoaded: true,
+        accessLost: false,
+        permissionRole: "editor",
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: status,
+          lastFinished: status,
+        },
+      });
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "team-ask",
+            at: 1000,
+            epicId,
+            entry: { kind: "approval.requested", agentTitle: "Team bot" },
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+    });
+
+    const readings: Array<number | null> = [];
+    const observe = (observedEpicId: string, count: number | null): void => {
+      if (observedEpicId === epicId) readings.push(count);
+    };
+    render(<ReadingList epicIds={[epicId]} observe={observe} />);
+    await waitFor(() => expect(readings).toEqual([null]));
+
+    const chats = handle.store.getState().chats;
+    const records = handle.store.getState().chatRecords;
+    act(() => {
+      handle.store.setState({ recordStandIns: EMPTY_RECORD_STAND_INS });
+    });
+    await waitFor(() => expect(readings.at(-1)).toBe(1));
+
+    act(() => {
+      handle.store.setState({
+        recordStandIns: {
+          pendingChatIds: [chatId],
+          provisionalChatSourceHosts: {},
+        },
+      });
+    });
+    await waitFor(() => expect(readings.at(-1)).toBeNull());
+
+    expect(handle.store.getState().chats).toBe(chats);
+    expect(handle.store.getState().chatRecords).toBe(records);
+    expect(handle.store.getState().chatMigration.result).toBe(status);
   });
 
   it("commits one conversation when a task enters, leaves, or swaps within the list", async () => {

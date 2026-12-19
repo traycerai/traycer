@@ -1,8 +1,17 @@
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  answeredDestroyState,
+  recordAnsweredDestroyState,
+} from "../record-answered-destroy-state";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import {
   recordSandboxRowAnswer,
@@ -19,6 +28,116 @@ function listIn(state: "awake" | "stopped"): SandboxListFetchResult {
     response: { sandboxes: [sandboxSummaryFixture({ hostId: "box", state })] },
   };
 }
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: userId + "@example.test" },
+      { userId, username: userId },
+      [],
+    );
+}
+
+it("orders a shared list retry after a Destroy answer and a setup return in the same millisecond", async () => {
+  const client = new QueryClient();
+  // A Destroy cancels its own client's list. Keep the shared read in flight.
+  const writer = new QueryClient();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(123_456);
+  onTestFinished(() => {
+    clock.mockRestore();
+    client.clear();
+    writer.clear();
+    useAuthStore.getState().setSignedOut();
+  });
+  signIn("user-a");
+  const row = sandboxSummaryFixture({
+    hostId: "retry-box",
+    guestConfigured: true,
+    phase: "ready",
+  });
+  const first = Promise.withResolvers<SandboxListFetchResult>();
+  const second = Promise.withResolvers<SandboxListFetchResult>();
+  const retried = Promise.withResolvers<void>();
+  const listSandboxes = vi
+    .fn<() => Promise<SandboxListFetchResult>>()
+    .mockReturnValueOnce(first.promise)
+    .mockImplementationOnce(() => {
+      retried.resolve();
+      return second.promise;
+    });
+  const before = sandboxListReadBoundary();
+  const options = {
+    ...sandboxListQueryOptions({ listSandboxes }, "user-a", true),
+    retry: 1,
+    retryDelay: 0,
+  };
+  const read = client.fetchQuery(options);
+  const observer = new QueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => undefined);
+  onTestFinished(unsubscribe);
+  expect(listSandboxes).toHaveBeenCalledTimes(1);
+  expect(sandboxListReadBoundary()).toBe(before + 1);
+
+  recordAnsweredDestroyState(
+    writer,
+    null,
+    { ...row, state: "destroying" },
+    () => true,
+  );
+  observeSandboxSetup([offlineSandboxHost(row.hostId)], new Set());
+  observeSandboxSetup([sandboxHostEntry(row.hostId, null)], new Set());
+  expect(setupFor(row.hostId)?.since).toBe(before + 1);
+  first.resolve({ kind: "network-error", detail: "offline" });
+  await retried.promise;
+  expect(sandboxListReadBoundary()).toBe(before + 2);
+  expect(answeredDestroyState(row.hostId)).toBe("destroying");
+  expect(setupFor(row.hostId)?.stamp).toBeUndefined();
+
+  const response = { sandboxes: [row] };
+  second.resolve({ kind: "ok", response });
+  expect(await read).toBe(response);
+  expect(observer.getCurrentResult().data).toBe(response);
+  expect(sandboxListReadSentAt(response)).toBe(123_456);
+  expect(sandboxListReadSequence(response)).toBe(before + 2);
+  expect(setupFor(row.hostId)?.stamp).toBe(before + 2);
+  expect(answeredDestroyState(row.hostId)).toBeNull();
+});
+
+it.each(["switch", "round trip"] as const)(
+  "retires a sandbox list retry across an account %s during backoff",
+  async (change) => {
+    signIn("user-a");
+    const client = new QueryClient();
+    onTestFinished(() => {
+      client.clear();
+      useAuthStore.getState().setSignedOut();
+    });
+    const listSandboxes = vi
+      .fn<() => Promise<SandboxListFetchResult>>()
+      .mockResolvedValueOnce({ kind: "network-error", detail: "offline" })
+      .mockResolvedValue(listIn("awake"));
+    const options = sandboxListQueryOptions({ listSandboxes }, "user-a", true);
+    const before = sandboxListReadBoundary();
+    const result = await client.fetchQuery({
+      ...options,
+      retry: 1,
+      retryDelay: () => {
+        signIn("user-b");
+        if (change === "round trip") signIn("user-a");
+        return 0;
+      },
+    });
+
+    expect(listSandboxes).toHaveBeenCalledTimes(1);
+    expect(result).toBeNull();
+    expect(sandboxListReadBoundary()).toBe(before + 1);
+    expect(setupFor("box")).toBeUndefined();
+    if (change === "switch") signIn("user-a");
+    const fresh = await client.fetchQuery({ ...options, staleTime: 0 });
+    expect(fresh?.sandboxes[0]?.state).toBe("awake");
+  },
+);
 
 it("keeps an account's list read when another account's read starts and answers first", async () => {
   const client = new QueryClient();
@@ -47,15 +166,6 @@ it.each(["another account", "sign-out"])(
       useSetupAfter.setState(new Map(), true);
       useAuthStore.getState().setSignedOut();
     });
-    const signIn = (userId: string) => {
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          { userId, userName: userId, email: userId + "@example.test" },
-          { userId, username: userId },
-          [],
-        );
-    };
     signIn("user-a");
     const held = Promise.withResolvers<SandboxListFetchResult>();
     const started = Promise.withResolvers<void>();

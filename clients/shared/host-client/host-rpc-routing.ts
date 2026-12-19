@@ -665,6 +665,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.connectorProposal": "target-host",
   "chat.triggerProposal": "target-host",
   "chat.give": "target-host",
+  "chat.codexGoal": "target-host",
   "chat.prestartRuntime": "target-host",
   "chat.fallback.cancel": "target-host",
   "chat.fallback.chooseTarget": "target-host",
@@ -767,6 +768,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.members.seats": "account-wide",
   "environment.members.setRole": "account-wide",
   "environment.move.accept": "target-host",
+  "environment.move.execute": "target-host",
   "environment.move.plan": "target-host",
   "environment.move.stage": "target-host",
   "environment.move.start": "target-host",
@@ -913,6 +915,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // A pair's page follows the feed it resumes: the same peer serves both.
   "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
+  "host.effectiveSettings.read": "target-host",
   "host.factory.dashboard.get": "target-host",
   "host.factory.dashboard.reset": "target-host",
   "host.factory.metrics": "target-host",

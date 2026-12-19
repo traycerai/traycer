@@ -696,6 +696,7 @@ describe("a canvas drop written back into the full order (4.7)", () => {
 
     expect(next.dock).toEqual([
       "todo",
+      "goal",
       "runningAgents",
       "changedFiles",
       "background",
@@ -778,6 +779,7 @@ describe("normalizeArrangement", () => {
 
     expect(arrangement.dock).toEqual([
       "todo",
+      "goal",
       "changedFiles",
       "runningAgents",
       "background",
@@ -988,10 +990,34 @@ describe("resolvePersistedArrangement", () => {
 
     expect(arrangement.dock).toEqual([
       "todo",
+      "goal",
       "background",
       "sandboxes",
       "changedFiles",
       "runningAgents",
+    ]);
+  });
+
+  // A dock order stored before Goal was a member: Goal follows Todo wherever
+  // the person put Todo, here at the end rather than at Goal's canonical slot.
+  it("puts Goal directly after Todo in a person's own dock order", () => {
+    const arrangement = resolvePersistedArrangement({
+      dock: [
+        "changedFiles",
+        "runningAgents",
+        "background",
+        "sandboxes",
+        "todo",
+      ],
+    });
+
+    expect(arrangement.dock).toEqual([
+      "changedFiles",
+      "runningAgents",
+      "background",
+      "sandboxes",
+      "todo",
+      "goal",
     ]);
   });
 
@@ -1004,6 +1030,7 @@ describe("resolvePersistedArrangement", () => {
       "background",
       "sandboxes",
       "todo",
+      "goal",
       "changedFiles",
       "runningAgents",
     ]);

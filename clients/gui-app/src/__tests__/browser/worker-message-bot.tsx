@@ -418,6 +418,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: [],

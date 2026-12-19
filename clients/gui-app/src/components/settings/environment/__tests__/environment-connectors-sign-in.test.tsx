@@ -1015,14 +1015,19 @@ describe("Connector sign-in", () => {
     );
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const catalogueRow = (await screen.findAllByRole("listitem")).find(
-      (row) =>
-        row.textContent.includes(entry.name) &&
-        within(row).queryByRole("button", { name: "Connect" }) !== null,
-    );
-    if (catalogueRow === undefined) {
-      throw new Error("GitHub catalogue row was hidden by the custom URL.");
-    }
+    const catalogueRow = await waitFor(() => {
+      const found = screen
+        .getAllByRole("listitem")
+        .find(
+          (row) =>
+            row.textContent.includes(entry.name) &&
+            within(row).queryByRole("button", { name: "Connect" }) !== null,
+        );
+      if (found === undefined) {
+        throw new Error("GitHub catalogue row was hidden by the custom URL.");
+      }
+      return found;
+    });
     fireEvent.click(
       within(catalogueRow).getByRole("button", { name: "Connect" }),
     );

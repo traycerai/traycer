@@ -165,26 +165,29 @@ describe("where the Skills page opens", () => {
     expect(screen.queryByText("acme-notes")).toBeNull();
   });
 
-  it("opens on the bot chosen last when Settings is left and opened again, with the sidebar's Environment picker on the bot's environment", async () => {
+  it("reopens on the bot chosen last within the active environment when Settings is reopened on that environment", async () => {
     const user = userEvent.setup();
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
-    await findListRow("own-notes");
-    await pickInPicker(user, "Personal", "Scribe");
     await findListRow("acme-notes");
+    await pickInPicker(user, "Acme", "Scribe");
+    await screen.findByRole("button", { name: /^Scribe/ });
     cleanup();
     resetTeamPageHarness();
-    useSettingsEnvironmentPickStore.setState({ pick: null });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
 
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
 
     const bot = await screen.findByRole("button", { name: /^Scribe/ });
     expect(bot.textContent).toContain("Acme");
     expect(await findListRow("acme-notes")).toBeTruthy();
-    await waitFor(() => {
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "team",
-        environmentId: ENVIRONMENT_ID,
-      });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: ENVIRONMENT_ID,
     });
   });
 });
@@ -214,6 +217,10 @@ describe("a bot pick stored by an earlier build", () => {
         name: "Scribe",
         ...extra,
         environment: ACME_PLACE,
+      });
+      // The page shows only the sidebar's environment, which the pick names.
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: ENVIRONMENT_ID },
       });
 
       mountSkillsPageInApp(shell, "admin");
@@ -486,8 +493,8 @@ describe("a bot picked from its sub-heading", () => {
   });
 });
 
-describe("the page and the sidebar's Environment picker", () => {
-  it("moves the page to the environment the sidebar's picker is changed to", async () => {
+describe("the page and the sidebar's active Environment", () => {
+  it("moves the page to the environment the sidebar's active pick is changed to", async () => {
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
     await findListRow("own-notes");
 
@@ -504,8 +511,11 @@ describe("the page and the sidebar's Environment picker", () => {
     );
   });
 
-  it("shows Personal, and leaves the sidebar's picker on the computer chosen, when it is put on a computer that has not moved its settings", async () => {
+  it("renders local provider skills instead of Personal's cloud Skill Store on a Local pick, without changing the sidebar pick", async () => {
     useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
     await findListRow("acme-notes");
     const computer = {
@@ -518,27 +528,27 @@ describe("the page and the sidebar's Environment picker", () => {
       useSettingsEnvironmentPickStore.getState().setPick(computer);
     });
 
-    expect(await findListRow("own-notes")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Personal" })).toBeTruthy();
+    expect(screen.queryByText("own-notes")).toBeNull();
+    expect(screen.queryByText("acme-notes")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Personal" })).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
   });
 
-  it("moves the sidebar's picker to Personal when the page opens while it is on a computer that has not moved its settings", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
-    });
+  it("keeps the sidebar on the Local computer when Skills opens while on a Local pick", () => {
+    const computer = {
+      kind: "local",
+      hostId: "host-old",
+      hostName: "Old laptop",
+    } as const;
+    useSettingsEnvironmentPickStore.setState({ pick: computer });
 
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
 
-    expect(await findListRow("own-notes")).toBeTruthy();
-    await waitFor(() => {
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "personal",
-      });
-    });
+    expect(screen.queryByText("own-notes")).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(computer);
   });
 
-  it("shows the environment itself, and not a task in it, when the sidebar's picker is changed", async () => {
+  it("resets a task sub-scope back to the new environment itself when the sidebar environment changes", async () => {
     useSkillsPickStore.setState({
       pick: {
         kind: "task",
@@ -553,30 +563,53 @@ describe("the page and the sidebar's Environment picker", () => {
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()
-        .setPick({ kind: "local", hostId: "host-old", hostName: "Old laptop" });
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
 
-    expect(
-      await screen.findByRole("button", { name: "Personal" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Acme" })).toBeTruthy();
     expect(useSkillsPickStore.getState().pick).toEqual(
-      environmentPick(PERSONAL_PLACE),
+      environmentPick(ACME_PLACE),
     );
   });
 
-  it("starts afresh for another account: the sidebar's picker follows what that account last picked on the page", async () => {
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+  it("leaves a task's cloud skills when the sidebar moves to a Local computer", async () => {
+    useSkillsPickStore.setState({
+      pick: {
+        kind: "task",
+        taskId: "task-journal",
+        name: "Journal",
+        environment: PERSONAL_PLACE,
+      },
+    });
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
-    await findListRow("acme-notes");
-    await waitFor(() => {
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "team",
-        environmentId: ENVIRONMENT_ID,
+    await screen.findByRole("button", { name: /^Journal/ });
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "host-old",
+        hostName: "Old laptop",
       });
     });
 
-    // What the account switch brings: the other account's remembered pick
-    // on the page, and its own picker choice (none yet) in the sidebar.
+    expect(screen.queryByText("own-notes")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Personal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Journal/ })).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: "host-old",
+      hostName: "Old laptop",
+    });
+  });
+
+  it("follows the new account's default Personal environment on account switch without cross-environment sidebar mutation", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+    await findListRow("acme-notes");
+
     act(() => {
       useAuthStore.setState({
         profile: {
@@ -586,18 +619,43 @@ describe("the page and the sidebar's Environment picker", () => {
         },
         contextMetadata: { userId: "user-other", username: "other" },
       });
-      useSkillsPickStore.setState({ pick: environmentPick(PERSONAL_PLACE) });
+      useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
       useSettingsEnvironmentPickStore.setState({ pick: null });
     });
 
     expect(
       await screen.findByRole("button", { name: "Personal" }),
     ).toBeTruthy();
-    await waitFor(() => {
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "personal",
-      });
+    expect(await findListRow("own-notes")).toBeTruthy();
+  });
+
+  it("shows New skills only once the sidebar team is resolved", async () => {
+    useSkillsPickStore.setState({ pick: null });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-unnamed" },
     });
+    mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
+
+    expect(
+      await screen.findByText("These settings are no longer available."),
+    ).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-unnamed",
+    });
+    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "New skills in Acme Self-evolving",
+      }),
+    ).toBeTruthy();
   });
 });
 
@@ -635,7 +693,6 @@ describe("a Review from the bell", () => {
     });
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    // The review dialog hides the page behind it from assistive tech, not from the person.
     expect(
       screen.getByRole("button", { name: "Acme", hidden: true }),
     ).toBeTruthy();

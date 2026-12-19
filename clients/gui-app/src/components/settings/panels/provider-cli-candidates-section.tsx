@@ -1544,6 +1544,7 @@ function VersionMenuTrigger({
             refusedVersions={data.refusedVersions}
             runningMacos={data.runningMacos}
             hostId={hostId}
+            environmentPin={null}
           />
         )}
       </PopoverContent>

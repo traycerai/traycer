@@ -30,6 +30,7 @@ import {
   resetTeamPageHarness,
   admitCurrentUserToTeamWindow,
   hostIdsOf,
+  registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
@@ -152,6 +153,7 @@ async function mountPage(
     );
   });
   admitCurrentUserToTeamWindow();
+  registerBorrowableRemoteSession(viewingHost.hostId);
   negotiateMethodsOn(viewingHost.hostId, {
     "providers.list": { major: 10, minor: 20 },
   });

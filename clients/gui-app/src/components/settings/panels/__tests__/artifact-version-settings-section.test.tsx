@@ -10,6 +10,8 @@ import type {
   ArtifactVersionSettingsCommandResponse,
   ArtifactVersionSettingsGetResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 interface MutationConfig {
   readonly method: string;
@@ -369,6 +371,25 @@ describe("<ArtifactVersionSettingsSection />", () => {
     expect(
       screen.queryByRole("heading", { name: "Clear version history?" }),
     ).toBeNull();
+    expect(state.mutationCalls).toEqual([]);
+  });
+
+  it("discards history-clear consent when edit access is lost", () => {
+    const tree = (role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <ArtifactVersionSettingsSection client={null} hostId="host-a" enabled />
+      </ConfigurationSourceContext.Provider>
+    );
+    const view = render(tree("editor"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear version history…" }),
+    );
+    screen.getByRole("heading", { name: "Clear version history?" });
+
+    view.rerender(tree("viewer"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    view.rerender(tree("editor"));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(state.mutationCalls).toEqual([]);
   });
 

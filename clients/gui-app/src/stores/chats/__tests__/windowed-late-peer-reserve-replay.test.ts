@@ -146,6 +146,7 @@ const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   personWriteChanged: (cb, frame) => cb.onPersonWriteChanged(frame),
   accessPublicationChanged: (cb, frame) => cb.onAccessPublicationChanged(frame),
   chatHistoryChanged: (cb, frame) => cb.onChatHistoryChanged(frame),
+  codexGoalChanged: (cb, frame) => cb.onCodexGoalChanged(frame),
   thinkingTokens: (cb, frame) => cb.onThinkingTokens(frame),
   requestOpened: (cb, frame) => cb.onRequestFrame(frame),
   requestChanged: (cb, frame) => cb.onRequestFrame(frame),

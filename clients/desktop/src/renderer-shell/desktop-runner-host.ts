@@ -188,6 +188,7 @@ import type {
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
@@ -361,7 +362,7 @@ export interface DesktopPreloadBridge {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
@@ -1580,7 +1581,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return answerOnceRecorded === true

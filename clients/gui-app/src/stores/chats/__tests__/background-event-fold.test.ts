@@ -226,6 +226,46 @@ describe("foldBackgroundEventRows", () => {
       expect(foldBackgroundEventRows(rows, null)).toBe(rows);
     });
 
+    it("never folds an earlier silent event into a Codex goal turn", () => {
+      const objective = "Ship the release notes";
+      const earlier = monitorTrigger("monitor-1", {
+        outputFile: {
+          workspacePath: "/tmp/traycer-output",
+          filePath: "watch.log",
+        },
+      });
+      const goalTurn: AutonomousResumeTrigger = {
+        kind: "monitor",
+        title: "Goal",
+        status: "completed",
+        summary: objective,
+        blockId: "",
+        outputFile: null,
+        mcp: null,
+        live: true,
+        managedCommand: null,
+        conversationMessage: null,
+        codexGoal: { objective },
+      };
+      const rows = [silentRow("a", [earlier], {}), actedRow("b", goalTurn)];
+      const consecutiveGoalRows = [
+        silentRow("a", [goalTurn], {}),
+        actedRow("b", goalTurn),
+      ];
+      const silentGoalRows = [
+        silentRow("a", [goalTurn], {}),
+        silentRow("b", [goalTurn], {}),
+      ];
+
+      expect(foldBackgroundEventRows(rows, null)).toBe(rows);
+      expect(foldBackgroundEventRows(consecutiveGoalRows, null)).toBe(
+        consecutiveGoalRows,
+      );
+      expect(foldBackgroundEventRows(silentGoalRows, null)).toBe(
+        silentGoalRows,
+      );
+    });
+
     it("does not fold triggers an older host wrote with no blockId key at all", () => {
       const first = monitorTrigger("x", {});
       const second = monitorTrigger("x", {});

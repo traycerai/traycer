@@ -8,6 +8,7 @@ import {
   Paperclip,
   Shield,
   SlidersHorizontal,
+  Target,
 } from "lucide-react";
 import {
   SHOW_HIDE_VERBS,
@@ -42,7 +43,7 @@ import {
 const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
 
 /**
- * The composer's nine regions: the five dock rows above the message box, and
+ * The composer's ten regions: the six dock rows above the message box, and
  * the four toolbar elements below it.
  *
  * They share two row shapes, which is why they share a file: a dock row's
@@ -50,7 +51,7 @@ const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
  * and Access's Icon and label / Icon only are each ONE display control, drawn
  * from the value shape rather than declared as a row (L-128 overturned).
  *
- * Todo and Sandboxes are dock rows like the other three (L-139, L-142) and so
+ * Todo, Goal and Sandboxes are dock rows like the other three (L-139, L-142) and so
  * each entry is a copy of `BACKGROUND_REGION` down to the row list. The Message queue is not a
  * region at all (G1-G2): it is never a pill, never hidden and never reordered.
  */
@@ -172,6 +173,23 @@ export const TODO_REGION: LayoutRegion<"todo"> = {
   whereByHost: null,
   hint: null,
   keywords: ["todo", "todos", "tasks", "checklist", "plan", "progress"],
+  rows: [DOCK_ORDER_ROW],
+  shellGate: alwaysAvailable,
+  availability: alwaysLive,
+  quickVerbs: SIZED_VERBS,
+  stateWord: sizedStateWord,
+};
+
+/** `Target`: the glyph the Goal row and pill print. */
+export const GOAL_REGION: LayoutRegion<"goal"> = {
+  id: "goal",
+  name: "Goal",
+  surface: "composer",
+  icon: Target,
+  where: "Composer - above the message box",
+  whereByHost: null,
+  hint: null,
+  keywords: ["goal", "objective", "codex"],
   rows: [DOCK_ORDER_ROW],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

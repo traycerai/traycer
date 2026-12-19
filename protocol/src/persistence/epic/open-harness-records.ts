@@ -40,6 +40,7 @@ import {
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
   autonomousResumeBlockSchema,
+  autonomousResumeBlockSchemaPreCodexGoal,
   autonomousResumeBlockSchemaPreConversationImages,
   autonomousResumeBlockSchemaPreConversationMessage,
   commandBlockSchema,
@@ -253,7 +254,7 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     openPlanBlockSchema,
     errorBlockSchema,
     compactionBlockSchema,
-    autonomousResumeBlockSchema,
+    autonomousResumeBlockSchemaPreCodexGoal,
     openSteerBlockSchema,
     interviewBlockSchema,
     artifactOperationBlockSchema,
@@ -278,7 +279,18 @@ const openBlockOptionsBeforeApproval = [
   commandBlockSchema,
   subAgentBlockSchema,
 ] as const;
+/** The members after the approval that every line through `1.66` ships: no Codex goal on a resume trigger. */
 const openBlockOptionsAfterApproval = [
+  todoBlockSchema,
+  openPlanBlockSchema,
+  errorBlockSchema,
+  compactionBlockSchema,
+  autonomousResumeBlockSchemaPreCodexGoal,
+  openSteerBlockSchema,
+  interviewBlockSchema,
+  artifactOperationBlockSchema,
+] as const;
+const openBlockOptionsAfterApprovalLive = [
   todoBlockSchema,
   openPlanBlockSchema,
   errorBlockSchema,
@@ -396,7 +408,8 @@ const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
     ...openBlockOptionsAfterApproval,
   ]),
 );
-export const openContentBlockSchema = lazySchema(() =>
+/** Open blocks `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("type", [
     openTextBlockSchema,
     reasoningBlockSchema,
@@ -404,6 +417,16 @@ export const openContentBlockSchema = lazySchema(() =>
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
+  ]),
+);
+export const openContentBlockSchema = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchema,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
   ]),
 );
 export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
@@ -769,6 +792,15 @@ export const openMessageSchemaPreTriggerProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreTriggerProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openMessageSchemaPreCodexGoal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreCodexGoal),
     }),
   ]),
 );

@@ -3,6 +3,10 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import {
+  noteSandboxListReadStarted as nextListRead,
+  sandboxListReadBoundary,
+} from "./record-answered-destroy-state";
 
 export interface HostRegistrationFields {
   readonly websocketUrl: string | null;
@@ -167,22 +171,25 @@ export function useHostRegistrationEpoch(
   return registrationFor(current, entry).epoch;
 }
 
-let sequence = 0;
-export const nextListRead = () => ++sequence;
-export const sandboxListReadBoundary = () => sequence;
+export { nextListRead, sandboxListReadBoundary };
 
 // Concurrent reads for different accounts do not supersede one another.
 // A change of the active account, including A → B → A, retires them all.
-const latestReadByUser = new Map<string | null, number>();
+let latestReadByUser = new Map<string | null, number>();
 
 export function beginSandboxListRead(userId: string | null) {
   const sequence = nextListRead();
-  latestReadByUser.set(userId, sequence);
-  return { sequence, current: () => latestReadByUser.get(userId) === sequence };
+  const lifetime = latestReadByUser;
+  lifetime.set(userId, sequence);
+  return {
+    sequence,
+    sameLifetime: () => lifetime === latestReadByUser,
+    current: () => latestReadByUser.get(userId) === sequence,
+  };
 }
 
 export function resetSandboxSetupOwner(): void {
-  latestReadByUser.clear();
+  latestReadByUser = new Map();
   useSetupAfter.setState(new Map(), true);
 }
 

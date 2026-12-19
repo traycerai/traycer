@@ -1,5 +1,4 @@
 import { useCallback, useSyncExternalStore } from "react";
-import * as setup from "./use-sandbox-setup-held";
 import {
   notifyManager,
   queryOptions,
@@ -17,15 +16,22 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
+import * as setup from "./use-sandbox-setup-held";
+import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+
+// A retry can resume after the account has changed and changed back.
+// TanStack keeps this failure only until the next independent fetch.
+const retryIsCurrent = new WeakMap<Error, () => boolean>();
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
   { readonly sentAt: number; readonly sequence: number }
 >();
-export { sandboxListReadBoundary } from "./use-sandbox-setup-held";
 
 /** The exact query answer carries its request's send time, never its arrival time. */
 export function sandboxListReadSentAt(
@@ -36,17 +42,13 @@ export function sandboxListReadSentAt(
     : (listReadStarts.get(data)?.sentAt ?? null);
 }
 
+export { sandboxListReadBoundary } from "@/hooks/sandboxes/record-answered-destroy-state";
+
 export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
 }
-
-// React can batch both account changes into one render.
-useAuthStore.subscribe((current, previous) => {
-  if (current.contextMetadata?.userId !== previous.contextMetadata?.userId)
-    setup.resetSandboxSetupOwner();
-});
 
 function sandboxRowAnswerUpdate(
   client: QueryClient,
@@ -113,24 +115,52 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    // The signal is read only after the answer, so an unmount lets the read finish.
     queryFn: async (context) => {
+      clearOnAccountChange(setup.resetSandboxSetupOwner);
+      const previous = context.client.getQueryState(
+        context.queryKey,
+      )?.fetchFailureReason;
+      if (
+        previous instanceof Error &&
+        (userId !== signedInUserId() ||
+          retryIsCurrent.get(previous)?.() === false)
+      )
+        return null;
       const sentAt = Date.now();
-      const { sequence, current } = setup.beginSandboxListRead(userId);
-      const result = await auth.listSandboxes();
-      if (context.signal.aborted || !current()) return null;
+      const read = setup.beginSandboxListRead(userId);
+      const result = await auth.listSandboxes().catch((error: unknown) => {
+        if (error instanceof Error) retryIsCurrent.set(error, read.current);
+        throw error;
+      });
+      // Consume the signal only after the shared request so the last
+      // observer can unmount without cancelling the transport.
+      const aborted = context.signal.aborted;
+      if (!read.sameLifetime()) return null;
+      // A cancelled transport can still deliver a response. Its send stamp
+      // identifies delivery without granting the answer authority.
       if (result.kind === "ok") {
-        listReadStarts.set(result.response, { sentAt, sequence });
-        const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
-        if (userId === owner)
-          setup.recordSetupRead(result.response.sandboxes, sequence);
-        recordListedDestroys(result.response.sandboxes);
+        listReadStarts.set(result.response, {
+          sentAt,
+          sequence: read.sequence,
+        });
+      }
+      if (aborted || !read.current()) return null;
+      if (result.kind === "ok") {
+        if (userId === signedInUserId()) {
+          const rows = result.response.sandboxes;
+          releaseAnsweredDestroysCoveredByList(rows, read.sequence);
+          setup.recordSetupRead(rows, read.sequence);
+          if (read.current() && userId === signedInUserId())
+            recordListedDestroys(rows);
+        }
         return result.response;
       }
       // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
       // sandbox is gone", and the pickers and host list treat a missing
       // answer as unknown (they fail closed), which is the truth here.
-      throw new Error(sandboxFailureMessage(result));
+      const failure = new Error(sandboxFailureMessage(result));
+      retryIsCurrent.set(failure, read.current);
+      throw failure;
     },
     enabled,
     // The response identity owns its provenance, including identical-list refetches.

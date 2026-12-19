@@ -66,7 +66,17 @@ const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  return { useHostScope: () => hostScopeFixture(scopeOverrides.current) };
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
+    useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
+  };
 });
 
 // This directory also feeds the policy-route hook, so panel tests can change
@@ -81,6 +91,7 @@ interface HostBindingMock {
       readonly dispose: () => void;
     };
     readonly getLocalEntry: () => null;
+    readonly getLocalHostId: () => string | null;
     readonly findById: (hostId: string) => HostDirectoryEntry | null;
   };
 }
@@ -182,6 +193,7 @@ export function bindingWith(hostClient: unknown): HostBindingMock {
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
       getLocalEntry: () => null,
+      getLocalHostId: () => null,
       findById: () => null,
     },
   };
@@ -214,6 +226,7 @@ export function bindingWithMutableEntry(
           };
         },
         getLocalEntry: () => null,
+        getLocalHostId: () => null,
         findById: () => entry,
       },
     },

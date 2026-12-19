@@ -57,4 +57,4 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-describeSweep("Host", ["host"], null);
+describeSweep("Host", ["personal"], ["host"]);

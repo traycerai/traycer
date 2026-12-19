@@ -102,6 +102,7 @@ import {
   SANDBOXES_CANT_BE_CREATED,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 
 const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -1925,7 +1926,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("Destroy all idle through the Settings list query", () => {
-    function mount(rows: readonly SandboxSummary[]) {
+    function prepareList(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
       // The Destroy dialog's focus and notification hooks read the local entry.
       Object.assign(binding.directory, { getLocalEntry: () => null });
@@ -1939,6 +1940,11 @@ describe("<SandboxesSettingsPanel />", () => {
         kind: "ok",
         response: { sandboxes: rows },
       });
+      return binding;
+    }
+
+    function mount(rows: readonly SandboxSummary[]) {
+      const binding = prepareList(rows);
       const page = hostPage();
       renderUi(<SandboxesSettingsPanel />);
       return { binding, client: page.queryClient };
@@ -1995,6 +2001,39 @@ describe("<SandboxesSettingsPanel />", () => {
         }
       },
     );
+
+    it("disables Destroy all idle for a picked team viewer and restores it for an editor", async () => {
+      mocks.catalogue = CATALOGUE;
+      const environmentId = "env-a";
+      mocks.configurations.push({
+        kind: "team",
+        teamId: "team-a",
+        teamName: "Acme",
+        environmentId,
+      });
+      host.environments.push(
+        descriptor(environmentId, "organization", "team-a", "viewer"),
+      );
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId },
+      });
+      prepareList([{ ...first, environmentId }]);
+      const panel = (role: "viewer" | "editor") => (
+        <ConfigurationSourceContext.Provider value={poolSource(role)}>
+          <SandboxesSettingsPanel />
+        </ConfigurationSourceContext.Provider>
+      );
+      const view = renderUi(panel("viewer"));
+
+      await screen.findByText(first.displayName);
+      await choose("state", "suspended");
+      const opener = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Destroy all idle",
+      });
+      expect(opener.disabled).toBe(true);
+      view.rerender(panel("editor"));
+      expect(opener.disabled).toBe(false);
+    });
 
     it("confirms the enumerated filtered names and count without Automations, then keeps that set", async () => {
       mocks.configurations.push({
@@ -2119,35 +2158,32 @@ describe("<SandboxesSettingsPanel />", () => {
     it("rechecks each target and skips one that wakes, loses authority, or becomes Automations", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
-      const { binding } = mount([first, second, lost, changed]);
-      const pending = Promise.withResolvers<SandboxVerbFetchResult>();
-      binding.auth.destroySandbox.mockReturnValueOnce(pending.promise);
+      const raced = row("idle-race", { state: "suspended" });
+      const { binding } = mount([first, second, lost, changed, raced]);
       await screen.findByText("idle-a");
       await choose("state", "suspended");
       const dialog = await confirmIdle();
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 4" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
-          first.id,
-          true,
-          true,
-        ),
-      );
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
           sandboxes: [
+            first,
             { ...second, state: "awake" },
             { ...changed, kind: "automation" },
+            raced,
           ],
         },
       });
-      await act(async () => {
-        pending.resolve({ kind: "ok", settled: true });
-        await pending.promise;
-      });
+      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
+        Promise.resolve(
+          sandboxId === raced.id
+            ? refusal(409, "sandbox_transition_conflict")
+            : { kind: "ok", settled: true },
+        ),
+      );
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 5" }),
+      );
       await waitFor(() =>
         expect(dialog.textContent).toContain(
           "idle-lost · no longer available to destroy, left as it is",
@@ -2159,8 +2195,12 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(dialog.textContent).toContain(
         "idle-changed · no longer available to destroy, left as it is",
       );
+      expect(dialog.textContent).toContain(
+        "idle-race · no longer idle, left as it is",
+      );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
+        [raced.id, true, true],
       ]);
     });
 

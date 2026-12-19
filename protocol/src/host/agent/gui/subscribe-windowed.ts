@@ -16,6 +16,7 @@ import {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -983,6 +984,12 @@ export const openChatTranscriptWindowSchemaPreTriggerProposal = lazySchema(() =>
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
+/** The tail `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openChatTranscriptWindowSchemaPreCodexGoal = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreCodexGoal),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1663,6 +1670,12 @@ export const openChatRangeResponseSchemaPreSkillChange = lazySchema(() =>
 export const openChatRangeResponseSchemaPreTriggerProposal = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreTriggerProposal),
+  }),
+);
+/** The range response `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openChatRangeResponseSchemaPreCodexGoal = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreCodexGoal),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

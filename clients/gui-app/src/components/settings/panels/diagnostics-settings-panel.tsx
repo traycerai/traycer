@@ -91,10 +91,33 @@ const HOST_LOGS_GATE_METHOD = "diagnostics.logs.list";
  */
 export function DiagnosticsSettingsPanel() {
   const scope = useHostScope();
-  // Hoisted above the branch, which depends on it. Nullable on purpose: `false`
-  // is a host that handshaked WITHOUT the method; `null` is "no handshake yet",
-  // and this page's own first RPC is what produces one — so treating `null` as
-  // absent would divert a capable host onto the bridge before ever trying it.
+  const scopedBinding = useScopedHostBinding(scope);
+  const shell = (
+    <SettingsPanelShell
+      title="Diagnostics"
+      description={PANEL_DESCRIPTION}
+      fillHeight
+      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
+    >
+      <HostDiagnosticsTab scope={scope} />
+    </SettingsPanelShell>
+  );
+  if (scopedBinding === null) return shell;
+  return (
+    <HostRuntimeContext.Provider value={scopedBinding}>
+      {shell}
+    </HostRuntimeContext.Provider>
+  );
+}
+
+/**
+ * Hosts ▸ Diagnostics tab body: log verbosity and recent log files for `scope`,
+ * without the standalone page's outer `SettingsPanelShell`.
+ */
+export function HostDiagnosticsTab(props: {
+  readonly scope: HostScope;
+}): ReactNode {
+  const { scope } = props;
   const levelsSupported = useHostMethodSupport(
     scope.hostId,
     LOG_LEVELS_GATE_METHOD,
@@ -103,17 +126,7 @@ export function DiagnosticsSettingsPanel() {
     scope.hostId,
     HOST_LOGS_GATE_METHOD,
   );
-  // Before the branch: hooks may not be conditional. Null for every scope that
-  // is not an explicit, resolved pick.
-  const scopedBinding = useScopedHostBinding(scope);
-  // Keyed on the config family, the same one the Shell page uses — the two
-  // families ship in one host release, so either answers "does this host
-  // predate the batch", and one predicate keeps the two pages consistent.
   const fallbackReason = localConfigFallbackReason(scope.host, levelsSupported);
-  // Both `false` outcomes below — the bridge fallback and the remote capability
-  // notice — park every host read this page owns, including the handshake that
-  // would overturn the verdict. The probe keeps the answer refutable;
-  // `scope.client` (never the ambient one) so it asks the host being shown.
   useHostCapabilityProbe({
     client: scope.client,
     stale: levelsSupported === false || logsSupported === false,
@@ -132,18 +145,12 @@ export function DiagnosticsSettingsPanel() {
     );
   }
 
-  const inner = (
+  return (
     <DiagnosticsPanelOverRpc
       scope={scope}
       levelsSupported={levelsSupported}
       logsSupported={logsSupported}
     />
-  );
-  if (scopedBinding === null) return inner;
-  return (
-    <HostRuntimeContext.Provider value={scopedBinding}>
-      {inner}
-    </HostRuntimeContext.Provider>
   );
 }
 
@@ -170,51 +177,44 @@ function DiagnosticsPanelOverRpc(props: {
   });
 
   return (
-    <SettingsPanelShell
-      title="Diagnostics"
-      description={PANEL_DESCRIPTION}
-      fillHeight
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
+    <div
+      className={cn(
+        "flex h-full min-h-0 flex-col",
+        compact ? "gap-2.5" : "gap-3",
+      )}
     >
-      <div
-        className={cn(
-          "flex h-full min-h-0 flex-col",
-          compact ? "gap-2.5" : "gap-3",
-        )}
+      <HostScopeGate
+        scope={scope}
+        skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
       >
-        <HostScopeGate
-          scope={scope}
-          skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
-        >
-          <LogDetailGroup
-            group={HOST_DIAGNOSTICS.definitions.logDetail}
-            controls={hostControls}
-            // CALLED, not rendered as `<HostLogDetailEmptyReason />`. An
-            // element is truthy however it renders, so as JSX this prop could
-            // never be the `null` that suppresses the whole card — the group
-            // would title an empty "Log detail" over a component returning
-            // nothing.
-            emptyState={hostLogDetailEmptyReason({
-              hostName: scope.hostLabel,
-              levelsSupported,
-              logsSupported,
-            })}
+        <LogDetailGroup
+          group={HOST_DIAGNOSTICS.definitions.logDetail}
+          controls={hostControls}
+          // CALLED, not rendered as `<HostLogDetailEmptyReason />`. An
+          // element is truthy however it renders, so as JSX this prop could
+          // never be the `null` that suppresses the whole card — the group
+          // would title an empty "Log detail" over a component returning
+          // nothing.
+          emptyState={hostLogDetailEmptyReason({
+            hostName: scope.hostLabel,
+            levelsSupported,
+            logsSupported,
+          })}
+        />
+        {logsSupported === false ? (
+          <HostConfigUnsupportedNotice
+            hostName={scope.hostLabel}
+            subject="logs and log levels"
           />
-          {logsSupported === false ? (
-            <HostConfigUnsupportedNotice
-              hostName={scope.hostLabel}
-              subject="logs and log levels"
-            />
-          ) : (
-            <HostRecentLogsSection
-              client={client}
-              hostName={scope.hostLabel}
-              scope={scope}
-            />
-          )}
-        </HostScopeGate>
-      </div>
-    </SettingsPanelShell>
+        ) : (
+          <HostRecentLogsSection
+            client={client}
+            hostName={scope.hostLabel}
+            scope={scope}
+          />
+        )}
+      </HostScopeGate>
+    </div>
   );
 }
 
@@ -268,39 +268,27 @@ function DiagnosticsPanelOverLocalStore(props: {
   const compact = useSettingsDensity() === "compact";
   const hostControls = useBridgeHostLogLevelControls();
   return (
-    <SettingsPanelShell
-      title="Diagnostics"
-      description={PANEL_DESCRIPTION}
-      fillHeight
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
+    <div
+      className={cn(
+        "flex h-full min-h-0 flex-col",
+        compact ? "gap-2.5" : "gap-3",
+      )}
     >
-      <div
-        className={cn(
-          "flex h-full min-h-0 flex-col",
-          compact ? "gap-2.5" : "gap-3",
-        )}
-      >
-        <LocalConfigFallbackNotice
-          hostName={props.hostName}
-          reason={props.reason}
-        />
-        {/*
-          The bridge path reads the on-disk store, so there is no host RPC to
-          be too old for - its empty `hostControls` only ever means "this shell
-          has no log-levels bridge", which is what the empty state says.
-        */}
-        <LogDetailGroup
-          group={HOST_DIAGNOSTICS.definitions.logDetail}
-          controls={hostControls}
-          emptyState={
-            <LogInfoLine>
-              Log level controls are only available on the desktop app.
-            </LogInfoLine>
-          }
-        />
-        <BridgeRecentLogsSection />
-      </div>
-    </SettingsPanelShell>
+      <LocalConfigFallbackNotice
+        hostName={props.hostName}
+        reason={props.reason}
+      />
+      <LogDetailGroup
+        group={HOST_DIAGNOSTICS.definitions.logDetail}
+        controls={hostControls}
+        emptyState={
+          <LogInfoLine>
+            Log level controls are only available on the desktop app.
+          </LogInfoLine>
+        }
+      />
+      <BridgeRecentLogsSection />
+    </div>
   );
 }
 

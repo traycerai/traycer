@@ -28,6 +28,8 @@ import type {
   ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -732,6 +734,8 @@ interface SnapshotFrameInput {
   readonly managedCommands?: ReadonlyArray<ManagedCommand>;
   readonly heldUpdates?: ReadonlyArray<HeldManagedCommandUpdate>;
   readonly portForwards?: ReadonlyArray<ChatPortForward>;
+  /** Left off the snapshot when omitted, as a host below `chat.subscribe@1.67` sends it. */
+  readonly codexGoal?: CodexGoal | null;
   readonly claudePendingWakes?: ReadonlyArray<ClaudePendingWake>;
   // Default to the idle/no-turn snapshot every existing caller relies on;
   // the session-stop reconnect tests need a snapshot that reports a live
@@ -853,6 +857,7 @@ function emitSnapshotFrame(input: SnapshotFrameInput): Chat {
       ...(input.turnInProgress === undefined
         ? {}
         : { turnInProgress: input.turnInProgress }),
+      ...(input.codexGoal === undefined ? {} : { codexGoal: input.codexGoal }),
     },
   });
   return chat;
@@ -14312,6 +14317,93 @@ describe("the chat's port forwards", () => {
     expect(
       harness.handle.store.getState().portForwards.map((f) => f.forwardId),
     ).toEqual(["forward-live"]);
+    harness.handle.dispose();
+  });
+});
+
+describe("the chat's Codex goal", () => {
+  function goalHarness(goal: CodexGoal | null | undefined): Harness {
+    const harness = createHarness();
+    emitSnapshotFrame({
+      callbacks: harness.callbacks(),
+      access: "owner",
+      messages: [],
+      queue: { status: "idle", items: [] },
+      pendingFileEditApprovals: [],
+      codexGoal: goal,
+    });
+    return harness;
+  }
+
+  function goalChanged(
+    callbacks: ChatStreamCallbacks,
+    goal: CodexGoal | null,
+    chatId: string,
+  ): void {
+    callbacks.onCodexGoalChanged({
+      kind: "codexGoalChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId,
+      codexGoal: goal,
+    });
+  }
+
+  it("takes the goal from the snapshot", () => {
+    const goal = codexGoal({ status: "paused" });
+    const harness = goalHarness(goal);
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
+    harness.handle.dispose();
+  });
+
+  it("reads null from a snapshot with no codexGoal key, even after a goal", () => {
+    const harness = goalHarness(codexGoal({}));
+
+    // The host came back below `chat.subscribe@1.67`: no key at all.
+    emitSnapshotFrame({
+      callbacks: harness.callbacks(),
+      access: "owner",
+      messages: [],
+      queue: { status: "idle", items: [] },
+      pendingFileEditApprovals: [],
+    });
+
+    expect(harness.handle.store.getState().codexGoal).toBeNull();
+    harness.handle.dispose();
+  });
+
+  it("follows codexGoalChanged, to a new status and to no goal", () => {
+    const harness = goalHarness(codexGoal({ status: "active" }));
+    const blocked = codexGoal({ status: "blocked", tokensUsed: 9_000 });
+
+    goalChanged(harness.callbacks(), blocked, CHAT_ID);
+    expect(harness.handle.store.getState().codexGoal).toEqual(blocked);
+
+    goalChanged(harness.callbacks(), null, CHAT_ID);
+    expect(harness.handle.store.getState().codexGoal).toBeNull();
+    harness.handle.dispose();
+  });
+
+  it("ignores a frame addressed to another chat", () => {
+    const goal = codexGoal({ status: "active" });
+    const harness = goalHarness(goal);
+
+    goalChanged(harness.callbacks(), null, "some-other-chat");
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
+    harness.handle.dispose();
+  });
+
+  it("ignores a frame from a superseded stream", () => {
+    const goal = codexGoal({ status: "active" });
+    const harness = goalHarness(goal);
+    const staleCallbacks = harness.callbacks();
+
+    harness.handle.store.getState().retry();
+    goalChanged(staleCallbacks, null, CHAT_ID);
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
     harness.handle.dispose();
   });
 });

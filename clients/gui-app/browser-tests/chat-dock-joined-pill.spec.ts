@@ -374,6 +374,113 @@ test.describe("joined pill status width at narrow sizes", () => {
   }
 });
 
+test.describe("the Goal pill in a narrow desktop pane", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  const NARROW_PANE = {
+    working: "agents",
+    agents: "3",
+    failed: "1",
+    chips: "many",
+    view: "bots",
+    pane: "560",
+  } as const;
+
+  /** Every pill on the line but the Goal's, by test id, at its drawn width. */
+  async function otherPillWidths(page: Page): Promise<Record<string, number>> {
+    return page.evaluate((pillSelector) => {
+      const widths: Record<string, number> = {};
+      for (const chip of document.querySelectorAll(
+        `${pillSelector} [data-chat-dock-chip]`,
+      )) {
+        const id = chip.getAttribute("data-testid") ?? "";
+        if (id === "chat-dock-chip-goal") continue;
+        widths[id] = chip.getBoundingClientRect().width;
+      }
+      return widths;
+    }, PILL);
+  }
+
+  async function assertGoalNarrowPane(page: Page, pane: string): Promise<void> {
+    const base = { ...NARROW_PANE, pane };
+    await openDock(page, base);
+    const without = await otherPillWidths(page);
+
+    await openDock(page, { ...base, goal: "1" });
+    const beside = await otherPillWidths(page);
+
+    expect(Object.keys(beside).sort()).toEqual(Object.keys(without).sort());
+    for (const [id, width] of Object.entries(without)) {
+      expect(Math.abs((beside[id] ?? 0) - width), id).toBeLessThanOrEqual(0.5);
+    }
+
+    const goal = page.getByTestId("chat-dock-chip-goal");
+    await expect(goal.locator("[data-chip-count]")).toHaveText("Active");
+    const fit = await goal.evaluate((chip) => {
+      const icon = chip.querySelector("svg");
+      const status = chip.querySelector("[data-chip-count]");
+      const caption = chip.querySelector("[data-chip-caption]");
+      if (icon === null || status === null || caption === null) {
+        throw new Error("the Goal pill drew no icon, no status or no caption");
+      }
+      const style = getComputedStyle(chip);
+      const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const padRight = Number.parseFloat(style.paddingRight) || 0;
+      const gap = Number.parseFloat(style.columnGap) || 0;
+      const chipRect = chip.getBoundingClientRect();
+      const iconRect = icon.getBoundingClientRect();
+      const statusRect = status.getBoundingClientRect();
+      return {
+        statusClipped: status.scrollWidth > status.clientWidth + 1,
+        captionClipped: caption.scrollWidth > caption.clientWidth + 1,
+        iconLeftInset: iconRect.left - chipRect.left,
+        iconStatusGap: statusRect.left - iconRect.right,
+        statusRightInset: chipRect.right - statusRect.right,
+        padLeft,
+        padRight,
+        gap,
+      };
+    });
+    expect(fit.statusClipped).toBe(false);
+    expect(fit.captionClipped).toBe(true);
+    expect(fit.iconLeftInset).toBeGreaterThanOrEqual(fit.padLeft - 0.5);
+    expect(fit.iconStatusGap).toBeGreaterThanOrEqual(fit.gap - 0.5);
+    expect(fit.statusRightInset).toBeGreaterThanOrEqual(fit.padRight - 0.5);
+
+    const line = await boxOf(page.locator(CHIP_ROW));
+    const pill = await boxOf(page.locator(PILL));
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
+  }
+
+  test("truncates a long objective while every other pill keeps its width", async ({
+    page,
+  }) => {
+    await assertGoalNarrowPane(page, NARROW_PANE.pane);
+  });
+
+  test("keeps status inside the Goal button and preserves pill-run scrolling at 320px", async ({
+    page,
+  }) => {
+    await assertGoalNarrowPane(page, "320");
+
+    const runScroll = await page
+      .locator(`${PILL} [data-pill-run]`)
+      .evaluate((node) => {
+        const before = node.scrollLeft;
+        node.scrollLeft = node.scrollWidth;
+        const scrolled = node.scrollLeft > 0;
+        node.scrollLeft = before;
+        return {
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+          scrolled,
+        };
+      });
+    expect(runScroll.scrollWidth).toBeGreaterThan(runScroll.clientWidth + 1);
+    expect(runScroll.scrolled).toBe(true);
+  });
+});
+
 test("the focused pill border takes the message box's focus tone", async ({
   page,
 }) => {

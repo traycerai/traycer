@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
+import {
   INITIAL_RECURRENCE_STATE,
   type RecurrenceState,
 } from "@/components/settings/panels/host-doctor-recurrence";
@@ -90,6 +94,8 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
     onExternalRecurrenceChange,
   } = props;
   const queryClient = useQueryClient();
+  const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   // This card is THIS machine's by construction (the CLI bridge), so the
   // foreground run is always its own.
   const foregroundRun = useLocalHostForegroundRun();
@@ -224,6 +230,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
         readLogs(issue);
         return;
       }
+      if (!canEditNow()) return;
       if (recurrenceModel.recurrence.locked) {
         reportableErrorToast(
           "Doctor paused after 3 failed fixes. Click Re-run Doctor to retry.",
@@ -244,7 +251,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
       }
       mutateFix(issue);
     },
-    [mutateFix, readLogs, recurrenceModel.recurrence.locked],
+    [canEditNow, mutateFix, readLogs, recurrenceModel.recurrence.locked],
   );
 
   const handleToggleIssue = useCallback((code: string) => {
@@ -263,6 +270,10 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
     () => report?.issues ?? [],
     [report?.issues],
   );
+
+  if (freePortPrompt !== null && !canEdit && !freePortMutation.isPending) {
+    setFreePortPrompt(null);
+  }
 
   if (reportPending) {
     return (
@@ -348,6 +359,10 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
         if (!open) setFreePortPrompt(null);
       }}
       onConfirmFreePort={() => {
+        if (!canEditNow()) {
+          setFreePortPrompt(null);
+          return;
+        }
         if (freePortPrompt !== null) {
           freePortMutation.mutate(freePortPrompt);
         }

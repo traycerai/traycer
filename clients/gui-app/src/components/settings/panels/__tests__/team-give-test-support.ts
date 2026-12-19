@@ -1,6 +1,6 @@
 import type {
   EnvironmentMoveTarget,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import type {
   EnvironmentMovePlanResponseV20,
@@ -63,8 +63,8 @@ export function giveMoveStatus(
   state: "running" | "needs_person" | "done",
   attemptId: string,
   target: EnvironmentMoveTarget,
-): EnvironmentStatusResponseV13 {
-  let move: EnvironmentStatusResponseV13["move"];
+): EnvironmentStatusResponseV14 {
+  let move: EnvironmentStatusResponseV14["move"];
   switch (state) {
     case "needs_person":
       move = {

@@ -106,76 +106,27 @@ export function HostSettingsPanel() {
   );
 }
 
-function HostSettingsPanelInner(props: {
+export function HostSettingsDetailPane(props: {
+  readonly scope: SettingsHostScope;
   readonly tab: HostOverviewTab;
   readonly onSelectTab: HostOverviewSelectTab;
-}) {
-  const scope = useHostScope();
+}): ReactNode {
+  const { scope } = props;
   const runnerHost = useRunnerHost();
   const compact = useSettingsDensity() === "compact";
-  const isMobile = useIsMobileViewport();
   const management = runnerHost.hostManagement;
-
-  // Re-provided so every hook beneath this resolves to the SELECTED host rather
-  // than the ambient one — the Providers-panel pattern, with its `status ===
-  // "ready"` guard. `null` for `following` (the ambient binding already IS this
-  // host's) and for every non-ready status.
   const scopedBinding = useScopedHostBinding(scope);
-
-  // The STREAMING half of the same swap. Import and migration are the only
-  // things on this page that ride a stream, and both move ONE machine's local
-  // data - so a page naming host B while its `sessionImport.*` frames run over
-  // host A's socket is the exact substitution the scope model exists to
-  // prevent. Nothing here is a composer, so the microphone rule in
-  // `use-scoped-host-binding`'s roster is satisfied.
-  //
-  // `useScopedStreamBinding` is null while a pick has not resolved to its own
-  // transport, and null on purpose for `following` (the ambient stream ALREADY
-  // is this host's) - so the ambient binding is the fallback in both cases, and
-  // the section below refuses to render its rows until the stream names the
-  // host this page names.
   const scopedStreamBinding = useScopedStreamBinding(scope);
   const ambientStreamBinding = use(StreamRuntimeContext);
   const ambientBinding = useHostBinding();
-
-  // The scoped host is the SUBJECT of this page.
-  //
-  // `?? false`, never `?? true`. A null host means the scope resolved to
-  // NOTHING — vanished, unreachable, or still loading — and defaulting that to
-  // "yes, this is your machine" put this computer's install / restart console
-  // on screen under a host that no longer exists. The gate below withholds the
-  // body in those states; this is the second line, so a future caller that
-  // forgets the gate fails closed.
   const scopedIsLocalMachine = scope.host?.isLocalMachine ?? false;
 
-  // The doctor's three repair-a-down-host fixes still run over the bridge when
-  // the host being shown is this computer. Owned here rather than inside the
-  // sheet because `IHostManagement` is a property of the SHELL, not of the
-  // scoped host, and the sheet must not be able to reach for it by accident for
-  // a host on another machine.
   const localDoctorFix = useLocalDoctorFixMutation(
     management,
     scopedIsLocalMachine ? (scope.hostId ?? null) : null,
   );
-
-  // Keeps a `false` capability answer refutable. See the hook below.
   useOverviewCapabilityProbe(scope);
-
   const localRecoveryZone = useEmptyAccountLocalRecoveryZone(scope, management);
-
-  // Say NOTHING about a host the scope cannot resolve. This is the whole-panel
-  // gate, and it is safe to use one: everything below describes the scoped
-  // host, so there is no region that would be wrongly withheld by it.
-  //
-  // There is no longer a carve-out PAGE for a first run. The recovery console
-  // this page used to fall back to is GONE, along with the whole idea that a
-  // host which cannot answer gets a different page: one component now describes
-  // every host from whatever source can answer for it, and says plainly when
-  // that is only the account registry. Creating the first host was never
-  // unique to that console anyway — the desktop auto-converges at startup
-  // (`host-launch-converge.ts`) and the window narrator owns the app-level
-  // "your host is not up" surface with its own recovery actions. What survives of it is
-  // the single VERB above (`localRecoveryZone`), rendered under this gate.
   const unresolved = scope.host === null || scope.status === "vanished";
 
   const body = renderOverviewBody({
@@ -184,9 +135,6 @@ function HostSettingsPanelInner(props: {
     compact,
     hasLocalBridge: management !== null && scopedIsLocalMachine,
     localRecoveryZone,
-    // `onApplied` rides the per-call `onSuccess`, and only an APPLIED outcome
-    // reaches it: a declined repair changed nothing, so the report still
-    // describes the machine, and a failed one lands in `onError` instead.
     onLocalDoctorFix: (issue, onApplied) =>
       localDoctorFix.mutate(issue, {
         onSuccess: (outcome) => {
@@ -200,22 +148,32 @@ function HostSettingsPanelInner(props: {
     onSelectTab: props.onSelectTab,
   });
 
-  // The Providers scroll model, on desktop and only for the tabbed page:
-  // `fillHeight` bounds the page to the settings pane, the card below pins its
-  // header and tab bar, and only the active tab's body scrolls. The body card
-  // here is transparent - the host card inside it is the visible surface, and
-  // it is only as tall as its content, up to the pane. A phone has one scroll
-  // container already, the settings surface, so the page scrolls as one there,
-  // header included; the two page states without tabs scroll as they always
-  // have.
+  return (
+    <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
+      <StreamRuntimeContext.Provider
+        value={scopedStreamBinding ?? ambientStreamBinding}
+      >
+        {body}
+      </StreamRuntimeContext.Provider>
+    </HostRuntimeContext.Provider>
+  );
+}
+
+function HostSettingsPanelInner(props: {
+  readonly tab: HostOverviewTab;
+  readonly onSelectTab: HostOverviewSelectTab;
+}) {
+  const scope = useHostScope();
+  const isMobile = useIsMobileViewport();
+  const unresolved = scope.host === null || scope.status === "vanished";
   const pinned = !isMobile && !unresolved;
   const description =
     scope.host === null
       ? "Status, updates and maintenance for the selected host."
       : `Status, updates and maintenance for ${scope.host.name}.`;
-  const shell = (
+  return (
     <SettingsPanelShell
-      title="Overview"
+      title="Hosts"
       description={description}
       fillHeight={pinned}
       bodyClassName={cn(
@@ -223,25 +181,12 @@ function HostSettingsPanelInner(props: {
         pinned && "flex flex-col",
       )}
     >
-      {body}
+      <HostSettingsDetailPane
+        scope={scope}
+        tab={props.tab}
+        onSelectTab={props.onSelectTab}
+      />
     </SettingsPanelShell>
-  );
-
-  // BOTH providers are rendered UNCONDITIONALLY, which is load-bearing rather
-  // than tidy: mounting either only once a scoped binding exists would change
-  // the element type at this position the moment a pick resolves (or a host
-  // went from connecting to ready), and React would unmount everything below -
-  // taking an open rename draft, a restart confirmation or a half-filled
-  // import wizard with it. A null scoped binding falls back to the ambient one,
-  // which is what the subtree read before there was a scope at all.
-  return (
-    <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
-      <StreamRuntimeContext.Provider
-        value={scopedStreamBinding ?? ambientStreamBinding}
-      >
-        {shell}
-      </StreamRuntimeContext.Provider>
-    </HostRuntimeContext.Provider>
   );
 }
 
