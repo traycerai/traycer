@@ -37,6 +37,15 @@ import {
 } from "@/components/ui/popover";
 import { OnboardingCoachmark } from "@/components/onboarding/onboarding-coachmark";
 import { useSystemBack } from "@/components/layout/shell/use-system-back";
+import { BrowserTouchLayer } from "@/components/browser-tile/browser-touch-selection";
+import {
+  PaneSurfaceActivityContext,
+  type PaneSurfaceActivity,
+} from "@/components/epic-tabs/pane-visibility-context";
+import {
+  NO_TOUCH_GESTURES,
+  type ScreencastTouchGestures,
+} from "@/lib/browser-view/sessions/screencast-controller";
 
 // Same stand-in the coachmark suites use: jsdom has no layout, so only the
 // element the card anchors to is real.
@@ -392,5 +401,176 @@ describe("useSystemBack", () => {
     } finally {
       restoreRects();
     }
+  });
+
+  describe("a browser tile's touch selection and link sheet", () => {
+    const LINK_MENU: ScreencastTouchGestures["menu"] = {
+      target: "link",
+      href: "https://example.com/docs",
+      linkText: "Docs",
+      src: null,
+      rect: { x: 100, y: 300, width: 80, height: 20 },
+    };
+    const SELECTION: ScreencastTouchGestures["selection"] = {
+      start: { x: 40, y: 200, width: 2, height: 20 },
+      end: { x: 120, y: 240, width: 4, height: 24 },
+      editable: false,
+    };
+
+    /** An Android phone's tile beside the shell's Back, its touch state the test's. */
+    const PANE_IN_FRONT: PaneSurfaceActivity = { visible: true, focused: true };
+
+    function mountTile(
+      gestures: ScreencastTouchGestures,
+      pane: PaneSurfaceActivity,
+    ) {
+      const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
+      const backSpy = vi.spyOn(history, "back");
+      const systemBack = new FakeSystemBack();
+      const router = makeRouter(history);
+      const onDismissMenu = vi.fn<() => void>();
+      const onDismissSelection = vi.fn<() => void>();
+      function Tile(props: { readonly gestures: ScreencastTouchGestures }) {
+        useSystemBack();
+        return (
+          <BrowserTouchLayer
+            gestures={props.gestures}
+            frameSize={{ width: 400, height: 800 }}
+            platform="android"
+            interactive
+            fieldCaret={null}
+            onBeginHandle={() => undefined}
+            onMoveHandle={() => undefined}
+            onEndHandle={() => undefined}
+            onAction={() => undefined}
+            onDismissMenu={onDismissMenu}
+            onDismissSelection={onDismissSelection}
+            cropShownFrame={() => null}
+          />
+        );
+      }
+      const tree = (
+        next: ScreencastTouchGestures,
+        activity: PaneSurfaceActivity,
+      ) => (
+        <RunnerHostProvider runnerHost={createFakeRunnerHost({ systemBack })}>
+          <RouterContextProvider router={router}>
+            <PaneSurfaceActivityContext.Provider value={activity}>
+              <Tile gestures={next} />
+            </PaneSurfaceActivityContext.Provider>
+          </RouterContextProvider>
+        </RunnerHostProvider>
+      );
+      const view = render(tree(gestures, pane));
+      return {
+        backSpy,
+        systemBack,
+        onDismissMenu,
+        onDismissSelection,
+        rerender: (
+          next: ScreencastTouchGestures,
+          activity: PaneSurfaceActivity,
+        ) => {
+          view.rerender(tree(next, activity));
+        },
+      };
+    }
+
+    async function sheetCoversApp(): Promise<void> {
+      await waitFor(() => {
+        expect(document.body.style.pointerEvents).toBe("none");
+      });
+    }
+
+    it("closes a link's sheet through its Escape, not as a selection", async () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, menu: LINK_MENU },
+        PANE_IN_FRONT,
+      );
+      await sheetCoversApp();
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissMenu).toHaveBeenCalledTimes(1);
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+      expect(tile.backSpy).not.toHaveBeenCalled();
+    });
+
+    it("dismisses a page's selection instead of navigating", () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+      );
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).toHaveBeenCalledTimes(1);
+      expect(tile.backSpy).not.toHaveBeenCalled();
+      expect(tile.systemBack.minimize).not.toHaveBeenCalled();
+    });
+
+    it("closes the sheet first, then the selection under it", async () => {
+      const tile = mountTile(
+        {
+          ...NO_TOUCH_GESTURES,
+          menu: LINK_MENU,
+          selection: SELECTION,
+        },
+        PANE_IN_FRONT,
+      );
+      await sheetCoversApp();
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissMenu).toHaveBeenCalledTimes(1);
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+
+      tile.rerender(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+      );
+      await waitFor(() => {
+        expect(document.body.style.pointerEvents).toBe("");
+      });
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).toHaveBeenCalledTimes(1);
+      expect(tile.onDismissMenu).toHaveBeenCalledTimes(1);
+      expect(tile.backSpy).not.toHaveBeenCalled();
+    });
+
+    it("leaves a selection in a pane behind to the app's Back, and dismisses it once its pane is in front", () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        { visible: false, focused: false },
+      );
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+
+      tile.rerender(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+      );
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).toHaveBeenCalledTimes(1);
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("steps history back again once the selection is gone", () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+      );
+
+      tile.rerender(NO_TOUCH_GESTURES, PANE_IN_FRONT);
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

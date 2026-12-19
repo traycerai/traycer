@@ -490,6 +490,7 @@ export function createFakeRunnerHost(
     systemBack: null,
     // The iOS status-bar tap, passed the same way by a test that needs it.
     statusBarTap: null,
+    haptics: null,
   };
   return { ...base, ...overrides };
 }
