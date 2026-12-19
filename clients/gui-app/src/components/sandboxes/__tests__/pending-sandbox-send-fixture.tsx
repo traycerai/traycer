@@ -1361,7 +1361,10 @@ export function mount() {
  * Its strip can be taken out while the driver, the sign-in, the host binding
  * and the stores stay, as when the task's panel closes in a running app.
  */
-export function mountDroppableStrip(): { readonly dropStrip: () => void } {
+export function mountDroppableStrip(): {
+  readonly client: QueryClient;
+  readonly dropStrip: () => void;
+} {
   const client = new QueryClient({
     // No observer holds the seeded list, which a zero gcTime would drop.
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -1374,7 +1377,7 @@ export function mountDroppableStrip(): { readonly dropStrip: () => void } {
     { sandboxes: mocks.sandboxes },
   );
   const view = render(stripTree(client, true));
-  return { dropStrip: () => view.rerender(stripTree(client, false)) };
+  return { client, dropStrip: () => view.rerender(stripTree(client, false)) };
 }
 
 function stripTree(client: QueryClient, strip: boolean) {

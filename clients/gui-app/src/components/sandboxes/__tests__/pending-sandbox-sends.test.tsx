@@ -2871,7 +2871,10 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
 
     async function mountQueued(
       send: (typeof SEND_BY_KIND)[keyof typeof SEND_BY_KIND] | null,
-    ): Promise<{ readonly dropStrip: () => void }> {
+    ): Promise<{
+      readonly client: QueryClient;
+      readonly dropStrip: () => void;
+    }> {
       mocks.capacityWaitSupported = true;
       userSignedIn();
       onTestFinished(installImmediateExclusiveLocks());
@@ -2959,11 +2962,12 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     /** The terminal send's Cancel is pressed and its answer is held. */
     async function pressHeldCancel(): Promise<{
       readonly held: PromiseWithResolvers<SandboxCancelWakeFetchResult>;
+      readonly client: QueryClient;
       readonly dropStrip: () => void;
     }> {
       const held = Promise.withResolvers<SandboxCancelWakeFetchResult>();
       mocks.cancelSandboxWake.mockReturnValueOnce(held.promise);
-      const { dropStrip } = await mountQueued({
+      const { client, dropStrip } = await mountQueued({
         request: { kind: "terminal" },
         text: "",
       });
@@ -2971,28 +2975,42 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       await waitFor(() => {
         expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       });
-      return { held, dropStrip };
+      return { held, client, dropStrip };
     }
 
     async function answerOk(
       held: PromiseWithResolvers<SandboxCancelWakeFetchResult>,
+      client: QueryClient,
     ): Promise<void> {
-      await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+      const mutationKey = sandboxMutationKeys.cancelWake(
+        "user-1",
+        SANDBOX_ID,
+        OPERATION_ID,
+      );
+      expect(client.isMutating({ mutationKey })).toBe(1);
+      const idle = Promise.withResolvers<void>();
+      const unsubscribe = client.getMutationCache().subscribe(() => {
+        if (client.isMutating({ mutationKey }) === 0) idle.resolve();
       });
-      await act(async () => {});
+      try {
+        await act(async () => {
+          held.resolve({ kind: "ok" });
+          await idle.promise;
+        });
+      } finally {
+        unsubscribe();
+      }
     }
 
     it("leaves the send alone when its stage holds a newer start by the time the cancel answers", async () => {
-      const { held } = await pressHeldCancel();
+      const { held, client } = await pressHeldCancel();
       const older = readStagedSandbox(SURFACE)?.clientRequestId;
       act(() => {
         useStagedSandboxStore.getState().stage(SURFACE, RESUME_TARGET);
       });
       expect(readStagedSandbox(SURFACE)?.clientRequestId).not.toBe(older);
 
-      await answerOk(held);
+      await answerOk(held, client);
 
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
@@ -3192,14 +3210,14 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     );
 
     it("still ends the send when the wait line is gone before the cancel answers", async () => {
-      const { held } = await pressHeldCancel();
+      const { held, client } = await pressHeldCancel();
       act(() => {
         useStagedSandboxStore
           .getState()
           .report(SURFACE, { failure: { kind: "rested" } });
       });
 
-      await answerOk(held);
+      await answerOk(held, client);
 
       expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
         undefined,
@@ -3207,13 +3225,13 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     });
 
     it("ends nothing when the strip is gone before the cancel answers", async () => {
-      const { held, dropStrip } = await pressHeldCancel();
+      const { held, client, dropStrip } = await pressHeldCancel();
       act(() => {
         dropStrip();
       });
       expect(screen.queryByTestId("pending-sandbox-send")).toBeNull();
 
-      await answerOk(held);
+      await answerOk(held, client);
 
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],

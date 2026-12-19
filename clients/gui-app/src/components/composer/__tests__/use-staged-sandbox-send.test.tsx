@@ -564,6 +564,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   latestSend = null;
   latestRunner = null;
 });
@@ -1150,7 +1151,7 @@ describe("useStagedSandboxSend's line after a refusal", () => {
 
 /** A failed line makes no claim about what was or wasn't charged. */
 function expectNoFailureCostSentence(text: string): void {
-  expect(text).not.toContain("You pay while it is awake.");
+  expect(text).not.toMatch(/you pay while it is awake/i);
   expect(text).not.toContain("Nothing was charged");
   expect(text).not.toContain("Nothing was billed");
 }
@@ -1284,6 +1285,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
   });
 
   it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     stageExisting();
     useStagedSandboxStore.getState().report(SURFACE, {
       startedAt: Date.now() - 200_000,
@@ -1298,6 +1300,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
   });
 
   it("still says nothing is billed until it is awake while the wake has not happened", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     stageExisting();
     useStagedSandboxStore.getState().report(SURFACE, {
       startedAt: Date.now() - 200_000,
@@ -1509,6 +1512,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
   });
 
   it("drops your message waits from the taking-longer detail", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("delivering", null);
     terminalOnly();
     takingLonger("delivering");
@@ -2190,6 +2194,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
   });
 
   it("keeps every message wording once a send took the stage", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("creating", {
       kind: "failed",
       code: "PROVIDER_CREATE_FAILED",

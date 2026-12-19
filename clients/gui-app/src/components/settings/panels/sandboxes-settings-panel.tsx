@@ -1126,6 +1126,7 @@ function SandboxListRow(props: {
           )}
           <SandboxRowSetupEvidence
             visible={setupFailed}
+            personalCredits={credits?.kind === "personal"}
             steps={sandboxSettingsStepsLine(
               sandboxSettingsEvidence(settingsItems, summary.guestConfigured),
             )}
@@ -1198,12 +1199,13 @@ function SandboxRowIdentityBadges(props: {
 
 function SandboxRowSetupEvidence(props: {
   readonly visible: boolean;
+  readonly personalCredits: boolean;
   readonly steps: string;
 }): ReactNode {
   if (!props.visible) return null;
   return (
     <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-      <p>You pay while it is awake.</p>
+      {props.personalCredits ? <p>You pay while it is awake.</p> : null}
       <p>{props.steps}</p>
     </div>
   );
