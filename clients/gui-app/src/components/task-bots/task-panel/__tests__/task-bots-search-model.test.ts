@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -176,8 +177,11 @@ function setup(
 ) {
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
-    artifactIds,
-    uncheckedChatIds: [],
+    census: censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      artifactIds,
+      uncheckedChatIds: [],
+    }),
     activity: EMPTY_EPIC_AGENT_ACTIVITY,
     needsYou: new Map(),
     failures: new Map(),
@@ -487,8 +491,11 @@ describe("taskSearchResults", () => {
     ];
     const bots = summarizeTaskBots({
       chats,
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        artifactIds: [],
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),

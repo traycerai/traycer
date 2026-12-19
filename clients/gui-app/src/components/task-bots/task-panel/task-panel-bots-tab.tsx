@@ -69,6 +69,7 @@ import { useTaskBotRowDragActive } from "@/components/epic-canvas/dnd/dnd-store"
 import { BotOrderSyncNote } from "@/components/organization/organization-metadata";
 import {
   CHAT_POWERS_ROW_LINE,
+  omitsTeamMigrationLine,
   setAsideReportContext,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -1247,7 +1248,8 @@ function TaskBotRow(props: {
     // A thread is started only under a chat a person may write to, as its
     // message box says: not while it is being updated, could not be checked,
     // or is not answered for yet. Its computer refuses one anyway.
-    offersThread: startsThreads && powers === "full",
+    offersThread:
+      startsThreads && powers === "full" && bot.ordinaryTeamChat !== true,
     opener: () =>
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
@@ -1805,7 +1807,11 @@ function TaskBotRowLine(props: {
   const state = useBotRowState(props.epicId, bot);
   const now = useSampledNow();
   const byChatId = useThreadReadStore((store) => store.byChatId);
-  if (powers !== "full" && !(powers === "unknown" && bot.opening === true))
+  if (
+    powers !== "full" &&
+    !(powers === "unknown" && bot.opening === true) &&
+    !omitsTeamMigrationLine(powers, bot.ordinaryTeamChat === true)
+  )
     return <ChatPowersLine powers={powers} />;
   return (
     <BotStateMarks
