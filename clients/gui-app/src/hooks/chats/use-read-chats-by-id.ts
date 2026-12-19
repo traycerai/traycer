@@ -37,9 +37,12 @@ export function useReadChatsById(
   }, [store, chatIds]);
 }
 
+/** What one visit's read settled, and the read it was. */
 interface SettledRead {
   readonly store: StoreApi<OpenEpicState>;
   readonly chatId: string;
+  readonly boundHostId: string | null;
+  readonly visitKey: string | null;
   readonly verdict: ChatLookupVerdict;
 }
 
@@ -49,21 +52,25 @@ interface SettledRead {
  * within {@link CHAT_READ_WAIT_MS} reads `failed`, as does one a request
  * naming `boundHostId` finds only retracted, which says nothing of that host
  * ({@link chatLookupVerdictOnHost}). It is not asked again while the store,
- * `chatId` and the host stay the same, so a request that mounts it reads
- * once per visit.
+ * `chatId`, the host and `visitKey` stay the same, so a request reads once
+ * per visit, and a new visit never answers with an earlier visit's read.
  */
 export function useChatReadOnce(
   store: StoreApi<OpenEpicState> | null,
   chatId: string | null,
   boundHostId: string | null,
+  visitKey: string | null,
 ): ChatLookupVerdict | null {
   const [settled, setSettled] = useState<SettledRead | null>(null);
   useEffect(() => {
     if (store === null || chatId === null) return;
     const wait = new AbortController();
+    const settle = (verdict: ChatLookupVerdict): void => {
+      setSettled({ store, chatId, boundHostId, visitKey, verdict });
+    };
     const timer = window.setTimeout(() => {
       wait.abort();
-      setSettled({ store, chatId, verdict: "failed" });
+      settle("failed");
     }, CHAT_READ_WAIT_MS);
     void whenChatLookupSettles(store, chatId, () => false, wait.signal).then(
       (verdict) => {
@@ -72,17 +79,48 @@ export function useChatReadOnce(
           return;
         }
         window.clearTimeout(timer);
-        setSettled({ store, chatId, verdict });
+        settle(verdict);
       },
     );
     return () => {
       window.clearTimeout(timer);
       wait.abort();
     };
-  }, [store, chatId, boundHostId]);
+  }, [store, chatId, boundHostId, visitKey]);
   return settled !== null &&
     settled.store === store &&
-    settled.chatId === chatId
+    settled.chatId === chatId &&
+    settled.boundHostId === boundHostId &&
+    settled.visitKey === visitKey
     ? settled.verdict
     : null;
+}
+
+/**
+ * A request's one read by id: of the chat it first names as wanting one
+ * (`pendingChatId`), kept for the rest of the request (`requestKey`), so what
+ * that read settled still stands once the chat lands or the request moves on.
+ * With no request key, the chat named now is read.
+ */
+export function useRequestChatRead(
+  store: StoreApi<OpenEpicState>,
+  requestKey: string | null,
+  pendingChatId: string | null,
+  boundHostId: string | null,
+): ChatLookupVerdict | null {
+  const [asked, setAsked] = useState<{
+    readonly requestKey: string;
+    readonly chatId: string;
+  } | null>(null);
+  const askedChatId =
+    asked !== null && asked.requestKey === requestKey ? asked.chatId : null;
+  if (requestKey !== null && askedChatId === null && pendingChatId !== null) {
+    setAsked({ requestKey, chatId: pendingChatId });
+  }
+  return useChatReadOnce(
+    store,
+    askedChatId ?? pendingChatId,
+    boundHostId,
+    requestKey,
+  );
 }

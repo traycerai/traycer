@@ -187,7 +187,7 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useChatReadOnce } from "@/hooks/chats/use-read-chats-by-id";
+import { useRequestChatRead } from "@/hooks/chats/use-read-chats-by-id";
 import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -534,7 +534,8 @@ export function useEpicRouteSynchronization(
 
   // While the task lists only its unarchived chats, a requested id its answered
   // list does not hold may name an archived chat: it is read by id, once per
-  // request, and an optional request waits for that read to settle.
+  // visit (`focusRequestKey`), and an optional request waits for that read to
+  // settle.
   const focusLookupId = useStore(handle.store, (state) =>
     routeRequestedArtifactId === undefined ||
     focusRequestRetired ||
@@ -545,8 +546,9 @@ export function useEpicRouteSynchronization(
       ? null
       : routeRequestedArtifactId,
   );
-  const focusRead = useChatReadOnce(
+  const focusRead = useRequestChatRead(
     handle.store,
+    focusRequestKey,
     focusLookupId,
     boundHostOfRequest(epicId, routeRequestedArtifactId, focusedAt),
   );
@@ -1694,10 +1696,11 @@ function gateLegacyAutoOpen(args: {
  * The artifact the route still asks for. An optional request whose record the
  * answered chat list does not hold, on the host the request names when it
  * names one, is over, and the tab lands as it would have without it; while
- * the list holds only unarchived chats, only once its one read by id of
- * `lookupId` (`lookup`, `null` while out) has settled without bringing the
- * chat, and until then it waits. One the person has retired stays a request, so it
- * spends its key.
+ * the list holds only unarchived chats, only once its visit's one read by id
+ * (`lookup`, `null` while out; `lookupId` while it is still wanted) has
+ * settled without bringing the chat, and until then it waits. That visit
+ * stays over even if the chat lands later. One the person has retired stays
+ * a request, so it spends its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -1721,6 +1724,9 @@ function awaitedFocusArtifactId(args: {
     focusedAt: args.focusedAt,
   });
   if (mark === null) return focusArtifactId;
+  // The visit's read ended without the chat: a row that read brings later
+  // does not revive the request, also while the landing cannot act yet.
+  if (args.lookup !== null && args.lookup !== "held") return undefined;
   const held = args.records.some(
     (record) =>
       record.id === focusArtifactId &&

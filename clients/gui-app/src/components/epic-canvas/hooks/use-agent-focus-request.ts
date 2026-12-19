@@ -29,7 +29,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { useStore, type StoreApi } from "zustand";
+import { useStore } from "zustand";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -68,7 +68,7 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useChatReadOnce } from "@/hooks/chats/use-read-chats-by-id";
+import { useRequestChatRead } from "@/hooks/chats/use-read-chats-by-id";
 import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
@@ -575,28 +575,6 @@ function listedAfterRead(facts: FocusVerdictFacts): ListedAgentMatch {
 }
 
 /**
- * The request's one read by id: of the answered chat from when its match is
- * first `pending`, kept for the rest of the request (`requestKey`), so what
- * that read settled still stands once the chat lands or the match moves on.
- */
-function useRequestChatRead(
-  store: StoreApi<OpenEpicState>,
-  requestKey: string,
-  pendingChatId: string | null,
-): ChatLookupVerdict | null {
-  const [asked, setAsked] = useState<{
-    readonly requestKey: string;
-    readonly chatId: string;
-  } | null>(null);
-  const askedChatId =
-    asked !== null && asked.requestKey === requestKey ? asked.chatId : null;
-  if (askedChatId === null && pendingChatId !== null) {
-    setAsked({ requestKey, chatId: pendingChatId });
-  }
-  return useChatReadOnce(store, askedChatId ?? pendingChatId, null);
-}
-
-/**
  * The serving peer of the answered chat and its `chat.subscribe` line: whether
  * the peer is decided (the tile waits for the same answer before it
  * subscribes), which peer it is, and the line its handshake recorded. Nothing
@@ -928,6 +906,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     handle.store,
     key,
     listed === "pending" ? answeredChatId : null,
+    null,
   );
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;

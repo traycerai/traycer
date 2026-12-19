@@ -68,7 +68,10 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import { AGENT_MATCH_UNAVAILABLE_NOTICE } from "@/lib/chats/address-open-notices";
+import {
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_NOT_LISTED_NOTICE,
+} from "@/lib/chats/address-open-notices";
 import {
   attachChatLookupTransport,
   CHAT_READ_WAIT_MS,
@@ -2841,6 +2844,60 @@ describe("a route that names an agent whose chat the task does not hold, while i
       agentTarget: { id: CHAT_ID, type: "chat", hostId: HOST_ID },
     });
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("reads nothing and refuses with the unavailable notice, never the not-listed one, when the stream has only retracted the bare id, which another owner or host can share", async () => {
+    task.store.setState({ chatRetractions: { [CHAT_ID]: "deleted" } });
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+        expect.anything(),
+      );
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("refuses with the not-listed notice, reading nothing, when this app's confirmed delete of the chat's owner and host was made", async () => {
+    task.store.setState({
+      confirmedChatDeletions: [
+        {
+          chatId: CHAT_ID,
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+        },
+      ],
+    });
+    lookupHost.answer = archivedChatRow;
+    mocks.settleAttempt.mockImplementation((hostId) => {
+      recordNegotiatedStreamMethodVersions(
+        hostId,
+        new Map([
+          [
+            "chat.subscribe",
+            { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1 },
+          ],
+        ]),
+      );
+      return Promise.resolve("settled");
+    });
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_NOT_LISTED_NOTICE,
+        expect.anything(),
+      );
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
   });
 
   it.each([

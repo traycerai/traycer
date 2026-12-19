@@ -12,9 +12,11 @@ import {
   publicIdsEqual,
 } from "@/lib/chats/chat-open-expectations";
 import {
+  chatAbsenceFact,
   chatRemovalFact,
   chatRemovalStateOf,
   NO_CLOUD_EVIDENCE,
+  removalOutranksPresence,
 } from "@/lib/chats/chat-removal-fact";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
@@ -69,7 +71,9 @@ export type ListedAgentMatch =
 /**
  * `fallbackHostId` is the host a projection chat without its own `hostId` is
  * served from. While the task lists only unarchived chats, a chat id with no
- * row is `absent` only on a removal fact for this agent's owner and host.
+ * row is `absent` only on an own delete of this agent's owner and host, or on
+ * a read by id that found no chat of the id. A retraction names a bare id,
+ * which another host or owner can share, so it decides no such match.
  */
 export function listedAgentMatch(
   state: OpenEpicState,
@@ -80,12 +84,15 @@ export function listedAgentMatch(
   if (Object.hasOwn(state.artifacts.byId, chatId)) return "collides";
   const rows = listedOwnersOf(state, chatId);
   if (rows.length === 0) {
-    return state.chatListCoverage === "whole" ||
+    if (state.chatListCoverage === "whole") return "absent";
+    const removal = chatRemovalStateOf(state);
+    return removalOutranksPresence(
       chatRemovalFact(
-        chatRemovalStateOf(state),
+        removal,
         { chatId, ownerUserId, hostId: agent.ownerHostId },
         NO_CLOUD_EVIDENCE,
-      ) !== null
+      ),
+    ) || chatAbsenceFact(removal, chatId, NO_CLOUD_EVIDENCE) !== null
       ? "absent"
       : "pending";
   }

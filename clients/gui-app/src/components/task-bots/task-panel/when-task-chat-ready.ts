@@ -9,10 +9,17 @@ import {
   unresolvedTaskChatParent,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  lastExplicitNestedFocusIntentSeq,
+  subscribeExplicitNestedFocusIntents,
+} from "@/lib/nested-focus-navigation-intent";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** How long an action waits for its task to open before it is dropped. */
@@ -46,7 +53,9 @@ export interface TaskChatGiveUp {
  * of the task to become active and the first session the task gets. It is
  * dropped without a word when a later call for the same task replaces it,
  * when that tab closes or stops being the active tab, or when the task's
- * session changes, since the person has moved on. Past the deadline it is
+ * session changes, since the person has moved on. While the task lists only
+ * unarchived chats, a read can hold it well past the landing, so it is also
+ * dropped once the person chooses a tile in that tab. Past the deadline it is
  * dropped and the person is told, with a way to try again.
  */
 export function whenTaskChatReady(
@@ -62,12 +71,16 @@ export function whenTaskChatReady(
   let unwatchHandle: (() => void) | null = null;
   let unwatchRegistry: (() => void) | null = null;
   let unwatchCanvas: (() => void) | null = null;
+  let unwatchFocus: (() => void) | null = null;
+  /** The bound tab's last chosen tile when the wait bound it. */
+  let focusBaseline = 0;
   let readById = false;
   const stop = (): void => {
     clearTimeout(timer);
     unwatchHandle?.();
     unwatchRegistry?.();
     unwatchCanvas?.();
+    unwatchFocus?.();
     if (pendingByTask.get(taskId) === stop) pendingByTask.delete(taskId);
   };
   /** False once the activation this wait belongs to is gone. */
@@ -80,6 +93,7 @@ export function whenTaskChatReady(
         canvas.tabsById[activeTabId]?.epicId === taskId
       ) {
         boundTabId = activeTabId;
+        focusBaseline = lastExplicitNestedFocusIntentSeq(taskId, activeTabId);
       }
     } else if (
       canvas.activeTabId !== boundTabId ||
@@ -98,6 +112,10 @@ export function whenTaskChatReady(
     }
     return true;
   };
+  /** Whether the person chose a tile in the bound tab during a partial wait. */
+  const choseTile = (tabId: string, state: OpenEpicState): boolean =>
+    state.chatListCoverage !== "whole" &&
+    lastExplicitNestedFocusIntentSeq(taskId, tabId) !== focusBaseline;
   const check = (): void => {
     if (!stillBound()) {
       stop();
@@ -105,6 +123,10 @@ export function whenTaskChatReady(
     }
     if (boundTabId === null || boundHandle === null) return;
     const state = boundHandle.store.getState();
+    if (choseTile(boundTabId, state)) {
+      stop();
+      return;
+    }
     const chats = state.chats.byId;
     if (!Object.hasOwn(chats, chatId)) {
       // A list of unarchived chats never brings an archived one: once it has
@@ -152,6 +174,7 @@ export function whenTaskChatReady(
   }, READY_DEADLINE_MS);
   unwatchRegistry = registry.subscribe(check);
   unwatchCanvas = useEpicCanvasStore.subscribe(check);
+  unwatchFocus = subscribeExplicitNestedFocusIntents(check);
   check();
 }
 

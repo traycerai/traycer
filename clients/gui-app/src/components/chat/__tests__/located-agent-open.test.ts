@@ -860,10 +860,23 @@ describe("listedAgentMatch", () => {
       ).toBe("absent");
     });
 
-    it("is absent once the stream retracted the id", () => {
+    it("stays pending when the stream only retracted the bare id, which another owner or host can share", () => {
       expect(
         listedAgentMatch(
           unarchivedStore({ chatRetractions: { "chat-1": "deleted" } }),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("pending");
+    });
+
+    it("is absent once a read answered the id absent, retracted or not", () => {
+      expect(
+        listedAgentMatch(
+          unarchivedStore({
+            chatRetractions: { "chat-1": "deleted" },
+            absentIds: new Set(["chat-1"]),
+          }),
           served,
           "fallback-host",
         ),

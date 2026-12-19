@@ -11,6 +11,10 @@ import { toast } from "sonner";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
 import {
+  markExplicitNestedFocusIntent,
+  resetNestedFocusNavigationIntentsForTests,
+} from "@/lib/nested-focus-navigation-intent";
+import {
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
@@ -64,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   toastError.mockRestore();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  resetNestedFocusNavigationIntentsForTests();
   __getOpenEpicRegistryForTests().disposeAll();
   detach();
   session.dispose();
@@ -125,6 +130,33 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
   );
 
   it("waits, once the layout has landed, for the kind of a child read before its parent, and acts once the parent lands", async () => {
+    const answers = answerChildBeforeParent();
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(host.requests).toEqual([["chat-child"], ["chat-parent"]]);
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    expect(open).not.toHaveBeenCalled();
+
+    answers.release();
+
+    await vi.waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  /** A child read before its parent, whose kind the parent's read then answers. */
+  function answerChildBeforeParent(): { readonly release: () => void } {
     const parentGate = Promise.withResolvers<void>();
     host.answer = async (ids): Promise<LookupReply> => {
       if (ids.includes("chat-parent")) {
@@ -151,6 +183,17 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
         notChat: [],
       };
     };
+    return { release: () => parentGate.resolve() };
+  }
+
+  function boundTabId(): string {
+    const tabId = useEpicCanvasStore.getState().activeTabId;
+    if (tabId === null) throw new Error("the task's tab is not active");
+    return tabId;
+  }
+
+  it("ends silently, and opens nothing now or after the parent lands, once the person chooses a tile while it waits for the parent", async () => {
+    const answers = answerChildBeforeParent();
     const open = vi.fn();
 
     whenTaskChatReady(TASK, "chat-child", open, {
@@ -165,9 +208,34 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
         Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
       ).toBe(true);
     });
-    expect(open).not.toHaveBeenCalled();
 
-    parentGate.resolve();
+    markExplicitNestedFocusIntent(TASK, boundTabId());
+    answers.release();
+
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-parent"),
+      ).toBe(true);
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("still acts once the parent lands when the person chose a tile before the wait began", async () => {
+    markExplicitNestedFocusIntent(TASK, boundTabId());
+    const answers = answerChildBeforeParent();
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    answers.release();
 
     await vi.waitFor(() => {
       expect(open).toHaveBeenCalledTimes(1);

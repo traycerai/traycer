@@ -256,6 +256,88 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
   });
 
+  it("reads nothing and says the match is unavailable, never that the chat is not listed, when the stream has only retracted the bare id, which another owner or host can share", async () => {
+    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+    serveRow({});
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+      );
+    });
+    expect(host.requests).toEqual([]);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("places nothing, and says the match is unavailable, when a bare retraction arrives while the read and the re-check are out, whatever the re-check and the read then answer", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: LOOKUP_VIEWER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(session, `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const drawn = resolveCalls(mocks.request);
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(drawn + 1);
+    });
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_A_ID]]);
+    });
+
+    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+    await held.releaseAndSettle();
+    gate.resolve({
+      kind: "rows",
+      chats: [archivedRow({})],
+      absent: [],
+      notChat: [],
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+      );
+    });
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says the chat is not listed, reading nothing, when this app's confirmed delete of the chat's owner and host was made", async () => {
+    session.store.setState({
+      confirmedChatDeletions: [
+        {
+          chatId: CHAT_A_ID,
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+        },
+      ],
+    });
+    serveRow({});
+    servingChatSubscribe(AT_THE_LINE - 1, HOST_ID);
+
+    await clickChip();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_NOT_LISTED_NOTICE,
+      );
+    });
+    expect(host.requests).toEqual([]);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+
   it("opens an agent whose row names another public id as the answer states it, so the host checks it", async () => {
     serveRow({ publicId: "agt-another" });
 
