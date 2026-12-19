@@ -502,8 +502,12 @@ describe("Settings › Sandboxes with a long list", () => {
     await readList(w);
     expect([...mocks.rowRenders.keys()]).toEqual([]);
 
-    w.state.rows = w.state.rows.map((row, index) =>
-      index === 5 ? { ...row, displayName: "renamed" } : row,
+    w.state.rows = [...w.state.rows].reverse();
+    await readList(w);
+    expect([...mocks.rowRenders.keys()]).toEqual([]);
+
+    w.state.rows = w.state.rows.map((row) =>
+      row.id === rowId(5) ? { ...row, displayName: "renamed" } : row,
     );
     await readList(w);
     expect(screen.getByText("renamed")).toBeTruthy();

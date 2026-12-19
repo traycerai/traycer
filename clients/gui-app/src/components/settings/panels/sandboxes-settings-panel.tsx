@@ -471,10 +471,22 @@ function useEqualRowsKept(
 ): readonly SandboxSummary[] | null {
   const [kept, setKept] = useState({ input: rows, output: rows });
   if (kept.input === rows) return kept.output;
+  const previous = kept.output;
+  if (rows === null || previous === null) {
+    setKept({ input: rows, output: rows });
+    return rows;
+  }
+  // The response order can change independently of the visible list order.
+  const byId = new Map(previous.map((row) => [row.id, row]));
+  const next = rows.map((row) => {
+    const prior = byId.get(row.id);
+    return prior === undefined ? row : replaceEqualDeep(prior, row);
+  });
   const output =
-    rows === null || kept.output === null
-      ? rows
-      : replaceEqualDeep(kept.output, rows);
+    next.length === previous.length &&
+    next.every((row, index) => row === previous[index])
+      ? previous
+      : next;
   setKept({ input: rows, output });
   return output;
 }

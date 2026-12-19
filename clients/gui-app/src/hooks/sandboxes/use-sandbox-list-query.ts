@@ -4,7 +4,6 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
-  type QueryCacheNotifyEvent,
   type QueryClient,
   type UseQueryOptions,
   type UseQueryResult,
@@ -167,14 +166,13 @@ export function useSandboxListAnswerWhile(
   const { queryKey } = useSignedInSandboxList(true);
   const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
   const subscribe = useCallback(
-    (notify: () => void) =>
-      watching
-        ? cache.subscribe(
-            notifyManager.batchCalls((event: QueryCacheNotifyEvent) => {
-              if (event.query.queryHash === queryHash) notify();
-            }),
-          )
-        : () => undefined,
+    (notify: () => void) => {
+      if (!watching) return () => undefined;
+      const schedule = notifyManager.batchCalls(notify);
+      return cache.subscribe((event) => {
+        if (event.query.queryHash === queryHash) schedule();
+      });
+    },
     [cache, queryHash, watching],
   );
   return useSyncExternalStore(subscribe, () =>

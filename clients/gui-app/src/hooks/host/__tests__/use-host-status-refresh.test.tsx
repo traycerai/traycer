@@ -1,4 +1,10 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import {
   notifyManager,
   QueryClient,
@@ -22,7 +28,10 @@ import {
   type StatusRefresh,
 } from "@/hooks/host/use-host-status-refresh";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxListAnswerWhile,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -334,6 +343,35 @@ describe("the directory's liveness tick", () => {
         ?.dataUpdateCount,
     ).toBe(2);
   });
+});
+
+it("queues no work for an unavailable row on an unrelated cache update", async () => {
+  const { binding, queryClient } = setup(undefined);
+  const other = ["unrelated", "poll"];
+  queryClient.setQueryData(other, 1);
+  const { result } = renderHook(() => useSandboxListAnswerWhile(true), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    act(() => {
+      queryClient.setQueryData(other, 2);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  await act(async () => {
+    queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER), {
+      sandboxes: [],
+    });
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+  expect(result.current).toEqual({ sandboxes: [] });
 });
 
 describe("the Sandboxes refresh spinner", () => {
