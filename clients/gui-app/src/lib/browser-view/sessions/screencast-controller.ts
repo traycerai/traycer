@@ -5208,7 +5208,12 @@ export function createScreencastController(options: {
   const noteLostPress = (): void => {
     // A press the page never received breaks its multi-click chain.
     pointerClickCount = null;
-    if (activeArmEpoch === null || typingWaitsForGrant()) {
+    // With no earlier work, record the lost target now. A marker alone
+    // would delay the next valid native start until the arm grant.
+    if (
+      (activeArmEpoch === null && pendingInput.length > 0) ||
+      typingWaitsForGrant()
+    ) {
       pendingInput.push({ kind: "lostPress" });
       return;
     }

@@ -124,6 +124,22 @@ describe("a native touch made before the arm is granted", () => {
     expect(wire(sent)).toEqual(["arm 1", "down 1/0", "up 1/1"]);
   });
 
+  it("sends a fresh native start before its grant after a refused pre-readiness tap lifts", () => {
+    const { controller, overlay, sent } = phone(true, false);
+    controller.setInputAccess("navigation");
+    finger(overlay, "pointerDown", 300);
+    controller.setInputAccess("all");
+    finger(overlay, "pointerUp", 300);
+    expect(wire(sent)).toEqual([]);
+
+    finger(overlay, "pointerDown", 300);
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0"]);
+
+    finger(overlay, "pointerUp", 300);
+    controller.noteArmed(1);
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
+  });
+
   it("waits for the grant when the stream is not open yet", () => {
     const { controller, overlay, sent } = phone(true, false);
     controller.noteStreamLost(false);

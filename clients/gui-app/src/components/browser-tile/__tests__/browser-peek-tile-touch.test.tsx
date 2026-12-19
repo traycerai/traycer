@@ -798,6 +798,8 @@ describe("BrowserPeekTile touch translation", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
+    // Open without claiming Fit so the other viewer still holds an uncovered layout.
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
       fitOwnerId: "other-viewer",
       openedBy: "user",
@@ -806,6 +808,8 @@ describe("BrowserPeekTile touch translation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
+    focus.mockRestore();
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
     expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     const target = overlayButton();
     const frame = screen

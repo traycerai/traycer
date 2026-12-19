@@ -32,6 +32,11 @@ const hookState = vi.hoisted(() => ({
   visible: true,
 }));
 
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => true,
+  isCoarsePointer: () => true,
+}));
+
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
 );
@@ -163,6 +168,11 @@ function emitLayout(
 
 /** A JPEG frame of the layout in force, presented once its image loads. */
 function presentFrame(stream: FakeStreamSession, sequence: number): void {
+  queueFrame(stream, sequence);
+  fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
+}
+
+function queueFrame(stream: FakeStreamSession, sequence: number): void {
   act(() => {
     stream.emit(
       {
@@ -182,7 +192,6 @@ function presentFrame(stream: FakeStreamSession, sequence: number): void {
       new Uint8Array([sequence, 2, 3]),
     );
   });
-  fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
 }
 
 function started(
@@ -209,6 +218,19 @@ function loaderUp(): boolean {
 
 function pictureShown(): boolean {
   return screen.queryByAltText("Browser screencast") !== null;
+}
+
+function touchEventInit(buttons: number): Record<string, unknown> {
+  return {
+    pointerId: 3,
+    isPrimary: true,
+    pointerType: "touch",
+    clientX: PHONE.width / 2,
+    clientY: PHONE.height / 2,
+    button: 0,
+    buttons,
+    detail: 0,
+  };
 }
 
 interface OpenTile {
@@ -317,6 +339,112 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     expect(pictureShown()).toBe(true);
   });
 
+  it("keeps the cached preview marked through ACK and a late load from the previous viewport", () => {
+    openOnTheOldLayout();
+    const cached =
+      screen.getByAltText<HTMLImageElement>("Browser screencast").src;
+    cleanup();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    renderPeekTile(
+      tile(FIRST_LIST, () => {}, { visible: true, focused: true }),
+    );
+    const stream = fixtureLiveStream(hookState);
+    const button = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(screen.getByAltText<HTMLImageElement>("").src).toBe(cached);
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+
+    emitLayout(stream, 1, FIRST_LAYOUT);
+    started(stream, FIRST_LAYOUT);
+    queueFrame(stream, 2);
+    expect(stream.sentFrames).toContainEqual(
+      expect.objectContaining({ kind: "ack", sequence: 2 }),
+    );
+    fireEvent.pointerDown(button, touchEventInit(1));
+    emitLayout(stream, 2, PHONE);
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(loaderUp()).toBe(true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    presentFrame(stream, 3);
+    expect(loaderUp()).toBe(false);
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.pointerUp(button, touchEventInit(0));
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "arm" || frame.kind === "pointer",
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(["headless", "electron"] as const)(
+    "drops a touch held through Fit readiness on a %s session, then arms and sends only a fresh touch before grant",
+    (runtime) => {
+      const initial = {
+        ...FIRST_LIST,
+        runtime,
+      };
+      const { stream, viewerId, show } = openOn(initial, FIRST_LAYOUT);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+
+      const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
+      vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, PHONE.width, PHONE.height),
+      );
+      const actions = () =>
+        stream.sentFrames.filter(
+          (frame) => frame.kind === "pointer" || frame.kind === "arm",
+        );
+      expect(loaderUp()).toBe(true);
+      fireEvent.pointerDown(button, touchEventInit(1));
+      fireEvent.wheel(button, { deltaY: 10, clientX: 100, clientY: 100 });
+      expect(actions()).toEqual([]);
+
+      show(
+        { ...initial, applied: PHONE, fitOwnerId: viewerId, revision: 2 },
+        { visible: true, focused: true },
+      );
+      emitLayout(stream, 2, PHONE);
+      queueFrame(stream, 2);
+      expect(stream.sentFrames).toContainEqual(
+        expect.objectContaining({ kind: "ack", sequence: 2 }),
+      );
+      expect(loaderUp()).toBe(true);
+      fireEvent.load(image);
+      expect(loaderUp()).toBe(false);
+      fireEvent.pointerUp(button, touchEventInit(0));
+      expect(actions()).toEqual([]);
+
+      fireEvent.pointerDown(button, touchEventInit(1));
+      expect(actions()).toMatchObject([
+        { kind: "arm", armEpoch: 1 },
+        {
+          kind: "pointer",
+          type: "touchStart",
+          castSequence: 2,
+          armEpoch: 1,
+          seq: 0,
+        },
+      ]);
+      fireEvent.pointerUp(button, touchEventInit(0));
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+      });
+      expect(actions()).toMatchObject([
+        { kind: "arm" },
+        { type: "touchStart" },
+        { type: "touchEnd", seq: 1 },
+      ]);
+    },
+  );
+
   it("ends the opening, showing the picture, when the agent acts on the tab", () => {
     const { show } = openOnTheOldLayout();
 
@@ -362,15 +490,24 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     expect(pictureShown()).toBe(true);
   });
 
-  it("does not open again when the tile is hidden and shown with the window not focused", () => {
+  it("marks a retained picture immediately without reclaiming Fit in an unfocused window", () => {
     const { show } = openOnTheOldLayout();
-
     show(FIRST_LIST, { visible: false, focused: false });
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     show(FIRST_LIST, { visible: true, focused: true });
 
-    expect(loaderUp()).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
     expect(pictureShown()).toBe(true);
+
+    // No new Fit claim, so the first fresh paint at the old size is usable.
+    const stream = fixtureLiveStream(hookState);
+    emitLayout(stream, 1, FIRST_LAYOUT);
+    started(stream, FIRST_LAYOUT);
+    queueFrame(stream, 2);
+    expect(loaderUp()).toBe(true);
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(loaderUp()).toBe(false);
   });
 
   it("ends the opening when the screencast stream is lost", () => {
