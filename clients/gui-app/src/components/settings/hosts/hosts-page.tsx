@@ -15,6 +15,7 @@ import {
   useConfigurationSource,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
@@ -187,6 +188,7 @@ function revealRowInBuckets(input: {
   const store = useHostsPageStore.getState();
   const { targetRow } = input;
   if (targetRow.isStillLocal) {
+    if (input.listSegment !== "computers") store.selectListSegment("computers");
     if (!targetRow.isOnline && !input.localOfflineShown) {
       store.showLocalOffline();
     }
@@ -236,6 +238,8 @@ interface HostsPageInventoryData {
   readonly stillLocalHosts: readonly HostListRowItem[];
   readonly latestVersion: string | null;
   readonly knownHostIds: readonly string[];
+  readonly knownNames: ReadonlyMap<string, string>;
+  readonly localHost: SettingsHostScope["host"];
   readonly summaryByHostId: ReadonlyMap<
     string,
     readonly HostOverrideSummaryEntry[]
@@ -333,8 +337,22 @@ function useHostsPageInventory(
     [globalScope.hosts],
   );
 
+  // Match the short-ID population, including other known machines. A host
+  // visible both through the registry and through membership counts once.
+  const localHost = isLocalPick ? scope.host : null;
+  const knownNames = useMemo(() => {
+    const byId = new Map(
+      globalScope.hosts.map((host) => [host.hostId, host.name]),
+    );
+    for (const row of [...envHosts, ...stillLocalHosts])
+      byId.set(row.hostId, row.name);
+    if (localHost !== null) byId.set(localHost.hostId, localHost.name);
+    return byId;
+  }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
   return {
     pick,
+    knownNames,
+    localHost,
     isPersonalPick,
     isTeamPick,
     isLocalPick,
@@ -390,7 +408,17 @@ function resolveSelectedHostId(input: {
   readonly waitingPersonalHost: boolean;
   readonly rowById: ReadonlyMap<string, HostListRowItem>;
   readonly candidateRows: readonly HostListRowItem[];
+  readonly filtered: boolean;
 }): string | null {
+  if (
+    input.filtered &&
+    !input.selectionVanished &&
+    !input.waitingPersonalHost
+  ) {
+    const selected = input.activeStillLocalRow?.hostId ?? input.scopeHostId;
+    const match = input.candidateRows.find((row) => row.hostId === selected);
+    return (match ?? input.candidateRows.at(0))?.hostId ?? null;
+  }
   if (input.activeStillLocalRow !== null) {
     return input.activeStillLocalRow.hostId;
   }
@@ -443,7 +471,7 @@ function useHostsSelectionAndDetailScope(input: {
     return map;
   }, [inventory.envHosts, inventory.stillLocalHosts]);
 
-  const activeStillLocalRow = useMemo(
+  const savedLocalRow = useMemo(
     () =>
       findActiveStillLocalRow({
         isPersonalPick: inventory.isPersonalPick,
@@ -462,6 +490,22 @@ function useHostsSelectionAndDetailScope(input: {
       stillLocalSelectedId,
     ],
   );
+
+  // Search can preview a Local result without saving it as the person's
+  // choice or writing a Local ID into the Personal scope.
+  const candidateRows = presentation.filteredRows ?? inventory.envHosts;
+  const selectedHostId = resolveSelectedHostId({
+    activeStillLocalRow: savedLocalRow,
+    scopeHostId: scope.hostId,
+    selectionVanished: scope.vanishedSelection !== null,
+    waitingPersonalHost: scope.waitingPersonalHost,
+    rowById,
+    candidateRows,
+    filtered: !inventory.isLocalPick && presentation.isFiltered,
+  });
+  const selectedRow =
+    selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
+  const activeStillLocalRow = selectedRow?.isStillLocal ? selectedRow : null;
 
   const stillLocalSelection = useMemo<HostScopeSelection>(
     () => ({
@@ -488,16 +532,6 @@ function useHostsSelectionAndDetailScope(input: {
     [activeStillLocalRow, rawStillLocalScope, scope],
   );
 
-  const candidateRows = presentation.filteredRows ?? inventory.envHosts;
-  const selectedHostId = resolveSelectedHostId({
-    activeStillLocalRow,
-    scopeHostId: scope.hostId,
-    selectionVanished: scope.vanishedSelection !== null,
-    waitingPersonalHost: scope.waitingPersonalHost,
-    rowById,
-    candidateRows,
-  });
-
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
@@ -520,9 +554,6 @@ function useHostsSelectionAndDetailScope(input: {
     scope,
   ]);
 
-  const selectedRow =
-    selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
-
   useLayoutEffect(() => {
     noteDetailHost(selectedHostId);
   }, [noteDetailHost, selectedHostId]);
@@ -539,8 +570,8 @@ function useHostsSelectionAndDetailScope(input: {
     if (reveal === null || handledRevealAtRef.current === reveal.at) return;
     const targetRow = rowById.get(reveal.hostId);
     if (targetRow === undefined) return;
-    handledRevealAtRef.current = reveal.at;
     if (presentation.isFiltered) return;
+    handledRevealAtRef.current = reveal.at;
     revealRowInBuckets({
       targetRow,
       envHosts: inventory.envHosts,
@@ -717,25 +748,32 @@ function buildOverviewPageContext(input: {
     isStillLocalViewedFromPersonal:
       inventory.isPersonalPick && isSelectedStillLocal,
     onOpenStillLocalSettings,
-    ...selectedRowDetail(selectedRow),
+    ...duplicateIdentity(inventory, selectedRow),
+    versionFacts: selectedRow?.versionFacts ?? null,
+    overrideEntries: selectedRow?.overrideEntries ?? [],
   };
 }
 
-/** What the open row shows in its detail; no row shows none of it. */
-function selectedRowDetail(
+function duplicateIdentity(
+  inventory: HostsPageInventoryData,
   row: HostListRowItem | null,
 ): Pick<
   HostOverviewPageContextValue,
-  "duplicateShortId" | "versionFacts" | "overrideEntries"
+  "duplicateShortId" | "duplicateNameCount"
 > {
-  if (row === null) {
-    return { duplicateShortId: null, versionFacts: null, overrideEntries: [] };
-  }
-  return {
-    duplicateShortId: row.isDuplicateName ? row.shortId : null,
-    versionFacts: row.versionFacts,
-    overrideEntries: row.overrideEntries,
-  };
+  const host = row ?? inventory.localHost;
+  const none = { duplicateShortId: null, duplicateNameCount: 0 };
+  if (host === null) return none;
+  const key = host.name.trim().toLowerCase();
+  const peers = Array.from(inventory.knownNames, ([hostId, name]) => ({
+    hostId,
+    name,
+  })).filter((entry) => entry.name.trim().toLowerCase() === key);
+  if (peers.length < 2) return none;
+  // Direct Local has no list row, so resolve the same collision rule here.
+  const shortId =
+    row?.shortId ?? buildShortHostIds(peers).get(host.hostId)?.shortId ?? null;
+  return { duplicateShortId: shortId, duplicateNameCount: peers.length };
 }
 
 function HostsPageDescription(props: {
@@ -960,12 +998,19 @@ function HostsPageBody(props: {
   const batchUpdate = useHostsBatchUpdateMutation();
 
   const updatableHosts = useMemo(
-    () => inventory.envHosts.filter((host) => host.canUpdate),
-    [inventory.envHosts],
+    () =>
+      (presentation.filteredRows ?? inventory.envHosts).filter(
+        (host) => !host.isStillLocal && host.canUpdate,
+      ),
+    [inventory.envHosts, presentation.filteredRows],
   );
   const batchTargetVersion = useMemo(
-    () => highestTargetVersion(updatableHosts, inventory.latestVersion),
-    [inventory.latestVersion, updatableHosts],
+    () =>
+      highestTargetVersion(
+        updatableHosts,
+        presentation.isFiltered ? null : inventory.latestVersion,
+      ),
+    [inventory.latestVersion, presentation.isFiltered, updatableHosts],
   );
 
   const totalRows =
@@ -1005,7 +1050,15 @@ function HostsPageBody(props: {
     />
   );
 
-  const detailPane = (
+  // Keep the saved selection on an empty search, but never display controls
+  // for a previous host while the matching scope is changing.
+  const hideDetail =
+    showListPane &&
+    presentation.filteredRows !== null &&
+    !props.scope.waitingPersonalHost &&
+    props.scope.vanishedSelection === null &&
+    (selectedHostId === null || selectedHostId !== detailScope.hostId);
+  const detailPane = hideDetail ? null : (
     <HostsListNavigationContext.Provider
       value={showListPane ? listNavigation : null}
     >
@@ -1035,7 +1088,19 @@ function HostsPageBody(props: {
       listSegment={listSegment}
       canEdit={inventory.canEdit}
       reveal={reveal}
-      onQueryChange={setQuery}
+      onQueryChange={(next) => {
+        // Clearing restores the unfiltered bucket containing the shown match,
+        // including one chosen automatically. No match keeps the saved host.
+        if (
+          next.trim() === "" &&
+          selectedRow !== null &&
+          !props.scope.waitingPersonalHost &&
+          props.scope.vanishedSelection === null
+        ) {
+          selectHostById(selectedRow.hostId);
+        }
+        setQuery(next);
+      }}
       onToggleDiffers={toggleDiffers}
       onClearHostFilter={clearHostFilter}
       onSelectListSegment={selectListSegment}

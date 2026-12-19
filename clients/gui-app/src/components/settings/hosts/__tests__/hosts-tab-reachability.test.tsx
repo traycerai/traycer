@@ -12,7 +12,10 @@ import {
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
-import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
+import {
+  HostOverviewTabs,
+  HostOverrideCountBadge,
+} from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   type HostOverviewTabBodies,
@@ -114,6 +117,15 @@ describe("Host overview tabs and header", () => {
       "host-overview-tab-data",
       "host-overview-tab-diagnostics",
     ]);
+  });
+
+  it("uses the provider menu's theme-independent override count on the tab strip", () => {
+    render(<HostOverrideCountBadge count={3} testId="override-count" />);
+    expect(
+      screen
+        .getByTestId("override-count")
+        .hasAttribute("data-host-override-count-badge"),
+    ).toBe(true);
   });
 
   it("keeps Rename, Restart, Doctor, and Copy ID on the header", async () => {

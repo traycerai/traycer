@@ -1,7 +1,14 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import { ChevronRight, Cloud, Laptop, Network, Users } from "lucide-react";
+import {
+  ChevronRight,
+  Cloud,
+  Laptop,
+  Network,
+  Pencil,
+  Users,
+} from "lucide-react";
 import {
   SandboxCostsPanel,
   SandboxInstallationGroup,
@@ -65,7 +72,14 @@ export type HostVersionFallback =
   | { readonly kind: "unreachable"; readonly hostName: string }
   | null;
 
+interface NameRow {
+  readonly shortId: string | null;
+  readonly count: number;
+  readonly onRename: (() => void) | null;
+}
+
 export interface HostOverviewMainTabProps {
+  readonly nameRow: NameRow | null;
   readonly scope: HostScope;
   readonly hostId: string;
   readonly hostName: string;
@@ -113,6 +127,7 @@ export function HostOverviewMainTab(
       ) : null}
 
       <HostOverviewCoreCard
+        nameRow={props.nameRow}
         scope={props.scope}
         hostId={props.hostId}
         hostName={props.hostName}
@@ -167,6 +182,7 @@ export function HostOverviewMainTab(
 }
 
 function HostOverviewCoreCard(props: {
+  readonly nameRow: NameRow | null;
   readonly scope: HostScope;
   readonly hostId: string;
   readonly hostName: string;
@@ -229,6 +245,39 @@ function HostOverviewCoreCard(props: {
           </div>
         )}
       </div>
+
+      {props.nameRow === null ? null : (
+        <div
+          data-testid="host-overview-name-row"
+          className="flex min-w-0 items-center gap-3 py-3 text-ui-sm"
+        >
+          <Pencil
+            className="size-4 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="font-medium text-foreground">Name</span>
+            <span className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
+              <span className="truncate">{props.hostName}</span>
+              <span className="shrink-0 font-mono">
+                {props.nameRow.shortId}
+              </span>
+            </span>
+            {props.nameRow.count > 1 ? (
+              <span className="text-ui-xs text-muted-foreground">{`${props.nameRow.count} hosts share this name`}</span>
+            ) : null}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={props.nameRow.onRename === null}
+            onClick={props.nameRow.onRename ?? undefined}
+          >
+            Rename…
+          </Button>
+        </div>
+      )}
 
       <div
         className="flex min-w-0 items-center gap-3 py-3 text-ui-sm"

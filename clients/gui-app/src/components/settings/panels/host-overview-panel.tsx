@@ -1496,6 +1496,12 @@ export function HostOverviewPanel(props: {
   // item rather than a third button under the input: clearing the override is a
   // DIFFERENT write (`null`), not an empty save, and the editor deliberately has
   // no way to express it.
+  const canRename =
+    canEdit &&
+    usable &&
+    renameDegrade === null &&
+    identity !== null &&
+    !anyPending;
   const rename = useInlineRename({
     value: failedRename?.draft ?? view.persistedNameDraft,
     // `!anyPending` covers the identity write itself (via `corePending`) — the
@@ -1507,12 +1513,7 @@ export function HostOverviewPanel(props: {
     // reject the write and strand its retry draft on an unusable scope. This is
     // why the hook lives BELOW the gate chain rather than with the other
     // identity wiring above.
-    canEdit:
-      canEdit &&
-      usable &&
-      renameDegrade === null &&
-      identity !== null &&
-      !anyPending,
+    canEdit: canRename,
     onCommit: (next) => submitRename(customNameFromIdentityDraft(next)),
   });
   // Ref-carried so the reopen effect below always calls THIS render's
@@ -1759,7 +1760,10 @@ export function HostOverviewPanel(props: {
       onInstallationHelp: () => setDoctorOpen(true),
       foregroundUpdateLine: localForegroundUpdateLine,
     },
-    inFlightUpdateKind(operationView) !== null,
+    inFlightUpdateKind(operationView) !== null ||
+      pageCtx?.versionFacts?.updateAsked === true,
+    pageCtx?.versionFacts?.autoUpdate ??
+      registryItem?.updatePolicy !== "manual",
   );
   const renderHeaderActions = (
     primaryAction: ReactNode,
@@ -2073,6 +2077,16 @@ export function HostOverviewPanel(props: {
       connecting={connecting}
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
+      nameRow={
+        pageCtx === null
+          ? null
+          : {
+              shortId: pageCtx.duplicateShortId,
+              count: pageCtx.duplicateNameCount,
+              onRename:
+                canRename && !rename.isEditing ? rename.startEditing : null,
+            }
+      }
       canEdit={canEdit}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}

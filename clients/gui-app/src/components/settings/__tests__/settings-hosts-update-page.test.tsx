@@ -15,7 +15,14 @@ import {
   type ReactNode,
 } from "react";
 import type { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   authnAnswer,
@@ -40,7 +47,9 @@ import {
   sweepTree,
 } from "./settings-cloud-sweep-support";
 import { sweepHostOptions } from "./settings-cloud-sweep-hosts";
-import { STUDIO_ID } from "./settings-cloud-sweep-record";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { LAPTOP_ID, STUDIO_ID } from "./settings-cloud-sweep-record";
+import { installListLayout } from "@/components/settings/hosts/__tests__/hosts-list-layout";
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
@@ -543,10 +552,110 @@ beforeAll(async () => {
 }, 120_000);
 afterEach(() => {
   cleanup();
+  useHostsPageStore.getState().reset();
   vi.restoreAllMocks();
 });
 
 describe("Update N hosts on the Hosts page", () => {
+  it("hides the selected detail and batch action on no match, then restores them on clear", async () => {
+    serveHosts(
+      [
+        STUDIO,
+        ...SANDBOXES,
+        ...Array.from({ length: 5 }, (_, index) =>
+          spare(`extra-${index}`, `extra-${index}`),
+        ),
+      ],
+      NEXT,
+    );
+    await renderSection("host");
+    const search = screen.getByTestId("hosts-search-input");
+    expect(screen.getByTestId("host-identity-card")).toBeTruthy();
+    expect(batchButton()?.textContent).toContain("Update 3 hosts");
+    fireEvent.change(search, { target: { value: "zz_no_match_793" } });
+    await settle();
+    expect(screen.queryByTestId("hosts-detail-pane")).toBeNull();
+    expect(batchButton()).toBeNull();
+    fireEvent.click(screen.getByTestId("hosts-search-clear"));
+    await settle();
+    expect(screen.getByTestId("host-identity-card").textContent).toContain(
+      "Studio",
+    );
+    expect(batchButton()?.textContent).toContain("Update 3 hosts");
+  });
+
+  it.each([false, true])(
+    "reveals the suspended search result on clear, explicit selection %s",
+    async (click) => {
+      onTestFinished(installListLayout());
+      // The harness's second registered host is the last guest in this fleet.
+      const guests = Array.from({ length: 9 }, (_, index) => ({
+        ...spare(
+          index === 8 ? LAPTOP_ID : `guest-${index}`,
+          index === 8 ? "Laptop" : `guest-${index}`,
+        ),
+        sandboxState: "suspended" as const,
+      }));
+      serveHosts([STUDIO, ...guests], NEXT);
+      await renderSection("host");
+      const search = screen.getByTestId("hosts-search-input");
+      fireEvent.change(search, { target: { value: "Laptop" } });
+      await settle();
+      const hit = screen.getByTestId(`hosts-list-row-${LAPTOP_ID}`);
+      if (click) fireEvent.click(hit);
+      await settle();
+      fireEvent.click(screen.getByTestId("hosts-search-clear"));
+      await settle();
+      expect(
+        screen
+          .getByTestId("hosts-segment-sandboxes")
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${LAPTOP_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true");
+    },
+  );
+
+  it("confirms only the updateable hosts in the search even when another computer can update", async () => {
+    const { harness, policyWrites } = serveHosts(
+      [
+        STUDIO,
+        ...SANDBOXES,
+        ...Array.from({ length: 5 }, (_, index) =>
+          spare(`extra-${index}`, `extra-${index}`),
+        ),
+      ],
+      NEXT,
+    );
+    await renderSection("host");
+    const search = screen.getByTestId("hosts-search-input");
+    fireEvent.change(search, { target: { value: "Studio" } });
+    await settle();
+    expect(batchButton()).toBeNull();
+    fireEvent.change(search, { target: { value: "-box" } });
+    await settle();
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    const dialog = openBatchDialog();
+    expect(targetRows(dialog)).toHaveLength(2);
+    expect(dialog.textContent).not.toContain("Studio");
+    await act(() => readHostList(harness.queryClient));
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    await act(() => settled);
+    expect([...policyWrites].sort()).toEqual([
+      `${AWAKE}:${NEXT}`,
+      `${RESTING}:${NEXT}`,
+    ]);
+    expect(hostIdsOf(harness, "host.update.install")).toEqual([]);
+    fireEvent.change(search, { target: { value: "" } });
+  });
+
   it("counts and names the awake and suspended sandboxes, writes only their version policy, and stays gone once the answer lands", async () => {
     const { harness, server, policyWrites, teamRouteWrites } = serveHosts(
       [STUDIO, ...SANDBOXES],

@@ -2,6 +2,7 @@
  * Docs: see ../SETTINGS.md (Host ▸ Overview).
  * Update that file whenever this settings surface changes.
  */
+import "@/components/settings/environment/host-overrides.css";
 import { useState, type ReactNode } from "react";
 import {
   DEFAULT_HOST_OVERVIEW_TAB,
@@ -161,7 +162,7 @@ export function HostOverviewTabSections(props: {
 }
 
 /**
- * Semantic light+dark lavender count badge (`--primary` / `--primary-foreground`)
+ * Shared light and dark override count badge
  * shown on `Providers` and `Variables & shell` tabs when overrides exist.
  */
 export function HostOverrideCountBadge(props: {
@@ -173,7 +174,7 @@ export function HostOverrideCountBadge(props: {
     <span
       data-testid={props.testId}
       data-count={props.count}
-      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1.5 text-micro font-semibold leading-none text-primary-foreground tabular-nums"
+      data-host-override-count-badge=""
     >
       <span aria-hidden>{props.count}</span>
       <span className="sr-only">{`, ${props.count} ${props.count === 1 ? "difference" : "differences"}`}</span>

@@ -1,4 +1,5 @@
 import type { QueryKey } from "@tanstack/react-query";
+import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
   claimFailureText,
@@ -688,7 +689,10 @@ function useMatchEnvironmentRail(input: {
   const currentKey = railFollowKey(current);
   const onOwnLocalPick = current.kind === "local" && current.hostId === hostId;
   const held = useRef<string | null>(null);
+  const preview = useHostOverviewPageContext()?.isStillLocalViewedFromPersonal;
   useEffect(() => {
+    // Personal owns the rail until the person explicitly opens Local.
+    if (preview) return;
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
     if (
@@ -715,6 +719,7 @@ function useMatchEnvironmentRail(input: {
     currentKey,
     onOwnLocalPick,
     followPick,
+    preview,
     railFollowRef,
   ]);
 }
@@ -873,11 +878,12 @@ export function HostOverviewSettingsCardSlot(props: {
     binding.kind === "failed" ||
     (binding.kind === "binding" && binding.query.isError);
   const railFollowRef = useOverviewOpening();
+  const preview = useHostOverviewPageContext()?.isStillLocalViewedFromPersonal;
   const { hostId, shownFromRow, isLocalMachine } = props;
   useEffect(() => {
-    if (hostId !== null && !shownFromRow)
+    if (hostId !== null && !shownFromRow && !preview)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
-  }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
+  }, [hostId, shownFromRow, preview, isLocalMachine, railFollowRef]);
   if (hidden) return null;
   return (
     <HostOverviewSettingsCard

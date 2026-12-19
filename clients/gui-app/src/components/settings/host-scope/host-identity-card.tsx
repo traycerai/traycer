@@ -67,25 +67,21 @@ export function HostIdentityCard(props: {
               className="flex min-w-0 w-full flex-1 items-start gap-x-2 gap-y-1 sm:w-auto sm:flex-wrap sm:items-center"
               data-testid="host-identity-name-row"
             >
-              {props.nameInput === null ? (
-                <>
-                  <h2 className="min-w-0 wrap-anywhere font-semibold text-foreground text-title-sm">
-                    {props.displayName}
-                  </h2>
-                  {props.duplicateShortId === null ||
-                  props.duplicateShortId === undefined ? null : (
-                    <span
-                      data-testid="host-identity-short-id"
-                      className="shrink-0 font-mono text-ui-xs font-medium text-muted-foreground"
-                    >
-                      {props.duplicateShortId}
-                    </span>
-                  )}
-                  {props.nameAction}
-                </>
-              ) : (
-                props.nameInput
+              {props.nameInput ?? (
+                <h2 className="min-w-0 wrap-anywhere font-semibold text-foreground text-title-sm">
+                  {props.displayName}
+                </h2>
               )}
+              {props.duplicateShortId === null ||
+              props.duplicateShortId === undefined ? null : (
+                <span
+                  data-testid="host-identity-short-id"
+                  className="shrink-0 font-mono text-ui-xs font-medium text-muted-foreground"
+                >
+                  {props.duplicateShortId}
+                </span>
+              )}
+              {props.nameInput === null ? props.nameAction : null}
               <HostTag label={hostOptionKindLabel(host)} tone={undefined} />
               {props.nameExtra ?? null}
             </div>

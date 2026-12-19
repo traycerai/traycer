@@ -388,6 +388,37 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
   });
 
+  it("shows a sandbox-only fleet directly but keeps Computers for Still local", () => {
+    const records = ["first", "second"].map((hostId) => ({
+      ...record({ hostId, hostLabel: hostId, overrideCount: 0 }),
+      kind: "sandbox" as const,
+      sandboxState: "awake",
+    }));
+    const rows = rowsFromRecords(records, []);
+    const emptySearch = { query: "", differs: false, localOfflineShown: false };
+    const sandboxOnly = present({ ...emptySearch, ...rows });
+    expect(sandboxOnly.segmentToggleVisible).toBe(false);
+    expect(sandboxOnly.searchVisible).toBe(false);
+    expect(
+      sandboxOnly.virtualItems.flatMap((item) =>
+        item.kind === "host" ? [item.host.hostId] : [],
+      ),
+    ).toEqual(["first", "second"]);
+    const withLocal = rowsFromRecords(records, [
+      { hostId: "local", name: "Local" },
+    ]);
+    expect(present({ ...emptySearch, ...withLocal }).segmentToggleVisible).toBe(
+      true,
+    );
+    expect(
+      present({
+        ...emptySearch,
+        envHosts: manyComputers(2),
+        stillLocalHosts: [],
+      }).segmentToggleVisible,
+    ).toBe(false);
+  });
+
   it("hides Search hosts at 8 rows and shows it at 9", () => {
     const eight = present({
       envHosts: manyComputers(8),
@@ -465,6 +496,11 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
       onToggleDiffers,
       onShowLocalOffline: () => undefined,
     });
+    expect(
+      screen
+        .getByTestId("hosts-differs-count")
+        .hasAttribute("data-host-override-count-badge"),
+    ).toBe(true);
     expect(screen.getByTestId("hosts-differs-count").textContent).toBe("1");
     fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
     expect(onToggleDiffers).toHaveBeenCalledTimes(1);

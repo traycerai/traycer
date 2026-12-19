@@ -261,6 +261,7 @@ export function computeHostUpdateEligibility(input: {
 
 /** One host's update facts, all read from its environment host list record. */
 export interface HostRowVersionFacts {
+  readonly currentVersion: string | null;
   /** The version line; `null` says nothing. */
   readonly line: string | null;
   readonly autoUpdate: boolean;
@@ -876,6 +877,7 @@ function buildSingleHostRow(
     record === undefined
       ? null
       : {
+          currentVersion: versions.currentVersion,
           line: hostVersionLine({
             kind,
             isOnline: displayStatus.isOnline,
@@ -1397,11 +1399,11 @@ export function buildHostsListPresentation(
 ): HostsListPresentation {
   const { envHosts, stillLocalHosts, envName } = input;
   const normalizedQuery = input.query.trim().toLowerCase();
-  const isFiltered = normalizedQuery.length > 0 || input.differs;
 
   const searchVisible =
+    normalizedQuery.length > 0 ||
     envHosts.length + stillLocalHosts.length >
-    SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
+      SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
   const totalDiffersCount = envHosts.filter((h) => h.hasDifferences).length;
   const differsButtonVisible = totalDiffersCount > 0 || input.differs;
 
@@ -1457,8 +1459,9 @@ export function buildHostsListPresentation(
     };
   }
 
+  const hasComputers = computers.length > 0 || stillLocalHosts.length > 0;
   const activeSegment: HostsListSegment =
-    input.listSegment === "sandboxes" && sandboxes.length > 0
+    (input.listSegment === "sandboxes" || !hasComputers) && sandboxes.length > 0
       ? "sandboxes"
       : "computers";
   const virtualItems =
@@ -1481,7 +1484,7 @@ export function buildHostsListPresentation(
     searchVisible,
     differsButtonVisible,
     totalDiffersCount,
-    segmentToggleVisible: !isFiltered && sandboxes.length > 0,
+    segmentToggleVisible: hasComputers && sandboxes.length > 0,
     computersCount: computers.length,
     sandboxesCount: sandboxes.length,
     isFiltered: false,

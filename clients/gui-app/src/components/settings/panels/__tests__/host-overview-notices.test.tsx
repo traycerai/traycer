@@ -549,6 +549,16 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     },
   );
 
+  it("names the offered version with automatic updates off and preserves the disabled gate", () => {
+    const answer = answerWith({ busy: true });
+    render(<>{HostOverviewUpdateAction(answer, false, false)}</>);
+    expect(
+      screen
+        .getByRole("button", { name: "Update to 1.6.0" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it("renders a due Update now once in the header and not in the answer card", () => {
     const answer = answerWithUpdatable();
     render(
@@ -558,7 +568,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false)}
+        {HostOverviewUpdateAction(answer, false, true)}
       </>,
     );
 
@@ -575,7 +585,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false)}
+        {HostOverviewUpdateAction(answer, false, true)}
       </>,
     );
 

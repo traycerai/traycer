@@ -1,3 +1,4 @@
+import "@/components/settings/environment/host-overrides.css";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -130,12 +131,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
               <span>Differs</span>
               <span
                 data-testid="hosts-differs-count"
-                className={cn(
-                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1.5 text-micro font-semibold leading-none tabular-nums",
-                  props.differs
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-foreground/10 text-muted-foreground",
-                )}
+                data-host-override-count-badge=""
               >
                 {presentation.totalDiffersCount}
               </span>

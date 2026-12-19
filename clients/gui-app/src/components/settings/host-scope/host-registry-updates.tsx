@@ -60,11 +60,12 @@ export function HostAutoUpdateRow(props: {
   const updateAsked =
     facts === null ? item.status.updateState === "pending" : facts.updateAsked;
   const line = facts === null ? null : facts.line;
+  const installed = facts?.currentVersion ?? item.status.appVersion;
   let status: ReactNode = null;
   if (line !== null) {
     status = (
       <span
-        className="shrink-0 text-ui-xs text-muted-foreground"
+        className="text-ui-xs text-muted-foreground"
         data-testid={`host-update-line-${item.hostId}`}
       >
         {line}
@@ -102,7 +103,9 @@ export function HostAutoUpdateRow(props: {
         data-testid={`host-auto-update-${item.hostId}`}
       />
       <div className="min-w-0 flex-1">
-        <p className="text-ui-sm font-medium text-foreground">Auto-update</p>
+        <p className="text-ui-sm font-medium text-foreground">
+          {facts === null ? "Auto-update" : "Update automatically"}
+        </p>
         {/* ONE sentence, both vantages. This used to fork on `isLocalHost`,
               saying "Installs new versions when no sessions are running."
               locally — which was fiction. The pin is applied by the HOST's own
@@ -125,7 +128,17 @@ export function HostAutoUpdateRow(props: {
               surprise. */}
         <HostUpdateCheckInLine />
       </div>
-      {status}
+      {facts !== null && installed !== null ? (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-full border border-border/60 bg-foreground/5 px-2.5 py-1 text-ui-xs"
+          data-testid={`host-version-pill-${item.hostId}`}
+        >
+          <span className="font-medium text-foreground tabular-nums">{`Traycer ${installed}`}</span>
+          {status}
+        </div>
+      ) : (
+        status
+      )}
     </div>
   );
 }

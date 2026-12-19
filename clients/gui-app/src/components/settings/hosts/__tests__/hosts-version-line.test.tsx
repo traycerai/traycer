@@ -206,6 +206,10 @@ describe("a host's version line on the Hosts page", () => {
     ],
   ])("%s reads the page's words", (_name, state, line) => {
     renderRow("host-1", state);
+    expect(screen.getByText("Update automatically")).toBeTruthy();
+    expect(
+      screen.getByTestId("host-version-pill-host-1").textContent,
+    ).toContain(state.appVersion);
     expect(screen.getByTestId("host-update-line-host-1").textContent).toBe(
       line,
     );
@@ -214,6 +218,9 @@ describe("a host's version line on the Hosts page", () => {
 
   it("an offline computer with Auto-update off says nothing about updating", () => {
     renderRow("host-1", { ...ONLINE_BEHIND, reachable: false });
+    expect(
+      screen.getByTestId("host-version-pill-host-1").textContent,
+    ).toContain(BEHIND);
     expect(screen.queryByTestId("host-update-line-host-1")).toBeNull();
     expect(screen.queryByTestId("host-update-pill-host-1")).toBeNull();
   });

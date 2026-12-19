@@ -1458,6 +1458,86 @@ describe("Settings after the window's computer moved out of a team", () => {
     },
   );
 
+  it("previews a reachable Local computer without leaving Personal until Open", async () => {
+    macPlace = { kind: "local" };
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, [
+      OTHER_HOST_ID,
+      ...Array.from({ length: 8 }, (_, index) => `extra-${index}`),
+    ]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: {
+            environment: "personal",
+            hostId: OTHER_HOST_ID,
+            name: "D name",
+          },
+        },
+        version: 1,
+      }),
+    );
+    render(tree());
+    const search = await screen.findByTestId("hosts-search-input");
+    await screen.findByTestId(`hosts-list-row-${WINDOW_HOST_ID}`);
+    const acts = useSettingsEnvironmentPickStore.getState().acts;
+    fireEvent.change(search, { target: { value: MAC_NAME } });
+    await showsMac("Still local preview");
+    const open = await screen.findByTestId("host-identity-open-local-settings");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
+        kind: "local",
+        hostId: WINDOW_HOST_ID,
+      }),
+    );
+  });
+
+  it("keeps a duplicate identity in a direct Local Overview without a list", async () => {
+    macPlace = { kind: "local" };
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    world.registry = world.registry.map((item) => ({
+      ...item,
+      displayName: MAC_NAME,
+    }));
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "local", hostId: WINDOW_HOST_ID, hostName: MAC_NAME },
+          host: null,
+        },
+        version: 1,
+      }),
+    );
+    render(tree());
+    await showsMac("direct Local");
+    expect(screen.queryByTestId("hosts-list-pane")).toBeNull();
+    expect(
+      screen.getByTestId("host-identity-short-id").textContent,
+    ).toHaveLength(4);
+    expect(screen.getByTestId("host-overview-name-row").textContent).toContain(
+      "2 hosts share this name",
+    );
+  });
+
   it("keeps the other Personal computers selectable while the saved Mac is unread", async () => {
     macPlace = { kind: "personal" };
     renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID], true);
