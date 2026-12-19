@@ -238,6 +238,7 @@ function CourierBubbleCapsule(props: {
     const group = column.closest(BUBBLE_GROUP);
     const box = group?.querySelector<HTMLElement>(BUBBLE_BOX) ?? null;
     const rowBox = column.closest(ROW_BOX);
+    const row = column.closest<HTMLElement>("[data-row-key]");
     // Dropped into the bubble for the hover under way: its place on the top
     // edge would stand over a control.
     let dropped = false;
@@ -288,13 +289,13 @@ function CourierBubbleCapsule(props: {
         placeNow();
       }
       // Over the bubble's text (held at the top of the list, or dropped into
-      // the bubble) a line of text can pass under just part of a key, so the
-      // check samples more of each key there than on the top edge.
-      let blocked = overControl(line, dropped || held());
+      // the bubble) the check intersects rects, as a short link can lie under
+      // any part of a key.
+      let blocked = overControl(line, row, dropped || held());
       if (blocked && fresh) {
         dropped = true;
         placeNow();
-        blocked = overControl(line, true);
+        blocked = overControl(line, row, true);
       }
       if (line.hasAttribute(YIELD) !== blocked) {
         line.toggleAttribute(YIELD, blocked);
@@ -312,15 +313,37 @@ function CourierBubbleCapsule(props: {
         if (held() || line.hasAttribute(YIELD)) settle(false);
       });
     };
+    // While the pointer is on the row, a change of the bubble's own content
+    // (a streaming message rewritten in place, keeping its size) can bring a
+    // link under a key where the capsule stands, so whether it yields there is
+    // checked again, at most once a frame; it moves nothing. The capsule's own
+    // keys changing is not such a change.
+    let changed = 0;
+    const content = new MutationObserver((records) => {
+      if (records.every((record) => line.contains(record.target))) return;
+      if (changed !== 0) return;
+      changed = requestAnimationFrame(() => {
+        changed = 0;
+        settle(false);
+      });
+    });
     const enter = (): void => {
       settle(true);
       scroller ??= line.closest<HTMLElement>(SCROLLER);
       scroller?.addEventListener("scroll", onScroll, { passive: true });
+      content.observe(bubble, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
     };
     const leave = (): void => {
       scroller?.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
       frame = 0;
+      content.disconnect();
+      cancelAnimationFrame(changed);
+      changed = 0;
     };
     const focused = (): void => {
       settle(false);
@@ -417,39 +440,82 @@ function shownByKey(box: HTMLElement | null, line: HTMLElement): boolean {
 }
 
 /**
- * Whether any key of the capsule stands over another control: each key is
- * hit-tested beneath the capsule at its centre and top corners, and, over
- * the bubble's text (`overText`), along its top and bottom edges too. An author's name
- * counts where its text is, not across its whole line.
+ * Whether any key of the capsule stands over another control. On the top
+ * edge, what lies under a key's lower half is the bubble's own border and
+ * inset, and its upper half rises over the row above, outside the bubble: each
+ * key is hit-tested beneath the capsule at its centre and top corners. Over
+ * the bubble's text (`overText`: held at the top of the list or dropped into
+ * the bubble) the capsule stands within its own row, so the rects of the row's
+ * controls are intersected with the keys' rects instead: a link has a rect per
+ * line it wraps over, and any overlap at all counts. An author's name counts
+ * where its text is, not across its whole line.
  */
-function overControl(line: HTMLElement, overText: boolean): boolean {
+function overControl(
+  line: HTMLElement,
+  row: HTMLElement | null,
+  overText: boolean,
+): boolean {
+  const keys: DOMRect[] = [];
   for (const key of line.querySelectorAll<HTMLElement>("button")) {
     const r = key.getBoundingClientRect();
-    if (r.width === 0) continue;
-    // Its centre and top corners, where it rises over the row above; over
-    // text, also the middle of its top edge and three points along its
-    // bottom edge, as a line of text can pass under just part of a key.
+    if (r.width > 0 && r.height > 0) keys.push(r);
+  }
+  if (overText && row !== null) return controlUnder(line, row, keys);
+  for (const r of keys) {
     const midX = (r.left + r.right) / 2;
-    const points: ReadonlyArray<readonly [number, number]> = overText
-      ? [
-          [midX, (r.top + r.bottom) / 2],
-          [r.left + 1, r.top + 1],
-          [midX, r.top + 1],
-          [r.right - 1, r.top + 1],
-          [r.left + 1, r.bottom - 1],
-          [midX, r.bottom - 1],
-          [r.right - 1, r.bottom - 1],
-        ]
-      : [
-          [midX, (r.top + r.bottom) / 2],
-          [r.left + 1, r.top + 1],
-          [r.right - 1, r.top + 1],
-        ];
+    const points: ReadonlyArray<readonly [number, number]> = [
+      [midX, (r.top + r.bottom) / 2],
+      [r.left + 1, r.top + 1],
+      [r.right - 1, r.top + 1],
+    ];
     for (const [x, y] of points) {
       if (controlAt(line, x, y)) return true;
     }
   }
   return false;
+}
+
+/** Whether a rect of any control in `row`, other than the capsule's, meets a key. */
+function controlUnder(
+  line: HTMLElement,
+  row: HTMLElement,
+  keys: readonly DOMRect[],
+): boolean {
+  for (const control of row.querySelectorAll<HTMLElement>(CONTROL)) {
+    if (line.contains(control)) continue;
+    // An engine without `checkVisibility` (older WebKit in the phone's web
+    // view) counts each control as visible; one under `display: none` still
+    // has no rects to meet a key.
+    if (
+      typeof control.checkVisibility === "function" &&
+      !control.checkVisibility({ visibilityProperty: true })
+    ) {
+      continue;
+    }
+    for (const rect of controlRects(control)) {
+      if (rect.width === 0 || rect.height === 0) continue;
+      for (const key of keys) {
+        if (
+          rect.left < key.right &&
+          key.left < rect.right &&
+          rect.top < key.bottom &&
+          key.top < rect.bottom
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** A control's rects: per line for an inline one; a name's, its text's. */
+function controlRects(control: HTMLElement): readonly DOMRect[] {
+  if (!control.matches(AUTHOR_NAME))
+    return Array.from(control.getClientRects());
+  const range = document.createRange();
+  range.selectNodeContents(control);
+  return Array.from(range.getClientRects());
 }
 
 function controlAt(line: HTMLElement, x: number, y: number): boolean {
