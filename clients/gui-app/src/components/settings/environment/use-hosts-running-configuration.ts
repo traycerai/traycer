@@ -15,6 +15,7 @@ import {
 } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
+  keepsPersonalLocalRow,
   type FirsthandHost,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
@@ -31,6 +32,8 @@ import {
 const PERSONAL_TARGET = { kind: "personal" } as const;
 
 interface LiveConfigurationMembership extends HostsRunningConfiguration {
+  /** Personal lists this computer, but its first status still gates membership. */
+  readonly unreadListedHostId: string | null;
   readonly isMemberAtDispatch: (hostId: string) => boolean;
 }
 
@@ -140,6 +143,12 @@ export function useHostsRunningConfigurationRead(
       .map((host) => host.hostId),
   );
   const data = environmentReadData(list);
+  const unreadListedHostId = unreadPersonalListedHostId({
+    personal: personalTarget,
+    data,
+    unreadHostIds,
+    localHostIds,
+  });
   const runningByStatus = computers.participants.map(firsthandHost);
   const firsthand = scope.hosts.map(firsthandHost);
   const modelForRows = (rows: EnvironmentHostListResponseV12["hosts"]) =>
@@ -204,6 +213,7 @@ export function useHostsRunningConfigurationRead(
     membership: {
       hosts: model.hosts,
       isMemberAtDispatch,
+      unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
       state,
       readFailed: list.isError && !list.isFetching,
@@ -212,6 +222,29 @@ export function useHostsRunningConfigurationRead(
     listEntryHash,
     ...listRefusals(list, listEntryHash),
   };
+}
+
+/** Personal lists this computer while its first status still gates membership. */
+function unreadPersonalListedHostId(input: {
+  readonly personal: boolean;
+  readonly data: EnvironmentHostListResponseV12 | undefined;
+  readonly unreadHostIds: ReadonlySet<string>;
+  readonly localHostIds: ReadonlySet<string>;
+}): string | null {
+  if (
+    !input.personal ||
+    input.unreadHostIds.size === 0 ||
+    input.data === undefined
+  )
+    return null;
+  return (
+    input.data.hosts.find(
+      (row) =>
+        input.unreadHostIds.has(row.hostId) &&
+        !input.localHostIds.has(row.hostId) &&
+        !keepsPersonalLocalRow(row),
+    )?.hostId ?? null
+  );
 }
 
 /** Personal may have included a computer on the strength of its own status. */

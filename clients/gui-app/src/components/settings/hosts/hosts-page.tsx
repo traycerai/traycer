@@ -351,6 +351,7 @@ function useHostsPageInventory(
 
 function findActiveStillLocalRow(input: {
   readonly isPersonalPick: boolean;
+  readonly waitingPersonalHost: boolean;
   readonly stillLocalSelectedId: string | null;
   readonly reveal: { readonly hostId: string; readonly at: number } | null;
   readonly envHosts: readonly HostListRowItem[];
@@ -370,7 +371,11 @@ function findActiveStillLocalRow(input: {
     );
     if (revealedLocal !== undefined) return revealedLocal;
   }
-  if (input.envHosts.length === 0 && input.stillLocalHosts.length > 0) {
+  if (
+    !input.waitingPersonalHost &&
+    input.envHosts.length === 0 &&
+    input.stillLocalHosts.length > 0
+  ) {
     return input.stillLocalHosts[0];
   }
   return null;
@@ -381,6 +386,8 @@ function resolveSelectedHostId(input: {
   readonly scopeHostId: string | null;
   /** A saved computer that left this configuration: no row is open while it shows. */
   readonly selectionVanished: boolean;
+  /** The saved Personal computer awaits its status: do not mark another row current. */
+  readonly waitingPersonalHost: boolean;
   readonly rowById: ReadonlyMap<string, HostListRowItem>;
   readonly candidateRows: readonly HostListRowItem[];
 }): string | null {
@@ -391,6 +398,7 @@ function resolveSelectedHostId(input: {
   if (input.scopeHostId !== null && input.rowById.has(input.scopeHostId)) {
     return input.scopeHostId;
   }
+  if (input.waitingPersonalHost) return null;
   if (input.candidateRows.length > 0) {
     return input.candidateRows[0].hostId;
   }
@@ -439,6 +447,7 @@ function useHostsSelectionAndDetailScope(input: {
     () =>
       findActiveStillLocalRow({
         isPersonalPick: inventory.isPersonalPick,
+        waitingPersonalHost: scope.waitingPersonalHost,
         stillLocalSelectedId,
         reveal,
         envHosts: inventory.envHosts,
@@ -449,6 +458,7 @@ function useHostsSelectionAndDetailScope(input: {
       inventory.isPersonalPick,
       inventory.stillLocalHosts,
       reveal,
+      scope.waitingPersonalHost,
       stillLocalSelectedId,
     ],
   );
@@ -472,6 +482,7 @@ function useHostsSelectionAndDetailScope(input: {
         : {
             ...rawStillLocalScope,
             shownFromRow: false,
+            waitingPersonalHost: false,
             accountListsAnswered: scope.accountListsAnswered,
           },
     [activeStillLocalRow, rawStillLocalScope, scope],
@@ -482,6 +493,7 @@ function useHostsSelectionAndDetailScope(input: {
     activeStillLocalRow,
     scopeHostId: scope.hostId,
     selectionVanished: scope.vanishedSelection !== null,
+    waitingPersonalHost: scope.waitingPersonalHost,
     rowById,
     candidateRows,
   });
@@ -489,9 +501,9 @@ function useHostsSelectionAndDetailScope(input: {
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
-    // A saved computer that left this configuration keeps its choice, and the
-    // detail's "no longer here" notice, until the person forgets it.
-    if (scope.vanishedSelection !== null) return;
+    // A saved computer that left this configuration or still awaits its own
+    // status keeps its choice until the person forgets it or picks another.
+    if (scope.vanishedSelection !== null || scope.waitingPersonalHost) return;
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);

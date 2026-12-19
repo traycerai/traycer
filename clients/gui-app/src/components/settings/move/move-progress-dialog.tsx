@@ -160,10 +160,7 @@ function MoveProgressDialogBody(props: {
   // An unknown execute is settled by PendingMoveWatch alone. A different
   // acceptance can move the computer to another team at the same generation.
   const moved = useFinishSeen(
-    target.verified === true ||
-      (target.commitKnown !== false &&
-        onDestination &&
-        moveSettled(state, data)),
+    targetMoveFinished({ target, onDestination, state, data }),
   );
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
@@ -363,8 +360,49 @@ function resolvePendingMove(pending: PendingMove, landed: boolean): void {
     hostName: move.hostName,
     destination: { kind: move.destinationKind },
     targetEnvironmentId: move.targetEnvironmentId,
+    commitGeneration: move.commitGeneration,
     act,
   });
+}
+
+function targetMoveFinished(input: {
+  readonly target: MoveProgressDialogTarget;
+  readonly onDestination: boolean;
+  readonly state: HostSettingsCardState | null;
+  readonly data: EnvironmentStatusResponseV14 | null;
+}): boolean {
+  if (input.target.verified === true) return true;
+  return (
+    input.target.commitKnown !== false &&
+    input.onDestination &&
+    moveSettled(input.state, input.data)
+  );
+}
+
+function settledActualPlacement(
+  data: EnvironmentStatusResponseV14 | undefined,
+): "local" | "personal" | "team" | null {
+  if (
+    data === undefined ||
+    data.moveDestination !== null ||
+    !moveSettled(hostSettingsCardState(data), data)
+  ) {
+    return null;
+  }
+  if (localRowCohort(data).kind === "local") return "local";
+  return data.principal?.kind ?? null;
+}
+
+function pendingWatchCandidate(input: {
+  readonly actual: "local" | "personal" | "team" | null;
+  readonly destinationKind: PendingMove["move"]["destinationKind"];
+  readonly advanced: boolean;
+  readonly generation: number | null;
+}): boolean {
+  return (
+    input.actual === input.destinationKind &&
+    (input.advanced || (input.actual === "local" && input.generation === null))
+  );
 }
 
 /**
@@ -393,48 +431,40 @@ function PendingMoveWatch({
     move.acceptanceId,
   );
   const data = status?.data;
-  const settled =
-    data !== undefined &&
-    data.moveDestination === null &&
-    moveSettled(hostSettingsCardState(data), data);
-  const actual = !settled
-    ? null
-    : localRowCohort(data).kind === "local"
-      ? "local"
-      : (data.principal?.kind ?? null);
+  const actual = settledActualPlacement(data);
   const generation = data?.sharingGeneration ?? null;
   const advanced = generation !== null && generation >= move.commitGeneration;
   const source =
     generation === move.commitGeneration - 1 &&
     actual !== null &&
     move.direction.startsWith(actual + "_to_");
-  const candidate =
-    actual === move.destinationKind &&
-    (advanced || (actual === "local" && generation === null));
+  const candidate = pendingWatchCandidate({
+    actual,
+    destinationKind: move.destinationKind,
+    advanced,
+    generation,
+  });
   const receipt = useMoveVerdict(move, userId, source || candidate);
+  const verdict =
+    receipt.isSuccess && receipt.isFetchedAfterMount ? receipt.data.kind : null;
   useEffect(() => {
     if (status === null || !status.isCurrent() || actual === null) return;
     if (advanced && actual !== move.destinationKind) {
       resolvePendingMove(pending, false);
       return;
     }
-    if (!receipt.isSuccess || !receipt.isFetchedAfterMount) return;
-    if (receipt.data.kind === "closed" && (source || advanced))
+    if (verdict === "closed" && (source || advanced))
       resolvePendingMove(pending, false);
-    if (candidate && actual === "local" && receipt.data.kind === "committed")
+    if (candidate && actual === "local" && verdict === "committed")
       resolvePendingMove(pending, true);
-  }, [pending, status, actual, advanced, source, candidate, move, receipt]);
+  }, [pending, status, actual, advanced, source, candidate, move, verdict]);
   if (!candidate || actual === "local" || status === null) return null;
   return (
     <ConfirmPlacement
       pending={pending}
       statusCurrent={status.isCurrent}
       generation={generation}
-      committed={
-        receipt.isSuccess &&
-        receipt.isFetchedAfterMount &&
-        receipt.data.kind === "committed"
-      }
+      committed={verdict === "committed"}
     />
   );
 }

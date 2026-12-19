@@ -138,6 +138,12 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /**
+   * The saved Personal computer is listed by Personal and awaits its own
+   * status read (or retries a failed one): keep verified members selectable
+   * without marking or auto-picking another row in its place.
+   */
+  readonly waitingPersonalHost: boolean;
   /** The account's own lists have answered, and their newest read did not fail. */
   readonly accountListsAnswered: boolean;
 }
@@ -181,6 +187,11 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
+  const waitingPersonalHost = unreadSavedPersonalHostId(
+    pick,
+    selection,
+    membership.unreadListedHostId,
+  );
   const held = heldForConfirmation({
     selection,
     pick,
@@ -193,19 +204,22 @@ export function useHostScope(): SettingsHostScope {
     membership.retry();
     entry.retry();
   };
-  const mainOptions = heldOptions(
-    settingsMainOptions({
-      options,
-      members,
-      pendingHostId,
-      ready,
-      membershipState,
-      membershipReadFailed: configuration !== null && membership.readFailed,
-      entryFailed: entry.failed,
-      retryLists,
-    }),
-    held,
-    membership.readFailed,
+  const mainOptions = personalWaitOptions(
+    heldOptions(
+      settingsMainOptions({
+        options,
+        members,
+        pendingHostId,
+        ready,
+        membershipState,
+        membershipReadFailed: configuration !== null && membership.readFailed,
+        entryFailed: entry.failed,
+        retryLists,
+      }),
+      held,
+      membership.readFailed,
+    ),
+    waitingPersonalHost !== null,
   );
   const waited = findHostOption(
     options.hosts,
@@ -214,14 +228,16 @@ export function useHostScope(): SettingsHostScope {
       entryUndecided: entry.undecided,
       defaultResolved: entry.defaultResolved,
       pendingHostId,
+      waitingPersonalHost,
       pinned: selection !== null,
       environmentPicked,
       pick,
       activeHostId: servingHostId,
     }),
   );
-  const refusal = useHostReadRefusal(waited?.hostId ?? null);
-  useHoldNobodySignedInSession(waited?.hostId ?? null);
+  const waitedHostId = waited?.hostId ?? null;
+  const refusal = useHostReadRefusal(waitedHostId);
+  useHoldNobodySignedInSession(waitedHostId);
   const demotion = hostRowDemotion({
     host: waited,
     readRefused: refusal.refused,
@@ -310,6 +326,7 @@ export function useHostScope(): SettingsHostScope {
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    waitingPersonalHost: waitingPersonalHost !== null,
     ...accountFacts(options),
   };
 }
@@ -392,6 +409,22 @@ function heldForConfirmation(input: {
 }
 
 /**
+ * A saved Personal computer may be missing from the filtered list only
+ * because its own status is still unread. A real removal still offers Forget.
+ */
+function unreadSavedPersonalHostId(
+  pick: EnvironmentPick,
+  selection: SettingsHostSelection | null,
+  unreadListedHostId: string | null,
+): string | null {
+  return pick.kind === "personal" &&
+    selection !== null &&
+    selection.hostId === unreadListedHostId
+    ? selection.hostId
+    : null;
+}
+
+/**
  * Main's lists while the choice is held: no computer to show, waiting on the
  * list's answer, or the list's failure with its Retry once a read fails.
  */
@@ -407,6 +440,20 @@ function heldOptions(
     listsResolved: false,
     listsFailed: main.listsFailed || readFailed,
     isLoading: !readFailed,
+  };
+}
+
+/**
+ * Main's lists while a saved Personal computer awaits its own status: keep
+ * verified Personal members selectable while withholding a vanished verdict
+ * for the unread saved computer.
+ */
+function personalWaitOptions(main: HostOptions, waiting: boolean): HostOptions {
+  if (!waiting) return main;
+  return {
+    ...main,
+    listsResolved: false,
+    isLoading: main.isLoading || !main.listsFailed,
   };
 }
 
@@ -487,7 +534,8 @@ function settingsScopeRetry(
 
 /**
  * The computer the Settings scope waits on and can already name: a pending
- * entry's, or the window's own while nothing is pinned, no environment was
+ * entry's, the saved Personal computer awaiting status, or the window's
+ * own while nothing is pinned, no environment was
  * picked and the default has not resolved. Only while main itself waits in
  * this render, by the entry's own outcome or the default this render knows: a
  * wait it ends (placed, abandoned, failed, defaulted) is never overridden,
@@ -498,6 +546,7 @@ function settingsWaitedHostId(input: {
   readonly entryUndecided: boolean;
   readonly defaultResolved: boolean;
   readonly pendingHostId: string | null;
+  readonly waitingPersonalHost: string | null;
   readonly pinned: boolean;
   readonly environmentPicked: boolean;
   readonly pick: EnvironmentPick;
@@ -506,6 +555,7 @@ function settingsWaitedHostId(input: {
   if (!input.mainWaiting) return null;
   if (input.pendingHostId !== null)
     return input.entryUndecided ? input.pendingHostId : null;
+  if (input.waitingPersonalHost !== null) return input.waitingPersonalHost;
   if (input.pinned || input.environmentPicked || input.defaultResolved)
     return null;
   return input.pick.kind === "unresolved" ? input.activeHostId : null;

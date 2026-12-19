@@ -8,12 +8,24 @@ import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-s
 import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
+  type ConfigurationPick,
 } from "@/lib/settings-environment-pages";
 
 /** Only these facts about an unanswered move travel with the window's pick. */
 export interface SavedMove extends OnePlanMoveIntent {
   readonly hostName: string;
   readonly destinationKind: "local" | "personal" | "team";
+}
+
+/**
+ * Keep the confirmed press across the keyed Overview remount. Only the
+ * saved pick and host survive a reload, which also clears the old reads.
+ */
+export interface ConfirmedMove {
+  readonly hostId: string;
+  readonly act: number;
+  readonly configuration: ConfigurationPick;
+  readonly commitGeneration: number;
 }
 
 /** The press owns navigation. A later pick can supersede it without cancelling the move. */
@@ -62,6 +74,8 @@ interface SettingsEnvironmentPickState {
   readonly defaultHostId: string | null;
   readonly acts: number;
   readonly pendingMoves: readonly PendingMove[];
+  readonly confirmedMove: ConfirmedMove | null;
+  readonly followMove: (move: ConfirmedMove) => void;
   /** The last Confirm on each computer, independent of later navigation. */
   readonly moveActs: ReadonlyMap<string, number>;
   readonly startMove: (hostId: string) => number;
@@ -109,6 +123,7 @@ function endFollowsOnAccountChange(): void {
       useSettingsEnvironmentPickStore.setState((state) => ({
         acts: state.acts + 1,
         moveActs: new Map(),
+        confirmedMove: null,
         pendingMoves: [],
       }));
     }
@@ -133,6 +148,13 @@ export const useSettingsEnvironmentPickStore =
     defaultHostId: null,
     acts: 0,
     pendingMoves: [],
+    confirmedMove: null,
+    followMove: (move) =>
+      set((state) =>
+        state.acts === move.act
+          ? { pick: move.configuration, confirmedMove: move }
+          : state,
+      ),
     moveActs: new Map(),
     startMove: (hostId) => {
       const act = get().startFollow();
@@ -162,19 +184,25 @@ export const useSettingsEnvironmentPickStore =
         pendingMoves: state.pendingMoves.filter((entry) => entry !== pending),
       })),
     setPick: (pick) =>
-      set((state) => ({ pick: computerPick(pick), acts: state.acts + 1 })),
-    setPickUnprompted: (pick) => set({ pick: computerPick(pick) }),
+      set((state) => ({
+        pick: computerPick(pick),
+        acts: state.acts + 1,
+        confirmedMove: null,
+      })),
+    setPickUnprompted: (pick) =>
+      set({ pick: computerPick(pick), confirmedMove: null }),
     startFollow: () => {
       endFollowsOnAccountChange();
       const act = get().acts + 1;
-      set({ acts: act });
+      set({ acts: act, confirmedMove: null });
       return act;
     },
     followPick: (act, pick) =>
       set((state) =>
         state.acts === act ? { pick: computerPick(pick) } : state,
       ),
-    endFollows: () => set((state) => ({ acts: state.acts + 1 })),
+    endFollows: () =>
+      set((state) => ({ acts: state.acts + 1, confirmedMove: null })),
     setDefaultPick: (defaultPick, defaultHostId) =>
       set({ defaultPick, defaultHostId }),
   }));

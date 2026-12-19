@@ -12,7 +12,7 @@
 // stood in as local-pick-computer-away.test.tsx stands them in, except that
 // each computer's status is read for real: Personal and Local place the
 // window's computer by it, and the Mac's status and binding answer where it
-// is. The rail, which needs the router, is a probe.
+// is. The router stays on the open Settings modal.
 
 vi.mock("@/lib/analytics", async () =>
   (
@@ -65,21 +65,31 @@ vi.mock("@/lib/host", async (importOriginal) =>
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).libHostModule(await importOriginal<typeof import("@/lib/host")>()),
 );
-vi.mock("@/components/settings/settings-sidebar", () => ({
-  SettingsSidebar: () => <div data-testid="settings-sidebar-probe" />,
-}));
-// The shell's section setter drives the router; the Hosts section is open
-// throughout.
-vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/stores/tabs/use-system-tab-modal")
-  >()),
-  useSystemTabModalActions: () => ({
-    openSettings: () => undefined,
-    openHistory: () => undefined,
-    close: () => undefined,
-    setSection: () => undefined,
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouter: () => ({
+    state: { location: { search: { settingsOverlay: true } } },
+    navigate: vi.fn(),
   }),
+}));
+vi.mock("@/components/layout/sidebar-artwork", () => ({
+  SidebarArtwork: () => null,
+}));
+vi.mock("@/components/settings/settings-search-box", () => ({
+  SettingsSearch: () => null,
+}));
+vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
+  SkillsSidebarCount: () => null,
+}));
+vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
+  AddHostDialog: () => null,
+}));
+vi.mock("@/components/onboarding/getting-started-checklist", () => ({
+  useGettingStartedGuideIsComplete: () => true,
+}));
+vi.mock("@/providers/keybinding-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/providers/keybinding-context")>()),
+  useSettingsLeaderModifierForIndex: () => null,
 }));
 
 import {
@@ -100,7 +110,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
@@ -116,6 +126,7 @@ import { MoveProgressDialog } from "@/components/settings/move/move-progress-dia
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  AWAY_HOST_ID,
   deferred,
   DEVELOPMENT_MANIFEST,
   mountWindowHost,
@@ -156,11 +167,12 @@ import {
 } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
-  armSettingsOpenIntent,
-  resetSettingsOpenIntentForTests,
-} from "@/stores/tabs/settings-open-intent-store";
+  setSystemTabModalApi,
+  setSystemModalsAvailable,
+} from "@/stores/tabs/system-tab-modal-bridge";
+import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import { installListLayout } from "./hosts-list-layout";
 
 /** The window's own computer, the one that moves. */
@@ -192,25 +204,30 @@ let macPlace: MacPlace = ON_TEAM_T;
  * binding) answer once it is back; the cloud's host lists answer meanwhile.
  */
 let macRestart: Deferred | null = null;
+let failMacStatus: () => boolean = () => false;
 
 let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {
   restoreListLayout = installListLayout();
-  // The app's modal host: an open arms the intent the Hosts page reads. The
-  // shell here is already on the Hosts section, where the open navigates.
-  setSystemTabModalApi({
-    active: null,
-    openSettings: armSettingsOpenIntent,
-    openHistory: () => undefined,
-    close: () => undefined,
-    setSection: () => undefined,
-    isOverlayActive: () => false,
-  });
+  setSystemModalsAvailable(true);
 });
 
+function SettingsShell(): ReactNode {
+  const actions = useSystemTabModalActions();
+  useLayoutEffect(() => {
+    setSystemTabModalApi({
+      ...actions,
+      active: null,
+      isOverlayActive: (kind) => kind === "settings",
+    });
+    return () => setSystemTabModalApi(null);
+  }, [actions]);
+  return <SettingsModalContent section="host" />;
+}
+
 afterEach(() => {
-  setSystemTabModalApi(null);
+  setSystemModalsAvailable(false);
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   useMoveProgressDialogStore.getState().closeDialog();
@@ -227,7 +244,15 @@ afterEach(() => {
   macPlace = ON_TEAM_T;
   macRestart?.resolve();
   macRestart = null;
+  failMacStatus = () => false;
 });
+
+function teamOwnerId(environmentId: string): string {
+  if (environmentId === "env-team-v") {
+    return "44444444-4444-4444-8444-444444444444";
+  }
+  return environmentId === TEAM_ID ? TEST_TEAM_A_ID : TEST_TEAM_B_ID;
+}
 
 function teamRow(environmentId: string, label: string) {
   return {
@@ -235,7 +260,7 @@ function teamRow(environmentId: string, label: string) {
     environmentId,
     label,
     ownerKind: "organization" as const,
-    ownerId: environmentId === TEAM_ID ? TEST_TEAM_A_ID : TEST_TEAM_B_ID,
+    ownerId: teamOwnerId(environmentId),
     roomId: `room-${environmentId}`,
     effectiveRole: "editor" as const,
     kind: "team" as const,
@@ -298,6 +323,10 @@ type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
  */
 function mountShell(generation: (() => number) | undefined): {
   readonly reviewMove: (route: ReviewRoute) => void;
+  readonly holdReturningBinding: () => {
+    requested: () => boolean;
+    release: () => void;
+  };
   readonly refresh: () => Promise<void>;
   readonly installVerdict: (read: (url: URL) => unknown) => void;
   readonly retryVerdict: () => Promise<void>;
@@ -346,6 +375,8 @@ function mountShell(generation: (() => number) | undefined): {
   members.set(TEAM_ID, [WINDOW_HOST_ID]);
   members.set(OTHER_TEAM_ID, [OTHER_HOST_ID]);
   members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+  let returningBinding: Deferred | null = null;
+  let returningReads = 0;
   let review: ReviewRoute = "personal_to_team";
   let stale = false;
   const snapshot = () =>
@@ -388,10 +419,16 @@ function mountShell(generation: (() => number) | undefined): {
     ...personalStatusHandler("moved"),
     "environment.status": async () => {
       await macRestart?.promise;
+      if (failMacStatus()) {
+        throw new Error("status read refused");
+      }
       return macStatus(generation?.() ?? null);
     },
     "environment.host.read": async () => {
+      const later = returningBinding;
       await macRestart?.promise;
+      if (later !== null) returningReads += 1;
+      await returningBinding?.promise;
       return macBinding();
     },
     "environment.list": () => ({
@@ -399,6 +436,7 @@ function mountShell(generation: (() => number) | undefined): {
         PERSONAL_ENVIRONMENT,
         teamRow(TEAM_ID, "Team T"),
         teamRow(OTHER_TEAM_ID, "Team U"),
+        teamRow("env-team-v", "Team V"),
       ],
     }),
     "environment.host.list": (params) => ({
@@ -414,8 +452,41 @@ function mountShell(generation: (() => number) | undefined): {
       harness.queryClient.refetchQueries({
         predicate: (query) => query.queryKey.includes(ACCEPTANCE),
       }),
+    holdReturningBinding: () => {
+      const hold = deferred();
+      returningBinding = hold;
+      onTestFinished(hold.resolve);
+      return { requested: () => returningReads > 0, release: hold.resolve };
+    },
     reviewMove: (route) => {
       review = route;
+      // The owner and membership can change before the host returns its
+      // next binding. Keep that cached source through the keyed page remount.
+      harness.queryClient.setDefaultOptions({
+        ...harness.queryClient.getDefaultOptions(),
+        queries: {
+          ...harness.queryClient.getDefaultOptions().queries,
+          gcTime: 60_000,
+        },
+      });
+      harness.auth.currentAuthEra = () => ({
+        identity: "user-me",
+        credentialGeneration: 1,
+      });
+      harness.auth.readHostOwnership = (hostId) =>
+        Promise.resolve({
+          kind: "ok",
+          host: {
+            hostId,
+            kind: "personal",
+            sharingGeneration: null,
+            environmentId: null,
+            owner:
+              macRestart !== null && route !== "team_to_personal"
+                ? { kind: "team", id: TEST_TEAM_B_ID, name: "Team U" }
+                : { kind: "user", id: "user-me" },
+          },
+        });
       stale = route === "personal_to_team";
       const cloud = harness.auth.environmentCloud();
       harness.auth.environmentCloud = () => ({
@@ -535,7 +606,7 @@ function mountShell(generation: (() => number) | undefined): {
         <RunnerHostProvider runnerHost={harness.runnerHost}>
           <TooltipProvider>
             <SettingsEnvironmentPickPersistLifecycleBridge />
-            <SettingsModalContent section="host" />
+            <SettingsShell />
             {review === "team_to_personal" && macRestart !== null ? (
               <PersonalListProbe />
             ) : null}
@@ -582,6 +653,39 @@ function saveTeamPick(): void {
     recordNameOf(browserTabId()),
     JSON.stringify({ state: { pick: TEAM_PICK, host: null }, version: 1 }),
   );
+}
+
+function renderSavedPersonalMac(
+  computers: readonly string[],
+  holdStatus: boolean,
+): void {
+  const { tree } = mountShell(undefined);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  macRestart = holdStatus ? deferred() : null;
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  world.registry = world.registry.map((item) =>
+    item.hostId === WINDOW_HOST_ID ? { ...item, displayName: MAC_NAME } : item,
+  );
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, computers);
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: {
+        pick: { kind: "personal" },
+        host: {
+          environment: "personal",
+          hostId: WINDOW_HOST_ID,
+          name: MAC_NAME,
+        },
+      },
+      version: 1,
+    }),
+  );
+  render(tree());
 }
 
 /** A fresh load of this window: nothing in memory, its saved record kept. */
@@ -688,7 +792,10 @@ describe("Settings after the window's computer moved out of a team", () => {
       // See “%s follows a commit the cloud made” in one-plan-move-dialog-e2e-and-errors.test.tsx for the review calling this helper.
       act(() => {
         followMovedComputer({
-          act: useSettingsEnvironmentPickStore.getState().startFollow(),
+          commitGeneration: 2,
+          act: useSettingsEnvironmentPickStore
+            .getState()
+            .startMove(WINDOW_HOST_ID),
           hostId: WINDOW_HOST_ID,
           hostName: MAC_NAME,
           destination: spec.destination,
@@ -735,7 +842,10 @@ describe("Settings after the window's computer moved out of a team", () => {
 
     act(() => {
       followMovedComputer({
-        act: useSettingsEnvironmentPickStore.getState().startFollow(),
+        commitGeneration: 2,
+        act: useSettingsEnvironmentPickStore
+          .getState()
+          .startMove(WINDOW_HOST_ID),
         hostId: WINDOW_HOST_ID,
         hostName: MAC_NAME,
         destination: { kind: "local" },
@@ -1144,15 +1254,19 @@ describe("Settings after the window's computer moved out of a team", () => {
     },
   );
 
-  it.each(["personal_to_team", "team_to_team", "team_to_personal"] as const)(
-    "follows a confirmed move from %s while the source list and binding still name the Mac",
-    async (route) => {
+  it.each([
+    { route: "personal_to_team", recovery: "reload" },
+    { route: "team_to_team", recovery: "ordinary catch-up" },
+    { route: "team_to_team", recovery: "later move" },
+    { route: "team_to_personal", recovery: "reload" },
+  ] as const)(
+    "follows a confirmed move from $route while the source list and binding still name the Mac ($recovery)",
+    async ({ route, recovery }) => {
       const from = route === "personal_to_team" ? "personal" : "team";
       const toPersonal = route === "team_to_personal";
       let generation = 2;
-      const { tree, refresh, freshCache, reviewMove } = mountShell(
-        () => generation,
-      );
+      const { tree, refresh, freshCache, reviewMove, holdReturningBinding } =
+        mountShell(() => generation);
       useAuthStore.setState({
         status: "signed-in",
         contextMetadata: { userId: "user-me", username: "user-me" },
@@ -1171,7 +1285,10 @@ describe("Settings after the window's computer moved out of a team", () => {
         // The earlier Local → Personal accepted move picked this Mac.
         act(() =>
           followMovedComputer({
-            act: useSettingsEnvironmentPickStore.getState().startFollow(),
+            commitGeneration: 2,
+            act: useSettingsEnvironmentPickStore
+              .getState()
+              .startMove(WINDOW_HOST_ID),
             hostId: WINDOW_HOST_ID,
             hostName: MAC_NAME,
             destination: { kind: "personal" },
@@ -1180,6 +1297,7 @@ describe("Settings after the window's computer moved out of a team", () => {
         );
         await showsMac("automatically selected in Personal");
       }
+      const originalCard = await screen.findByTestId("host-settings-source");
       const picks: (EnvironmentPick | null)[] = [];
       const unsubscribe = useSettingsEnvironmentPickStore.subscribe(
         (next, previous) => {
@@ -1220,6 +1338,21 @@ describe("Settings after the window's computer moved out of a team", () => {
         });
         act(() => useMoveProgressDialogStore.getState().closeDialog());
       }
+      // Confirm is no longer pending. The keyed configuration frame has
+      // replaced the original Overview, but its binding still names the source.
+      await waitFor(() => {
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves,
+        ).toHaveLength(0);
+        expect(originalCard.isConnected).toBe(false);
+        const card = screen.getByTestId("host-settings-source");
+        if (!toPersonal) expect(card.textContent).toContain("Team U");
+      });
+      expect(
+        screen.getByTestId("environment-picker-trigger").textContent,
+      ).toContain(toPersonal ? "Personal" : "Team U");
+      const press = useSettingsEnvironmentPickStore.getState();
+      expect(press.acts).toBe(press.moveActs.get(WINDOW_HOST_ID));
       // Only now does the source list catch up with the commit. The host
       // is still clearing when the person reloads this tab.
       members.set(sourceId, from === "personal" ? [OTHER_HOST_ID] : []);
@@ -1235,12 +1368,75 @@ describe("Settings after the window's computer moved out of a team", () => {
       const expected = toPersonal
         ? { kind: "personal" }
         : { kind: "team", environmentId: OTHER_TEAM_ID };
-      unsubscribe();
       expect(picks).toEqual([expected]);
       expect(savedHost()).toMatchObject({
         environment: toPersonal ? "personal" : `team:${OTHER_TEAM_ID}`,
         hostId: WINDOW_HOST_ID,
       });
+      if (recovery === "ordinary catch-up") {
+        const binding = holdReturningBinding();
+        await act(async () => {
+          macRestart?.resolve();
+          await macRestart?.promise;
+        });
+        await waitFor(() => expect(binding.requested()).toBe(true));
+        // The generation alone cannot distinguish the two teams.
+        expect(
+          useSettingsEnvironmentPickStore.getState().confirmedMove,
+        ).toMatchObject({
+          act: press.acts,
+          commitGeneration: 3,
+          configuration: expected,
+        });
+        expect(picks).toEqual([expected]);
+        act(() => binding.release());
+        await waitFor(() =>
+          expect(
+            useSettingsEnvironmentPickStore.getState().confirmedMove,
+          ).toBeNull(),
+        );
+        expect(picks).toEqual([expected]);
+        expect(useSettingsEnvironmentPickStore.getState().acts).toBe(
+          press.acts,
+        );
+        unsubscribe();
+        reload(tree, freshCache);
+        await showsMac("after ordinary catch-up and reload");
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          expected,
+        );
+        return;
+      }
+      if (recovery === "later move") {
+        // The Mac has already moved again. Generation 4 arrives before its
+        // binding, while the cached Team T and the intended Team U disagree.
+        members.set("env-team-v", [WINDOW_HOST_ID]);
+        macPlace = {
+          kind: "team",
+          environmentId: "env-team-v",
+          label: "Team V",
+        };
+        generation = 4;
+        const later = holdReturningBinding();
+        await act(async () => {
+          macRestart?.resolve();
+          await macRestart?.promise;
+        });
+        await waitFor(() => expect(later.requested()).toBe(true));
+        expect(picks).toEqual([expected]);
+        act(() => later.release());
+        const next = { kind: "team", environmentId: "env-team-v" };
+        await waitFor(() =>
+          expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next),
+        );
+        expect(picks).toEqual([expected, next]);
+        unsubscribe();
+        reload(tree, freshCache);
+        await showsMac("after the later move and reload");
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next);
+        return;
+      }
+      unsubscribe();
       const frames = watchPage();
       reload(tree, freshCache);
       if (toPersonal)
@@ -1261,6 +1457,86 @@ describe("Settings after the window's computer moved out of a team", () => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
     },
   );
+
+  it("keeps the other Personal computers selectable while the saved Mac is unread", async () => {
+    macPlace = { kind: "personal" };
+    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID], true);
+    const other = await screen.findByTestId(`hosts-list-row-${OTHER_HOST_ID}`);
+    const chosen = await screen.findByTestId(`hosts-list-row-${AWAY_HOST_ID}`);
+    expect(screen.queryByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)).toBeNull();
+    expect(other.hasAttribute("aria-current")).toBe(false);
+    expect(chosen.hasAttribute("aria-current")).toBe(false);
+    expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
+    fireEvent.click(chosen);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${AWAY_HOST_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(AWAY_HOST_ID);
+    expect(savedHost()).toMatchObject({ hostId: AWAY_HOST_ID });
+    await act(async () => {
+      macRestart?.resolve();
+      await macRestart?.promise;
+    });
+    const mac = await screen.findByTestId(`hosts-list-row-${WINDOW_HOST_ID}`);
+    expect(mac.hasAttribute("aria-current")).toBe(false);
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${AWAY_HOST_ID}`)
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(savedHost()).toMatchObject({ hostId: AWAY_HOST_ID });
+    expectNoDeadEnd();
+  });
+
+  it("keeps the saved Personal Mac and offers Retry when its first status read fails, then restores it", async () => {
+    macPlace = { kind: "personal" };
+    let refusing = true;
+    failMacStatus = () => refusing;
+    const frames = watchPage();
+    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    const retry = await screen.findByTestId("host-overview-offline-retry");
+    expect(shownHostName()).toBe(MAC_NAME);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(WINDOW_HOST_ID);
+    expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
+    expectNoDeadEnd();
+    refusing = false;
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-overview-offline-retry")).toBeNull(),
+    );
+    await showsMac("restored after retrying the failed first status");
+    await screen.findByTestId("host-settings-source");
+    expect(frames.notices()).toEqual([]);
+    expect(frames.beforeDrop().mentionsOfOther).toEqual([]);
+    expect(frames.beforeDrop().openRowsNamingOther).toEqual([]);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(WINDOW_HOST_ID);
+    expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
+    expectNoDeadEnd();
+  });
+
+  it("offers Forget when Personal no longer lists the saved Mac even before status returns", async () => {
+    renderSavedPersonalMac([OTHER_HOST_ID], true);
+    const notice = await screen.findByTestId("host-scope-vanished");
+    expect(notice.textContent).toContain(MAC_NAME);
+    fireEvent.click(screen.getByTestId("host-scope-forget-vanished"));
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).not.toBe(WINDOW_HOST_ID);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expectNoDeadEnd();
+  });
 
   it("a window still on the team the computer left shows that team's empty page, with nothing leading back to it", async () => {
     const { tree } = mountShell(undefined);

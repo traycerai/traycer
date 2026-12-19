@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
   claimFailureText,
@@ -64,8 +65,15 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
-import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  type EnvironmentHostRead,
+  useEnvironmentHostReadQuery,
+} from "@/hooks/environment/use-environment-host-read-query";
+import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
+import {
+  hostEnvironmentBindingQueryKey,
+  readsHostBindingsFromPool,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -79,7 +87,10 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  type ConfirmedMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
 /** A give as the card shows it, from the computer's own status. */
 export interface CardGive {
@@ -138,6 +149,7 @@ export function HostOverviewSettingsCard(props: {
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
   readonly railFollowRef: RefObject<RailFollowOwner | null>;
+  readonly bindingCurrent?: () => boolean;
 }): ReactNode {
   const canEdit = useCanEditConfiguration();
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
@@ -163,12 +175,14 @@ export function HostOverviewSettingsCard(props: {
           status: props.status,
           version: statusVersion,
         });
-  useMatchEnvironmentRail(
-    props.hostId,
-    props.isLocalMachine,
-    railPick,
-    props.railFollowRef,
-  );
+  useMatchEnvironmentRail({
+    hostId: props.hostId,
+    isLocalMachine: props.isLocalMachine,
+    pick: railPick,
+    status: props.status,
+    bindingCurrent: props.bindingCurrent,
+    railFollowRef: props.railFollowRef,
+  });
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
@@ -570,6 +584,20 @@ function railFollowKey(pick: EnvironmentPick): string {
   return environmentPickValue(pick);
 }
 
+// CloudPageFrame remounts the Overview on a configuration change. The
+// destination and press survive that boundary. A different host, a newer act
+// or the account transition that ends the press must never inherit it.
+function confirmedOverviewMove(hostId: string): ConfirmedMove | null {
+  const { confirmedMove, pick, acts, moveActs } =
+    useSettingsEnvironmentPickStore.getState();
+  return confirmedMove?.hostId === hostId &&
+    confirmedMove.configuration === pick &&
+    confirmedMove.act === acts &&
+    moveActs.get(hostId) === acts
+    ? confirmedMove
+    : null;
+}
+
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
@@ -591,18 +619,65 @@ function railFollowOwner(
   const opened = {
     hostId,
     isLocalMachine,
-    act: waiting ? picks.acts : picks.startFollow(),
+    act:
+      waiting || confirmedOverviewMove(hostId) !== null
+        ? picks.acts
+        : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
 }
 
-function useMatchEnvironmentRail(
-  hostId: string,
-  isLocalMachine: boolean,
-  pick: EnvironmentPick | null,
-  railFollowRef: RefObject<RailFollowOwner | null>,
-): void {
+// The owner label can change before the binding. At the committed
+// generation the binding must identify the exact destination. A later
+// generation belongs to another move and can follow normally.
+function holdConfirmedMove(
+  owner: RailFollowOwner,
+  pick: EnvironmentPick,
+  status: EnvironmentStatusResponseV14 | null,
+  bindingCurrent: (() => boolean) | undefined,
+): boolean {
+  const confirmed = confirmedOverviewMove(owner.hostId);
+  if (confirmed === null) return false;
+  if (
+    owner.act !== confirmed.act ||
+    status === null ||
+    status.moveDestination !== null
+  )
+    return true;
+  const generation = status.sharingGeneration;
+  if (generation === null || generation < confirmed.commitGeneration)
+    return true;
+  if (
+    pick.kind !== "local" &&
+    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
+  )
+    return true;
+  if (
+    generation === confirmed.commitGeneration &&
+    environmentPickValue(pick) !== environmentPickValue(confirmed.configuration)
+  )
+    return true;
+  useSettingsEnvironmentPickStore.setState({ confirmedMove: null });
+  return false;
+}
+
+function useMatchEnvironmentRail(input: {
+  readonly hostId: string;
+  readonly isLocalMachine: boolean;
+  readonly pick: EnvironmentPick | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
+  readonly bindingCurrent: (() => boolean) | undefined;
+  readonly railFollowRef: RefObject<RailFollowOwner | null>;
+}): void {
+  const {
+    hostId,
+    isLocalMachine,
+    pick,
+    status,
+    bindingCurrent,
+    railFollowRef,
+  } = input;
   const followPick = useSettingsEnvironmentPickStore(
     (state) => state.followPick,
   );
@@ -624,6 +699,7 @@ function useMatchEnvironmentRail(
         )
     )
       return;
+    if (holdConfirmedMove(owner, pick, status, bindingCurrent)) return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
@@ -633,6 +709,8 @@ function useMatchEnvironmentRail(
     hostId,
     isLocalMachine,
     pick,
+    status,
+    bindingCurrent,
     nextKey,
     currentKey,
     onOwnLocalPick,
@@ -688,6 +766,69 @@ function settingsRailPick(input: {
     : PERSONAL_PICK;
 }
 
+function confirmedRailBindingSubject(
+  confirmed: ConfirmedMove | null,
+  hostId: string | null,
+  userId: string | null,
+  status: EnvironmentStatusResponseV14 | null,
+): {
+  readonly key: QueryKey;
+  readonly subject: string | null;
+  readonly generation: number | null;
+} {
+  const generation = status?.sharingGeneration ?? null;
+  if (
+    confirmed === null ||
+    hostId === null ||
+    confirmed.hostId !== hostId ||
+    userId === null ||
+    status === null ||
+    status.sharingGeneration === null ||
+    status.sharingGeneration < confirmed.commitGeneration ||
+    status.moveDestination !== null
+  ) {
+    return { key: [], subject: null, generation };
+  }
+  return {
+    key: hostEnvironmentBindingQueryKey(hostId, userId),
+    subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
+    generation: status.sharingGeneration,
+  };
+}
+
+// A later status can beat the binding from the previous generation. Start
+// the exact computer's binding read after that status, including on the pool.
+function useConfirmedRailBinding(
+  hostId: string | null,
+  userId: string | null,
+  status: EnvironmentStatusResponseV14 | null,
+  placement: EnvironmentHostRead,
+): (() => boolean) | undefined {
+  const confirmed = useSettingsEnvironmentPickStore(
+    (state) => state.confirmedMove,
+  );
+  const { key, subject, generation } = confirmedRailBindingSubject(
+    confirmed,
+    hostId,
+    userId,
+    status,
+  );
+  const answer = useInventoryAnswer(
+    key,
+    placement.kind === "binding" ? placement.query : null,
+    subject,
+  );
+  if (answer === null || answer.data.hostId !== hostId) return undefined;
+  const binding = answer.data;
+  if (
+    "sharingGeneration" in binding &&
+    typeof binding.sharingGeneration === "number" &&
+    binding.sharingGeneration !== generation
+  )
+    return undefined;
+  return answer.isCurrent;
+}
+
 /** A failed read shows nothing. Pending reads reserve the control. */
 export function HostOverviewSettingsCardSlot(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -715,6 +856,12 @@ export function HostOverviewSettingsCardSlot(props: {
     props.client,
     props.hostId,
     props.usable && bindingSupport === true,
+  );
+  const bindingCurrent = useConfirmedRailBinding(
+    props.hostId,
+    userId,
+    status.data,
+    binding,
   );
   const hidden =
     !props.usable ||
@@ -744,6 +891,7 @@ export function HostOverviewSettingsCardSlot(props: {
       isLocalMachine={props.isLocalMachine}
       receipt={props.receipt}
       railFollowRef={railFollowRef}
+      bindingCurrent={bindingCurrent}
     />
   );
 }

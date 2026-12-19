@@ -12,6 +12,7 @@ export function followMovedComputer(input: {
   readonly destination: { readonly kind: "team" | "personal" | "local" };
   readonly targetEnvironmentId: string | null;
   readonly act: number;
+  readonly commitGeneration: number;
 }): void {
   const { hostId, hostName, destination, targetEnvironmentId, act } = input;
   const picks = useSettingsEnvironmentPickStore.getState();
@@ -24,7 +25,13 @@ export function followMovedComputer(input: {
   } else if (targetEnvironmentId !== null) {
     configuration = { kind: "team", environmentId: targetEnvironmentId };
   }
-  if (configuration !== null) picks.followPick(act, configuration);
+  if (configuration !== null)
+    picks.followMove({
+      act,
+      hostId,
+      configuration,
+      commitGeneration: input.commitGeneration,
+    });
   if (useSettingsEnvironmentPickStore.getState().acts !== act) return;
   openHostPage({
     hostId,

@@ -402,6 +402,7 @@ function usePersonalLeaveForOnePlan(
 
 function finishCompletedMove(input: {
   readonly act: number;
+  readonly commitGeneration: number;
   readonly hostId: string;
   readonly hostName: string;
   readonly destination: MoveDestination;
@@ -418,13 +419,14 @@ function finishCompletedMove(input: {
 }
 
 /** Keep display data only. Claims belong to the host even when its reply is lost. */
-function stopNoteAfterMove(
-  act: number,
-  hostId: string,
-  userId: string,
-  rows: readonly EnvironmentMovePersonalProfile[],
-  states: PersonalLeaveAccountStates,
-): () => void {
+function stopNoteAfterMove(input: {
+  readonly act: number;
+  readonly hostId: string;
+  readonly userId: string;
+  readonly rows: readonly EnvironmentMovePersonalProfile[];
+  readonly states: PersonalLeaveAccountStates;
+}): () => void {
+  const { act, hostId, userId, rows, states } = input;
   const signedInRows = rows.filter(
     (row) => states.get(personalLeaveAddress(row))?.kind === "signed-in",
   );
@@ -490,7 +492,7 @@ interface PersonalLeaveAccountsHandle {
   readonly settle: (results: readonly EnvironmentMoveProfileResult[]) => void;
 }
 
-function handleConfirmOutcome(input: {
+interface ConfirmOutcomeInput {
   readonly act: number;
   readonly outcome: OnePlanMoveOutcome;
   readonly reading: OnePlanMoveReading;
@@ -521,91 +523,111 @@ function handleConfirmOutcome(input: {
    * one: its answer opens nothing and writes nothing for the next account.
    */
   readonly accountCurrent: boolean;
-}): void {
+}
+
+function retainUnresolvedDispatch(input: ConfirmOutcomeInput): void {
   const { outcome, dispatched } = input;
+  if (dispatched === null) return;
+  const unknownLost = outcome.kind === "lost" && !outcome.commitKnown;
+  const unverifiedSettled =
+    !input.accountCurrent &&
+    (outcome.kind === "lost" || outcome.kind === "completed");
+  if (!unknownLost && !unverifiedSettled) return;
+  const picks = useSettingsEnvironmentPickStore.getState();
+  picks.waitForMove({ ...dispatched, executing: false });
+  if (input.openingCurrent && picks.moveActs.get(input.hostId) === input.act)
+    input.onClose();
+}
+
+function handleLostOutcome(
+  input: ConfirmOutcomeInput,
+  outcome: Extract<OnePlanMoveOutcome, { readonly kind: "lost" }>,
+): void {
+  const targetEnvironmentId =
+    input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
+  const current =
+    input.openingCurrent &&
+    useSettingsEnvironmentPickStore.getState().acts === input.act;
+  if (outcome.commitKnown) {
+    input.dispatched?.onLocal?.();
+    finishCompletedMove({
+      ...input,
+      targetEnvironmentId,
+      commitGeneration: outcome.commitGeneration,
+    });
+  }
+  if (!current) return;
+  useMoveProgressDialogStore.getState().openDialog({
+    hostId: input.hostId,
+    hostName: input.hostName,
+    acceptanceId: outcome.acceptanceId,
+    commitGeneration: outcome.commitGeneration,
+    destinationKind: input.destination.kind,
+    planId: input.reading.plan.planId,
+    movedCount: plannedMoveCount(input.reading.plan),
+    commitKnown: outcome.commitKnown,
+    destinationLabel: input.destinationName,
+  });
+}
+
+function handleCompletedOutcome(
+  input: ConfirmOutcomeInput,
+  outcome: Extract<OnePlanMoveOutcome, { readonly kind: "completed" }>,
+): void {
+  if (input.isPersonalToLocal) {
+    settlePersonalLeaveCompletion({
+      hostId: input.hostId,
+      rows: input.rows,
+      states: input.states,
+      profileResults: outcome.profileResults,
+      settle: input.leaveAccounts.settle,
+      onPending: input.onPending,
+    });
+  }
+  finishCompletedMove({
+    act: input.act,
+    commitGeneration: input.reading.plan.sharingGeneration + 1,
+    hostId: input.hostId,
+    hostName: input.hostName,
+    destination: input.destination,
+    targetEnvironmentId:
+      input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId,
+    keepLocal: input.keepLocal,
+    onClose: input.onClose,
+    openingCurrent: input.openingCurrent,
+  });
+}
+
+function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   // A temporary verification pause is not retirement. Keep the press's
   // account and let the watcher resume when that account is verified.
   // waitForMove rejects a replaced press, including across A → B → A.
-  if (
-    dispatched !== null &&
-    ((outcome.kind === "lost" && !outcome.commitKnown) ||
-      (!input.accountCurrent &&
-        (outcome.kind === "lost" || outcome.kind === "completed")))
-  ) {
-    const picks = useSettingsEnvironmentPickStore.getState();
-    picks.waitForMove({ ...dispatched, executing: false });
-    if (input.openingCurrent && picks.moveActs.get(input.hostId) === input.act)
-      input.onClose();
-  }
+  retainUnresolvedDispatch(input);
   if (!input.accountCurrent) return;
+  const { outcome } = input;
+  if (outcome.kind === "lost") {
+    handleLostOutcome(input, outcome);
+    return;
+  }
+  if (outcome.kind === "completed") {
+    handleCompletedOutcome(input, outcome);
+    return;
+  }
+  if (!input.openingCurrent) return;
   switch (outcome.kind) {
     case "stale":
-      if (!input.openingCurrent) return;
       input.setStaleNotice(true);
       input.refetchPlan();
       return;
     case "placed":
-      if (!input.openingCurrent) return;
       input.setConfirmPlaced(true);
       return;
     case "sign_ins_stale":
-      if (!input.openingCurrent) return;
       input.leaveAccounts.releaseStale(outcome.staleSignIns);
       input.setConfirmError(SIGN_INS_STALE_NOTICE);
       return;
     case "conflict":
-      if (!input.openingCurrent) return;
       input.setConfirmError(SETTINGS_REFUSED_MESSAGE);
-      return;
-    case "lost": {
-      const targetEnvironmentId =
-        input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
-      const move = {
-        hostId: input.hostId,
-        hostName: input.hostName,
-        acceptanceId: outcome.acceptanceId,
-        commitGeneration: outcome.commitGeneration,
-        destinationKind: input.destination.kind,
-      };
-      const current =
-        input.openingCurrent &&
-        useSettingsEnvironmentPickStore.getState().acts === input.act;
-      if (outcome.commitKnown) {
-        dispatched?.onLocal?.();
-        finishCompletedMove({ ...input, targetEnvironmentId });
-      }
-      if (current)
-        useMoveProgressDialogStore.getState().openDialog({
-          ...move,
-          planId: input.reading.plan.planId,
-          movedCount: plannedMoveCount(input.reading.plan),
-          commitKnown: outcome.commitKnown,
-          destinationLabel: input.destinationName,
-        });
-      return;
-    }
-    case "completed":
-      if (input.isPersonalToLocal) {
-        settlePersonalLeaveCompletion({
-          hostId: input.hostId,
-          rows: input.rows,
-          states: input.states,
-          profileResults: outcome.profileResults,
-          settle: input.leaveAccounts.settle,
-          onPending: input.onPending,
-        });
-      }
-      finishCompletedMove({
-        act: input.act,
-        hostId: input.hostId,
-        hostName: input.hostName,
-        destination: input.destination,
-        targetEnvironmentId:
-          input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId,
-        keepLocal: input.keepLocal,
-        onClose: input.onClose,
-        openingCurrent: input.openingCurrent,
-      });
       return;
   }
 }
@@ -898,7 +920,13 @@ function PlannedRouteSession(props: {
         act,
         executing: true,
         onLocal: isPersonalToLocal
-          ? stopNoteAfterMove(act, request.hostId, pressedBy, rows, states)
+          ? stopNoteAfterMove({
+              act,
+              hostId: request.hostId,
+              userId: pressedBy,
+              rows,
+              states,
+            })
           : undefined,
         move: {
           acceptanceId,
