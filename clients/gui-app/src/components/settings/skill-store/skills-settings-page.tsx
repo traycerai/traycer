@@ -216,7 +216,7 @@ function PickedSkillsPage(props: {
         adding={adding}
         teamHandle={
           canAdd && !environment.personal
-            ? (descriptor?.providerHandle ?? null)
+            ? (descriptor.providerHandle ?? null)
             : null
         }
         onAdd={() => setAddingIn(environmentId)}
