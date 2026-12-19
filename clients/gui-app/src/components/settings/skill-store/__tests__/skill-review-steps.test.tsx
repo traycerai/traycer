@@ -19,9 +19,12 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  chooseMode,
   findNotice,
   listedSkill,
   minutesAgo,
+  labeledModeSelectOf,
+  modeValue,
   mountSkillsPage,
   needsApprovalRowButton,
   needsApprovalRowButtons,
@@ -196,7 +199,7 @@ function needsApprovalNames(): string[] {
 async function decide(
   user: UserEvent,
   review: HTMLElement,
-  choice: "Accept" | "Decline",
+  choice: "Accept" | "Decline" | "Decline both",
 ): Promise<void> {
   const button = await waitFor(() => {
     const found = within(review).getByRole("button", { name: choice });
@@ -209,17 +212,14 @@ async function decide(
 /** The review of a new skill, once it shows its "Once accepted" choice. */
 async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
   const review = await screen.findByRole("dialog", { name: skillId });
-  await within(review).findByRole("group", { name: "Once accepted" });
+  await within(review).findByRole("combobox", { name: "Once accepted" });
   return review;
 }
 
-/** Which word of a new skill's "Once accepted" choice is pressed. */
-function onceAccepted(review: HTMLElement): "frozen" | "self-evolving" {
-  const group = within(review).getByRole("group", { name: "Once accepted" });
-  const frozen = within(group).getByRole("button", { name: "Frozen" });
-  return frozen.getAttribute("aria-pressed") === "true"
-    ? "frozen"
-    : "self-evolving";
+/** Which setting a new skill's "Once accepted" dropdown currently shows. */
+function onceAccepted(review: HTMLElement): "frozen" | "self_evolving" {
+  const value = modeValue(labeledModeSelectOf(review, "Once accepted"));
+  return value === "Frozen" ? "frozen" : "self_evolving";
 }
 
 function stepButton(
@@ -775,10 +775,8 @@ describe("a review of a new skill", () => {
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
     expect(onceAccepted(review)).toBe("frozen");
-    await user.click(
-      within(review).getByRole("button", { name: "Self-evolving" }),
-    );
-    expect(onceAccepted(review)).toBe("self-evolving");
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
+    expect(onceAccepted(review)).toBe("self_evolving");
 
     await decide(user, review, "Accept");
 
@@ -797,6 +795,7 @@ describe("a review of a new skill", () => {
         result: { version: "new-a-w" },
         reason: "Accepted",
         frozen: false,
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -806,6 +805,7 @@ describe("a review of a new skill", () => {
         result: { version: "new-b-w" },
         reason: "Accepted",
         frozen: true,
+        mode: "frozen",
       },
     ]);
   });
@@ -819,10 +819,8 @@ describe("a review of a new skill", () => {
     const user = userEvent.setup();
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
-    await user.click(
-      within(review).getByRole("button", { name: "Self-evolving" }),
-    );
-    expect(onceAccepted(review)).toBe("self-evolving");
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
+    expect(onceAccepted(review)).toBe("self_evolving");
 
     await user.click(stepButton(review, "Next change"));
     review = await newSkillReviewShowing("new-b");
@@ -832,5 +830,35 @@ describe("a review of a new skill", () => {
     review = await newSkillReviewShowing("new-a");
     expect(onceAccepted(review)).toBe("frozen");
     expect(shell.writes()).toEqual([]);
+  });
+
+  it("advances to the next skill after deciding from a later tab of a competing-changes skill", async () => {
+    const alpha = skillWaiting("alpha", [
+      changeOn("alpha", "alpha-bot", minutesAgo(90)),
+      changeOn("alpha", "alpha-late", minutesAgo(30)),
+    ]);
+    const beta = skillWaiting("beta", [
+      changeOn("beta", "beta-w", minutesAgo(60)),
+    ]);
+    const shell = shellOf(alpha, beta);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    // The newest change is the first tab and opens first.
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-late");
+    expect(within(review).getByText("1 of 2")).toBeTruthy();
+
+    const tabs = within(review).getAllByRole("tab");
+    const olderTab = tabs.at(1);
+    if (olderTab === undefined) throw new Error("expected competing tab");
+    await user.click(olderTab);
+    await waitFor(() => {
+      expect(within(review).getByText("alpha-bot")).toBeTruthy();
+    });
+
+    await decide(user, review, "Decline both");
+    const next = await reviewShowing("beta", "beta-w");
+    expect(within(next).queryByText(/\d+ of \d+/)).toBeNull();
   });
 });

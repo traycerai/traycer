@@ -25,6 +25,7 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   botRow,
+  dropFiles,
   environmentRow,
   findListRow,
   findNotice,
@@ -62,23 +63,6 @@ function skillMarkdown(name: string, description: string): string {
 
 function makeFile(name: string, bytes: Uint8Array): File {
   return new File([new Uint8Array(bytes)], name);
-}
-
-function fileTransferItem(file: File) {
-  return {
-    kind: "file",
-    webkitGetAsEntry: () => null,
-    getAsFile: () => file,
-  };
-}
-
-function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
-  const dropText = within(dialog).getByText(
-    "Drop a skill folder, a .zip or a SKILL.md",
-  );
-  fireEvent.drop(dropText, {
-    dataTransfer: { items: files.map(fileTransferItem) },
-  });
 }
 
 function giveFolderPicker(dialog: HTMLElement, files: readonly File[]): void {
@@ -339,7 +323,9 @@ describe("Add skill dialog", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
-    expect(useJustAddedSkillStore.getState().skillId).toBe("new-skill-42");
+    expect(useJustAddedSkillStore.getState().skillIds).toEqual(
+      new Set(["new-skill-42"]),
+    );
     expect(
       (await findListRow("deploy-notes")).className.includes("skill-row-added"),
     ).toBe(true);

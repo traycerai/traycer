@@ -214,6 +214,11 @@ function PickedSkillsPage(props: {
         pick={props.pick}
         canAdd={canAdd}
         adding={adding}
+        teamHandle={
+          canAdd && !environment.personal
+            ? (descriptor?.providerHandle ?? null)
+            : null
+        }
         onAdd={() => setAddingIn(environmentId)}
         onCloseAdd={() => setAddingIn(null)}
       />
@@ -225,6 +230,7 @@ function PickedSkillsPageShell(props: {
   readonly pick: SkillsPick;
   readonly canAdd: boolean;
   readonly adding: boolean;
+  readonly teamHandle: string | null;
   readonly onAdd: () => void;
   readonly onCloseAdd: () => void;
 }): ReactNode {
@@ -286,7 +292,11 @@ function PickedSkillsPageShell(props: {
         onChangeNewSkills={() => newSkillsControlRef.current?.open()}
       />
       {props.adding ? (
-        <AddSkillDialog pick={props.pick} onClose={props.onCloseAdd} />
+        <AddSkillDialog
+          pick={props.pick}
+          teamHandle={props.teamHandle}
+          onClose={props.onCloseAdd}
+        />
       ) : null}
     </SkillsPageShell>
   );

@@ -9,10 +9,14 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  skillRepositoryImportAnswerSchema,
+  skillRepositoryScanAnswerSchema,
   skillSeenSchema,
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type SkillRepositoryImportAnswer,
+  type SkillRepositoryScanAnswer,
   type SkillWritten,
 } from "./skill-store-answers";
 import {
@@ -144,7 +148,15 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
-  route: Exclude<SkillsRoute, "write" | "places" | "seen">,
+  route: Exclude<
+    SkillsRoute,
+    | "write"
+    | "places"
+    | "seen"
+    | "repository/scan"
+    | "repository/import"
+    | "repository/check"
+  >,
   fields: object,
   schema: z.ZodType<T>,
 ): Promise<T> {
@@ -238,4 +250,44 @@ export async function writeSkillStore(
     answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
   if (written === null || !written.success) throw new Error();
   return { kind: "written", answer: written.data };
+}
+
+/** Scans a GitHub repository reference for valid skills in `caller.environmentId`. */
+export async function scanSkillRepository(
+  caller: SkillStoreCaller,
+  input: string,
+): Promise<SkillRepositoryScanAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/scan",
+    requestInEnvironment(caller, { input }),
+  );
+  return answerAs(answer, skillRepositoryScanAnswerSchema);
+}
+
+/** Imports selected skills from a scanned GitHub repository commit. */
+export async function importSkillRepository(
+  caller: SkillStoreCaller,
+  body: {
+    readonly source: {
+      readonly owner: string;
+      readonly repo: string;
+      readonly refKind: "branch" | "pinned";
+      readonly ref: string;
+      readonly commitSha: string;
+      readonly subpath: string;
+    };
+    readonly skillNames: readonly string[];
+    readonly appliesTo: object;
+    readonly mode: "follows" | "self_evolving" | "frozen";
+  },
+): Promise<SkillRepositoryImportAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/import",
+    requestInEnvironment(caller, body),
+  );
+  return answerAs(answer, skillRepositoryImportAnswerSchema);
 }

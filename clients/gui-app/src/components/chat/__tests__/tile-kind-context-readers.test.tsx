@@ -84,6 +84,8 @@ describe("<SteerSettingsConflictDialog />", () => {
         open
         onOpenChange={vi.fn()}
         onRestart={vi.fn()}
+        onWait={null}
+        agentSwitch={null}
         reasons={["harness", "images"]}
         changed={[]}
         waiting={null}

@@ -90,7 +90,7 @@ function DeletedSkillRow(props: {
       {props.restore === null && !props.waiting ? null : (
         <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
           {props.restore === null ? (
-            <SkillWaitingDot fromTraycer={false} />
+            <SkillWaitingDot sourcePublisher={null} />
           ) : (
             <RestoreButton
               environmentId={props.environmentId}

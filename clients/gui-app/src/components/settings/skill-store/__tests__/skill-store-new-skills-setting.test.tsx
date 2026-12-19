@@ -27,10 +27,14 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
+  chooseMode,
   findListRow,
   findNotice,
   listedSkill,
   minutesAgo,
+  labeledModeSelectOf,
+  modeTooltipTriggerOf,
+  modeValue,
   mountSkillsPage,
   mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
@@ -745,21 +749,9 @@ describe("the review of a new skill waiting for approval", () => {
     expect(matter.textContent).toBe(
       "---\nname: pr-review\ndescription: Review a pull request before it merges.\n---",
     );
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
-    expect(
-      within(choice).getByRole("button", { name: "Frozen", pressed: true }),
-    ).toBeTruthy();
-    expect(
-      within(choice).getByRole("button", {
-        name: "Self-evolving",
-        pressed: false,
-      }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", {
-        name: "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
-      }),
-    ).toBeTruthy();
+    const choice = labeledModeSelectOf(review, "Once accepted");
+    expect(modeValue(choice)).toBe("Frozen");
+    expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
@@ -806,6 +798,7 @@ describe("the review of a new skill waiting for approval", () => {
         result: { version: "w-new" },
         reason: "Accepted",
         frozen: true,
+        mode: "frozen",
       },
     ]);
     const row = await findListRow("pr-review");
@@ -817,19 +810,12 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    const choice = await within(review).findByRole("group", {
-      name: "Once accepted",
-    });
+    await within(review).findByRole("combobox", { name: "Once accepted" });
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
 
-    await user.click(
-      within(choice).getByRole("button", { name: "Self-evolving" }),
+    expect(modeValue(labeledModeSelectOf(review, "Once accepted"))).toBe(
+      "Self-evolving",
     );
-
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Self-evolving" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     await accept(user, review);
     await waitFor(() => {
       expect(shell.writes()).toEqual([
@@ -841,6 +827,7 @@ describe("the review of a new skill waiting for approval", () => {
           result: { version: "w-new" },
           reason: "Accepted",
           frozen: false,
+          mode: "self_evolving",
         },
       ]);
     });
@@ -870,7 +857,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(within(review).queryByText("Applies to")).toBeNull();
     expect(within(review).queryByText("All of Acme")).toBeNull();
     expect(
-      within(review).queryByRole("group", { name: "Once accepted" }),
+      within(review).queryByRole("combobox", { name: "Once accepted" }),
     ).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "SKILL.md" }),
@@ -901,7 +888,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(within(review).getByText("Applies to")).toBeTruthy();
     expect(within(review).getByText("All of Acme")).toBeTruthy();
     expect(
-      within(review).getByRole("group", { name: "Once accepted" }),
+      within(review).getByRole("combobox", { name: "Once accepted" }),
     ).toBeTruthy();
     expect(
       within(review).getByRole("button", { name: "SKILL.md" }),
@@ -973,28 +960,16 @@ describe("the review of a new skill waiting for approval", () => {
 
     const review = await openReview(user);
 
-    const choice = await within(review).findByRole("group", {
+    const choice = await within(review).findByRole("combobox", {
       name: "Once accepted",
     });
-    expect(choice.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Frozen" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Self-evolving" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Frozen" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      within(review).getByRole("button", { name: "Only admins change this." }),
-    ).toBeTruthy();
+    expect(choice.hasAttribute("disabled")).toBe(true);
+    expect(modeValue(choice)).toBe("Frozen");
+    const tooltipTrigger = modeTooltipTriggerOf(choice);
+    if (tooltipTrigger === null) {
+      throw new Error("Expected member-only tooltip trigger on Once accepted.");
+    }
+    expect(await tooltipOf(tooltipTrigger)).toBe("Only admins change this.");
     const waiting = within(review).getByText("Waiting for an admin");
     const footer = waiting.parentElement;
     if (footer === null) throw new Error("The waiting line has no footer.");

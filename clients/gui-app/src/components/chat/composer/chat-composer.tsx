@@ -343,6 +343,8 @@ export interface ChatComposerProps {
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
+  /** Reads the live session: a steer with other settings ends the turn. */
+  readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
   /**
    * Reads the live active turn at submit time (not a reactive prop) so the
    * settings-drift comparison for a Cmd+Enter steer never re-creates the submit
@@ -791,6 +793,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     topSlot,
     getDraftBlobBridgeSupported,
     getQueuedSteerRestartConfirmationSupported,
+    getSteerWithOtherSettingsEndsTurn,
     restingSandbox,
   } = props;
   // Where this composer's draft is kept: its chat in its task. One object per
@@ -1423,6 +1426,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       attachmentPreparationPending: pastePending,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       onSubmitMessage: submitWithGuide,
       onSideChat,
       targetHostId: tabHostId,
@@ -1738,11 +1742,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
         open={steerConflict.open}
         onOpenChange={steerConflict.onOpenChange}
         onRestart={steerConflict.onRestart}
+        onWait={steerConflict.onWait}
         reasons={SETTINGS_RESTART_REASONS}
         changed={steerConflict.changed}
-        // A plain send runs after the turn; a queued message's edit saved
-        // with a steer is its Steer now, which still ends the turn.
-        runsNext={editingQueueItemId === null}
+        agentSwitch={steerConflict.agentSwitch}
+        runsNext={steerConflict.runsNext}
         waiting={null}
       />
     </>

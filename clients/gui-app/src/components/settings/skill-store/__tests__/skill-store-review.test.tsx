@@ -536,6 +536,7 @@ describe("the notes before a decision", () => {
       const review = await openReview(user);
 
       expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).queryByText(/Either choice drops/)).toBeNull();
     },
   );
 
@@ -547,6 +548,7 @@ describe("the notes before a decision", () => {
     const review = await openReview(user);
 
     expect(within(review).queryByText(/Accepting one drops/)).toBeNull();
+    expect(within(review).queryByText(/Either choice drops/)).toBeNull();
   });
 });
 

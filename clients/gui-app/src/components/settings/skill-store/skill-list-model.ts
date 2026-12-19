@@ -3,10 +3,10 @@ import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
   skillIsCustomized,
-  skillSourceOf,
   type Author,
   type DeletedSkill,
   type ListedSkill,
+  type ListedSkillSource,
   type SkillInUse,
   type SkillList,
   type SkillMode,
@@ -143,8 +143,8 @@ export interface ListRow {
     readonly id: string;
     readonly customized: boolean;
   } | null;
-  /** Where a sourced skill receives updates from (built-in or imported repo), or null. */
-  readonly source: SkillSource | null;
+  /** Where a sourced skill came from (built-in or imported repo, including pinned), or null. */
+  readonly source: SkillSource | ListedSkillSource | null;
   /** Whether a sourced skill carries local text edits here. */
   readonly customized: boolean;
   readonly mode: SkillMode;
@@ -307,7 +307,8 @@ function rowInUse(
   inUse: SkillInUse,
   skills: readonly ListedSkill[],
 ): ListRow {
-  const source = skillSourceOf(skill);
+  const source: SkillSource | ListedSkillSource | null =
+    skill.builtIn !== null ? { kind: "built_in" } : skill.source;
   return {
     key: skill.skillId,
     skill,

@@ -641,6 +641,7 @@ describe("Traycer's update review", () => {
       expect(
         within(review).getByText("Accepting one drops the other."),
       ).toBeTruthy();
+      expect(within(review).queryByText(/Either choice drops/)).toBeNull();
       await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {

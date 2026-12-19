@@ -52,6 +52,10 @@ export function GeneralSettingsPanel() {
   const setSteerOnModEnterEnabled = useSettingsStore(
     (s) => s.setSteerOnModEnterEnabled,
   );
+  const askBeforeEndingTurn = useSettingsStore((s) => s.askBeforeEndingTurn);
+  const setAskBeforeEndingTurn = useSettingsStore(
+    (s) => s.setAskBeforeEndingTurn,
+  );
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
   const setAgentFeedback = useRunnerAgentFeedbackSet();
@@ -113,6 +117,19 @@ export function GeneralSettingsPanel() {
                   setSteerOnModEnterEnabled(value);
                 }}
                 aria-label={`Steer with ${MOD_ENTER_LABEL}`}
+              />
+            }
+          />
+          <SettingsRow
+            row={GENERAL.definitions.askBeforeEndingTurn}
+            control={
+              <Switch
+                checked={askBeforeEndingTurn}
+                onCheckedChange={(value) => {
+                  trackGeneralSetting("askBeforeEndingTurn");
+                  setAskBeforeEndingTurn(value);
+                }}
+                aria-label="Ask before ending a turn to send a message"
               />
             }
           />

@@ -225,6 +225,22 @@ describe("the three-value mode and update source", () => {
           source: { kind: "repo", label: "acme/skills", customized: true },
         }),
         wireSkill({
+          skillId: "repo-full",
+          inUse: IN_USE,
+          frozen: true,
+          mode: "frozen",
+          source: {
+            kind: "repo",
+            label: "acme/skills",
+            customized: true,
+            refKind: "pinned",
+            ref: "4f2a9c1000000000000000000000000000000000",
+            subpath: "team-sub",
+            commitSha: "4f2a9c1000000000000000000000000000000000",
+            settled: "v1",
+          },
+        }),
+        wireSkill({
           skillId: "plain-skill",
           inUse: IN_USE,
           frozen: false,
@@ -233,11 +249,16 @@ describe("the three-value mode and update source", () => {
       ],
     });
 
-    const [untouchedRepo, customizedRepo, plain] = parsed.skills;
+    const [untouchedRepo, customizedRepo, fullRepo, plain] = parsed.skills;
     expect(untouchedRepo.mode).toBe("frozen");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
+      refKind: "branch",
+      ref: null,
+      subpath: "",
+      commitSha: null,
+      settled: null,
       customized: false,
     });
     expect(skillSourceOf(untouchedRepo)).toEqual({
@@ -248,6 +269,11 @@ describe("the three-value mode and update source", () => {
     expect(customizedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
+      refKind: "branch",
+      ref: null,
+      subpath: "",
+      commitSha: null,
+      settled: null,
       customized: true,
     });
     expect(skillSourceOf(customizedRepo)).toEqual({
@@ -255,6 +281,17 @@ describe("the three-value mode and update source", () => {
       label: "acme/skills",
     });
     expect(skillIsCustomized(customizedRepo)).toBe(true);
+    expect(fullRepo.source).toEqual({
+      kind: "repo",
+      label: "acme/skills",
+      refKind: "pinned",
+      ref: "4f2a9c1000000000000000000000000000000000",
+      subpath: "team-sub",
+      commitSha: "4f2a9c1000000000000000000000000000000000",
+      settled: "v1",
+      customized: true,
+    });
+    expect(skillIsCustomized(fullRepo)).toBe(true);
     expect(plain.mode).toBe("self_evolving");
     expect(plain.source).toBeNull();
     expect(skillSourceOf(plain)).toBeNull();

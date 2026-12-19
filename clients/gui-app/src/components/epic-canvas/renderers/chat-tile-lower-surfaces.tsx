@@ -380,6 +380,8 @@ export interface ChatLowerTurnState {
   /** Own live stream's draft-blob bridge capability. */
   readonly getDraftBlobBridgeSupported: () => boolean;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
+  /** Reads the live session: a steer with other settings ends the turn. */
+  readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
   /** Reads the live active turn at submit time for the Cmd+Enter drift check. */
   readonly getActiveTurnForSteer: () => ChatActiveTurn | null;
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
@@ -622,6 +624,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       props.turn.getDraftBlobBridgeSupported;
     const turnGetQueuedSteerRestartConfirmationSupported =
       props.turn.getQueuedSteerRestartConfirmationSupported;
+    const turnGetSteerWithOtherSettingsEndsTurn =
+      props.turn.getSteerWithOtherSettingsEndsTurn;
     const turnGetActiveTurnForSteer = props.turn.getActiveTurnForSteer;
     const turnGetStopConfirmationTarget = props.turn.getStopConfirmationTarget;
 
@@ -676,6 +680,8 @@ const ChatLowerInteractionSurfacesBody = memo(
         getDraftBlobBridgeSupported: turnGetDraftBlobBridgeSupported,
         getQueuedSteerRestartConfirmationSupported:
           turnGetQueuedSteerRestartConfirmationSupported,
+        getSteerWithOtherSettingsEndsTurn:
+          turnGetSteerWithOtherSettingsEndsTurn,
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
@@ -689,6 +695,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnUltracodeProtocolSupported,
         turnGetDraftBlobBridgeSupported,
         turnGetQueuedSteerRestartConfirmationSupported,
+        turnGetSteerWithOtherSettingsEndsTurn,
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
@@ -2379,6 +2386,9 @@ function LiveChatComposer(props: {
       getDraftBlobBridgeSupported={model.turn.getDraftBlobBridgeSupported}
       getQueuedSteerRestartConfirmationSupported={
         model.turn.getQueuedSteerRestartConfirmationSupported
+      }
+      getSteerWithOtherSettingsEndsTurn={
+        model.turn.getSteerWithOtherSettingsEndsTurn
       }
       getActiveTurnForSteer={model.turn.getActiveTurnForSteer}
       editingQueueItemId={model.queue.editingItem?.queueItemId ?? null}
