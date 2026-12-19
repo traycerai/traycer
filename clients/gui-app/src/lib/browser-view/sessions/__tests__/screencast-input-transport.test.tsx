@@ -25,6 +25,11 @@ interface ChannelRecorder {
   readonly sends: ChannelSend[];
   /** Flipped to false to stand in for a closed channel mid-gesture. */
   open: boolean;
+  /**
+   * The most bytes one message may carry. A larger payload is refused with
+   * `false`, as `sendInput` answers after `RTCDataChannel.send` throws.
+   */
+  maxBytes: number;
   readonly transport: ScreencastInputTransport;
 }
 
@@ -37,8 +42,12 @@ function channelRecorder(): ChannelRecorder {
   const recorder: ChannelRecorder = {
     sends: [],
     open: true,
+    maxBytes: Number.POSITIVE_INFINITY,
     transport: (label, payload) => {
       if (!recorder.open) return false;
+      if (new TextEncoder().encode(payload).length > recorder.maxBytes) {
+        return false;
+      }
       recorder.sends.push({
         label,
         frame: browserScreencastClientFrameSchema.parse(JSON.parse(payload)),
@@ -1510,4 +1519,140 @@ describe("native touch on the input channel", () => {
       expect(channels.sends).toEqual([]);
     },
   );
+});
+
+describe("input channel message size", () => {
+  const TAP_POINT = { clientX: 200, clientY: 300 } as const;
+
+  type ChannelTile = MountedController & {
+    readonly channels: ChannelRecorder;
+  };
+
+  function channelTile(): ChannelTile {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+      readChannelTouch: () => true,
+    });
+    const channels = channelRecorder();
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+    return { ...mounted, channels };
+  }
+
+  function typeText(mounted: MountedController, text: string): void {
+    fireEvent(mounted.imeInput, insertTextEvent(text));
+  }
+
+  /**
+   * The payload of one `insertText` of `text` as the channel receives it:
+   * the limit that admits it exactly is that many bytes.
+   */
+  function textPayloadBytes(tile: ChannelTile, text: string): number {
+    const before = tile.channels.sends.length;
+    typeText(tile, text);
+    const sent = tile.channels.sends[before];
+    return new TextEncoder().encode(JSON.stringify(sent.frame)).length;
+  }
+
+  it("sends text one byte under the limit and exactly at it on the channel and the socket", () => {
+    const tile = channelTile();
+    // The probe's seq digits are those of the frames after it.
+    const probeBytes = textPayloadBytes(tile, "a");
+    tile.channels.maxBytes = probeBytes + 9;
+
+    typeText(tile, "b".repeat(9));
+    typeText(tile, "c".repeat(10));
+
+    expect(tile.sent.map(frameSeq)).toEqual([0, 1, 2]);
+    expect(tile.channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(tile.channels.sends.map((send) => send.frame)).toEqual(tile.sent);
+  });
+
+  it("sends text one byte over the limit on the socket only, and keeps the channel off until the host's ack covers what followed", () => {
+    const tile = channelTile();
+    const probeBytes = textPayloadBytes(tile, "a");
+    tile.channels.maxBytes = probeBytes + 9;
+
+    typeText(tile, "d".repeat(11));
+    // Later frames fit: it is the refused one that holds the channel off.
+    tile.channels.maxBytes = Number.POSITIVE_INFINITY;
+    completePrintableKey(tile.imeInput, "k", "KeyK");
+    touchTap(tile.overlay, TAP_POINT.clientX, TAP_POINT.clientY);
+
+    const textSeq = 1;
+    expect(tile.sent.map(frameSeq)).toEqual(
+      Array.from({ length: tile.sent.length }, (_, seq) => seq),
+    );
+    expect(tile.channels.sends).toHaveLength(1);
+
+    // An ack of the oversized text alone leaves the key and the tap after it
+    // unacked, so the next key still follows them on the socket.
+    tile.controller.noteInputAck(1, textSeq);
+    completePrintableKey(tile.imeInput, "m", "KeyM");
+    expect(tile.channels.sends).toHaveLength(1);
+
+    tile.controller.noteInputAck(1, tile.sent.length - 1);
+    const before = tile.sent.length;
+    completePrintableKey(tile.imeInput, "n", "KeyN");
+
+    expect(
+      kinds(tile.channels.sends.slice(1).map((send) => send.frame)),
+    ).toEqual(["keyboard", "keyboard", "keyboard"]);
+    expect(tile.sent.slice(before)).toEqual(
+      tile.channels.sends.slice(1).map((send) => send.frame),
+    );
+  });
+
+  it("keeps 8 MiB of three-byte text on the socket only, once, in order", () => {
+    const tile = channelTile();
+    tile.channels.maxBytes = 262_144;
+    const text = "€".repeat(Math.ceil((8 * 1024 * 1024) / 3));
+    expect(new TextEncoder().encode(text).length).toBeGreaterThan(
+      8 * 1024 * 1024,
+    );
+
+    typeText(tile, text);
+    completePrintableKey(tile.imeInput, "k", "KeyK");
+    touchTap(tile.overlay, TAP_POINT.clientX, TAP_POINT.clientY);
+
+    expect(tile.sent.map(frameSeq)).toEqual(
+      Array.from({ length: tile.sent.length }, (_, seq) => seq),
+    );
+    expect(kinds(tile.sent.slice(0, 1))).toEqual(["insertText"]);
+    expect(tile.channels.sends).toEqual([]);
+  });
+
+  it("puts every frame the channel accepted and then lost on the socket once, and sends the next frame there alone", () => {
+    const tile = channelTile();
+
+    touchTap(tile.overlay, TAP_POINT.clientX, TAP_POINT.clientY);
+    typeText(tile, "lost");
+    const accepted = tile.channels.sends.length;
+    tile.channels.open = false;
+    completePrintableKey(tile.imeInput, "k", "KeyK");
+
+    expect(kinds(tile.sent.slice(0, accepted))).toEqual([
+      "pointer:touchStart",
+      "pointer:touchEnd",
+      "insertText",
+    ]);
+    expect(tile.sent.map(frameSeq)).toEqual(
+      Array.from({ length: tile.sent.length }, (_, seq) => seq),
+    );
+    expect(tile.channels.sends).toHaveLength(accepted);
+    expect(tile.sent.slice(0, accepted)).toEqual(
+      tile.channels.sends.map((send) => send.frame),
+    );
+    expect(tile.sent.slice(accepted).map((frame) => frame.kind)).toEqual([
+      "keyboard",
+      "keyboard",
+      "keyboard",
+    ]);
+  });
 });
