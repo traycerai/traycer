@@ -204,8 +204,8 @@ export interface MoveOverview {
   /** Plain lines: agents moving from a synced copy, staying, uncovered repos. */
   readonly notes: ReadonlyArray<string>;
   readonly losesAccess: string | null;
-  /** What the code package cannot carry; `null` when no limit applies. */
-  readonly notCarried: string | null;
+  /** Lines of what stays behind; empty when nothing does. */
+  readonly staysBehind: ReadonlyArray<string>;
   readonly blockers: ReadonlyArray<string>;
   readonly folders: ReadonlyArray<FolderRow>;
   readonly foldersLabel: string;
@@ -785,8 +785,11 @@ function planFolders(
     out.choices.push(...outcome.choices);
     if (outcome.matched !== null) out.matched.push(outcome.matched);
     if (outcome.cloned !== null) out.cloned.push(outcome.cloned);
+    // A folder with no remote is copied whole whatever the tick says.
     const packs =
-      bring && choices.bringUnpushedWork && unpushedWork(entry.folder) > 0;
+      bring &&
+      (repo === null || choices.bringUnpushedWork) &&
+      unpushedWork(entry.folder) > 0;
     const busy = packs ? busyFolderChoice(entry, answer) : null;
     if (busy !== null) {
       out.choices.push(busy);
@@ -993,7 +996,7 @@ function placeBlockers(
   );
   if (kept.length > 0) {
     lines.push(
-      `${target?.label ?? "The chosen computer"} still keeps an earlier copy of ${listWords(kept.map((chat) => chat.title))}. Pick another computer, or try again later.`,
+      `${target?.label ?? "The chosen computer"} still has an old copy of ${listWords(kept.map((chat) => chat.title))} from an earlier move. Pick another computer. Old copies are removed after 7 days, or when you delete them.`,
     );
   }
   return lines;
@@ -1115,6 +1118,23 @@ function unpushedOf(
       ? `${sentence}. Only ${targetName} can open it. Deleted once applied.`
       : `${sentence} ${withWork.length === 0 ? "stays" : "stay"} on ${home}.`,
   };
+}
+
+function hasRemote(entry: SourceFolder): boolean {
+  return entry.folder.repo !== null;
+}
+
+/** What a copied folder leaves behind, said once for every copied folder. */
+function copyLeavesBehind(
+  copied: ReadonlyArray<SourceFolder>,
+): ReadonlyArray<string> {
+  if (copied.length === 0) return [];
+  const names = copied.map((entry) => basenameOfPath(entry.folder.folderPath));
+  const sources = [...new Set(copied.map((entry) => entry.sourceLabel))];
+  const home = sources.length === 1 ? sources[0] : "your computers";
+  return [
+    `From ${listWords(names)}: files .gitignore leaves out, git repositories inside ${names.length === 1 ? "it" : "them"}, empty folders, and files ${home} can’t read.`,
+  ];
 }
 
 function losesAccessOf(inputs: MoveInputs): string | null {
@@ -1268,9 +1288,10 @@ export function buildMoveOverview(
             targetName,
             inputs.preview?.attachmentBytes ?? 0,
           ),
+    // A copied folder with no remote comes whole: the tick does not govern it.
     unpushed: unpushedOf(
-      folders.withWork,
-      unchecked,
+      folders.withWork.filter(hasRemote),
+      unchecked.filter(hasRemote),
       choices.bringUnpushedWork,
       targetName,
     ),
@@ -1282,10 +1303,17 @@ export function buildMoveOverview(
       ...uncheckedNotes(unchecked),
     ],
     losesAccess: losesAccessOf(inputs),
-    notCarried:
-      folders.notCarried.length === 0
-        ? null
-        : listWords([...new Set(folders.notCarried)]),
+    staysBehind: [
+      ...(folders.notCarried.length === 0
+        ? []
+        : [listWords([...new Set(folders.notCarried)])]),
+      ...copyLeavesBehind(
+        sourceFolders.filter(
+          (entry, index) =>
+            !hasRemote(entry) && folders.plan.at(index)?.bring === true,
+        ),
+      ),
+    ],
     blockers,
     folders: folders.rows,
     foldersLabel: `Folders on ${targetName}`,

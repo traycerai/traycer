@@ -173,6 +173,59 @@ describe("buildMoveOverview plan fields", () => {
     expect(off.plan?.bringUnpushedWork).toBe(false);
     expect(off.unpushed?.sub).toContain("stay on MacBook Pro");
   });
+
+  it("says what a copied folder leaves behind only when the folder is copied", () => {
+    expect(buildMoveOverview(INPUTS, ANSWERED).staysBehind).toEqual([
+      "From latency-notes: files .gitignore leaves out, git repositories inside it, empty folders, and files MacBook Pro can’t read.",
+    ]);
+    const left = buildMoveOverview(INPUTS, {
+      ...ANSWERED,
+      folders: { [NOTES_KEY]: "leave" },
+    });
+    expect(left.staysBehind).toEqual([]);
+
+    const twoCopied = buildMoveOverview(
+      withFolder("/code/checkout-api", { repo: null }),
+      { ...ANSWERED, folders: { [NOTES_KEY]: "bring", [API_KEY]: "bring" } },
+    );
+    expect(twoCopied.staysBehind).toEqual([
+      "From checkout-api and latency-notes: files .gitignore leaves out, git repositories inside them, empty folders, and files MacBook Pro can’t read.",
+    ]);
+  });
+
+  it("keeps a copied folder out of the unpushed-work tick, which it does not govern", () => {
+    const notesWithWork = withFolder("/code/latency-notes", {
+      unpushedCommits: 5,
+      editedFiles: 1,
+    });
+    expect(buildMoveOverview(notesWithWork, ANSWERED).unpushed?.sub).toBe(
+      "3 commits and 6 files in checkout-api. Only build-box-01 can open it. Deleted once applied.",
+    );
+    const onlyCopied: MoveInputs = {
+      ...notesWithWork,
+      sources: notesWithWork.sources.map((source) =>
+        source.state === "ok"
+          ? {
+              ...source,
+              facts: {
+                ...source.facts,
+                folders: source.facts.folders.map((folder) =>
+                  folder.repo === null
+                    ? folder
+                    : {
+                        ...folder,
+                        unpushedCommits: 0,
+                        editedFiles: 0,
+                        newFiles: 0,
+                      },
+                ),
+              },
+            }
+          : source,
+      ),
+    };
+    expect(buildMoveOverview(onlyCopied, ANSWERED).unpushed).toBeNull();
+  });
 });
 
 describe("buildMoveOverview questions", () => {
@@ -239,6 +292,20 @@ describe("buildMoveOverview questions", () => {
     expect(left.plan?.folders[0]?.bring).toBe(false);
   });
 
+  it("asks about a busy copied folder with the tick off, since it comes whole", () => {
+    const busy = withFolder("/code/latency-notes", {
+      unpushedCommits: 2,
+      limits: ["operation-in-progress"],
+    });
+    const unticked = buildMoveOverview(busy, {
+      ...ANSWERED,
+      bringUnpushedWork: false,
+    });
+    expect(unticked.choices).toContainEqual(
+      expect.objectContaining({ kind: "folder-busy", folderKey: NOTES_KEY }),
+    );
+  });
+
   it("says a provider the target has no account for will ask for a model, and nothing when accounts are unread", () => {
     const withProviders = (
       providerIds: ReadonlySet<string> | null,
@@ -295,7 +362,7 @@ describe("buildMoveOverview blockers", () => {
     );
   });
 
-  it("names the switched-off computer of a never-synced agent and the computer that keeps an earlier copy", () => {
+  it("names the switched-off computer of a never-synced agent and the computer that still has an old copy", () => {
     const overview = buildMoveOverview(
       withPreview({
         blockingChats: [
@@ -307,7 +374,7 @@ describe("buildMoveOverview blockers", () => {
     );
     expect(overview.blockers).toEqual([
       "Compare pool sizes has never been synced. Turn Mac mini on, or leave the agent with you.",
-      "build-box-01 still keeps an earlier copy of Find the p99 regression. Pick another computer, or try again later.",
+      "build-box-01 still has an old copy of Find the p99 regression from an earlier move. Pick another computer. Old copies are removed after 7 days, or when you delete them.",
     ]);
   });
 

@@ -4,11 +4,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-schemas";
 
 /**
- * # The task move's two host methods
+ * # The task move's host methods
  *
- * What the move overview asks each computer that holds the task's chats, and
- * the nudge that makes a computer catch up with the moves it takes part in.
- * Both are OPTIONAL (`degrade: unsupported`). A computer without the nudge
+ * What the move overview asks each computer that holds the task's chats, the
+ * nudge that makes a computer catch up with the moves it takes part in, and
+ * the delete of the copy a move left on the computer it moved away from.
+ * All are OPTIONAL (`degrade: unsupported`). A computer without the nudge
  * cannot take part: the overview names it, and its agents move from the copy
  * the cloud last received.
  *
@@ -113,6 +114,33 @@ export type EpicMoveNudgeRequest = z.infer<typeof epicMoveNudgeRequestSchema>;
 export const epicMoveNudgeResponseSchema = lazySchema(() => z.object({}));
 export type EpicMoveNudgeResponse = z.infer<typeof epicMoveNudgeResponseSchema>;
 
+/**
+ * Removes the copy of `chatId` that a task move left on this computer. Local
+ * only: it never touches Traycer cloud and never deletes a chat this computer
+ * runs, so a chat with the same id on the computer it moved to is never
+ * reached. The app sends it to the old computer by name, never through a
+ * stand-in.
+ *
+ * - `removed`: the copy was removed.
+ * - `absent`: this computer holds no copy of that chat.
+ * - `kept`: a copy is here but was not removed: it is still in use, it still
+ *   has work waiting to save, or this computer does not know it as a copy a
+ *   move left.
+ */
+export const epicMoveDeleteCopyRequestSchema = lazySchema(() =>
+  z.object({ epicId: idSchema, chatId: idSchema }),
+);
+export type EpicMoveDeleteCopyRequest = z.infer<
+  typeof epicMoveDeleteCopyRequestSchema
+>;
+
+export const epicMoveDeleteCopyResponseSchema = lazySchema(() =>
+  z.object({ outcome: z.enum(["removed", "absent", "kept"]) }),
+);
+export type EpicMoveDeleteCopyResponse = z.infer<
+  typeof epicMoveDeleteCopyResponseSchema
+>;
+
 export const epicMoveSourceFactsV10 = defineRpcContract({
   method: "epic.move.sourceFacts",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -125,4 +153,11 @@ export const epicMoveNudgeV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: epicMoveNudgeRequestSchema,
   responseSchema: epicMoveNudgeResponseSchema,
+});
+
+export const epicMoveDeleteCopyV10 = defineRpcContract({
+  method: "epic.move.deleteCopy",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicMoveDeleteCopyRequestSchema,
+  responseSchema: epicMoveDeleteCopyResponseSchema,
 });

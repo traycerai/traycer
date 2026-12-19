@@ -443,6 +443,7 @@ import {
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { LiveChatMove, OfflineChatMove } from "./live-chat-move";
+import { useMovedCopyDelete } from "@/hooks/task-move/use-moved-copy-delete";
 import { useChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 import {
   useEpicCreateChatForHost,
@@ -1999,6 +2000,13 @@ export function ChatDeadTileBannerContainer(
     props.sourceHostId,
     sourceTitle,
   );
+  const copyDelete = useMovedCopyDelete({
+    epicId: props.epicId,
+    chatId: props.chatId,
+    sourceHostId: props.sourceHostId,
+    sourceLabel: props.hostLabel,
+    moved,
+  });
   const { reason, continues } = deadTileChoice(
     moved !== null,
     continueOffer.eligible,
@@ -2044,6 +2052,7 @@ export function ChatDeadTileBannerContainer(
         showsPublishedCopy={props.showsPublishedCopy}
         continueTargetLabel={moved?.label ?? continueOffer.targetLabel}
         chatKind={chatKind}
+        onDeleteCopy={copyDelete.open}
         onAction={() => {
           if (moved !== null) moved.open();
           else if (moves) setChoosingHost(true);
@@ -2066,6 +2075,7 @@ export function ChatDeadTileBannerContainer(
           onClose={() => setChoosingHost(false)}
         />
       ) : null}
+      {copyDelete.dialog}
     </>
   );
 }

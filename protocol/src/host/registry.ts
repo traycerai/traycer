@@ -1445,6 +1445,7 @@ import {
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
+  epicMoveDeleteCopyV10,
   epicMoveNudgeV10,
   epicMoveSourceFactsV10,
 } from "@traycer/protocol/host/epic/task-move";
@@ -9472,7 +9473,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The task move's facts and nudge. Optional (non-floor): a computer without
+  // The task move's facts, nudge and copy delete. Optional (non-floor): a computer without
   // the nudge cannot take part; the overview names it, and its agents move
   // from their last synced copy.
   "epic.move.sourceFacts": {
@@ -9494,6 +9495,21 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: epicMoveNudgeV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Removes only the copy a move left on this computer; the app sends it to
+  // that computer by name.
+  "epic.move.deleteCopy": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMoveDeleteCopyV10,
+          upgradeFromPreviousVersion: null,
+        },
       },
       downgradePathsFromLatest: {},
     },

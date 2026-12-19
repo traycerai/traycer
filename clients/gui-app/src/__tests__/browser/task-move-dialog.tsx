@@ -5,6 +5,7 @@ import type {
   TaskMovePlan,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { ChatDeadTileBanner } from "@/components/epic-canvas/renderers/dead-tile-banner";
+import { MovedCopyDeleteDialog } from "@/components/task-move/moved-copy-delete-dialog";
 import {
   TaskMoveFinalView,
   TaskMoveHiddenBarView,
@@ -47,11 +48,13 @@ import "@/index.css";
 /**
  * THE TASK MOVE DIALOG, ONE STATE PER PAGE, from sample facts run through
  * the real `buildMoveOverview`. `?state=` is `checking`, `choices` (two
- * left), `clean`, `blocker`, `change`, `outdated` or `limits` (unpushed work
- * the package cannot carry all of); after the start, over a sample task,
+ * left), `clean`, `blocker`, `kept-copy` (the chosen computer still has an
+ * agent's old copy), `copied` (a folder with no remote copied), `change`,
+ * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
  * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `cancelled`, `stale` (a tab left on the old
- * computer), and `walk` (overview, Move, the move running, done). A team's
+ * computer), `stale-copy` (that tab offering to delete the copy left there),
+ * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
  * task: `person` (an Admin picks a member), `waiting` (the request's line on
  * the task), `accept` (the member opens it), `to-person` (their overview)
  * `team-source` (to another team, a member's computer out of reach) and
@@ -70,6 +73,13 @@ const STATE = params.get("state") ?? "choices";
 const LAPTOP = "host-laptop";
 const MINI = "host-mini";
 const NOTES_KEY = folderKeyOf(LAPTOP, "/Users/anurag/code/latency-notes");
+
+const BLOCKING_CHATS: Partial<
+  Record<string, NonNullable<MoveInputs["preview"]>["blockingChats"]>
+> = {
+  blocker: [{ chatId: "a2", reason: "too-large", historyBytes: 214_000_000 }],
+  "kept-copy": [{ chatId: "a2", reason: "kept-copy-on-target" }],
+};
 
 const INPUTS: MoveInputs = {
   direction: "personal-to-team",
@@ -228,10 +238,7 @@ const INPUTS: MoveInputs = {
   preview: {
     refusals: [],
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
-    blockingChats:
-      STATE === "blocker"
-        ? [{ chatId: "a2", reason: "too-large", historyBytes: 214_000_000 }]
-        : [],
+    blockingChats: BLOCKING_CHATS[STATE] ?? [],
     stayingChats: 2,
     attachmentBytes: 12_400_000,
     repos: [
@@ -338,10 +345,18 @@ const MEMBERS = [
 const ANSWERED: MoveChoices = {
   ...INITIAL_MOVE_CHOICES,
   offline: { a5: "sync" },
-  folders: { [NOTES_KEY]: "leave" },
+  folders: { [NOTES_KEY]: STATE === "copied" ? "bring" : "leave" },
 };
 
 const NO_OP = () => undefined;
+
+/** A tab left on the old computer; the dialog states show its delete confirm. */
+const STALE_STATES = new Set([
+  "stale",
+  "stale-copy",
+  "stale-dialog",
+  "stale-dialog-kept",
+]);
 
 const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 const AGENTS = INPUTS.chats.filter((chat) => !chat.isPrivate);
@@ -560,7 +575,7 @@ function MovingFixture(): ReactElement {
       toast(taskMoveEndedLine(move, SURROUNDINGS.toName));
     }
   }, [move]);
-  if (STATE === "stale") {
+  if (STALE_STATES.has(STATE)) {
     return (
       <SampleTask
         composer={OPEN_COMPOSER}
@@ -574,6 +589,7 @@ function MovingFixture(): ReactElement {
             environmentOwned={false}
             showsPublishedCopy
             continueTargetLabel="build-box-01"
+            onDeleteCopy={STATE === "stale" ? null : NO_OP}
             chatKind="chat"
             onAction={NO_OP}
             actionPending={false}
@@ -582,7 +598,22 @@ function MovingFixture(): ReactElement {
           />
         }
       >
-        {null}
+        <MovedCopyDeleteDialog
+          open={STATE === "stale-dialog" || STATE === "stale-dialog-kept"}
+          onOpenChange={NO_OP}
+          targetLabel="build-box-01"
+          sourceLabel="Anurag’s MacBook Pro"
+          pending={false}
+          note={
+            STATE === "stale-dialog-kept"
+              ? {
+                  text: "The copy on Anurag’s MacBook Pro is still in use. Try again in a minute.",
+                  failed: false,
+                }
+              : null
+          }
+          onConfirm={NO_OP}
+        />
       </SampleTask>
     );
   }
@@ -816,7 +847,7 @@ export function Fixture(): ReactElement {
       </TooltipProvider>
     );
   }
-  if (MOVES.has(STATE) || STATE === "stale") {
+  if (MOVES.has(STATE) || STALE_STATES.has(STATE)) {
     return (
       <TooltipProvider>
         <MovingFixture />

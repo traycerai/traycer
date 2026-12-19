@@ -896,9 +896,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "addressed-peer",
   "epic.setPinned": "addressed-peer",
   "epic.setTaskKind": "target-host",
-  // The task move asks each computer about its own chats and folders.
+  // The task move asks each computer about its own chats and folders, and
+  // deletes a moved chat's old copy on that computer only.
   "epic.move.sourceFacts": "target-host",
   "epic.move.nudge": "target-host",
+  "epic.move.deleteCopy": "target-host",
   "courier.lastSends": "target-host",
   "epic.updateArtifactStatus": "addressed-peer",
   "epic.updateChatProfile": "target-host",

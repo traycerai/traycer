@@ -274,9 +274,11 @@ function OverviewBody(props: {
             <p>{overview.losesAccess}</p>
           </OverviewRow>
         )}
-        {overview.notCarried === null ? null : (
+        {overview.staysBehind.length === 0 ? null : (
           <OverviewRow label="Stays behind" action={null}>
-            <p>{overview.notCarried}</p>
+            {overview.staysBehind.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
           </OverviewRow>
         )}
       </div>

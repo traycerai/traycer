@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
+  epicMoveDeleteCopyV10,
   epicMoveNudgeV10,
   epicMoveSourceFactsResponseSchema,
   epicMoveSourceFactsV10,
@@ -19,6 +20,7 @@ describe("task move host methods", () => {
   it.each([
     ["epic.move.sourceFacts", epicMoveSourceFactsV10],
     ["epic.move.nudge", epicMoveNudgeV10],
+    ["epic.move.deleteCopy", epicMoveDeleteCopyV10],
   ] as const)(
     "registers %s as optional 1.0, off the released floor",
     (method, contract) => {

@@ -564,6 +564,11 @@ export interface ChatDeadTileBannerProps {
   readonly continueTargetLabel: string | null;
   /** The chat's kind, which the sentence names it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
+  /**
+   * Deletes the copy a moved agent left on the tab's computer (`chat-moved`
+   * only), or `null` when there is none to delete from here.
+   */
+  readonly onDeleteCopy: (() => void) | null;
   readonly onAction: () => void;
   readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
@@ -911,6 +916,16 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
           !canChangeOfflineHost(props.reason, props)
             ? "Clone"
             : copy.actionLabel(target)}
+        </Button>
+      ) : null}
+      {props.reason === "chat-moved" && props.onDeleteCopy !== null ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="sm"
+          onClick={props.onDeleteCopy}
+        >
+          Delete old copy
         </Button>
       ) : null}
       <ReportIssueAction
