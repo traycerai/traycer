@@ -1,0 +1,179 @@
+---
+title: "Move a Task"
+description: "Give a Task to a team, or from a team to one of its members: the new owner pays for it and its agents carry on on their computer."
+keywords: ['move', 'move a task', 'move to team', 'transfer', 'transfer ownership', 'change owner', 'take over', 'teams', 'personal', 'unpushed work']
+---
+
+Moving a Task changes who owns it. The Task keeps its agents, their history, its artifacts and its comments, and its agents carry on from where they are on a computer of the new owner.
+
+Moving is not the same as [sharing](/panels/sharing). Sharing a Task with a team lets the team work in it while you keep owning it. Moving it makes the team the owner:
+
+- The team pays for the Task from the moment the move completes.
+- Everyone in the team can read it.
+- People who are not in the team, such as people you invited directly or other teams, lose access when the move completes. The overview lists them before you move.
+- A move cannot be undone. Only an Admin of the team can move the Task out again.
+
+## Who Can Move What
+
+| Move | Who can start it |
+| --- | --- |
+| Your Task to a team | You, if you own the Task and have an Admin or Editor seat in the team. |
+| A team's Task to another team | An Admin of the team that owns it, with an Admin or Editor seat in the other team. |
+| A team's Task to one of its members | An Admin of the team that owns it. The member has to accept. See [Move a Task Out of a Team](#move-a-task-out-of-a-team). |
+
+A move is refused while:
+
+- A co-owner of the Task is not in the team. Add them to the team or remove them as owner first.
+- The team has no paid plan. See [Pricing](/account/pricing).
+- The Task is still saving to Traycer cloud. Try again in a moment.
+
+## Start a Move
+
+Start from any of these:
+
+- **Sharing panel.** Under **Teams**, click **Move here** on the team's row. See [Sharing](/panels/sharing#teams).
+- **Task menu.** Open the Task's menu in your task list and choose **Move to…**, then the team.
+- **A Task that runs on a team's computers.** If you own a Task that already runs on a team's computers, its team row in the Sharing panel reads "You still own this task." Click **Make it _team_'s task**.
+
+Traycer checks the Task first, then opens the overview.
+
+## The Overview
+
+The overview shows what the move does before anything changes:
+
+- **Goes to**: the team, and the computer the agents will run on. Click **Change** to pick another of the team's computers.
+- **Comes along**: the agents and their folders. Click **Change** to see where each folder goes.
+- **Bring my unpushed work**: see [Unpushed Work](#unpushed-work).
+- **Stays with you**: your private agents, and any agent you chose to leave behind.
+- **Loses access**: the people and teams that lose access when the move completes.
+- **Stays behind**: unpushed work that can't come along, such as stashes or Git LFS files.
+
+All agents that move go to one computer of the team. A sandbox uses team credits while it is awake.
+
+If a folder could not be checked for unpushed work, the overview says so. Check again before you move.
+
+Some agents may not have an account for their provider on the team's computer. The overview names them: they ask for a model on their next message.
+
+### Your Choice
+
+A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
+
+- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent. Work the agent did after its last sync stays on that computer.
+- **A folder that is not a git repository, or has no remote.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
+- **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
+- **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
+
+A repository the team's GitHub connection does not include is not a question: its agents move without its code, and the overview says so.
+
+### Private Agents
+
+Your private agents stay with you unless you pick them. Click **Share some** next to **Stays with you** and tick the agents that should move. A ticked agent moves, and everyone in the team can read it.
+
+An agent moves together with all its sub-agents. A private sub-agent of a shared agent comes along too, and the team can read it.
+
+Other people's private agents stay with them.
+
+### When a Move Can't Start
+
+The overview tells you what to fix:
+
+- **An agent's history is too large to move.** Delete the agent or make it private, then move.
+- **None of the team's computers is on.** Turn one on, then move.
+- **An agent has never been synced.** Turn its computer on, or leave the agent with you.
+- **The chosen computer still keeps an earlier copy of an agent.** Pick another computer, or try again later. See [If Something Goes Wrong](#if-something-goes-wrong).
+
+## Unpushed Work
+
+**Bring my unpushed work** is on by default. It brings, for each folder that comes along:
+
+- commits you have not pushed
+- edited and new files
+- local branches
+
+Files your repository ignores are not brought.
+
+Only the team's chosen computer can open your unpushed work. It is removed once it is applied there. Each agent goes back on the branch it was on. If the team's computer already uses that branch name for other work, the branch gets a new name.
+
+Turn it off to leave your unpushed work on your computer. A folder with no remote that you copy comes whole, with all its history, whatever this setting. What does not come along is listed in [What Does Not Move](#what-does-not-move).
+
+## While the Task Moves
+
+The Task is read-only until the move is done. You can use your other Tasks.
+
+The move dialog shows each agent:
+
+- **Waiting**
+- **Finishing its turn**: an agent that is working finishes its turn first. Click **Stop now** to stop it.
+- **Moving**
+- **Moved**
+
+Click **Hide** to work in the rest of the app. A bar above the Task's tabs keeps showing the progress; click **Show** to open the dialog again.
+
+Until the last step, **Cancel move** puts everything back as it was. The person who started the move or an Admin of the team that owns the Task can cancel. Once the dialog reads **Finishing the move**, the move can no longer be cancelled.
+
+## When It Is Done
+
+The dialog reads **Moved to _team_**.
+
+- The team owns the Task and pays for it from now on.
+- Open tabs of moved agents switch to the team's computer. A tab that was not switched says the agent moved, with **Open on _computer_**.
+- The Task appears for everyone in the team.
+- Your computer keeps its old copies of the moved agents for 7 days, then removes them.
+- If a computer was off during the move, its copy of those agents stays on it, read-only. It is not removed automatically.
+
+## Move a Task Out of a Team
+
+An Admin of the team that owns a Task can give it to one of the team's members, or to themselves.
+
+<Steps>
+  <Step title="Send a request">
+    Open the Task's menu, choose **Move to…**, then **A person…**. Pick the member and click **Send request**.
+  </Step>
+  <Step title="The member answers">
+    The member gets a notification asking them to take over the Task. They have 7 days to accept. Nothing changes until they accept.
+  </Step>
+  <Step title="The member picks a computer">
+    To accept, the member clicks **Choose computer and folders**, picks one of their own computers and answers the overview. From then on it is a move like any other.
+  </Step>
+</Steps>
+
+While the request waits, the Task shows "Waiting for _name_ to accept the move". An Admin of the team can click **Cancel request**. The member can **Decline**.
+
+When the move completes, the member owns the Task and pays for it. The team and everyone in it lose access.
+
+## What Does Not Move
+
+- **The provider's own session.** An agent starts a new session with its provider on its next message.
+- **File-edit undo history.** Turns made before the move can't be undone after it. See [Undo a turn](/panels/agents/undo-a-turn).
+- **Git LFS files of unpushed commits.**
+- **Unpushed work inside submodules.**
+- **Stashes and tags.**
+- **A merge or rebase that is not finished.**
+- **Sparse checkout settings.**
+- **Empty folders.**
+- **An agent whose history is too large to move.** A shared one blocks the move; a private one can't be ticked.
+
+In a repository, line endings follow the team computer's settings. A copied folder keeps its files exactly.
+
+## If Something Goes Wrong
+
+<AccordionGroup>
+  <Accordion title="A folder could not be brought">
+    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder.
+  </Accordion>
+
+  <Accordion title="The move cancelled itself">
+    A move that makes no progress for 24 hours stops and puts everything back as it was. The move dialog says "The move stopped because it could not finish. Everything is back as it was." Start the move again when the computers involved are on.
+  </Accordion>
+
+  <Accordion title="Moving back to the same computer">
+    A computer keeps the old copies of moved agents for 7 days. Within that time it can't take those agents back: pick another computer, or try again later.
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+- [Sharing](/panels/sharing)
+- [Teams](/account/teams)
+- [Hosts](/concepts/hosts)
+- [Sync and offline](/concepts/sync-and-offline)
