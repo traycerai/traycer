@@ -454,6 +454,32 @@ export function ensureChatParentsHeld(
 }
 
 /**
+ * Reads by id each chat a held chain is missing, `level` parent levels above
+ * the chat a caller asks for now. The level counts from that chat, as a walk
+ * from it does, so a link found later in the same chain continues its count
+ * rather than starting one, and past {@link CHAT_LOOKUP_PARENT_DEPTH} nothing
+ * is read.
+ */
+export function ensureChatAncestorsHeld(
+  store: StoreApi<OpenEpicState>,
+  ancestors: ReadonlyArray<{
+    readonly chatId: string;
+    readonly level: number;
+  }>,
+): void {
+  const reader = readerOf(store);
+  const state = store.getState();
+  syncWalkAuthority(reader, state);
+  const asks: Array<readonly [string, number]> = [];
+  for (const { chatId, level } of ancestors) {
+    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    askFor(reader, state, chatId, level);
+    asks.push([chatId, level]);
+  }
+  enqueue(reader, [...asks, ...walkAsks(reader)]);
+}
+
+/**
  * Starts the reader's asks afresh once the viewer or the list's epoch has
  * changed: the ids queued, asked for and found under the last are dropped,
  * and a read still out under it is cancelled rather than waited on, so an
