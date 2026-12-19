@@ -377,7 +377,7 @@ function CompetingReview(props: {
   // Pin the waiting set the reviewer opened (or last tabbed across) so a
   // background replacement of an inactive proposal is never silently settled.
   const [reviewedChanges, setReviewedChanges] = useState<
-    readonly WaitingChange[]
+    readonly [WaitingChange, ...WaitingChange[]]
   >(() => props.changes);
   if (trackedInitial !== props.initialVersion) {
     setTrackedInitial(props.initialVersion);
@@ -468,7 +468,7 @@ function CompetingDiffReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
-  readonly reviewedChanges: readonly WaitingChange[];
+  readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly onDecided: () => void;
@@ -562,7 +562,7 @@ function CompetingNewSkillReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
-  readonly reviewedChanges: readonly WaitingChange[];
+  readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly onDecided: () => void;
@@ -679,7 +679,7 @@ function CompetingFooter(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
-  readonly reviewedChanges: readonly WaitingChange[];
+  readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly shown: boolean;
@@ -690,7 +690,7 @@ function CompetingFooter(props: {
 }): ReactNode {
   const settleSkill: ListedSkill = {
     ...props.skill,
-    waiting: [...props.reviewedChanges],
+    waiting: [props.reviewedChanges[0], ...props.reviewedChanges.slice(1)],
   };
   const settle = useSkillSettle(props.environmentId, settleSkill);
   if (!props.skill.reviewer) return <MemberFooter />;
