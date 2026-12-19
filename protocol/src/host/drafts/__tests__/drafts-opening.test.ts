@@ -11,6 +11,8 @@ import {
   draftsUpsertRequestSchema,
 } from "@traycer/protocol/host/drafts/index";
 
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
+
 const PORTABLE = {
   content: { type: "doc", content: [{ type: "paragraph" }] },
   selection: { from: 1, to: 1 },
@@ -35,7 +37,7 @@ const OPENING = {
   fork: null,
 };
 
-function composerWrite(opening: typeof OPENING | null) {
+function composerWrite(opening: DraftOpening | null) {
   return {
     draftId: "chat-draft:chat-1",
     kind: "chat-composer" as const,
@@ -49,7 +51,7 @@ function composerWrite(opening: typeof OPENING | null) {
   };
 }
 
-function composerDocument(draftId: string, opening: typeof OPENING | null) {
+function composerDocument(draftId: string, opening: DraftOpening | null) {
   return {
     ...composerWrite(opening),
     draftId,
@@ -74,6 +76,30 @@ function caught(run: () => unknown): unknown {
   }
   return null;
 }
+
+it("preserves an anchor title through upsert and listing without adding it to older openings", () => {
+  const titled = {
+    ...OPENING,
+    thread: { botChatId: "bot", anchorMessageId: "anchor", anchorAt: 1 },
+    anchorTitle: "The build stopped at setup",
+  };
+  const request = draftsUpsertRequestSchema.parse({
+    draft: composerWrite(titled),
+  });
+  expect(request.draft).toMatchObject({ opening: titled });
+
+  const untitled = composerDocument("old-opening", OPENING);
+  const response = draftsListResponseSchema.parse({
+    scopeId: "scp_1",
+    drafts: [composerDocument("titled", titled), untitled],
+    tombstones: [],
+    snapshotSeq: 9,
+  });
+  expect(response.drafts).toEqual([
+    composerDocument("titled", titled),
+    untitled,
+  ]);
+});
 
 describe("drafts.list@2.2 downgraded to 1.0", () => {
   it("omits a row that carries an opening and keeps tombstones and snapshotSeq", () => {

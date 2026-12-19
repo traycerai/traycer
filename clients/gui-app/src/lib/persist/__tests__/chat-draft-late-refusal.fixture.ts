@@ -2042,18 +2042,14 @@ export function testLateRefusals(
         return;
       }
       main.setSignedIn("account-b", "b@example.test");
-      const replacement = await harness.openRenderer(main, ledger, "w2");
+      const replacement = await harness.openRendererForAccount(
+        main,
+        ledger,
+        "w2",
+        "account-b",
+      );
       const { useAuthStore } = await import("@/stores/auth/auth-store");
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "account-b", username: "tester-b" },
-        profile: {
-          userId: "account-b",
-          userName: "tester-b",
-          email: "b@example.test",
-        },
-      });
-      const expectedDuringSwitch = newer ?? {
+      const expectedDuringSwitch = {
         type: "doc",
         content: [{ type: "paragraph" }],
       };

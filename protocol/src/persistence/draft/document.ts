@@ -224,6 +224,9 @@ function encodeOpening(opening: DraftOpening): JsonValue {
     messageId: opening.messageId,
     clientActionId: opening.clientActionId,
     thread: opening.thread,
+    ...(opening.anchorTitle !== undefined
+      ? { anchorTitle: opening.anchorTitle }
+      : {}),
     fork:
       opening.fork === null
         ? null

@@ -573,8 +573,19 @@ export class LandingSendStore {
   }
 
   resumeAccount(hash: string): void {
-    if (this.retiredAccounts.delete(hash) && this.heldChatSends.size > 0)
-      this.scheduleRetirementRetry();
+    if (!this.retiredAccounts.delete(hash)) return;
+    if (this.status.kind === "ready") {
+      // The first read may have loaded the ledger while this owner was retired.
+      const cutoff = this.options.ledger.clearFence()?.cutoff ?? 0;
+      this.replaySavedRestores(
+        this.status.state.restoreReceipts.filter(
+          (receipt) =>
+            receipt.clearGeneration >= cutoff &&
+            credentialAccountHash(receipt.claim.accountId) === hash,
+        ),
+      );
+    }
+    if (this.heldChatSends.size > 0) this.scheduleRetirementRetry();
   }
 
   private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
@@ -1571,7 +1582,12 @@ export class LandingSendStore {
   private acknowledgeDraftRestore(
     claim: ChatDraftRestoreClaim,
   ): LandingSendsAnswer {
-    if (!this.retirementReady())
+    if (
+      !this.retirementReady() ||
+      (claim.kind === "first-send-transfer" &&
+        (!this.isCurrentDraftAccount(claim.accountId) ||
+          this.isRetiredAccount(claim.accountId)))
+    )
       return unchanged({
         kind: "unavailable",
         reason: "draft restores are not ready",
@@ -1613,14 +1629,27 @@ export class LandingSendStore {
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
-    const { ledger } = this.options;
     if (state.restoreReceipts.length === 0) return;
-    const cutoff = ledger.clearFence()?.cutoff ?? 0;
+    const cutoff = this.options.ledger.clearFence()?.cutoff ?? 0;
     const live = state.restoreReceipts.filter(
       (receipt) => receipt.clearGeneration >= cutoff,
     );
+    const unsaved = this.replaySavedRestores(live);
+    const kept = live.filter(
+      (receipt) =>
+        this.isRetiredAccount(receipt.claim.accountId) ||
+        unsaved.has(restoreReceiptRow(receipt)) ||
+        !receipt.acknowledged,
+    );
+    if (kept.length !== state.restoreReceipts.length && this.retirementReady())
+      this.commit({ ...state, restoreReceipts: kept }, "prune");
+  }
+
+  private replaySavedRestores(
+    receipts: readonly RestoreReceipt[],
+  ): Set<string> {
     const byRow = new Map<string, RestoreReceipt[]>();
-    for (const receipt of live) {
+    for (const receipt of receipts) {
       if (this.isRetiredAccount(receipt.claim.accountId)) continue;
       const row = restoreReceiptRow(receipt);
       byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
@@ -1637,19 +1666,15 @@ export class LandingSendStore {
       )
         continue;
       if (
-        ledger.reinstallDraftRestore?.(latest, earlier, transfer) ===
-        "reinstalled"
+        this.options.ledger.reinstallDraftRestore?.(
+          latest,
+          earlier,
+          transfer,
+        ) === "reinstalled"
       )
         unsaved.add(row);
     }
-    const kept = live.filter(
-      (receipt) =>
-        this.isRetiredAccount(receipt.claim.accountId) ||
-        unsaved.has(restoreReceiptRow(receipt)) ||
-        !receipt.acknowledged,
-    );
-    if (kept.length !== state.restoreReceipts.length && this.retirementReady())
-      this.commit({ ...state, restoreReceipts: kept }, "prune");
+    return unsaved;
   }
 
   /**

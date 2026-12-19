@@ -981,17 +981,41 @@ it("releases a host-deleted draft's slot for its own account only, at an address
 
   // A session closes with its account: A's next one is where the delete arrives.
   await signInAs(target.accountId);
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: MESSAGE_CONTENT,
+    draftId: deleted,
+  });
   const reopenedHost = mountEchoHost(renderer, target.hostId);
   await reopenedHost.subscribed;
+  await reopenedHost.session.flush([deleted]);
   reopenedHost.emitDelete(deleted, 5);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
   await main.flush();
 
   expect(main.service.currentDraftSlotId(composerSlot(accountB, address))).toBe(
     kept,
   );
+  const scopedA = composerSlot(target.accountId, address).key;
+  expect(
+    (await savedComposerState(main)).draftSlotsByAddress[scopedA],
+  ).toMatchObject({
+    draftId: deleted,
+    released: true,
+  });
+
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const replacement = renderer.composer.readComposerDraftSnapshot(address);
+  expect(replacement.draftId).toBeTruthy();
+  expect(replacement.draftId).not.toBe(deleted);
   expect(
     main.service.currentDraftSlotId(composerSlot(target.accountId, address)),
-  ).not.toBe(deleted);
+  ).toBe(replacement.draftId);
   await signInAs(accountB);
   expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
     content: editedContent,

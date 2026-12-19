@@ -3,7 +3,7 @@ import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
  * Two devices of one account and the one computer they share, for the suites
  * that follow an unsent New bot or New thread from one device to another.
  *
- * Each device is its own module graph over its own fake IndexedDB, so its
+ * Each device is its own module graph over its own IndexedDB and Local Storage, so its
  * stores, mirror session and first Send are the app's real ones. Only the
  * computer is fake: it keeps draft rows the way the host store does (an opening
  * is fixed by a row's first write), pushes every change to every subscriber,
@@ -11,6 +11,7 @@ import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
  */
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -248,6 +249,7 @@ export interface Device extends DeviceModules {
   readonly press: (target: PressTarget) => Promise<ChatDraft>;
   /** The storage this device runs over, which a reload keeps. */
   readonly storage: IDBFactory;
+  readonly localStorage: Storage;
   /** What the tile does on mount: seed the opening, hand the body over, bind the computer. */
   readonly mount: (draft: ChatDraft) => Promise<void>;
   /** Unmounts the tile for `draft`: invokes `bindComposerDraftHost`'s cleanup and closes custody. */
@@ -362,27 +364,85 @@ export function holdNextCustodyCommit(): {
 export interface PressTarget {
   readonly thread: ChatDraft["thread"];
   readonly fork: ChatDraft["fork"];
+  readonly anchorTitle?: ChatDraft["anchorTitle"];
 }
 
 export const NEW_BOT: PressTarget = { thread: null, fork: null };
 
+const deviceStorage = new AsyncLocalStorage<Storage>();
+const originalLocalStorage = window.localStorage;
+Object.defineProperty(window, "localStorage", {
+  configurable: true,
+  get: () => deviceStorage.getStore() ?? originalLocalStorage,
+});
+
+function localStorageForDevice(): Storage {
+  const entries = new Map<string, string>();
+  return {
+    get length() {
+      return entries.size;
+    },
+    clear: () => entries.clear(),
+    getItem: (key: string) => entries.get(key) ?? null,
+    key: (index: number) => Array.from(entries.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      entries.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      entries.set(key, value);
+    },
+  };
+}
+
 export function device(computer: FakeComputer): Promise<Device> {
-  return build(computer, new IDBFactory(), "fresh", USER);
+  return launchDevice(
+    computer,
+    new IDBFactory(),
+    localStorageForDevice(),
+    USER,
+  );
 }
 
 /** The same device after the app reloaded: its storage kept, its modules new. */
 export function reloaded(previous: Device): Promise<Device> {
-  return build(previous.computer, previous.storage, "kept", previous.userId());
+  return launchDevice(
+    previous.computer,
+    previous.storage,
+    previous.localStorage,
+    previous.userId(),
+  );
+}
+
+function launchDevice(
+  computer: FakeComputer,
+  storage: IDBFactory,
+  local: Storage,
+  userId: string,
+): Promise<Device> {
+  return deviceStorage.run(local, async () => {
+    const device = await build(computer, storage, local, userId);
+    // Tests call a device from outside its async context. Device operations
+    // and the continuations they schedule must read that device's record.
+    return new Proxy(device, {
+      get(target, key, receiver) {
+        const value: unknown = Reflect.get(target, key, receiver);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]): unknown =>
+          deviceStorage.run(local, (): unknown =>
+            Reflect.apply(value, target, args),
+          );
+      },
+    });
+  });
 }
 
 async function build(
   computer: FakeComputer,
   storage: IDBFactory,
-  local: "fresh" | "kept",
+  local: Storage,
   initialUser: string,
 ): Promise<Device> {
   globalThis.indexedDB = storage;
-  if (local === "fresh") localStorage.clear();
   vi.resetModules();
   const [
     store,
@@ -641,9 +701,11 @@ async function build(
   const buffered: StreamFrameEnvelope[] = [];
   const followed = new Set<FakeComputer>();
   const deliverFrame = (frame: StreamFrameEnvelope): void => {
-    for (const session of streamClient.sessions) {
-      if (!session.closed) session.emit(frame, null);
-    }
+    deviceStorage.run(local, () => {
+      for (const session of streamClient.sessions) {
+        if (!session.closed) session.emit(frame, null);
+      }
+    });
   };
   const follow = (target: FakeComputer): void => {
     if (followed.has(target)) return;
@@ -692,6 +754,7 @@ async function build(
       return current;
     },
     storage,
+    localStorage: local,
     client: requester,
     userId: () => activeUser,
     press: async (target) => {
@@ -701,7 +764,7 @@ async function build(
         hostId: HOST,
         thread: target.thread,
         fork: target.fork,
-        anchorTitle: null,
+        anchorTitle: target.anchorTitle ?? null,
       });
       await modules.store.handOverChatDraftBody(created);
       bindDraftHost(activeUser, created);

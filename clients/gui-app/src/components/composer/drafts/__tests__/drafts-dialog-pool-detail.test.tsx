@@ -252,13 +252,13 @@ describe("Drafts dialog: a pool draft opened in place", () => {
 
   it.each(openings)(
     "edits and autosaves an offline $chip with its opening",
-    async ({ chip, thread }) => {
+    async ({ chip, thread, anchorTitle }) => {
       vi.mocked(poolHooks.usePoolDraftEditableHere).mockRestore();
       vi.mocked(poolHooks.useSavePoolDraft).mockRestore();
       withPool(true);
       useAuthStore.setState({ status: "signed-in" });
       const { headRequest, poolRequest } = installSurface(null);
-      const { draft, outcome } = await openingFixture(thread);
+      const { draft, outcome } = await openingFixture(thread, anchorTitle);
       headRequest.mockResolvedValue({ outcome });
       seams.rows = [
         {

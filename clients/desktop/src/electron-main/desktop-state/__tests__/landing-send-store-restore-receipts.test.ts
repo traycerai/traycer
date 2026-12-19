@@ -317,6 +317,69 @@ it("replays a transfer whose preference write was lost and restores its lease", 
   });
 });
 
+it("replays a transfer skipped during retirement when its owner returns in the same process", async () => {
+  const first = await startProcess();
+  const claim = { ...CLAIM, kind: "first-send-transfer" } as const;
+  const address = {
+    ...ADDRESS,
+    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
+  };
+  const draftId = allocateDraft(first.store);
+  const lookup = { kind: "read-draft-restore-claim", claim } as const;
+  const acknowledge = { kind: "acknowledge-draft-restore", claim } as const;
+  const request = {
+    kind: "restore-draft",
+    accountId: ACCOUNT,
+    edit: { ...editOf(draftId, "editor-1", 1, "later edit"), address },
+    expected: EMPTY_SLOT,
+    claim,
+  } as const;
+  expect(answer(first.store, request)).toMatchObject({
+    kind: "draft-restored",
+    draftId,
+  });
+  first.store.dispose();
+  await first.service.flush();
+  const file = join(directory, "composer-drafts-by-task.json");
+  await rm(file);
+
+  const second = await startProcessSeeded(() => undefined, false);
+  const fence = second.service.clearFence();
+  if (fence === null) throw new Error("expected a readable Clear fence");
+  const hash = credentialAccountHash(ACCOUNT);
+  second.store.retireAccount(hash, fence);
+  expect(answer(second.store, lookup)).toMatchObject({ kind: "unavailable" });
+  expect(second.service.currentDraftSlotId(address)).toBeNull();
+  expect(answer(second.store, acknowledge)).toMatchObject({
+    kind: "unavailable",
+  });
+
+  second.store.resumeAccount(hash);
+  expect(answer(second.store, lookup)).toEqual({
+    kind: "draft-restore-claimed",
+    acknowledged: false,
+  });
+  expect(second.service.currentDraftSlotId(address)).toBe(draftId);
+  await second.service.flush();
+  expect(answer(second.store, acknowledge)).toEqual({
+    kind: "chat-draft-send-settled",
+  });
+  second.store.dispose();
+
+  const third = await startProcess();
+  expect(answer(third.store, lookup)).toEqual({
+    kind: "draft-restore-unclaimed",
+  });
+  expect(third.service.currentDraftSlotId(address)).toBe(draftId);
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+    body: {
+      state: {
+        drafts: { [address.key]: expect.stringContaining("later edit") },
+      },
+    },
+  });
+});
+
 it("retains a transfer receipt when acknowledging it fails, then releases it on retry", async () => {
   const { store } = await startProcess();
   const claim = { ...CLAIM, kind: "first-send-transfer" } as const;

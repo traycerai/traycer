@@ -249,7 +249,7 @@ export async function openChatDraftForOpening(
       ...target,
       thread: opening.thread,
       fork: opening.fork,
-      anchorTitle: null,
+      anchorTitle: opening.anchorTitle ?? null,
     },
     {
       chatId,
@@ -278,6 +278,7 @@ export function chatDraftOpening(draft: ChatDraft): DraftOpening {
     clientActionId: draft.clientActionId,
     thread: draft.thread,
     fork: draft.fork,
+    ...(draft.anchorTitle ? { anchorTitle: draft.anchorTitle } : {}),
   };
 }
 

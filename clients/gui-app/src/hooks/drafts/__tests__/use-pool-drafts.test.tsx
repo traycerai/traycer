@@ -773,10 +773,10 @@ describe("pool drafts hooks", () => {
 
   it.each(openings)(
     "enables offline edits for $chip",
-    async ({ chip, thread }) => {
+    async ({ chip, thread, anchorTitle }) => {
       withPool(true);
       const { headRequest, answers } = installSurface(null);
-      const { draft, outcome } = await openingFixture(thread);
+      const { draft, outcome } = await openingFixture(thread, anchorTitle);
       answers["drafts.list"] = { drafts: [draft], scopeId: "scp_test" };
       headRequest.mockResolvedValue({ outcome });
       const row = await listedRow();

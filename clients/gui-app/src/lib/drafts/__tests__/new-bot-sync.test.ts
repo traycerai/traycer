@@ -30,6 +30,34 @@ afterEach(() => {
 });
 
 describe("two presses of +", () => {
+  it("reads each device's own saved body until the computer's next frame arrives", async () => {
+    const a = await device(computer);
+    const b = await device(computer);
+    const draft = await a.press(NEW_BOT);
+    a.type(draft, "already mirrored");
+    await a.settle();
+    await until(() => b.listed().length === 1);
+
+    const address = { epicId: draft.epicId, chatId: draft.chatId };
+    b.pauseFrames();
+    a.type(draft, "edited on A");
+    await a.settle();
+    expect(a.composer.refreshComposerRecoverySource(address)?.content).toEqual(
+      doc("edited on A"),
+    );
+    expect(b.composer.refreshComposerRecoverySource(address)?.content).toEqual(
+      doc("already mirrored"),
+    );
+
+    b.resumeFrames();
+    await until(
+      () => b.body(draft).content?.[0]?.content?.[0]?.text === "edited on A",
+    );
+    expect(b.composer.refreshComposerRecoverySource(address)?.content).toEqual(
+      doc("edited on A"),
+    );
+  });
+
   it("make two New bot rows on the other device", async () => {
     const a = await device(computer);
     const b = await device(computer);
@@ -373,6 +401,37 @@ describe("a later edit made while Send is frozen and the winner is still unheard
 });
 
 describe("an anchored or forked thread", () => {
+  it("reopens a plain anchored draft on another device and sends with the anchor title", async () => {
+    const thread = {
+      botChatId: BOT,
+      anchorMessageId: "anchor-1",
+      anchorAt: 1_700_000_000_000,
+    };
+    const anchorTitle = "The build stopped at setup";
+    const a = await device(computer);
+    const b = await device(computer);
+    const onA = await a.press({ thread, fork: null, anchorTitle });
+    a.type(onA, "Can we try this again?");
+    await a.settle();
+    await until(() => b.listed().length === 1);
+
+    const onB = await openRow(b, onA.chatId);
+    expect(onB.anchorTitle).toBe(anchorTitle);
+    expect(b.listed()[0]).toMatchObject({
+      opening: { thread, fork: null, anchorTitle },
+    });
+    await b.sendNow(onB);
+
+    expect(computer.created).toHaveLength(1);
+    expect(computer.created[0]).toMatchObject({
+      chatId: onA.chatId,
+      thread,
+      title: anchorTitle,
+      parentId: BOT,
+      initialMessage: { content: doc("Can we try this again?") },
+    });
+  });
+
   it("is sent from the other device with exactly the thread and fork the first one opened", async () => {
     const thread = {
       botChatId: BOT,
@@ -393,7 +452,7 @@ describe("an anchored or forked thread", () => {
     };
     const a = await device(computer);
     const b = await device(computer);
-    const onA = await a.press({ thread, fork });
+    const onA = await a.press({ thread, fork, anchorTitle: "Anchor title" });
     a.type(onA, "forked words");
     await a.settle();
     await until(() => b.listed().length === 1);
@@ -410,7 +469,7 @@ describe("an anchored or forked thread", () => {
       forkSource: fork.forkSource,
       parentId: BOT,
     });
-    expect(computer.created[0].title).toContain("Cross Question");
+    expect(computer.created[0].title).toBe("Cross Question - forked words");
   });
 });
 

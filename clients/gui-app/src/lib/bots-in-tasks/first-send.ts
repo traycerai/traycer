@@ -1272,6 +1272,14 @@ async function finishRecovery(
         const source = { retired: false };
         const prepared = await changeChatDraft(context.draft, (current) => {
           if (matches(current) && current.recovery?.phase === recovery.phase) {
+            if (
+              recovery.phase === "installed" &&
+              readComposerTransferReceipt(recoveryClaim(current, recovery)) !==
+                "claimed"
+            ) {
+              defer(pendingComposerRecoveryWrite());
+              return current;
+            }
             source.retired = retireRecoveredSource(current, recovery);
             if (!source.retired) defer(pendingComposerRecoveryWrite());
           }

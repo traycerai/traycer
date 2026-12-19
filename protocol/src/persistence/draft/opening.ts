@@ -36,6 +36,8 @@ export const draftOpeningSchema = lazySchema(() =>
     messageId: z.string().min(1),
     clientActionId: z.string().min(1),
     thread: createChatThreadSchema.nullable(),
+    // The derived title of an anchored thread. Older openings omit it.
+    anchorTitle: z.string().min(1).optional(),
     fork: draftOpeningForkSchema.nullable(),
   }),
 );

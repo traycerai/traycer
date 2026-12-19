@@ -107,6 +107,24 @@ describe("an opening belongs only to an addressed chat composer", () => {
     ).toEqual({ status: "ok", record: head });
   });
 
+  it("round-trips the derived title of a plain anchored thread", () => {
+    const titled = draftComposerHeadSchemaV12.parse({
+      ...head,
+      opening: {
+        ...head.opening,
+        thread: { botChatId: "bot", anchorMessageId: "anchor", anchorAt: 100 },
+        anchorTitle: "There is a title",
+      },
+    });
+    expect(
+      decodeOrdinaryDraftHeadDocument(serializeDraftHeadDocumentV12(titled)),
+    ).toEqual({
+      status: "ok",
+      record: titled,
+    });
+    expect(titled.opening.anchorTitle).toBe("There is a title");
+  });
+
   it.each([
     { surfaceKind: "landing" },
     { surfaceKind: "new-chat" },

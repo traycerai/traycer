@@ -66,21 +66,24 @@ export function withPool(present: boolean): void {
 }
 
 export const openings = [
-  { chip: "New bot", thread: null },
+  { chip: "New bot", thread: null, anchorTitle: undefined },
   {
     chip: "New thread",
-    thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+    thread: { botChatId: "bot-1", anchorMessageId: "anchor-1", anchorAt: 100 },
+    anchorTitle: "The build stopped at setup",
   },
 ];
 
 export async function openingFixture(
   thread: (typeof openings)[number]["thread"],
+  anchorTitle: string | undefined,
 ) {
   const opening = {
     messageId: "message-offline",
     clientActionId: "action-offline",
     thread,
     fork: null,
+    ...(anchorTitle !== undefined ? { anchorTitle } : {}),
   };
   const composer = chatDraft();
   const portable = {
