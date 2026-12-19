@@ -296,6 +296,35 @@ addEventListener("message", (m) => {
 
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const ALLOWED_ARRANGEMENTS = new Map([
+  ["cross", "cross"],
+  ["same", "same"],
+  ["inproc", "inproc"],
+  ["nested", "nested"],
+  ["shadow", "shadow"],
+  ["scrolled", "scrolled"],
+  ["transformed", "transformed"],
+  ["overlay", "overlay"],
+  ["penone", "penone"],
+  ["border", "border"],
+  ["scrollbar", "scrollbar"],
+]);
+
+const ALLOWED_FRAME_NAMES = new Map([
+  ["cross", "cross"],
+  ["same", "same"],
+  ["inproc", "inproc"],
+  ["nested", "nested"],
+  ["shadow", "shadow"],
+  ["scrolled", "scrolled"],
+  ["transformed", "transformed"],
+  ["overlay", "overlay"],
+  ["penone", "penone"],
+  ["border", "border"],
+  ["scrollbar", "scrollbar"],
+  ["swapped", "swapped"],
+]);
+
 async function run() {
   installTsLoader();
   const { BrowserDebugSession } = await import(
@@ -317,15 +346,30 @@ async function run() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     let body;
-    if (url.pathname === "/embedder") body = embedderPage();
-    else if (url.pathname === "/top")
-      body = topPage(port, url.searchParams.get("arr"));
-    else if (url.pathname === "/mid") body = midPage(port);
-    else if (url.pathname === "/frame") {
-      body = framePage(
-        url.searchParams.get("name"),
-        url.searchParams.get("tall") === "1",
-      );
+    if (url.pathname === "/embedder") {
+      body = embedderPage();
+    } else if (url.pathname === "/top") {
+      const rawArr = url.searchParams.get("arr");
+      const arr =
+        rawArr === null ? undefined : ALLOWED_ARRANGEMENTS.get(rawArr);
+      if (arr === undefined) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      body = topPage(port, arr);
+    } else if (url.pathname === "/mid") {
+      body = midPage(port);
+    } else if (url.pathname === "/frame") {
+      const rawName = url.searchParams.get("name");
+      const frameName =
+        rawName === null ? undefined : ALLOWED_FRAME_NAMES.get(rawName);
+      if (frameName === undefined) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      body = framePage(frameName, url.searchParams.get("tall") === "1");
     } else {
       res.writeHead(404);
       res.end();

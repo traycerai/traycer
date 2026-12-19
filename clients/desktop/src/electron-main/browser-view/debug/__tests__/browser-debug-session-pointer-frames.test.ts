@@ -194,6 +194,10 @@ class FrameTreeHarness {
     this.failNextDispatchSession = sid;
   }
 
+  hasPendingFailNextDispatch(): boolean {
+    return this.failNextDispatchSession !== null;
+  }
+
   removeFrame(frameId: string, parentFrameId: string): void {
     const parent = this.documents.get(parentFrameId);
     if (parent !== undefined) {
@@ -2075,7 +2079,9 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const sessionB = harness.sessionByFrameId.get("oopif-b");
     expect(sessionB).toBeTruthy();
 
+    const beforeRetryCount = harness.dispatchedMouseCommands().length;
     harness.failNextDispatchAndDetach("oopif-b");
+    expect(harness.hasPendingFailNextDispatch()).toBe(true);
     const retriedWheel = await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mouseWheel", 500, 250, {
@@ -2087,6 +2093,20 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
       }),
     );
     expect(retriedWheel.ok).toBe(true);
+    expect(harness.hasPendingFailNextDispatch()).toBe(false);
+    expect(harness.sessionByFrameId.has("oopif-b")).toBe(false);
+    expect(
+      harness
+        .dispatchedMouseCommands()
+        .slice(beforeRetryCount)
+        .map((cmd) => ({
+          sessionId: cmd.sessionId,
+          type: cmd.params["type"],
+        })),
+    ).toEqual([
+      { sessionId: sessionB, type: "mouseWheel" },
+      { sessionId: undefined, type: "mouseWheel" },
+    ]);
 
     // Drag move and left release outside frame A must STILL go to live owner A!
     await harness.session.dispatch(
