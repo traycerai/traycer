@@ -19,7 +19,20 @@ import { cn } from "@/lib/utils";
  * keeps its bubble so it never reads as a work row.
  */
 
-export type RequestKindLabel = "Permission" | "Question" | "Secret";
+export type RequestKindLabel =
+  | "Permission"
+  | "Question"
+  | "Secret"
+  | "Trigger"
+  | "Connector";
+
+export type RenderProposalRequest = (request: {
+  readonly kind: "Trigger" | "Connector";
+  readonly subject: string;
+  readonly verdict: string | null;
+  readonly body: ReactNode;
+  readonly footer: ReactNode;
+}) => ReactNode;
 
 /** What a settled request's closed row says, and what it links to. */
 export interface RequestSettledHead {

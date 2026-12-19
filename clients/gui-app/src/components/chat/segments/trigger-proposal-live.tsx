@@ -40,6 +40,8 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
+import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import type { RenderProposalRequest } from "./request-shell";
 import { TriggerProposalCard } from "./trigger-proposal-card";
 import {
   triggerProposalView,
@@ -51,6 +53,7 @@ import {
 } from "./trigger-proposal-context";
 
 interface CardProps {
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly proposal: TriggerProposalStamp;
 }
@@ -63,10 +66,15 @@ function eventTitle(kind: string) {
 export function TriggerProposalLive(props: CardProps) {
   const session = use(TriggerProposalContext);
   const readOnly = use(ChatStatusReadOnlyContext);
-  if (props.proposal.dismissed) return null;
-  if (session === null || readOnly || !session.canEdit) {
+  if (
+    props.proposal.dismissed ||
+    session === null ||
+    readOnly ||
+    !session.canEdit
+  ) {
     return (
       <TriggerProposalCard
+        renderRequest={props.renderRequest}
         proposal={props.proposal}
         eventLabel={eventTitle(props.proposal.eventKind)}
         disconnected={false}
@@ -333,7 +341,18 @@ function EditableCard(props: EditableProps) {
     duplicate,
   );
   const [selection, select] = useState("");
-  if (dismissed) return null;
+  if (dismissed) {
+    return (
+      <TriggerProposalCard
+        renderRequest={props.renderRequest}
+        proposal={{ ...proposal, dismissed: true }}
+        eventLabel={label}
+        disconnected={false}
+        status={null}
+        actions={null}
+      />
+    );
+  }
   const canPress = !busy && viewer.ready && !loading;
   const chosen = selectedAccount(view, selection);
   function approve() {
@@ -371,12 +390,21 @@ function EditableCard(props: EditableProps) {
   const showDismiss = canDismiss && dismissible(view);
   return (
     <TriggerProposalCard
+      renderRequest={props.renderRequest}
       proposal={proposal}
       eventLabel={label}
       disconnected={disconnected}
       status={status}
+      verdict={
+        view.action === "manage" ||
+        view.status === "Removed" ||
+        view.status === "Disconnected"
+          ? view.status
+          : null
+      }
       actions={
         <ProposalActions
+          focused={props.renderRequest !== undefined}
           view={view}
           chosen={chosen?.installKey}
           select={select}
@@ -410,6 +438,7 @@ function EditableCard(props: EditableProps) {
 }
 
 function ProposalActions({
+  focused,
   view,
   chosen,
   select,
@@ -420,6 +449,7 @@ function ProposalActions({
   approve,
   retry,
 }: {
+  readonly focused: boolean;
   readonly view: ProposalView;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
@@ -430,32 +460,23 @@ function ProposalActions({
   readonly approve: (() => void) | null;
   readonly retry: (() => void) | null;
 }) {
-  const accounts = view.action === "allow" ? view.accounts : [];
+  const primaryTarget = focused ? REQUEST_PRIMARY_TARGET : undefined;
+  const declineButton =
+    decline === null ? null : (
+      <DeclineProposal
+        focused={focused}
+        canPress={canPress}
+        decline={decline}
+      />
+    );
   return (
     <>
-      {view.action === "allow" && view.requireChoice ? (
-        <Select
-          value={chosen ?? ""}
-          onValueChange={select}
-          disabled={!canPress}
-        >
-          <SelectTrigger
-            size="sm"
-            className="w-full min-w-0"
-            aria-label="Account"
-          >
-            <SelectValue placeholder="Choose account" />
-          </SelectTrigger>
-          <SelectContent>
-            {accounts.map((row) => (
-              <SelectItem key={row.installKey} value={row.installKey}>
-                {row.accountDisplayName ?? row.installKey}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : null}
-
+      <ProposalAccount
+        view={view}
+        chosen={chosen}
+        select={select}
+        canPress={canPress}
+      />
       {view.action === "manage" ? (
         <Button
           type="button"
@@ -467,21 +488,12 @@ function ProposalActions({
           Manage
         </Button>
       ) : null}
-      {decline !== null ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={!canPress}
-          onClick={decline}
-        >
-          Not now
-        </Button>
-      ) : null}
+      {focused ? null : declineButton}
       {view.action === "connect" && retry === null ? (
         <Button
           type="button"
           size="sm"
+          className={primaryTarget}
           disabled={!canPress || connect === null}
           onClick={connect ?? undefined}
         >
@@ -492,6 +504,7 @@ function ProposalActions({
         <Button
           type="button"
           size="sm"
+          className={primaryTarget}
           disabled={!canPress || chosen === undefined}
           onClick={approve}
         >
@@ -509,6 +522,54 @@ function ProposalActions({
           Retry
         </Button>
       ) : null}
+      {focused ? declineButton : null}
     </>
+  );
+}
+
+function DeclineProposal(props: {
+  readonly focused: boolean;
+  readonly canPress: boolean;
+  readonly decline: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={props.focused ? REQUEST_END_TARGET : undefined}
+      disabled={!props.canPress}
+      onClick={props.decline}
+    >
+      {props.focused ? "Dismiss" : "Not now"}
+    </Button>
+  );
+}
+
+function ProposalAccount({
+  view,
+  chosen,
+  select,
+  canPress,
+}: {
+  readonly view: ProposalView;
+  readonly chosen: string | undefined;
+  readonly select: (key: string) => void;
+  readonly canPress: boolean;
+}) {
+  if (view.action !== "allow" || !view.requireChoice) return null;
+  return (
+    <Select value={chosen ?? ""} onValueChange={select} disabled={!canPress}>
+      <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Account">
+        <SelectValue placeholder="Choose account" />
+      </SelectTrigger>
+      <SelectContent>
+        {view.accounts.map((row) => (
+          <SelectItem key={row.installKey} value={row.installKey}>
+            {row.accountDisplayName ?? row.installKey}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

@@ -46,6 +46,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
@@ -302,6 +303,7 @@ async function runConnectPress(
 }
 
 export function ConnectorProposalLive(props: {
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly catalogueId: string;
   readonly dismissed: boolean;
@@ -488,9 +490,21 @@ export function ConnectorProposalLive(props: {
     connectPress.mutate(undefined);
   }
 
+  if (props.dismissed && props.renderRequest !== undefined) {
+    const name = connectorCatalogueName(catalogueId);
+    if (name === null) return null;
+    return props.renderRequest({
+      kind: "Connector",
+      subject: name,
+      verdict: "Dismissed",
+      body: <span data-testid="connector-proposal">{name}</span>,
+      footer: null,
+    });
+  }
   if (view.kind === "hidden") return null;
   return (
     <ConnectorProposalCard
+      renderRequest={props.renderRequest}
       name={view.name}
       connected={view.kind === "connected"}
       dismissed={false}
