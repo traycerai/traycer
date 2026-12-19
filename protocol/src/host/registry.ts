@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -63,6 +64,7 @@ import {
   chatSubscribeV162,
   chatSubscribeV163,
   chatSubscribeV164,
+  chatSubscribeV165,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -955,12 +957,16 @@ import {
   epicListChatRecordsV112,
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
+  epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsV114,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
+  epicListCloudChatsV14,
+  epicListCloudChatsUpgradeV13ToV14,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1464,6 +1470,7 @@ import {
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
   hostChatRecordsSubscribeV112,
+  hostChatRecordsSubscribeV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11024,13 +11031,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // All five degrade `unsupported` together, and the client hides the cloud-chat
   // surface rather than rendering a failure - a host that predates the surface
   // has nothing a user can do about except update it.,
+  // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
+  // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
+  // known.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: epicListCloudChatsV14,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
+          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11234,10 +11249,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unchanged. @1.11 adds the bot's description and @1.12 the external
   // conversation of a thread, each an optional added key. @1.13 adds each
   // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
-  // the app records nothing from.
+  // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
+  // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11271,6 +11287,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV113,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
           // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
+        },
+        14: {
+          contract: epicListChatRecordsV114,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
+          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -16965,10 +16986,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // bot's description and @1.11 the external conversation of a thread, each an
   // optional key an older subscriber's schema strips. @1.12 states each row's
   // transfer watermark and has every `remove` name the whole chat identity it
-  // ends, with the `moved` reason.
+  // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
+  // optional key a @1.12 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16981,6 +17003,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
         12: { contract: hostChatRecordsSubscribeV112 },
+        13: { contract: hostChatRecordsSubscribeV113 },
       },
     },
   },
@@ -17258,7 +17281,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17539,6 +17562,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
         [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
           contract: chatSubscribeV164,
+        },
+        // @1.65: a person's steer with other settings ends the running turn at its next step gap, or folds in where the turn switches them (`activeTurn.midTurnSettings`).
+        [CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR]: {
+          contract: chatSubscribeV165,
         },
       },
     },

@@ -26,6 +26,16 @@ export const environmentListTestState: {
   data: undefined,
 };
 
+/**
+ * Run in the layout phase of every commit of a component that reads the
+ * environment list, which the chat tile's session view does just above its
+ * send effect. A layout effect runs before that commit's passive effects, so a
+ * case acts here to land between a render and its effect without any timing.
+ */
+export const layoutPhaseProbe: { current: (() => void) | null } = {
+  current: null,
+};
+
 export const originSignInTestState = {
   userId: "owner-1",
   generation: 0,

@@ -121,20 +121,34 @@ const MINUTE_MS = 60_000;
  * `sibling` row is the task's second chat's, so it adds to the first chat's
  * state rather than replacing it.
  */
-function feedRow(input: {
+function feedRow(input: FeedRowInput): HostNotificationsCloudFeedRowV17 {
+  return feedRowInChat(input, null);
+}
+
+interface FeedRowInput {
   readonly epicId: string;
   readonly minutesAgo: number;
   readonly kind:
     | { readonly prompt: "approval" | "interview"; readonly agentTitle: string }
     | { readonly stopped: "done" | "failed" }
     | { readonly sibling: "done" };
-}): HostNotificationsCloudFeedRowV17 {
+}
+
+/**
+ * `feedRow` in the task's chat named `chat` (its own entry too), so one task
+ * can hold several chats' rows; `null` for the task's first chat.
+ */
+export function feedRowInChat(
+  input: FeedRowInput,
+  chat: string | null,
+): HostNotificationsCloudFeedRowV17 {
   const { epicId } = input;
   const sibling = "sibling" in input.kind;
   const kind =
     "sibling" in input.kind ? ({ stopped: "done" } as const) : input.kind;
-  const entryId = sibling ? `${epicId}-sibling-row` : `${epicId}-row`;
-  const chatId = sibling ? `${epicId}-sibling` : `${epicId}-chat`;
+  const own = chat ?? (sibling ? "sibling" : null);
+  const entryId = own === null ? `${epicId}-row` : `${epicId}-${own}-row`;
+  const chatId = `${epicId}-${own ?? "chat"}`;
   const at = Date.now() - input.minutesAgo * MINUTE_MS;
   const base = {
     id: entryId,

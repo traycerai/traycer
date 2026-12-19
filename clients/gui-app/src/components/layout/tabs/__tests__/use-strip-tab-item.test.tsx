@@ -1077,7 +1077,10 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     await renderInApp(
       <BareRow input={makeInput()} />,
@@ -1101,7 +1104,10 @@ describe("useStripTabItem through a bare presentation", () => {
       hostId: "host-a",
       writes: [],
     }).handle;
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
     await renderInApp(
       <BareRow input={makeInput()} />,
       IDLE_LEADER,

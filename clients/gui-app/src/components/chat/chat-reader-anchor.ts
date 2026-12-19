@@ -376,3 +376,115 @@ export function savedReaderAnchorFields(input: {
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };
 }
+
+/** Pre-collapse inset from a Courier row's outer top to its message body,
+ *  paired with the visible outer offset captured at the same instant. */
+export interface SavedCourierAnchorBodyInset {
+  readonly key: string;
+  readonly outerOffset: number;
+  readonly insetPx: number;
+}
+
+const COURIER_DIRECT_LINE_SELECTOR =
+  "[data-courier-exchange-line], [data-courier-documents-line], [data-courier-skill-line]";
+
+function resolveCourierLinesOnlyAnchor(
+  rowRoot: Element | null,
+): Element | null {
+  if (rowRoot === null) return null;
+  let firstLine: Element | null = null;
+  for (
+    let child = rowRoot.firstElementChild;
+    child !== null;
+    child = child.nextElementSibling
+  ) {
+    if (child.matches(COURIER_DIRECT_LINE_SELECTOR)) {
+      firstLine ??= child;
+      continue;
+    }
+    if (
+      child.tagName === "SPAN" ||
+      child.hasAttribute("data-legend-list-anchor-skip") ||
+      child.hasAttribute("data-unread-divider")
+    ) {
+      continue;
+    }
+    return null;
+  }
+  return firstLine;
+}
+
+function resolveCourierRowBodyAnchor(row: Element): Element | null {
+  const courierRow = row.matches("[data-courier-row-box]")
+    ? row
+    : row.querySelector("[data-courier-row-box]");
+  if (courierRow === null) return null;
+  return (
+    courierRow.querySelector("[data-courier-bubble-box]") ??
+    courierRow.querySelector("[data-courier-bubble-group]") ??
+    resolveCourierLinesOnlyAnchor(courierRow.querySelector("[data-row-key]"))
+  );
+}
+
+function measureCourierRowBodyInset(
+  list: RenderedRows | null,
+  key: string,
+): number | null {
+  const row = renderedRow(list, key);
+  if (row === null) return null;
+  const body = resolveCourierRowBodyAnchor(row);
+  if (body === null) return null;
+  const rowBox = row.getBoundingClientRect();
+  const bodyBox = body.getBoundingClientRect();
+  if (rowBox.height <= 0 || bodyBox.height <= 0) return null;
+  return bodyBox.top - rowBox.top;
+}
+
+export function captureCourierAnchorBodyInset(input: {
+  readonly courierSkin: boolean;
+  readonly list: RenderedRows | null;
+  readonly mode: ChatTabScrollMode;
+  readonly key: string | null;
+  readonly outerOffset: number;
+}): SavedCourierAnchorBodyInset | null {
+  const { courierSkin, list, mode, key, outerOffset } = input;
+  if (
+    !courierSkin ||
+    mode !== "free-scrolling" ||
+    key === null ||
+    !Number.isFinite(outerOffset)
+  ) {
+    return null;
+  }
+  const insetPx = measureCourierRowBodyInset(list, key);
+  return insetPx === null ? null : { key, outerOffset, insetPx };
+}
+
+export function savedCourierBodyInsetFor(
+  saved: SavedCourierAnchorBodyInset | null,
+  key: string | null,
+  outerOffset: number,
+  wasCollapsedHide: boolean,
+): number | null {
+  return wasCollapsedHide &&
+    saved !== null &&
+    key !== null &&
+    saved.key === key &&
+    saved.outerOffset === outerOffset
+    ? saved.insetPx
+    : null;
+}
+
+export function courierReplayViewOffset(
+  list: RenderedRows | null,
+  key: string,
+  viewOffset: number,
+  savedBodyInset: number | null | undefined,
+): number {
+  if (savedBodyInset === null || savedBodyInset === undefined) {
+    return viewOffset;
+  }
+  const currentBodyInset = measureCourierRowBodyInset(list, key);
+  if (currentBodyInset === null) return viewOffset;
+  return viewOffset + (savedBodyInset - currentBodyInset);
+}

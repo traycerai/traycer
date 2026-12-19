@@ -19,6 +19,17 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
+import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
+import type { TaskFailures } from "@/components/layout/tabs/side-strip/task-failures";
+import type { NeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
+import { TaskNeedsYouCountsScope } from "@/components/layout/tabs/side-strip/task-needs-you-counts-scope";
+import { useTaskNeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-reading";
+import {
+  TaskFailedRead,
+  TaskListChatIndicatorScope,
+} from "@/components/layout/tabs/side-strip/task-summary-bots";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
   PullIndicator,
@@ -413,12 +424,86 @@ function DrawerRowProvenanceLabel(props: {
     <span
       data-testid={`mobile-nav-task-provenance-label-${provenance}`}
       className={cn(
-        "shrink-0 text-ui-xs text-muted-foreground",
+        "shrink-0 whitespace-nowrap text-muted-foreground",
         provenance === "preserved-orphan" && "text-destructive",
       )}
     >
       {historyRowProvenanceLabel(provenance)}
     </span>
+  );
+}
+
+/**
+ * A task row's needs-you and failed pills, as the desktop task row draws them
+ * and from the same readers: how many conversations wait on the person, and
+ * the task's failures, counted where the task is open here and a flag
+ * otherwise. Where the indicator says it waits but no prompt can be counted,
+ * the amber pill is a flag too (`useTaskNeedsYouReading`), so the row never
+ * loses its mark: its icon gives the waiting state to the pills.
+ */
+function DrawerTaskPings(props: { readonly epicId: string }): ReactNode {
+  const indicator = useSurfaceNotificationIndicatorState(
+    { epicId: props.epicId },
+    null,
+  );
+  const needsYou = useTaskNeedsYouReading(props.epicId, indicator);
+  return (
+    <TaskFailedRead
+      taskId={props.epicId}
+      fallback={hasUnreadNonTerminalFailure(indicator)}
+    >
+      {drawerPingsFor(needsYou)}
+    </TaskFailedRead>
+  );
+}
+
+function drawerPingsFor(
+  needsYou: NeedsYouReading | null,
+): (failed: TaskFailures | null) => ReactNode {
+  return (failed) =>
+    needsYou !== null || failed !== null ? (
+      <span className="flex shrink-0 items-center gap-1.5">
+        <TaskCountPings
+          needsYou={needsYou}
+          failed={failed}
+          testIdPrefix="mobile-nav-task"
+        />
+      </span>
+    ) : null;
+}
+
+/**
+ * The notification state the drawer's rows read. The drawer is mounted by the
+ * shell outside the providers the tab strip and the list panel each put
+ * around their own rows, so it provides its own, for exactly the ids on
+ * screen. Same call as the list panel's: epic ids only, so the app-wide
+ * active host is the right one to ask (an Epic is a shared cloud entity, not
+ * a host-owned record). A row's failure pill reads its task's chats as the
+ * desktop list's do, each asked of its own host; its amber count is counted
+ * once for the whole list.
+ *
+ * The query is read here, not in the list, so a feed update re-renders this
+ * scope and leaves its `children` as they were: only the rows whose own
+ * entry changed render again.
+ */
+function DrawerTaskIndicatorsScope(props: {
+  readonly epicIds: readonly string[];
+  readonly children: ReactNode;
+}): ReactNode {
+  const indicators = useNotificationIndicators({
+    hostId: null,
+    epicIds: props.epicIds,
+    chatIds: [],
+    enabled: props.epicIds.length > 0,
+  });
+  return (
+    <NotificationIndicatorsProvider indicators={indicators}>
+      <TaskListChatIndicatorScope epicIds={props.epicIds}>
+        <TaskNeedsYouCountsScope epicIds={props.epicIds}>
+          {props.children}
+        </TaskNeedsYouCountsScope>
+      </TaskListChatIndicatorScope>
+    </NotificationIndicatorsProvider>
   );
 }
 
@@ -463,25 +548,13 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     refetch: refetchTasks,
   });
 
-  // The rows' status indicator reads notification state from context, and the
-  // drawer is mounted by the shell outside the providers the tab strip and the
-  // list panel each put around their own rows - so it provides its own, for
-  // exactly the ids on screen. Same call as the list panel's: epic ids only,
-  // so the app-wide active host is the right one to ask (an Epic is a shared
-  // cloud entity, not a host-owned record). A phase row's `epicId` is a phase
-  // id and names no epic, so it is left out of the question.
+  // A phase row's `epicId` is a phase id and names no epic, so it is left out
+  // of the indicators' question.
   const indicatorEpicIds = useMemo(
     () =>
       items.flatMap((item) => (item.taskType === "epic" ? [item.epicId] : [])),
     [items],
   );
-  const notificationIndicators = useNotificationIndicators({
-    hostId: null,
-    epicIds: indicatorEpicIds,
-    chatIds: [],
-    enabled: indicatorEpicIds.length > 0,
-  });
-
   // The same pull History runs on a phone, over the same query: the drawer is
   // the list the phone shows most, so it answers the same gesture.
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -628,6 +701,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 testIdPrefix="mobile-nav-task"
                 className="text-muted-foreground"
                 defaultIcon={null}
+                withPills={item.taskType === "epic"}
               />
               {item.taskType === "epic" && item.kind === "factory" ? (
                 <FactoryBadge
@@ -636,24 +710,43 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 />
               ) : null}
             </span>
-            <span className="min-w-0 flex-1 truncate text-left font-normal">
+            {/* The title's basis is its floor. Short of room the time and
+                the provenance words give way first (they shrink a thousand
+                times faster, dropping out whole), the pills never, and only
+                then the title. */}
+            <span className="min-w-0 grow basis-[min(6rem,40%)] truncate text-left font-normal">
               {drawerItemDisplayTitle(item)}
             </span>
-            {/* The shared `updatedLabel` ("about 1 month ago") spends ~100px on
-                a secondary detail and is why titles truncated mid-word. The
-                bucketed formatter the notification rows use says the same thing
-                in a third of the width. Formatted here rather than by changing
-                `updatedLabel`, which the landing list and the tray also read. */}
-            <span className="shrink-0 text-ui-xs text-muted-foreground">
-              {formatRelativeTimestamp(
-                historyRowTimeMs(item, DEFAULT_HISTORY_SEARCH.sort),
-                now,
-              )}
+            {item.taskType === "epic" ? (
+              <DrawerTaskPings epicId={item.epicId} />
+            ) : null}
+            {/* The time, then the provenance words: each shows whole or not
+                at all. Short of room they wrap onto a clipped second line,
+                the time first (it is last in the DOM of a reversed row), then
+                the words, which say more. */}
+            <span className="flex h-[1lh] min-w-0 shrink-1000 flex-row-reverse flex-wrap items-center gap-x-3 overflow-hidden text-ui-xs">
+              {/* Holds the first line, so the words too wrap away whole when
+                  they do not fit beside it. Its negative margin cancels the gap
+                  after it, so it takes no room. */}
+              <span aria-hidden className="-ms-3 h-[1lh] w-0" />
+              {/* A tap on this row opens the task, so the status dot's
+                  sentence has no hover to live in. The two-word label is the
+                  visible half; the dot keeps the full sentence as its
+                  accessible name. */}
+              <DrawerRowProvenanceLabel item={item} />
+              {/* The shared `updatedLabel` ("about 1 month ago") spends
+                  ~100px on a secondary detail and is why titles truncated
+                  mid-word. The bucketed formatter the notification rows use
+                  says the same thing in a third of the width. Formatted here
+                  rather than by changing `updatedLabel`, which the landing
+                  list and the tray also read. */}
+              <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                {formatRelativeTimestamp(
+                  historyRowTimeMs(item, DEFAULT_HISTORY_SEARCH.sort),
+                  now,
+                )}
+              </span>
             </span>
-            {/* A tap on this row opens the task, so the status dot's sentence
-                has no hover to live in. The two-word label is the visible
-                half; the dot keeps the full sentence as its accessible name. */}
-            <DrawerRowProvenanceLabel item={item} />
           </Button>
         ))}
         {hasNextPage ? (
@@ -718,9 +811,9 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
               Recent tasks
             </span>
           </div>
-          <NotificationIndicatorsProvider indicators={notificationIndicators}>
+          <DrawerTaskIndicatorsScope epicIds={indicatorEpicIds}>
             {body}
-          </NotificationIndicatorsProvider>
+          </DrawerTaskIndicatorsScope>
         </div>
       </div>
     </div>

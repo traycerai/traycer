@@ -10612,9 +10612,10 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      // While the sandbox rests its stream stays reconnecting with a pending
-      // access verdict, so sandbox lifecycle menus fail closed to usage-only.
-      const offered = ["View usage for box-made"];
+      const offered =
+        role === "owner"
+          ? ["View usage for box-made", "Actions for box-made"]
+          : ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
@@ -10825,6 +10826,113 @@ describe("<ChatTile />", () => {
         failed: ["View usage for box-failed"],
       });
     });
+  });
+
+  it("keeps created sandbox surfaces read-only until the host answers, retains lifecycle menus through reconnect and mid-stream unavailable verdicts, and removes them on ownership refusal", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    poolChatRoutingTestState.directoryEnabled = true;
+    const { listSandboxes } = poolComposerActionsTestState.auth;
+    listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    onTestFinished(() => {
+      listSandboxes.mockReset();
+    });
+    taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+    taskSandboxTestState.sandboxes = [
+      sandboxSummaryFixture({
+        id: "box-1",
+        displayName: "box-1",
+        state: "awake",
+        environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+        createdByAgentId: CHAT_ARTIFACT.id,
+        createdByTaskId: EPIC_ID,
+      }),
+    ];
+    chatHarness.teardown();
+    chatHarness.installDeferred();
+
+    const emitSandboxSnapshot = (
+      access: "owner" | "viewer",
+      canAct: boolean,
+      accessVerdict: ChatAccessVerdict,
+    ): void => {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access,
+          canAct,
+          accessVerdict,
+          queueItems: [],
+          settings: null,
+          messages: [
+            hostUserMessage(),
+            sandboxCreateAssistantMessage(["box-1"]),
+          ],
+          activeTurn: null,
+        });
+      });
+    };
+    const changeAccess = (accessVerdict: ChatAccessVerdict): void => {
+      act(() => {
+        chatHarness.callbacks().onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole: { kind: "bot" },
+          accessVerdict,
+          publication: { kind: "published" },
+        });
+      });
+    };
+    const buttonsOn = (testId: string): string[] =>
+      within(screen.getByTestId(testId))
+        .getAllByRole("button")
+        .map(
+          (button) => button.getAttribute("aria-label") ?? button.textContent,
+        );
+    const expectSurfaces = (actions: ReadonlyArray<string>): void => {
+      expect(buttonsOn("sandbox-created-card")).toEqual(actions);
+      expect(buttonsOn("chat-sandboxes-row")).toEqual(actions);
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(chatTileTestTree(queryClient, true, CHAT_ARTIFACT));
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+
+    emitSandboxSnapshot("owner", false, { kind: "pending" });
+    await waitForChatTileLoaded();
+    await expandDockSandboxes();
+    await waitFor(() => expectSurfaces(["View usage for box-1"]));
+
+    changeAccess({ kind: "allowed" });
+    await waitFor(() =>
+      expectSurfaces(["View usage for box-1", "Actions for box-1"]),
+    );
+
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    expectSurfaces(["View usage for box-1", "Actions for box-1"]);
+
+    emitSandboxSnapshot("owner", false, { kind: "pending" });
+    expectSurfaces(["View usage for box-1", "Actions for box-1"]);
+
+    changeAccess({ kind: "unavailable", reason: "task-role-unconfirmed" });
+    expectSurfaces(["View usage for box-1", "Actions for box-1"]);
+
+    changeAccess({ kind: "refused", code: "not-owner" });
+    await waitFor(() => expectSurfaces(["View usage for box-1"]));
   });
 
   it("keeps an unconfirmed send and its delivery check beside a resting sandbox footer", async () => {

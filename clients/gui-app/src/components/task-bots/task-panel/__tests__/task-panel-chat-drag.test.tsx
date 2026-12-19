@@ -437,6 +437,8 @@ describe("a task panel row dragged to a message box", () => {
         kind: SIDEBAR_NODE_DND_TYPE,
         nodeId: BOT_ID,
         chatRow: true,
+        rowKind: "bot",
+        title: null,
         mentionOnly,
       });
       release();
@@ -467,6 +469,8 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
+      rowKind: "thread",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -491,6 +495,8 @@ describe("a task panel row dragged to a message box", () => {
       hostId: HOST_ID,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
 
@@ -509,6 +515,8 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -524,6 +532,8 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
+      rowKind: "thread",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -543,6 +553,8 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
     cleanup();
@@ -563,6 +575,8 @@ describe("the message box's drop zone", () => {
       nodeId: BOT_ID,
       ownerUserId: OWNER_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: true,
     };
     const fromAnotherTab = { ...fromHere, viewTabId: "view-2" };

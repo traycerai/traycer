@@ -7,6 +7,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -59,7 +60,13 @@ import {
   teammateBotRankKey,
   type BotRank,
 } from "@/lib/bots-in-tasks/bot-order";
-import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import {
+  useTaskBotOrder,
+  useTaskBotOrderEdit,
+  useTaskBotOrderPending,
+} from "@/hooks/organization/organization-bot-orders";
+import { useTaskBotRowDragActive } from "@/components/epic-canvas/dnd/dnd-store";
+import { BotOrderSyncNote } from "@/components/organization/organization-metadata";
 import {
   CHAT_POWERS_ROW_LINE,
   setAsideReportContext,
@@ -151,6 +158,17 @@ import { ManagedThreadRow } from "./thread-row-manage";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 import { usePanelSetAside } from "./use-panel-set-aside";
+import {
+  BotOrderListContext,
+  useBotOrderCancelClaim,
+  useBotOrderDropTarget,
+  type BotOrderTargetBlock,
+} from "./task-bots-order-target";
+import {
+  BotOrderAnnouncer,
+  BotOrderDropLine,
+  BotOrderDropZone,
+} from "./task-bots-order-parts";
 
 /**
  * Its rows' sharing entries read the task's sharing facts, resolved once for
@@ -231,6 +249,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
           count={props.bots.length}
         />
       )}
+      {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
       {searching ? (
         <TaskBotsSearchList
           epicId={props.epicId}
@@ -243,6 +262,18 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       )}
     </>
   );
+}
+
+/**
+ * The organization's sync note, under the heading, while the computer keeps
+ * retrying the save of the person's last reorder of the task's bots, or
+ * waits for them to sign in to send it.
+ */
+function TaskBotsOrderSyncNote(props: { readonly epicId: string }): ReactNode {
+  const pending = useTaskBotOrderPending(props.epicId);
+  if (pending !== "retrying" && pending !== "authentication-required")
+    return null;
+  return <BotOrderSyncNote status={pending} />;
 }
 
 /** Reports whether search results replace the list in the column header. */
@@ -278,7 +309,15 @@ function TaskBotsList(
   const loaded = useEpicSnapshotLoaded();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
-  const order = useTaskBotOrder(epicId);
+  // While one of the list's bots is dragged, the list stays as the drag found
+  // it: an order that arrives meanwhile is drawn once the drag ends, and a
+  // drop is saved against the order shown when it began.
+  const dragging = useTaskBotRowDragActive(tabId, epicId);
+  const liveEdit = useTaskBotOrderEdit(epicId);
+  const { order, edit } = useHeldWhile(dragging, {
+    order: useTaskBotOrder(epicId),
+    edit: liveEdit,
+  });
   const live = liveBotSection({
     epicId,
     tabId,
@@ -323,12 +362,20 @@ function TaskBotsList(
             rankKey: teammateBotRankKey(bot.chat.identity.chatId),
             createdAt: bot.chat.createdAt,
           },
+          name: displayTitle(bot.chat.title ?? "", "bot"),
           rows: [
             {
               key: `teammate:${bot.key}`,
               nodeId: null,
               estimate: 48,
-              content: <TeammateBotRow epicId={epicId} bot={bot} open={open} />,
+              content: (
+                <TeammateBotRow
+                  epicId={epicId}
+                  tabId={tabId}
+                  bot={bot}
+                  open={open}
+                />
+              ),
             },
             ...threads.map((thread, index): PanelVirtualRow => ({
               key: `teammate-thread:${bot.key}:${thread.identity.chatId}`,
@@ -354,15 +401,46 @@ function TaskBotsList(
           ],
         };
       }),
-    [epicId, open, teammateBots, threadFilter],
+    [epicId, open, tabId, teammateBots, threadFilter],
   );
-  const botRows = useMemo(
-    () => botRowsInOrder(live.blocks, teammateBlocks, order),
-    [live, order, teammateBlocks],
+  // This mounted list: the reorder line is drawn in the list under the
+  // pointer only, though one task's list can be drawn twice in a view tab.
+  const listId = useId();
+  const bots = useMemo(
+    () => botRowsInOrder(live.blocks, teammateBlocks, order, listId),
+    [listId, live, order, teammateBlocks],
   );
   const rows = useMemo(
-    () => [...(empty ? [EMPTY_BOTS_ROW] : []), ...botRows, ...removed.rows],
-    [botRows, empty, removed],
+    () => [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows],
+    [bots, empty, removed],
+  );
+  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
+  // A bot being moved to another computer, or set aside, is not moved here.
+  const blocks = useMemo(() => {
+    const own = new Map(
+      props.bots.map((bot) => [ownBotRankKey(bot.chat.id), bot.chat]),
+    );
+    return bots.placed.map((block): BotOrderTargetBlock => {
+      const chat = own.get(block.rankKey);
+      return {
+        ...block,
+        movable: chat === undefined || (!chat.pendingMove && !isSetAside(chat)),
+      };
+    });
+  }, [bots, isSetAside, props.bots]);
+  const target = useBotOrderDropTarget({
+    epicId,
+    tabId,
+    listId,
+    blocks,
+    rowKeys,
+    edit,
+    liveEdit,
+  });
+  const { announceCancelled } = target;
+  const listValue = useMemo(
+    () => ({ reorders: edit !== null, announceCancelled }),
+    [announceCancelled, edit],
   );
   const canFocusRow = useCallback(
     (key: string) =>
@@ -386,15 +464,37 @@ function TaskBotsList(
   );
   return (
     <PendingRestoresContext value={pendingRestores}>
-      <TaskPanelVirtualList
-        rows={rows}
-        testId="task-panel-bots"
-        revealActive={props.revealActive}
-        canFocusRow={canFocusRow}
-        arrange={null}
-      />
+      <BotOrderListContext value={listValue}>
+        <TaskPanelVirtualList
+          rows={rows}
+          testId="task-panel-bots"
+          revealActive={props.revealActive}
+          canFocusRow={canFocusRow}
+          arrange={null}
+          regionRef={target.setRegion}
+        />
+      </BotOrderListContext>
+      <BotOrderDropZone {...target.dropZone} />
+      <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
   );
+}
+
+/**
+ * `value` as it was when `holding` became true, for as long as it stays true;
+ * `value` itself otherwise.
+ */
+function useHeldWhile<T>(holding: boolean, value: T): T {
+  const [held, setHeld] = useState<{ readonly value: T } | null>(null);
+  if (holding && held === null) {
+    setHeld({ value });
+    return value;
+  }
+  if (!holding && held !== null) {
+    setHeld(null);
+    return value;
+  }
+  return held === null ? value : held.value;
 }
 
 /**
@@ -420,6 +520,8 @@ interface ArchivedSection extends RowSection {
  */
 interface BotRowBlock {
   readonly rank: BotRank | null;
+  /** The bot's name, as its row shows it. */
+  readonly name: string;
   readonly rows: ReadonlyArray<PanelVirtualRow>;
 }
 
@@ -440,19 +542,55 @@ const NO_SECTION: ArchivedSection = {
  * what is listed under it, in the person's Bots order (`inBotOrder`): with no
  * order served, the person's own bots and then their teammates', as the list
  * was before orders. A bot still opening stays at the top.
+ *
+ * `placed` is the bots an order places, in list order, which a dragged bot
+ * can be put before or after. Their rows can carry the reorder line.
  */
 function botRowsInOrder(
   own: ReadonlyArray<BotRowBlock>,
   teammates: ReadonlyArray<BotRowBlock>,
   order: ReadonlyArray<string> | null,
-): ReadonlyArray<PanelVirtualRow> {
-  const placed = [...own, ...teammates].flatMap((block) =>
-    block.rank === null ? [] : [{ rank: block.rank, rows: block.rows }],
+  listId: string,
+): {
+  readonly rows: ReadonlyArray<PanelVirtualRow>;
+  readonly placed: ReadonlyArray<Omit<BotOrderTargetBlock, "movable">>;
+} {
+  const ranked = [...own, ...teammates].flatMap((block) =>
+    block.rank === null ? [] : [{ ...block, rank: block.rank }],
   );
-  return [
-    ...own.filter((block) => block.rank === null),
-    ...inBotOrder(placed, (block) => block.rank, order),
-  ].flatMap((block) => block.rows);
+  const ordered = inBotOrder(ranked, (block) => block.rank, order).map(
+    (block) => ({ ...block, rows: withDropLines(block.rows, listId) }),
+  );
+  return {
+    rows: [...own.filter((block) => block.rank === null), ...ordered].flatMap(
+      (block) => block.rows,
+    ),
+    placed: ordered.map((block) => ({
+      rankKey: block.rank.rankKey,
+      name: block.name,
+      rowKeys: block.rows.map((row) => row.key),
+    })),
+  };
+}
+
+/**
+ * A bot's rows, each able to draw the reorder line on its edge. Every one
+ * of them, so a row keeps the same elements when a thread joins or leaves
+ * below it.
+ */
+function withDropLines(
+  rows: ReadonlyArray<PanelVirtualRow>,
+  listId: string,
+): ReadonlyArray<PanelVirtualRow> {
+  return rows.map((row) => ({
+    ...row,
+    content: (
+      <>
+        {row.content}
+        <BotOrderDropLine listId={listId} rowKey={row.key} />
+      </>
+    ),
+  }));
 }
 
 const EMPTY_BOTS_ROW: PanelVirtualRow = {
@@ -666,6 +804,7 @@ function liveBotSection(
                   rankKey: ownBotRankKey(bot.chat.id),
                   createdAt: bot.chat.createdAt,
                 },
+          name: displayTitle(bot.chat.title, "bot"),
           rows,
         };
       });
@@ -1088,6 +1227,8 @@ function TaskBotRow(props: {
   const holdAnchor = use(OverlayAnchorHoldContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
+  // Opened by a press, and moved by a drag in the list.
+  const movable = !setAside && !bot.chat.pendingMove;
   // As a thread row's "…": always shown to a finger and in the phone's drawer.
   const touch = useCoarsePointer() || revealed;
   // The row is two lines tall, so in the phone layout its "…" is a
@@ -1125,8 +1266,9 @@ function TaskBotRow(props: {
     rowKind: "bot",
     // As its title button: a set-aside bot shows none, and `openBotTab`
     // opens nothing for a bot the host is still moving.
-    opens: !setAside && !bot.chat.pendingMove,
+    opens: movable,
   });
+  useBotOrderCancelClaim(isDragging, movable);
   return (
     <SidebarRowMenuHost
       containerRef={bindMenuRow}

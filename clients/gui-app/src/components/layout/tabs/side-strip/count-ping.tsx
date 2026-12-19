@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
-import { failedWords, needsYouWords } from "./ping-words";
+import { failedWords, needsYouReadingWords, needsYouWords } from "./ping-words";
 import type { TaskFailures } from "./task-failures";
+import type { NeedsYouReading } from "./task-needs-you-counts";
 
 /** A ping's tone: amber for what needs the person, red for what failed. */
-export type PingTone = "needs-you" | "failed";
+type PingTone = "needs-you" | "failed";
 
 const PING_TONE_CLASS: Record<PingTone, string> = {
   "needs-you": "bg-warning text-black",
@@ -23,7 +24,7 @@ function formatPingCount(count: number): string {
  * its `words` ("3 need you", "Failed") are its tooltip and what a screen
  * reader hears.
  */
-export function CountPing(props: {
+function CountPing(props: {
   readonly tone: PingTone;
   readonly count: number;
   readonly words: string;
@@ -86,5 +87,39 @@ export function TaskCountWords(props: {
         <span className="text-destructive">{failedWords(failed)}</span>
       )}
     </div>
+  );
+}
+
+/**
+ * A task row's counts, as every task row draws them: the amber ping with how
+ * many conversations wait on the person, then the red ping with how many
+ * failed; each only while it counts something. `testIdPrefix` names the
+ * surface ("task-row", "side-tab").
+ */
+export function TaskCountPings(props: {
+  readonly needsYou: NeedsYouReading | null;
+  readonly failed: TaskFailures | null;
+  readonly testIdPrefix: string;
+}): ReactNode {
+  const { needsYou, failed } = props;
+  return (
+    <>
+      {needsYou === null ? null : (
+        <CountPing
+          tone="needs-you"
+          count={needsYou.count}
+          words={needsYouReadingWords(needsYou)}
+          testId={`${props.testIdPrefix}-needs-you-ping`}
+        />
+      )}
+      {failed === null ? null : (
+        <CountPing
+          tone="failed"
+          count={failed.count}
+          words={failedWords(failed)}
+          testId={`${props.testIdPrefix}-failed-ping`}
+        />
+      )}
+    </>
   );
 }

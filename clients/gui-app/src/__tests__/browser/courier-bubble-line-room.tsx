@@ -45,6 +45,7 @@ import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
@@ -115,6 +116,8 @@ declare global {
       readonly setComposerInset: (px: number) => void;
       readonly hasThreadTab: () => boolean;
       readonly hasThreadDraftTab: () => boolean;
+      readonly threadTabInstanceIds: () => ReadonlyArray<string>;
+      readonly threadDraftAnchors: () => ReadonlyArray<string | null>;
     };
   }
 }
@@ -905,6 +908,29 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
+function threadTabInstanceIds(): ReadonlyArray<string> {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+        tile?.type === "chat" && tile.id === THREAD_CHAT_ID
+          ? [tile.instanceId]
+          : [],
+      ),
+  );
+}
+
+function threadDraftAnchors(): ReadonlyArray<string | null> {
+  const drafts = useChatDrafts.getState();
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) => {
+        if (tile?.type !== "chat-draft") return [];
+        const thread = drafts.get(tile.id)?.thread;
+        return thread?.botChatId === CHAT_ID ? [thread.anchorMessageId] : [];
+      }),
+  );
+}
+
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
   const [editable, setEditable] = useState(false);
@@ -963,27 +989,10 @@ function Conversation(): ReactNode {
           ]),
         ]);
       },
-      hasThreadTab: () => {
-        const store = useEpicCanvasStore.getState();
-        return Object.values(store.canvasByTabId).some(
-          (canvas) =>
-            canvas !== undefined &&
-            Object.values(canvas.tilesByInstanceId).some(
-              (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
-            ),
-        );
-      },
-      hasThreadDraftTab: () => {
-        const store = useEpicCanvasStore.getState();
-        return Object.values(store.canvasByTabId).some(
-          (canvas) =>
-            canvas !== undefined &&
-            Object.values(canvas.tilesByInstanceId).some(
-              (tile) =>
-                tile?.type === "chat-draft" && tile.name === "New thread",
-            ),
-        );
-      },
+      hasThreadTab: () => threadTabInstanceIds().length > 0,
+      hasThreadDraftTab: () => threadDraftAnchors().length > 0,
+      threadTabInstanceIds,
+      threadDraftAnchors,
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>

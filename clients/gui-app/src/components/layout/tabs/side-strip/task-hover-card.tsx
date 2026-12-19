@@ -244,6 +244,8 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         userId: chat.ownerUserId,
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
+        firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;

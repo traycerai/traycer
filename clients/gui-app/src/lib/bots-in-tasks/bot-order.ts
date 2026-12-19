@@ -79,6 +79,40 @@ export function ownBotsInOrder<T>(
   );
 }
 
+/**
+ * The order to save after the bot under `moved` is dropped before the bot
+ * under `before`, or at the end (`null`), in a list that shows `shown`: the
+ * rank keys of the bots it draws, in the order {@link inBotOrder} drew them
+ * from `entries`, the saved order.
+ *
+ * It keeps the whole saved order, entries no bot in the list answers to
+ * included, adds after it the drawn bots it does not name, in the order they
+ * are drawn, then takes out `moved` alone and puts it back before `before`
+ * or last. Every other two keys keep their order, and none is dropped.
+ * `null` when the move changes nothing the list draws, or names a key it
+ * does not draw.
+ */
+export function movedBotOrder(move: {
+  readonly entries: ReadonlyArray<string>;
+  readonly shown: ReadonlyArray<string>;
+  readonly moved: string;
+  readonly before: string | null;
+}): ReadonlyArray<string> | null {
+  const { entries, moved, before } = move;
+  const shown = [...new Set(move.shown)];
+  const drawn = new Set(shown);
+  if (!drawn.has(moved) || moved === before) return null;
+  if (before !== null && !drawn.has(before)) return null;
+  const saved = new Set(entries);
+  const rest = [...entries, ...shown.filter((key) => !saved.has(key))].filter(
+    (key) => key !== moved,
+  );
+  const at = before === null ? rest.length : rest.indexOf(before);
+  const next = [...rest.slice(0, at), moved, ...rest.slice(at)];
+  const drawnNext = next.filter((key) => drawn.has(key));
+  return drawnNext.every((key, index) => key === shown[index]) ? null : next;
+}
+
 function inOrderAdded(left: BotRank, right: BotRank): number {
   if (left.createdAt !== right.createdAt) {
     return left.createdAt - right.createdAt;

@@ -1018,48 +1018,51 @@ describe("NewConversationModalBody submit generation guard", () => {
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
   });
 
-  it("typing during the await sends nothing, keeps the newer draft and asks for another Send", async () => {
-    let releaseRead: ((bytes: Uint8Array) => void) | null = null;
-    imageStoreMocks.getImageBytes.mockImplementation(
-      () =>
-        new Promise<Uint8Array | undefined>((resolve) => {
-          releaseRead = resolve;
-        }),
-    );
+  it("keeps the latest draft without creating a chat if typing continues through both image reads", async () => {
+    const first = Promise.withResolvers<Uint8Array>();
+    const retry = Promise.withResolvers<Uint8Array>();
+    imageStoreMocks.getImageBytes
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(retry.promise);
 
     render(<Med4Harness focused />, { wrapper: QueryWrapper });
     act(() => {
       testState.installEditor?.();
-    });
-    act(() => {
       testState.bodySubmit?.();
     });
-    expect(testState.createChat).not.toHaveBeenCalled();
-
-    // A real keystroke: the document changes and the editor boundary records
-    // the mutation, which is what bumps the draft `revision` the generation is
-    // read from.
-    const typed = hashOnlyDoc("first and then more");
-    act(() => {
-      testState.editorDoc = typed;
-      useNewConversationModalStore.getState().setContent("epic-1", typed);
-    });
-
-    await act(async () => {
-      releaseRead?.(MODAL_BYTES);
-      await flushMicrotasks();
-    });
-
-    expect(testState.createChat).not.toHaveBeenCalled();
-    // Prepared once for the submitted draft, never again for the newer one.
     expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+
+    function edit(content: JsonContent): void {
+      act(() => {
+        testState.editorDoc = content;
+        useNewConversationModalStore.getState().setContent("epic-1", content);
+      });
+    }
+
+    edit(hashOnlyDoc("second"));
+    await act(async () => {
+      first.resolve(MODAL_BYTES);
+      await first.promise;
+    });
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
+    const notice =
+      "Your text changed while images were being prepared. Review it, then press Send again. The draft is kept.";
+    expect(screen.queryByText(notice)).toBeNull();
+
+    const latest = hashOnlyDoc("third");
+    edit(latest);
+    await act(async () => {
+      retry.resolve(MODAL_BYTES);
+      await retry.promise;
+    });
+
+    expect(screen.getByText(notice)).not.toBeNull();
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
+    expect(testState.createChat).not.toHaveBeenCalled();
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
         ?.content,
-    ).toEqual(typed);
-    expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
-      /send again/i,
-    );
+    ).toEqual(latest);
   });
 
   it("a late create success after the draft was edited leaves the new text in place", async () => {

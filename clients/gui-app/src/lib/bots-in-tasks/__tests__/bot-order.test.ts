@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   inBotOrder,
+  movedBotOrder,
   ownBotsInOrder,
   teammateBotRankKey,
 } from "@/lib/bots-in-tasks/bot-order";
@@ -87,5 +88,76 @@ describe("ownBotsInOrder", () => {
       "first",
       "third",
     ]);
+  });
+});
+
+describe("movedBotOrder", () => {
+  it("keeps hidden entries in place when moving drawn bots", () => {
+    expect(
+      movedBotOrder({
+        entries: ["A", "hidden", "B", "C"],
+        shown: ["A", "B", "C"],
+        moved: "C",
+        before: "B",
+      }),
+    ).toEqual(["A", "hidden", "C", "B"]);
+  });
+
+  it("appends drawn but unsaved keys in drawn order", () => {
+    expect(
+      movedBotOrder({
+        entries: ["saved"],
+        shown: ["saved", "new-a", "new-b"],
+        moved: "new-a",
+        before: null,
+      }),
+    ).toEqual(["saved", "new-b", "new-a"]);
+  });
+
+  it("moves to the end", () => {
+    expect(
+      movedBotOrder({
+        entries: ["A", "B", "C"],
+        shown: ["A", "B", "C"],
+        moved: "A",
+        before: null,
+      }),
+    ).toEqual(["B", "C", "A"]);
+  });
+
+  it.each([
+    { moved: "B", before: "B" },
+    { moved: "B", before: "C" },
+  ])(
+    "returns null for a visually unchanged move: $moved before $before",
+    ({ moved, before }) => {
+      expect(
+        movedBotOrder({
+          entries: ["A", "B", "C"],
+          shown: ["A", "B", "C"],
+          moved,
+          before,
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    { moved: "missing", before: "A" },
+    { moved: "A", before: "missing" },
+  ])("rejects keys that are not drawn", ({ moved, before }) => {
+    expect(
+      movedBotOrder({ entries: ["A", "B"], shown: ["A", "B"], moved, before }),
+    ).toBeNull();
+  });
+
+  it("never drops saved or drawn keys", () => {
+    const entries = ["A", "hidden", "B"];
+    const shown = ["A", "B", "new"];
+    const result = movedBotOrder({ entries, shown, moved: "new", before: "A" });
+    expect(result).not.toBeNull();
+    expect(result?.toSorted()).toEqual(
+      [...new Set([...entries, ...shown])].toSorted(),
+    );
   });
 });

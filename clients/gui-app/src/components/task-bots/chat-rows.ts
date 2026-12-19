@@ -5,6 +5,7 @@ import {
   sameChatIdentity,
   taskChatIdentity,
   threadListedUnderBot,
+  threadWritten,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import {
@@ -143,7 +144,7 @@ export interface PanelBotOrThread {
 
 /**
  * The task panel's Bots list: each bot in the order it was added, followed by
- * the threads listed under it, in the order the
+ * the threads listed under it that someone has written in, in the order the
  * panel lists them ({@link compareNewestStarted}).
  */
 export function taskPanelBotsAndThreads(
@@ -159,7 +160,11 @@ export function taskPanelBotsAndThreads(
   const threadsByBot = new Map<string, ChatProjection[]>();
   for (const chat of chats) {
     const botId = threadParentId(chat);
-    if (botId === null || taskPanelChatList(state, chat.id) !== "threads")
+    if (
+      botId === null ||
+      taskPanelChatList(state, chat.id) !== "threads" ||
+      !threadWritten(chat)
+    )
       continue;
     const threads = threadsByBot.get(botId);
     if (threads === undefined) threadsByBot.set(botId, [chat]);
@@ -217,7 +222,7 @@ export interface PanelRowRef extends ChatIdentity {
 
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
- * lists; a thread,
+ * lists; a thread someone has written in,
  * which Bots lists under its bot (every thread under All threads), unless
  * it is set aside (`threadSetAside`): its row offers Report alone and carries
  * no node a reveal finds. No panel lists a worker. The row must be the one
@@ -245,7 +250,9 @@ export function revealableTaskChat(
   const list = taskPanelChatList(state, row.id);
   if (list === "bots") return true;
   if (list !== "threads") return false;
-  return !threadSetAside({ id: chat.id, hostId: chat.hostId });
+  return (
+    threadWritten(chat) && !threadSetAside({ id: chat.id, hostId: chat.hostId })
+  );
 }
 
 /**

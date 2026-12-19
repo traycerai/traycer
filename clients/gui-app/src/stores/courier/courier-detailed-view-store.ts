@@ -283,22 +283,26 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: `pending` and
- * `unavailable` histories select neither view; otherwise the person's own
- * choice when they made one, else the view its create reserved, else the
- * conversation.
+ * Whether this chat shows the Detailed view on this device: the person's own
+ * choice when they made one, even while its history is `pending`; else
+ * neither view for a `pending` history; else the view its create reserved,
+ * else the conversation. An `unavailable` history selects neither view.
  */
 export function useCourierDetailedView(chatId: string): boolean {
-  const choice = useCourierDetailedViewStore((state) =>
-    viewChoiceOf(state, chatId),
-  );
+  const choice = useCourierViewChoice(chatId);
   const reserved = useReservedChatDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  if (history?.state === "unavailable") return false;
   if (choice !== null) return choice === "detailed";
+  if (history?.state === "pending") return false;
   return reserved ?? false;
+}
+
+/** The view the person chose for this chat on this device, or `null` for none. */
+export function useCourierViewChoice(
+  chatId: string,
+): "detailed" | "conversation" | null {
+  return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
 }
 
 export function setCourierDetailedView(
