@@ -200,6 +200,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   history: true,
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",
+  codexGoal: true,
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,

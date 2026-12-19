@@ -1613,6 +1613,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A person's goal controls run in the order they were pressed: pause then
+  // resume must not arrive as resume then pause.
+  "chat.codexGoal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A feedback draft's preview is read when the user opens "View"; the
   // decision is a click that may send, so each one runs, in order.
   "chat.feedbackDraft.preview": { ...LATEST_SCHEDULING, poll: null },
