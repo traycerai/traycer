@@ -1,5 +1,5 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { hashAppQueryKey } from "../query-key-hash";
 
 function ownerMap(size: number, reverse: boolean): Record<string, number> {
@@ -26,13 +26,33 @@ it("hashes a short key with its object keys sorted", () => {
   expect(hashAppQueryKey(SHORT_KEY)).toBe(uncachedHash(SHORT_KEY));
 });
 
-it("gives a long key the same hash on every call as an uncached copy", () => {
-  const key = longKey();
+it("reuses a long key's hash without re-serializing the same array", () => {
+  const owners = ownerMap(200, true);
+  const key: QueryKey = ["indicators", "host", { owners, scope: "a" }];
+  const copyOwners = ownerMap(200, true);
+  const copy: QueryKey = [
+    "indicators",
+    "host",
+    { owners: copyOwners, scope: "a" },
+  ];
   const expected = uncachedHash(key);
+  const entriesSpy = vi.spyOn(Object, "entries");
 
-  expect(expected.length).toBeGreaterThanOrEqual(512);
-  expect(hashAppQueryKey(key)).toBe(expected);
-  expect(hashAppQueryKey(key)).toBe(expected);
+  try {
+    expect(expected.length).toBeGreaterThanOrEqual(512);
+    expect(hashAppQueryKey(key)).toBe(expected);
+    expect(hashAppQueryKey(key)).toBe(expected);
+    expect(
+      entriesSpy.mock.calls.filter(([value]) => value === owners),
+    ).toHaveLength(1);
+
+    expect(hashAppQueryKey(copy)).toBe(expected);
+    expect(
+      entriesSpy.mock.calls.filter(([value]) => value === copyOwners),
+    ).toHaveLength(1);
+  } finally {
+    entriesSpy.mockRestore();
+  }
 });
 
 it("hashes distinct arrays with equal contents the same, whatever the object key order", () => {
