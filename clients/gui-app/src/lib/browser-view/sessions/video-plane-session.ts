@@ -77,6 +77,8 @@ export interface VideoPlaneSession {
     source: MediaStream,
     metadata: VideoFrameCallbackMetadata | null,
   ) => boolean;
+  /** Withdraw this stream until its next usable frame or the playback deadline. */
+  readonly noteIncompatibleFrame: (source: MediaStream) => boolean;
   /** Retires the peer and resets round numbering for the next attachment. */
   readonly resetAttachment: () => void;
   /** Preserve pending signaling across a continued transport subscription. */
@@ -116,6 +118,7 @@ export function createVideoPlaneSession(options: {
   const { entry } = media;
   /** Local playback identity. An on-wire ID can outlive its decoded stream. */
   let liveRound: { readonly stream: MediaStream } | null = null;
+  let awaitingRecovery = false;
   let deadlineRound: number | null = null;
   let waitingForFirstFrame = false;
   let cancelDeadline: (() => void) | null = null;
@@ -174,9 +177,11 @@ export function createVideoPlaneSession(options: {
         deadlineRound = null;
         // Only a connected media path can establish a playback failure.
         // Before the path opens, let the broker try the relay.
-        entry.reportFailure(
-          waitingForFirstFrame ? "no-first-frame" : "connection-failed",
-        );
+        if (awaitingRecovery) entry.reportFailure("frames-stopped");
+        else
+          entry.reportFailure(
+            waitingForFirstFrame ? "no-first-frame" : "connection-failed",
+          );
       },
       deriveSpecDeadlineMs(
         VIEWER_CONTROL_PLANE_DEADLINES.firstFrame,
@@ -323,7 +328,9 @@ export function createVideoPlaneSession(options: {
     // A restart keeps its decoded source. A replacement (even at the same
     // signaling ID) gets its own first-frame gate and measurement window.
     if (snapshot.stream !== measuredStream) {
+      if (measuredStream !== null) clearDeadline();
       measuredStream = snapshot.stream;
+      awaitingRecovery = false;
       liveRound = null;
       pingSentAt = null;
       dataChannelRttMs = null;
@@ -377,6 +384,17 @@ export function createVideoPlaneSession(options: {
         sdpMLineIndex: frame.sdpMLineIndex,
       });
     },
+    noteIncompatibleFrame: (source) => {
+      if (closed || entry.getSnapshot().stream !== source) return false;
+      // Before first paint the startup deadline is already running. Later
+      // mismatches get one recovery window, even on a busy stream.
+      if (liveRound?.stream === source) {
+        liveRound = null;
+        awaitingRecovery = true;
+        publish();
+      }
+      return true;
+    },
     noteVideoFrame: (source, metadata) => {
       if (closed) return false;
       const snapshot = entry.getSnapshot();
@@ -393,6 +411,7 @@ export function createVideoPlaneSession(options: {
       // host's restart deadline. The latch keeps this idempotent.
       entry.reportFirstDecodedFrame();
       if (liveRound?.stream !== source) {
+        awaitingRecovery = false;
         liveRound = { stream: source };
         publish();
       }

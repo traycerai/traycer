@@ -67,6 +67,10 @@ import {
   screencastProfile,
 } from "@/lib/browser-view/sessions/screencast-profile";
 import {
+  decodedVideoGeometry,
+  type DecodedVideoGeometry,
+} from "@/lib/browser-view/sessions/decoded-video-geometry";
+import {
   createVideoPlaneSession,
   NO_VIDEO_VIEW,
   startPlayback,
@@ -484,7 +488,10 @@ export function useScreencastSession(
   // effect's own dependency array intentionally does not include either.
   const videoActiveRef = useRef(false);
   const videoDecodedRef = useRef(false);
-  const logicalViewportRef = useRef<ScreencastFrameSize | null>(null);
+  const geometryRef = useRef<DecodedVideoGeometry | null>(null);
+  const logicalViewportRef = useRef<ScreencastFrameSize | null | undefined>(
+    undefined,
+  );
   const videoGeometryRef = useRef<ScreencastFrameSize | null>(null);
   const inputHeldRef = useRef(false);
   // Loss can settle press waiters synchronously, before React commits the
@@ -742,6 +749,19 @@ export function useScreencastSession(
       });
     },
   );
+  const holdUnsafeVideo = useCallback(() => {
+    videoDecodedRef.current = false;
+    if (controller.captureMode() !== "video") return;
+    controller.setVideoGeometryBlocked(true);
+    inputHeldRef.current = true;
+    setPicture("retained");
+  }, [controller]);
+
+  const captureVideo = useCallback(() => {
+    const video = videoRef.current;
+    if (video !== null && geometryRef.current?.canSnapshot(video))
+      captureDormantSnapshotRef.current(video, videoActiveRef.current);
+  }, []);
   const onStreamStarted = useEffectEvent(() => options.onStreamStarted());
   const onStreamStopped = useEffectEvent((failure: string | null) =>
     options.onStreamStopped(failure),
@@ -761,7 +781,7 @@ export function useScreencastSession(
       onStreamStopped(null);
       return;
     }
-    logicalViewportRef.current = null;
+    logicalViewportRef.current = undefined;
     videoGeometryRef.current = null;
     onStreamStarted();
 
@@ -785,11 +805,6 @@ export function useScreencastSession(
       key: { hostId, sessionId, tabId },
       createPeer: createBrowserMediaPeer,
     });
-    const captureVideo = (): void => {
-      const video = videoRef.current;
-      if (video !== null)
-        captureDormantSnapshotRef.current(video, videoActiveRef.current);
-    };
     const videoPlane = createVideoPlaneSession({
       media,
       port: {
@@ -835,7 +850,13 @@ export function useScreencastSession(
       onChange: (next) => {
         if (!next.active) {
           captureVideo();
-          videoDecodedRef.current = false;
+          if (videoDecodedRef.current && next.media === null) {
+            videoDecodedRef.current = false;
+            if (controller.captureMode() === "video") {
+              controller.setVideoGeometryBlocked(true);
+              retirePicture("fallback");
+            }
+          } else if (videoDecodedRef.current) holdUnsafeVideo();
         }
         // The registry publishes channel changes even on a static picture.
         const transport: ScreencastInputTransport | null =
@@ -896,6 +917,8 @@ export function useScreencastSession(
       }
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
+        logicalViewportRef.current = undefined;
+        videoGeometryRef.current = null;
         attemptedVideo = false;
         invalidatePicture("stream");
         // Plane state cannot outlive the transport that established it: the
@@ -973,9 +996,19 @@ export function useScreencastSession(
         }
       } else {
         if (previousMode !== mode) videoGeometryRef.current = null;
-        if (videoDecodedRef.current) setPicture("current");
       }
       controller.setCaptureMode(mode);
+      if (mode === "video") {
+        geometryRef.current?.recheck();
+        if (videoDecodedRef.current) {
+          setPicture("current");
+          if (
+            logicalViewportRef.current !== null &&
+            logicalViewportRef.current !== undefined
+          )
+            patchStreamState({ paintedSize: logicalViewportRef.current });
+        }
+      }
       if (mode === "video") attemptedVideo = true;
       patchStreamState({ captureMode: mode });
     };
@@ -1022,6 +1055,7 @@ export function useScreencastSession(
       controller.noteViewportEpoch(frame.epoch);
       logicalViewportRef.current = frame.logicalViewport;
       patchStreamState({ logicalViewport: frame.logicalViewport });
+      geometryRef.current?.recheck();
     };
 
     const onServerFrame = (
@@ -1204,6 +1238,8 @@ export function useScreencastSession(
     client,
     controller,
     scope,
+    captureVideo,
+    holdUnsafeVideo,
     handoffTokenGeneration,
     hostId,
     hostUpdateRetries,
@@ -1279,23 +1315,38 @@ export function useScreencastSession(
     };
     // loadeddata supplies the first decoded frame even when the document is
     // hidden and presentation callbacks are paused.
-    const acceptDecodedFrame = (
-      metadata: VideoFrameCallbackMetadata | null,
-    ): void => {
-      if (!attached || !plane.noteVideoFrame(media, metadata)) return;
-      if (!videoDecodedRef.current && controller.captureMode() === "video")
-        setPicture("current");
-      videoDecodedRef.current = true;
-      if (controller.captureMode() === "video") {
-        const size = videoFrameGeometry(element, logicalViewportRef.current);
+    const geometry = decodedVideoGeometry({
+      video: element,
+      media,
+      plane,
+      viewport: () => logicalViewportRef.current,
+      onMismatch: holdUnsafeVideo,
+      onUsable: () => {
+        const newlyDecoded = !videoDecodedRef.current;
+        videoDecodedRef.current = true;
+        if (controller.captureMode() !== "video") return;
+        if (newlyDecoded) setPicture("current");
+        const size = videoFrameGeometry(
+          element,
+          logicalViewportRef.current ?? null,
+        );
         if (size !== null && !sameFrameSize(videoGeometryRef.current, size)) {
           videoGeometryRef.current = size;
           patchStreamState({ paintedSize: size });
         }
-      }
-    };
-    const noteFrame = (): void => {
-      acceptDecodedFrame(null);
+      },
+    });
+    geometryRef.current = geometry;
+    // Intrinsic dimensions may change before resize is delivered. Capture
+    // before both React handlers and the overlay's native wheel listener.
+    const removeInputGuard = guardVideoInput(
+      tileRef.current,
+      geometry.beforeInput,
+    );
+    const noteFrame = (): void => geometry.frame(null);
+    const resize = (): void => {
+      geometry.resize();
+      noteSize();
     };
     let frameHandle: number | null = null;
     // The metadata argument is the whole glass-to-glass measurement:
@@ -1304,7 +1355,7 @@ export function useScreencastSession(
     // what left `glassToGlassMs` null on every sample.
     const onDecodedFrame: VideoFrameRequestCallback = (_now, metadata) => {
       if (!attached) return;
-      acceptDecodedFrame(metadata);
+      geometry.frame(metadata);
       frameHandle = element.requestVideoFrameCallback(onDecodedFrame);
     };
     if (typeof element.requestVideoFrameCallback === "function") {
@@ -1317,7 +1368,7 @@ export function useScreencastSession(
     }
     element.addEventListener("loadeddata", noteFrame);
     element.addEventListener("loadedmetadata", noteSize);
-    element.addEventListener("resize", noteSize);
+    element.addEventListener("resize", resize);
     noteSize();
     startPlayback(element);
     return () => {
@@ -1326,16 +1377,20 @@ export function useScreencastSession(
       // clearing below (and, on a real unmount, DOM removal right after
       // this cleanup returns) is the deadline - the element still has its
       // last decoded frame right now.
-      captureDormantSnapshotRef.current(element, videoActiveRef.current);
+      if (geometry.canSnapshot(element))
+        captureDormantSnapshotRef.current(element, videoActiveRef.current);
+      removeInputGuard();
+      if (geometryRef.current === geometry) geometryRef.current = null;
+      element.style.removeProperty("opacity");
       if (frameHandle !== null) element.cancelVideoFrameCallback(frameHandle);
       element.removeEventListener("playing", noteFrame);
       element.removeEventListener("timeupdate", noteFrame);
       element.removeEventListener("loadeddata", noteFrame);
       element.removeEventListener("loadedmetadata", noteSize);
-      element.removeEventListener("resize", noteSize);
+      element.removeEventListener("resize", resize);
       element.srcObject = null;
     };
-  }, [controller, patchStreamState, videoView.media]);
+  }, [controller, holdUnsafeVideo, patchStreamState, videoView.media]);
 
   useEffect(() => {
     controller.setVisible(visible);
@@ -1495,6 +1550,12 @@ export function useScreencastSession(
     controller.setOpening(presentation.presentation === "opening");
     inputHeldRef.current = presentation.pageInputAccess !== "all";
     controller.setInputAccess(presentation.pageInputAccess);
+    // Release only once the compatible plane and its dimensions have committed.
+    if (
+      controller.captureMode() === "jpeg" ||
+      (videoView.active && videoDecodedRef.current)
+    )
+      controller.setVideoGeometryBlocked(false);
   });
   const canClaimFit = (): boolean =>
     signalingOpenRef.current &&
@@ -1627,6 +1688,23 @@ function screencastPresentation(
     pageInputAccess,
     inputRoute,
     awaitingOwnSize,
+  };
+}
+
+function guardVideoInput(
+  tile: HTMLElement | null,
+  check: () => void,
+): () => void {
+  const events = [
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "wheel",
+    "keydown",
+  ];
+  for (const event of events) tile?.addEventListener(event, check, true);
+  return () => {
+    for (const event of events) tile?.removeEventListener(event, check, true);
   };
 }
 

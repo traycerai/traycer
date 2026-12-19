@@ -489,6 +489,88 @@ describe("video plane session", () => {
     expect(plane.views.at(-1)).toEqual({ media: null, active: false });
   });
 
+  it("keeps pre-live incompatible frames from resetting the first-frame deadline", async () => {
+    const plane = setup();
+    plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
+    await settle();
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    openInputChannels(plane);
+    vi.advanceTimersByTime(10_000);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    vi.advanceTimersByTime(4_999);
+    expect(plane.states).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    expect(plane.states).toEqual([
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "no-first-frame",
+        detail: null,
+      },
+    ]);
+  });
+
+  it("fails an incompatible live source as frames-stopped at its original bound", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: false });
+    vi.advanceTimersByTime(10_000);
+    plane.session.noteIncompatibleFrame(plane.stream);
+    vi.advanceTimersByTime(5_000);
+
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "frames-stopped",
+        detail: null,
+      },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("restores on one good frame and clears the fallback while idle", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: false });
+    expect(plane.session.noteVideoFrame(plane.stream, null)).toBe(true);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: true });
+    vi.advanceTimersByTime(60_000);
+    await settle();
+
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: true });
+  });
+
+  it("ignores incompatible frames from a replaced stream", async () => {
+    const plane = setup();
+    await goLive(plane, 3);
+
+    plane.session.handleServerFrame(offerFrame(3, "restart-sdp"));
+    await settle();
+    const replacement = fakeStream("replacement-track");
+    plane.peers[0]?.handlers.onStream(replacement);
+    expect(plane.session.noteVideoFrame(replacement, null)).toBe(true);
+    plane.session.noteIncompatibleFrame(plane.stream);
+
+    expect(plane.views.at(-1)).toEqual({ media: replacement, active: true });
+    vi.advanceTimersByTime(15_000);
+    expect(plane.states).toEqual([
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: replacement, active: true });
+  });
+
   it("clears published stats when JPEG retires a round with a stats read in flight", async () => {
     const plane = setup();
     const statsRead = Promise.withResolvers<RTCStatsReport>();

@@ -586,6 +586,7 @@ export interface ScreencastController {
   readonly noteStreamDetached: () => void;
   /** A cold opening can take early typing, but has no surface for a finger. */
   readonly setOpening: (opening: boolean) => void;
+  readonly setVideoGeometryBlocked: (blocked: boolean) => void;
   readonly setInputAccess: (access: ScreencastInputAccess) => void;
   readonly noteCompositionCapability: (frame: CompositionCapability) => void;
   readonly noteTextFocus: (frame: TextFocus) => void;
@@ -7379,6 +7380,31 @@ export function createScreencastController(options: {
     return true;
   };
 
+  // A media event can invalidate the surface before React commits its hold.
+  // Keep that veto independent of the latest presentation and transport.
+  let geometryBlocked = false;
+  let requestedAccess: ScreencastInputAccess = "all";
+  const syncAccess = (): void => {
+    const access =
+      geometryBlocked && requestedAccess === "all"
+        ? "navigation"
+        : requestedAccess;
+    if (inputAccess === access) return;
+    inputAccess = access;
+    if (access !== "all") endMomentum();
+    if (
+      access !== "all" &&
+      settleTyping({ kind: "retire", why: { kind: "access" } })
+    )
+      tellTypingDropped();
+    if (access === "none") {
+      publishFieldInput();
+      return;
+    }
+    if (access === "navigation" && hasQueuedNavigation()) leaveTypingBehind();
+    settleTyping({ kind: "release" });
+  };
+
   return {
     activeArmEpoch: () => activeArmEpoch,
     desiredArmEpoch: () => desiredArmEpoch,
@@ -7539,20 +7565,28 @@ export function createScreencastController(options: {
       opening = value;
     },
     setInputAccess: (access) => {
-      if (inputAccess === access) return;
-      inputAccess = access;
-      if (access !== "all") endMomentum();
-      if (
-        access !== "all" &&
-        settleTyping({ kind: "retire", why: { kind: "access" } })
-      )
-        tellTypingDropped();
-      if (access === "none") {
-        publishFieldInput();
-        return;
+      requestedAccess = access;
+      syncAccess();
+    },
+    setVideoGeometryBlocked: (blocked) => {
+      if (geometryBlocked === blocked) return;
+      geometryBlocked = blocked;
+      if (blocked) {
+        moveInput.cancel();
+        wheelInput.cancel();
+        // Do not replay a press from a picture we can no longer trust.
+        // Retire unsent starts before cancelling contacts already on the wire.
+        dropHeldInput(
+          (entry) =>
+            entry.kind === "touch" ||
+            entry.kind === "tap" ||
+            entry.kind === "pointer" ||
+            entry.kind === "wheel",
+        );
+        abandonPointers();
+        clearTouchGestures();
       }
-      if (access === "navigation" && hasQueuedNavigation()) leaveTypingBehind();
-      settleTyping({ kind: "release" });
+      syncAccess();
     },
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
