@@ -203,6 +203,22 @@ export function FileArtifactViewer(props: {
       retry: false,
     }),
   );
+  // Under a guard, a press reads the whole file through its own tile's
+  // reader, never joining a read another press started: that press's tile
+  // may have closed, ending its reader's reads with it. What is read is kept
+  // for the next press.
+  const readWholeFile = async (): Promise<Blob> => {
+    if (props.guard === null) return queryClient.fetchQuery(fullBlobOptions);
+    const kept = queryClient.getQueryData(fullBlobOptions.queryKey);
+    if (kept !== undefined) return kept;
+    const blob = await readArtifactBlob(
+      content,
+      props.readSpan,
+      new AbortController().signal,
+    );
+    queryClient.setQueryData(fullBlobOptions.queryKey, blob);
+    return blob;
+  };
   const cloudDownload = useCloudDownload({
     hostId: props.hostId,
     epicId: props.epicId,
@@ -230,7 +246,7 @@ export function FileArtifactViewer(props: {
       const blob =
         query.data?.size === object.byteLength
           ? query.data
-          : await queryClient.fetchQuery(fullBlobOptions);
+          : await readWholeFile();
       // Bytes, even ones already read, are not saved once what the press
       // was for has ended.
       if (props.guard?.holds(object.sha256) === false)

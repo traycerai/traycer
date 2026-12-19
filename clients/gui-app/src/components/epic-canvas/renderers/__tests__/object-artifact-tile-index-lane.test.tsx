@@ -6,7 +6,14 @@
  * and confirmation-loss behaviour is covered with the resolver itself, in
  * `use-stable-outside-reference-resolver-index-lane.test.tsx`.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -105,6 +112,7 @@ const mocks = vi.hoisted(() => ({
   frameMounts: 0,
   // The file's version history on the tile's host: which version is current.
   fileVersionsPage: null as EpicListFileArtifactVersionsResponse | null,
+  downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
@@ -156,6 +164,10 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }),
   };
 });
+vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
+  downloadBlobToDevice: mocks.downloadBlobToDevice,
+}));
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
   useFrameCommentsEnabled: () => true,
 }));
@@ -242,7 +254,11 @@ const gates = new Map<
 let rig: IndexLaneRig;
 
 function base64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
+  // In chunks: spreading a large array into one call overflows the stack.
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 8192)
+    binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return btoa(binary);
 }
 
 function bytesOf(sha256: string): Uint8Array {
@@ -493,15 +509,17 @@ function mountTile(node: EpicArtifactRef): {
   return { show: (next) => view.rerender(tree(next)) };
 }
 
-/** Tiles of one task side by side; `close` takes one away by its instance. */
+/** Tiles of one task side by side; the session stays open as they come and go. */
 function mountTiles(nodes: readonly EpicArtifactRef[]): {
   readonly close: (instanceId: string) => void;
+  readonly open: (node: EpicArtifactRef) => void;
 } {
-  const tree = (open: readonly EpicArtifactRef[]) => (
+  let shown = nodes;
+  const tree = () => (
     <rig.Wrapper>
       <WhenSessionOpen>
         <TabHostContext.Provider value="host-tile">
-          {open.map((node) => (
+          {shown.map((node) => (
             <ObjectArtifactTile
               key={node.instanceId}
               node={node}
@@ -512,10 +530,16 @@ function mountTiles(nodes: readonly EpicArtifactRef[]): {
       </WhenSessionOpen>
     </rig.Wrapper>
   );
-  const view = render(tree(nodes));
+  const view = render(tree());
   return {
-    close: (instanceId) =>
-      view.rerender(tree(nodes.filter((n) => n.instanceId !== instanceId))),
+    close: (instanceId) => {
+      shown = shown.filter((n) => n.instanceId !== instanceId);
+      view.rerender(tree());
+    },
+    open: (node) => {
+      shown = [...shown, node];
+      view.rerender(tree());
+    },
   };
 }
 
@@ -681,6 +705,8 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     mocks.frameMounts = 0;
     mocks.sandboxProps = [];
     mocks.openPageLink = null;
+    mocks.downloadBlobToDevice.mockReset();
+    mocks.downloadBlobToDevice.mockResolvedValue(undefined);
     sessionReads.length = 0;
     payloads.clear();
     payloads.set(OUTSIDE_SHA, CONTENT);
@@ -905,6 +931,45 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     // Y's read was asked for twice: once joined to X's job, which X's answer
     // withdrew, and once of its own.
     expect(pageReads()).toHaveLength(4);
+  });
+
+  it("saves the whole file for a press on a reopened tile without joining the full read a closed tile's press left out", async () => {
+    const BIG_SHA = "e".repeat(64);
+    const BIG_BYTES = new Uint8Array(150_000).fill(65);
+    payloads.set(BIG_SHA, BIG_BYTES);
+    rig.lane.upsert([
+      notesEntry({
+        refs: "object",
+        object: objectRef(BIG_SHA, "text/plain", "published"),
+      }),
+    ]);
+    const tiles = mountTiles([{ ...FILE_NODE, instanceId: "first" }]);
+    await screen.findByText(/AAAA/);
+    const held = holdReadsOf(BIG_SHA);
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await held.received;
+    // Only that press's read waits; later reads of the object go through.
+    gates.delete(BIG_SHA);
+    const reads = sessionReads.filter((r) => r.sha256 === BIG_SHA).length;
+
+    tiles.close("first");
+    tiles.open({ ...FILE_NODE, instanceId: "second" });
+    await screen.findByText(/AAAA/);
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    await waitFor(() => {
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1);
+    });
+    held.open();
+    expect(mocks.downloadBlobToDevice.mock.calls[0][0].size).toBe(
+      BIG_BYTES.length,
+    );
+    expect(screen.queryByText("Couldn't save this file. Please retry.")).toBe(
+      null,
+    );
+    expect(
+      sessionReads.filter((r) => r.sha256 === BIG_SHA).length,
+    ).toBeGreaterThan(reads);
   });
 
   it("delivers a late read of an object the new head still names", async () => {
