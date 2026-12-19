@@ -3,108 +3,12 @@ import {
   buildMoveOverview,
   folderKeyOf,
   INITIAL_MOVE_CHOICES,
+  type MoveChoices,
   type MoveInputs,
+  type SourceComputer,
+  type TargetComputer,
 } from "../task-move-overview";
-
-const LAPTOP = "host-laptop";
-const MINI = "host-mini";
-
-const INPUTS: MoveInputs = {
-  teamName: "Acme Platform",
-  environmentId: "env-acme",
-  chats: [
-    {
-      chatId: "c-api",
-      title: "Find the p99 regression",
-      hostId: LAPTOP,
-      isPrivate: false,
-      providerId: null,
-    },
-    {
-      chatId: "c-notes",
-      title: "Write the summary",
-      hostId: LAPTOP,
-      isPrivate: false,
-      providerId: null,
-    },
-    {
-      chatId: "c-pool",
-      title: "Compare pool sizes",
-      hostId: MINI,
-      isPrivate: false,
-      providerId: null,
-    },
-    {
-      chatId: "c-scratch",
-      title: "Flame graph scratch",
-      hostId: LAPTOP,
-      isPrivate: true,
-      providerId: null,
-    },
-  ],
-  sources: [
-    {
-      hostId: LAPTOP,
-      label: "MacBook Pro",
-      state: "ok",
-      facts: {
-        chats: [
-          { chatId: "c-api", busy: false, folderPaths: ["/code/checkout-api"] },
-          {
-            chatId: "c-notes",
-            busy: false,
-            folderPaths: ["/code/latency-notes"],
-          },
-          {
-            chatId: "c-scratch",
-            busy: false,
-            folderPaths: ["/code/checkout-api"],
-          },
-        ],
-        folders: [
-          {
-            folderPath: "/code/checkout-api",
-            repo: { owner: "acme", repo: "checkout-api" },
-            branch: "fix/p99",
-            unpushedCommits: 3,
-            editedFiles: 4,
-            newFiles: 2,
-            limits: [],
-          },
-          {
-            folderPath: "/code/latency-notes",
-            repo: null,
-            branch: null,
-            unpushedCommits: 0,
-            editedFiles: 0,
-            newFiles: 0,
-            limits: [],
-          },
-        ],
-      },
-    },
-    { hostId: MINI, label: "Mac mini", state: "off" },
-  ],
-  targets: [
-    {
-      hostId: "host-box",
-      label: "build-box-01",
-      sandbox: false,
-      clonePaths: new Map([["acme/checkout-api", "/srv/code/checkout-api"]]),
-      providerIds: null,
-    },
-  ],
-  teamHostIds: new Set(["host-box"]),
-  preview: {
-    refusals: [],
-    losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
-    blockingChats: [],
-    stayingChats: 1,
-    attachmentBytes: 0,
-    repos: [{ repo: { owner: "acme", repo: "checkout-api" }, covered: true }],
-  },
-  names: new Map([["user-priya", "priya@contoso.com"]]),
-};
+import { INPUTS, LAPTOP } from "./task-move-fixtures";
 
 describe("buildMoveOverview", () => {
   it("holds the plan until every choice is answered, then sends exactly those answers", () => {
@@ -147,5 +51,472 @@ describe("buildMoveOverview", () => {
       ],
       bringUnpushedWork: true,
     });
+  });
+});
+
+const API_KEY = folderKeyOf(LAPTOP, "/code/checkout-api");
+const NOTES_KEY = folderKeyOf(LAPTOP, "/code/latency-notes");
+
+const ANSWERED: MoveChoices = {
+  ...INITIAL_MOVE_CHOICES,
+  offline: { "c-pool": "leave" },
+  folders: { [NOTES_KEY]: "bring" },
+};
+
+function withPreview(
+  preview: Partial<NonNullable<MoveInputs["preview"]>>,
+): MoveInputs {
+  if (INPUTS.preview === null) throw new Error("expected a preview");
+  return { ...INPUTS, preview: { ...INPUTS.preview, ...preview } };
+}
+
+function laptopOk(): Extract<SourceComputer, { state: "ok" }> {
+  const laptop = INPUTS.sources.find((source) => source.hostId === LAPTOP);
+  if (laptop?.state !== "ok") throw new Error("expected the laptop facts");
+  return laptop;
+}
+
+function withFolder(
+  folderPath: string,
+  change: Partial<
+    Extract<SourceComputer, { state: "ok" }>["facts"]["folders"][number]
+  >,
+): MoveInputs {
+  const laptop = laptopOk();
+  return {
+    ...INPUTS,
+    sources: [
+      {
+        ...laptop,
+        facts: {
+          ...laptop.facts,
+          folders: laptop.facts.folders.map((folder) =>
+            folder.folderPath === folderPath
+              ? { ...folder, ...change }
+              : folder,
+          ),
+        },
+      },
+      ...INPUTS.sources.filter((source) => source.hostId !== LAPTOP),
+    ],
+  };
+}
+
+describe("buildMoveOverview plan fields", () => {
+  it("sends a switched-off computer's chat in cloudCopyChatIds when synced, in leaveChatIds when left", () => {
+    const synced = buildMoveOverview(INPUTS, {
+      ...ANSWERED,
+      offline: { "c-pool": "sync" },
+    });
+    expect(synced.plan?.cloudCopyChatIds).toEqual(["c-pool"]);
+    expect(synced.plan?.leaveChatIds).toEqual([]);
+
+    const left = buildMoveOverview(INPUTS, ANSWERED);
+    expect(left.plan?.cloudCopyChatIds).toEqual([]);
+    expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
+  });
+
+  it("moves every chat of an outdated computer from its synced copy, with a note and no choice", () => {
+    const outdated: MoveInputs = {
+      ...INPUTS,
+      sources: [
+        { hostId: LAPTOP, label: "MacBook Pro", state: "outdated" },
+        ...INPUTS.sources.filter((source) => source.hostId !== LAPTOP),
+      ],
+    };
+    const overview = buildMoveOverview(outdated, ANSWERED);
+    expect(overview.choices.map((row) => row.kind)).toEqual(["offline-agent"]);
+    expect(overview.notes).toContain(
+      "MacBook Pro needs an update to take part. Its 2 agents move from the last synced copy.",
+    );
+    expect(overview.plan?.cloudCopyChatIds).toEqual(
+      expect.arrayContaining(["c-api", "c-notes"]),
+    );
+  });
+
+  it("sends a ticked private agent in privateChatIds and leaves the others out", () => {
+    const plan = buildMoveOverview(INPUTS, {
+      ...ANSWERED,
+      privateTicked: new Set(["c-scratch"]),
+    }).plan;
+    expect(plan?.privateChatIds).toEqual(["c-scratch"]);
+    expect(buildMoveOverview(INPUTS, ANSWERED).plan?.privateChatIds).toEqual(
+      [],
+    );
+  });
+
+  it("sends bring false for a repo the team connection does not cover, without a question", () => {
+    const uncovered = withPreview({
+      repos: [
+        { repo: { owner: "acme", repo: "checkout-api" }, covered: false },
+      ],
+    });
+    const overview = buildMoveOverview(uncovered, ANSWERED);
+    expect(overview.choices.map((row) => row.kind)).toEqual([
+      "no-remote",
+      "offline-agent",
+    ]);
+    expect(overview.plan?.folders[0]).toMatchObject({
+      folderPath: "/code/checkout-api",
+      bring: false,
+    });
+    expect(overview.notes).toContain(
+      "Acme Platform's GitHub connection does not include acme/checkout-api. Its agents move without its code.",
+    );
+  });
+
+  it("sends the unpushed-work tick as bringUnpushedWork", () => {
+    const off = buildMoveOverview(INPUTS, {
+      ...ANSWERED,
+      bringUnpushedWork: false,
+    });
+    expect(off.plan?.bringUnpushedWork).toBe(false);
+    expect(off.unpushed?.sub).toContain("stay on MacBook Pro");
+  });
+});
+
+describe("buildMoveOverview questions", () => {
+  const physical: TargetComputer = {
+    hostId: "host-desk",
+    label: "desk-01",
+    sandbox: false,
+    clonePaths: new Map(),
+    providerIds: null,
+  };
+  const sandbox: TargetComputer = {
+    hostId: "host-sbx",
+    label: "Team sandbox",
+    sandbox: true,
+    clonePaths: null,
+    providerIds: null,
+  };
+
+  it("asks for a repo a physical target lacks, offering the team sandbox and 'without code'", () => {
+    const overview = buildMoveOverview(
+      { ...INPUTS, targets: [physical, sandbox] },
+      { ...ANSWERED, targetHostId: "host-desk" },
+    );
+    const missing = overview.choices.find((row) => row.kind === "repo-missing");
+    expect(missing).toMatchObject({
+      kind: "repo-missing",
+      folderKey: API_KEY,
+      sandbox: { hostId: "host-sbx", label: "Team sandbox" },
+      answer: null,
+    });
+    expect(overview.plan).toBeNull();
+
+    const answered = buildMoveOverview(
+      { ...INPUTS, targets: [physical, sandbox] },
+      {
+        ...ANSWERED,
+        targetHostId: "host-desk",
+        folders: { ...ANSWERED.folders, [API_KEY]: "leave" },
+      },
+    );
+    expect(answered.plan?.folders[0]?.bring).toBe(false);
+  });
+
+  it("asks about a busy folder only while its unpushed work is ticked", () => {
+    const busy = withFolder("/code/checkout-api", {
+      limits: ["operation-in-progress"],
+    });
+    const asked = buildMoveOverview(busy, ANSWERED);
+    expect(asked.choices.map((row) => row.kind)).toContain("folder-busy");
+    expect(asked.plan).toBeNull();
+
+    const unticked = buildMoveOverview(busy, {
+      ...ANSWERED,
+      bringUnpushedWork: false,
+    });
+    expect(unticked.choices.map((row) => row.kind)).not.toContain(
+      "folder-busy",
+    );
+
+    const left = buildMoveOverview(busy, {
+      ...ANSWERED,
+      folders: { ...ANSWERED.folders, [API_KEY]: "leave" },
+    });
+    expect(left.plan?.folders[0]?.bring).toBe(false);
+  });
+
+  it("says a provider the target has no account for will ask for a model, and nothing when accounts are unread", () => {
+    const withProviders = (
+      providerIds: ReadonlySet<string> | null,
+    ): MoveInputs => ({
+      ...INPUTS,
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-api" ? { ...chat, providerId: "codex" } : chat,
+      ),
+      targets: INPUTS.targets.map((target) => ({ ...target, providerIds })),
+    });
+    expect(
+      buildMoveOverview(withProviders(new Set(["claude"])), ANSWERED).notes,
+    ).toContain(
+      "Find the p99 regression will ask for a model on its next message.",
+    );
+    expect(buildMoveOverview(withProviders(null), ANSWERED).notes).toEqual([]);
+  });
+});
+
+describe("buildMoveOverview blockers", () => {
+  it("turns refusal codes into sentences, an unknown one into the generic line, and holds the plan", () => {
+    const overview = buildMoveOverview(
+      withPreview({ refusals: ["PLAN_REQUIRED", "UNKNOWN"] }),
+      ANSWERED,
+    );
+    expect(overview.blockers).toEqual([
+      "Acme Platform needs a paid plan to take this task.",
+      "This task can't be moved right now.",
+    ]);
+    expect(overview.plan).toBeNull();
+  });
+
+  it("blocks on a shared agent whose history is too large, and not on a private one", () => {
+    const large = withPreview({
+      blockingChats: [
+        { chatId: "c-api", reason: "too-large", historyBytes: 38_000_000 },
+      ],
+    });
+    const overview = buildMoveOverview(large, ANSWERED);
+    expect(overview.blockers).toEqual([
+      "Find the p99 regression (38 MB): its history is too large to move. Delete it or make it private, then move.",
+    ]);
+    expect(overview.plan).toBeNull();
+
+    const privateLarge = withPreview({
+      blockingChats: [
+        { chatId: "c-scratch", reason: "too-large", historyBytes: 38_000_000 },
+      ],
+    });
+    const unticked = buildMoveOverview(privateLarge, ANSWERED);
+    expect(unticked.blockers).toEqual([]);
+    expect(unticked.staysWithYou?.privateAgents[0]?.refusal).toBe(
+      "Its history is too large to move (38 MB).",
+    );
+  });
+
+  it("names the switched-off computer of a never-synced agent and the computer that keeps an earlier copy", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        blockingChats: [
+          { chatId: "c-pool", reason: "no-synced-copy" },
+          { chatId: "c-api", reason: "kept-copy-on-target" },
+        ],
+      }),
+      { ...ANSWERED, offline: { "c-pool": "sync" } },
+    );
+    expect(overview.blockers).toEqual([
+      "Compare pool sizes has never been synced. Turn Mac mini on, or leave the agent with you.",
+      "build-box-01 still keeps an earlier copy of Find the p99 regression. Pick another computer, or try again later.",
+    ]);
+  });
+
+  it("blocks when no team computer is on, and names a team that loses access by its environment label", () => {
+    const overview = buildMoveOverview(
+      {
+        ...withPreview({
+          losesAccess: [{ kind: "team", environmentId: "env-north" }],
+        }),
+        targets: [],
+        names: new Map([["env-north", "Northwind"]]),
+      },
+      ANSWERED,
+    );
+    expect(overview.blockers).toEqual([
+      "None of Acme Platform's computers is on. Turn one on, then move.",
+    ]);
+    expect(overview.losesAccess).toBe("Northwind");
+    expect(overview.draftPlan).toBeNull();
+  });
+});
+
+describe("buildMoveOverview for a team's task", () => {
+  const person: MoveInputs = {
+    ...withPreview({
+      repos: [
+        { repo: { owner: "acme", repo: "checkout-api" }, covered: false },
+      ],
+    }),
+    direction: "team-to-person",
+    teamName: "Personal",
+    environmentId: "env-me",
+  };
+
+  it("moves it to the person who accepts, with their own access deciding the code", () => {
+    const overview = buildMoveOverview(person, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: { [NOTES_KEY]: "bring" },
+    });
+    // A team computer that is off asks nothing: its agent moves from its
+    // last synced copy.
+    expect(overview.choicesLeft).toBe(0);
+    expect(overview.plan?.to).toEqual({ kind: "personal" });
+    expect(overview.plan?.cloudCopyChatIds).toEqual(["c-pool"]);
+    // The team's GitHub connection says nothing about the person's clone.
+    expect(overview.plan?.folders[0]?.bring).toBe(true);
+    expect(overview.goesTo).toBe(
+      "Personal. You own the task and pay from now on.",
+    );
+    expect(overview.notes).toContain(
+      "Mac mini’s agent moves from its last synced copy.",
+    );
+    expect(overview.moveLabel).toBe("Move to Personal");
+  });
+
+  it("moves a member's computer it cannot reach from its synced copy, and asks the target team's coverage for team to team", () => {
+    const teamToTeam: MoveInputs = {
+      ...withPreview({
+        repos: [
+          { repo: { owner: "acme", repo: "checkout-api" }, covered: false },
+        ],
+      }),
+      direction: "team-to-team",
+      sources: [
+        laptopOk(),
+        {
+          hostId: "host-dana",
+          label: "Dana Whitfield",
+          state: "off",
+        },
+      ],
+      chats: [
+        ...INPUTS.chats,
+        {
+          chatId: "c-dana",
+          title: "Dana's profiling",
+          hostId: "host-dana",
+          isPrivate: false,
+          providerId: null,
+          parentChatId: null,
+        },
+      ],
+    };
+    const overview = buildMoveOverview(teamToTeam, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: { [NOTES_KEY]: "bring" },
+    });
+    expect(overview.plan?.cloudCopyChatIds).toEqual(["c-dana"]);
+    expect(overview.plan?.to).toEqual({
+      kind: "team",
+      environmentId: "env-acme",
+    });
+    expect(overview.plan?.folders[0]?.bring).toBe(false);
+    expect(overview.notes).toEqual(
+      expect.arrayContaining([
+        "Dana Whitfield’s agent moves from its last synced copy.",
+        "Acme Platform's GitHub connection does not include acme/checkout-api. Its agents move without its code.",
+      ]),
+    );
+  });
+});
+
+describe("buildMoveOverview details", () => {
+  it("moves a ticked private agent with its sub-agents and counts them", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          chatId: "c-scratch-child",
+          title: "Scratch helper",
+          hostId: LAPTOP,
+          isPrivate: true,
+          providerId: null,
+          parentChatId: "c-scratch",
+        },
+      ],
+    };
+    const unticked = buildMoveOverview(inputs, ANSWERED);
+    expect(unticked.staysWithYou?.value).toBe(
+      "2 private agents and Compare pool sizes",
+    );
+    expect(unticked.staysWithYou?.privateAgents).toEqual([
+      {
+        chatId: "c-scratch",
+        title: "Flame graph scratch and its 1 sub-agent",
+        ticked: false,
+        refusal: null,
+      },
+    ]);
+    const ticked = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      privateTicked: new Set(["c-scratch"]),
+    });
+    expect(ticked.comesAlong).toBe("4 agents and their 2 folders");
+    expect(ticked.plan?.privateChatIds).toEqual(["c-scratch"]);
+  });
+
+  it("names a folder whose unpushed work could not be checked, and keeps the tick for it", () => {
+    const inputs = withFolder("/code/checkout-api", {
+      unpushedCommits: 0,
+      editedFiles: 0,
+      newFiles: 0,
+      limits: ["not-checked"],
+    });
+    const overview = buildMoveOverview(inputs, ANSWERED);
+    expect(overview.notes).toContain(
+      "checkout-api could not be checked for unpushed work.",
+    );
+    expect(overview.unpushed).toEqual({
+      label: "Bring my unpushed work",
+      sub: "Anything unpushed in checkout-api. Only build-box-01 can open it. Deleted once applied.",
+    });
+  });
+});
+
+describe("buildMoveOverview trees, as the server decides them by their top agent", () => {
+  const sub = (
+    chatId: string,
+    parentChatId: string,
+    isPrivate: boolean,
+  ): MoveInputs["chats"][number] => ({
+    chatId,
+    title: chatId,
+    hostId: LAPTOP,
+    isPrivate,
+    providerId: null,
+    parentChatId,
+  });
+
+  it("brings a shared agent's private sub-agent and says the team will see it; keeps an unticked private agent's shared sub-agent", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        sub("c-api-private", "c-api", true),
+        sub("c-scratch-shared", "c-scratch", false),
+      ],
+    };
+    const overview = buildMoveOverview(inputs, ANSWERED);
+    expect(overview.notes).toContain(
+      "1 private sub-agent of shared agents comes along. The team will see it.",
+    );
+    // c-api, its private sub-agent and c-notes; c-scratch's tree stays.
+    expect(overview.comesAlong).toBe("3 agents and their 2 folders");
+    expect(
+      overview.staysWithYou?.privateAgents.map((row) => row.title),
+    ).toEqual(["Flame graph scratch and its 1 sub-agent"]);
+  });
+
+  it("answers a switched-off computer once per tree, and moves the whole tree from its synced copy", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        { ...sub("c-pool-child", "c-pool", false), hostId: "host-mini" },
+      ],
+    };
+    const asked = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    expect(
+      asked.choices.filter((row) => row.kind === "offline-agent"),
+    ).toHaveLength(1);
+    const synced = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      offline: { "c-pool": "sync" },
+    });
+    expect(synced.plan?.cloudCopyChatIds).toEqual(["c-pool"]);
+    const left = buildMoveOverview(inputs, ANSWERED);
+    expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
+    expect(left.comesAlong).toBe("2 agents and their 2 folders");
   });
 });

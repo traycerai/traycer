@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -750,6 +751,25 @@ describe("a task's Labels submenu", () => {
         .getByRole("menuitemcheckbox", { name: "Mine" })
         .hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("stands a disabled 'Labels · This task is moving' in place of the submenu while the task moves", () => {
+    ownAndOthers();
+    useTaskMoveDialogStore.getState().setFrozenTask("task-1", {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    try {
+      renderMenu(true);
+      const item = screen.getByRole("menuitem", {
+        name: "Labels · This task is moving",
+      });
+      expect(item.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.queryByRole("menu", { name: /Labels/ })).toBeNull();
+    } finally {
+      useTaskMoveDialogStore.getState().setFrozenTask("task-1", null);
+    }
   });
 
   it("draws the same panel in the dropdown", async () => {

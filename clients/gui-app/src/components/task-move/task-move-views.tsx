@@ -79,7 +79,10 @@ export interface TaskMoveOverviewActions {
 
 export function TaskMoveOverviewView(props: {
   readonly taskTitle: string;
+  /** Where it goes: a team's name, or "Personal" with `toPerson`. */
   readonly teamName: string;
+  /** The person taking a team's task, onto their own computer. */
+  readonly toPerson: boolean;
   /** `null` while the overview is still checking. */
   readonly overview: MoveOverview | null;
   readonly bringUnpushedWork: boolean;
@@ -96,8 +99,9 @@ export function TaskMoveOverviewView(props: {
           Move “{props.taskTitle}” to {teamName}
         </DialogTitle>
         <DialogDescription>
-          {teamName} will own this task. Its agents move to a team computer and
-          carry on from where they are.
+          {props.toPerson
+            ? "You will own this task. Its agents move to your computer and carry on from where they are."
+            : `${teamName} will own this task. Its agents move to a team computer and carry on from where they are.`}
         </DialogDescription>
       </DialogHeader>
       <div
@@ -378,7 +382,7 @@ function ChoiceRow(props: {
               <RadioOption
                 value="sandbox"
                 label={`Use ${row.sandbox.label}`}
-                sub="It clones the repo, and uses team credits while awake."
+                sub={row.sandbox.sub}
               />
             )}
             <RadioOption
@@ -453,7 +457,7 @@ function RadioOption(props: {
 }
 
 /** A tick or a radio with its name and one grey line under it. */
-function LabelledControl(props: {
+export function LabelledControl(props: {
   readonly label: string;
   readonly sub: string | null;
   readonly testId: string | undefined;
@@ -504,7 +508,7 @@ function ChangeButton({
 }
 
 /** One line of the overview: grey label, what it says, an action. */
-function OverviewRow(props: {
+export function OverviewRow(props: {
   readonly label: string;
   readonly action: ReactNode;
   readonly children: ReactNode;
@@ -532,7 +536,7 @@ function SubRow(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function Sub(props: { readonly children: ReactNode }): ReactNode {
+export function Sub(props: { readonly children: ReactNode }): ReactNode {
   return (
     <span className="block text-ui-xs text-muted-foreground">
       {props.children}

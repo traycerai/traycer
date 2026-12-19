@@ -1,24 +1,61 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
+  surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  nudge: vi.fn(),
+  hostRequest: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
   toast: Object.assign(harness.toast, { error: vi.fn() }),
 }));
 
-vi.mock("@/hooks/task-move/use-task-move-progress", () => ({
+vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-progress")
+  >()),
   useTaskMove: () => harness.move,
-  useTaskMoveFreeze: () => null,
-  useTaskMoveNudge: () => () => undefined,
-  useTaskMoveSurroundings: (): TaskMoveSurroundings => ({
+  useTaskMoveNudge: () => harness.nudge,
+  useTaskMoveSurroundings: () => harness.surroundings,
+  swapMovedTaskTabs: () => false,
+}));
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+}));
+
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
+  resolveNamedHostClient: () => ({ request: harness.hostRequest }),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => "user-me",
+}));
+
+const { TaskMoveHiddenBar, TaskMoveLayer } =
+  await import("../task-move-moving");
+
+const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
+
+function surroundingsOf(
+  overrides: Partial<TaskMoveSurroundings>,
+): TaskMoveSurroundings {
+  return {
     toName: "Acme",
     agentTitles: new Map([["chat-1", "Find the p99 regression"]]),
     agentHosts: new Map([["chat-1", "host-laptop"]]),
@@ -27,21 +64,14 @@ vi.mock("@/hooks/task-move/use-task-move-progress", () => ({
     names: new Map(),
     viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
     plan: null,
-  }),
-  swapMovedTaskTabs: () => false,
-}));
+    ...overrides,
+  };
+}
 
-vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
-  useTaskMoveSendMutation: () => ({ mutate: vi.fn(), isPending: false }),
-}));
-
-vi.mock("@/lib/host", () => ({ useHostBinding: () => null }));
-
-const { TaskMoveLayer } = await import("../task-move-moving");
-
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
-
-function moveIn(state: TaskMove["state"]): TaskMove {
+function moveIn(
+  state: TaskMove["state"],
+  overrides: Partial<TaskMove>,
+): TaskMove {
   return {
     moveId: MOVE_ID,
     from: { kind: "personal", userId: "user-me" },
@@ -53,37 +83,59 @@ function moveIn(state: TaskMove["state"]): TaskMove {
       { chatId: "chat-1", state: state === "done" ? "rekeyed" : "pending" },
     ],
     folders: [],
+    ...overrides,
   };
 }
+
+function tree(queryClient: QueryClient): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <div>
+        <div data-epic-shell-root="true" />
+        <TaskMoveHiddenBar epicId="task-1" />
+        <TaskMoveLayer epicId="task-1" />
+      </div>
+    </QueryClientProvider>
+  );
+}
+
+let queryClient: QueryClient;
 
 function mount(): () => void {
-  const queryClient = new QueryClient();
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <TaskMoveLayer epicId="task-1" />
-    </QueryClientProvider>,
-  );
-  return () => {
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskMoveLayer epicId="task-1" />
-      </QueryClientProvider>,
-    );
-  };
+  const view = render(tree(queryClient));
+  return () => view.rerender(tree(queryClient));
 }
 
-beforeEach(() => {
-  useTaskMoveDialogStore.setState(
-    useTaskMoveDialogStore.getInitialState(),
-    true,
-  );
+function startedHere(): void {
   useTaskMoveDialogStore.getState().showStarted({
     taskId: "task-1",
     moveId: MOVE_ID,
     teamName: "Acme",
     plan: null,
   });
+}
+
+function writesSent(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
+  return harness.taskMove.mock.calls
+    .map(([call]) => call)
+    .filter((call) => call.op === op);
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient();
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
+  startedHere();
+  harness.surroundings = surroundingsOf({});
+  harness.move = null;
   harness.toast.mockClear();
+  harness.nudge.mockReset();
+  harness.hostRequest.mockReset();
+  harness.hostRequest.mockResolvedValue({});
+  harness.taskMove.mockReset();
+  harness.taskMove.mockResolvedValue({ kind: "move", move: null });
 });
 
 afterEach(() => {
@@ -92,11 +144,11 @@ afterEach(() => {
 
 describe("TaskMoveLayer", () => {
   it("shows 'Moved to' once: a return to the task after Done shows nothing again", () => {
-    harness.move = moveIn("preparing");
+    harness.move = moveIn("preparing", {});
     const rerender = mount();
     expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
 
-    harness.move = moveIn("done");
+    harness.move = moveIn("done", {});
     rerender();
     screen.getByRole("button", { name: "Done" }).click();
     cleanup();
@@ -108,14 +160,263 @@ describe("TaskMoveLayer", () => {
   });
 
   it("tells a cancel once, not again when the task is opened again", () => {
-    harness.move = moveIn("preparing");
+    harness.move = moveIn("preparing", {});
     const rerender = mount();
-    harness.move = moveIn("cancelled");
+    harness.move = moveIn("cancelled", {});
     rerender();
     expect(harness.toast).toHaveBeenCalledTimes(1);
     cleanup();
 
     mount();
     expect(harness.toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks the task while a move runs, and shows a move found under way after the app reopened", () => {
+    useTaskMoveDialogStore.setState({ started: null });
+    harness.move = moveIn("preparing", {});
+    mount();
+    expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
+    const shell = document.querySelector("[data-epic-shell-root]");
+    expect(shell?.hasAttribute("inert")).toBe(true);
+  });
+
+  it.each(["done", "cancelled"] as const)(
+    "shows nothing and tells nothing for a move first read as %s",
+    (state) => {
+      useTaskMoveDialogStore.setState({ started: null });
+      harness.move = moveIn(state, {});
+      mount();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(harness.toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reads the moved task's lists again once when it is watched finishing, and nothing for another task", async () => {
+    const own = [
+      "host",
+      "host-a",
+      "epic.listChatRecords",
+      { epicId: "task-1" },
+    ];
+    const other = [
+      "host",
+      "host-a",
+      "epic.listChatRecords",
+      { epicId: "task-2" },
+    ];
+    queryClient.setQueryData(own, {});
+    queryClient.setQueryData(other, {});
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    harness.move = moveIn("done", {});
+    rerender();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+    );
+    expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+    cleanup();
+
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    // The remount's effects ran inside render: nothing was swapped or read.
+    mount();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it("toasts 'Moved to' instead of the final view when the move was hidden", () => {
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    useTaskMoveDialogStore.getState().setMoveHidden(MOVE_ID, true);
+    harness.move = moveIn("done", {});
+    rerender();
+    expect(harness.toast).toHaveBeenCalledWith("Moved to Acme");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["cancelled", "Move cancelled. Everything is back as it was."],
+    [
+      "auto-cancelled",
+      "The move stopped because it could not finish. Everything is back as it was.",
+    ],
+    ["declined", "Acme declined the move. Nothing changed."],
+    ["expired", "The move request expired. Nothing changed."],
+  ] as const)("tells a move that ended as %s with one line", (reason, line) => {
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    harness.move = moveIn("cancelled", { endReason: reason });
+    rerender();
+    expect(harness.toast).toHaveBeenCalledWith(line);
+  });
+
+  it("hides the dialog into a bar that names the progress, and Show brings it back and nudges", async () => {
+    const user = userEvent.setup();
+    harness.move = moveIn("preparing", {});
+    mount();
+    await user.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useTaskMoveDialogStore.getState().hiddenMoveIds.has(MOVE_ID)).toBe(
+      true,
+    );
+    expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
+      "Moving to Acme · 0 of 1 agents",
+    );
+    harness.nudge.mockClear();
+
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
+    expect(harness.nudge).toHaveBeenCalledTimes(1);
+  });
+
+  it("nudges once when the move this window started is first read, not on every read", () => {
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    rerender();
+    rerender();
+    expect(harness.nudge).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels with the move id and tells a refusal's sentence", async () => {
+    const user = userEvent.setup();
+    harness.taskMove.mockResolvedValue({
+      kind: "refused",
+      code: "CANCEL_NOT_ALLOWED",
+    });
+    harness.move = moveIn("preparing", {});
+    mount();
+    await user.click(screen.getByTestId("task-move-cancel"));
+    await waitFor(() =>
+      expect(harness.toast).toHaveBeenCalledWith(
+        "This move can't be cancelled now.",
+      ),
+    );
+    expect(writesSent("cancel")[0]).toEqual({
+      op: "cancel",
+      body: { taskId: "task-1", moveId: MOVE_ID },
+    });
+  });
+
+  it("offers Cancel only to those who may cancel, and never after the owner changed", () => {
+    harness.move = moveIn("preparing", {});
+    harness.surroundings = surroundingsOf({
+      viewer: { userId: "user-other", adminOfEnvironmentIds: new Set() },
+    });
+    mount();
+    expect(screen.queryByTestId("task-move-cancel")).toBeNull();
+    cleanup();
+
+    harness.surroundings = surroundingsOf({});
+    harness.move = moveIn("committed", {});
+    mount();
+    expect(screen.queryByTestId("task-move-cancel")).toBeNull();
+    expect(screen.getByText("Finishing the move")).toBeTruthy();
+  });
+
+  it("stops only an agent in a turn, on its own computer, then nudges", async () => {
+    const user = userEvent.setup();
+    harness.surroundings = surroundingsOf({
+      busyChatIds: new Set(["chat-1"]),
+    });
+    harness.move = moveIn("preparing", {
+      chats: [
+        { chatId: "chat-1", state: "pending" },
+        { chatId: "chat-2", state: "pending" },
+      ],
+    });
+    mount();
+    const stops = screen.getAllByRole("button", { name: "Stop now" });
+    expect(stops).toHaveLength(1);
+    await user.click(stops[0]);
+    await waitFor(() => expect(harness.nudge).toHaveBeenCalled());
+    expect(harness.hostRequest).toHaveBeenCalledWith("agent.stop", {
+      epicId: "task-1",
+      agentId: "chat-1",
+      cascade: false,
+    });
+  });
+
+  it.each([
+    ["Move it without code", "without-code"],
+    ["Try again", "retry"],
+  ] as const)(
+    "sends the folder problem answer '%s' with the folder's computer and path",
+    async (button, answer) => {
+      const user = userEvent.setup();
+      harness.move = moveIn("preparing", {
+        folders: [
+          {
+            sourceHostId: "host-laptop",
+            folderPath: "/code/checkout-api",
+            state: "failed",
+          },
+        ],
+      });
+      mount();
+      await user.click(screen.getByRole("button", { name: button }));
+      await waitFor(() => expect(harness.nudge).toHaveBeenCalled());
+      expect(writesSent("problem")[0]).toEqual({
+        op: "problem",
+        body: {
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          sourceHostId: "host-laptop",
+          folderPath: "/code/checkout-api",
+          answer,
+        },
+      });
+    },
+  );
+});
+
+describe("a request waiting on the task", () => {
+  const request = (): TaskMove =>
+    moveIn("requested", {
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-dana" },
+      targetHostId: null,
+      chats: [],
+    });
+
+  it("shows its line without freezing, and a source Admin cancels it by its move id", async () => {
+    harness.move = request();
+    harness.surroundings = surroundingsOf({
+      toName: "Dana Whitfield",
+      names: new Map([["env-acme", "Acme Platform"]]),
+      viewer: {
+        userId: "user-me",
+        adminOfEnvironmentIds: new Set(["env-acme"]),
+      },
+    });
+    const user = userEvent.setup();
+    mount();
+    expect(
+      (await screen.findByTestId("task-move-request-bar")).textContent,
+    ).toContain("Waiting for Dana Whitfield to accept the move");
+    expect(screen.queryByTestId("task-move-layer")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel request" }));
+    await waitFor(() =>
+      expect(writesSent("cancel").at(0)?.body).toEqual({
+        taskId: "task-1",
+        moveId: MOVE_ID,
+      }),
+    );
+  });
+
+  it("opens the request for the member asked", async () => {
+    harness.move = request();
+    harness.surroundings = surroundingsOf({
+      names: new Map([["env-acme", "Acme Platform"]]),
+      viewer: { userId: "user-dana", adminOfEnvironmentIds: new Set() },
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Open request" }),
+    );
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
+      taskId: "task-1",
+      moveId: MOVE_ID,
+      taskTitle: null,
+      atOverview: false,
+    });
   });
 });

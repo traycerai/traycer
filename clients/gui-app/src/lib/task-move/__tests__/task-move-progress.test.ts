@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { taskMoveResponseSchema } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
+  buildTaskMoveFinalModel,
   buildTaskMoveMovingModel,
   canCancelTaskMove,
+  taskMoveRequestLine,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
 
@@ -144,6 +146,90 @@ describe("who may cancel a move", () => {
     expect(canCancelTaskMove(target, SURROUNDINGS.viewer)).toBe(allowed);
     expect(buildTaskMoveMovingModel(target, SURROUNDINGS).canCancel).toBe(
       allowed,
+    );
+  });
+});
+
+describe("the status word of every agent state", () => {
+  it.each([
+    ["published", "Moving"],
+    ["copying", "Moving"],
+    ["copied", "Moving"],
+    ["adopted", "Moved"],
+    ["rekeyed", "Moved"],
+    ["unknown", "Moving"],
+  ] as const)(
+    "%s reads as %s, with dots only while it moves",
+    (state, word) => {
+      const row = buildTaskMoveMovingModel(
+        move({ chats: [{ chatId: "idle", state }] }),
+        SURROUNDINGS,
+      ).rows[0];
+      expect(row).toMatchObject({
+        status: word,
+        working: word === "Moving",
+        canStop: false,
+      });
+    },
+  );
+});
+
+describe("a team's task moving to one of its members", () => {
+  const request = move({
+    from: { kind: "team", environmentId: "env-north" },
+    to: { kind: "personal", userId: "user-dana" },
+    targetHostId: null,
+    state: "requested",
+  });
+
+  it("tells the member asked to open it, lets a source Admin cancel it, and lets others only read it", () => {
+    expect(
+      taskMoveRequestLine(request, {
+        ...SURROUNDINGS,
+        toName: "Dana Whitfield",
+      }),
+    ).toEqual({
+      line: "Waiting for Dana Whitfield to accept the move",
+      action: "cancel",
+      teamName: "Northwind",
+    });
+    expect(
+      taskMoveRequestLine(request, {
+        ...SURROUNDINGS,
+        viewer: { userId: "user-lee", adminOfEnvironmentIds: new Set() },
+      })?.action,
+    ).toBeNull();
+    expect(
+      taskMoveRequestLine(request, {
+        ...SURROUNDINGS,
+        viewer: { userId: "user-dana", adminOfEnvironmentIds: new Set() },
+      }),
+    ).toEqual({
+      line: "Northwind asks you to take over this task",
+      action: "open",
+      teamName: "Northwind",
+    });
+    expect(
+      taskMoveRequestLine({ ...request, state: "preparing" }, SURROUNDINGS),
+    ).toBeNull();
+  });
+
+  it("lets the member who accepted cancel before the owner changes, and tells them they own it after", () => {
+    const dana = {
+      ...SURROUNDINGS,
+      toName: "Personal",
+      viewer: { userId: "user-dana", adminOfEnvironmentIds: new Set<string>() },
+    };
+    expect(
+      canCancelTaskMove({ ...request, state: "preparing" }, dana.viewer),
+    ).toBe(true);
+    expect(
+      buildTaskMoveFinalModel(
+        { ...request, state: "done", targetHostId: "host-box" },
+        dana,
+      ).before,
+    ).toBe(
+      "You own this task and pay for it from now on. 0 agents now run on ",
     );
   });
 });

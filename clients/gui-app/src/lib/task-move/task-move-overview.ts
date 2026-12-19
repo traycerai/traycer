@@ -27,6 +27,8 @@ export interface MoveChat {
   readonly isPrivate: boolean;
   /** The provider its agent runs on, `null` when this app cannot tell. */
   readonly providerId: string | null;
+  /** The agent that started it, `null` for a top-level agent. */
+  readonly parentChatId: string | null;
 }
 
 /**
@@ -82,8 +84,21 @@ export const INITIAL_MOVE_CHOICES: MoveChoices = {
   bringUnpushedWork: true,
 };
 
+/**
+ * Who owns the task now and who takes it. A team's task (`team-to-team`,
+ * `team-to-person`) moves every chat the team can see from whichever computer
+ * runs it; one this app cannot reach moves from its last synced copy.
+ */
+export type MoveDirection =
+  | "personal-to-team"
+  | "team-to-team"
+  | "team-to-person";
+
 export interface MoveInputs {
+  readonly direction: MoveDirection;
+  /** The team that takes the task; "Personal" for `team-to-person`. */
   readonly teamName: string;
+  /** The environment whose computers can take it: the team's, or the person's own. */
   readonly environmentId: string;
   readonly chats: ReadonlyArray<MoveChat>;
   readonly sources: ReadonlyArray<SourceComputer>;
@@ -119,10 +134,12 @@ export type MoveChoiceRow =
       readonly kind: "repo-missing";
       readonly folderKey: string;
       readonly question: string;
-      /** A sandbox of the team that would clone it, or `null`. */
+      /** A sandbox that would clone it, or `null`. */
       readonly sandbox: {
         readonly hostId: string;
         readonly label: string;
+        /** What picking it means: "It clones the repo, and uses …". */
+        readonly sub: string;
       } | null;
       readonly withoutCodeSub: string;
       readonly addFirst: string;
@@ -138,6 +155,7 @@ export type MoveChoiceRow =
 
 export interface PrivateAgentRow {
   readonly chatId: string;
+  /** Its title, with its sub-agents counted: they move with it. */
   readonly title: string;
   readonly ticked: boolean;
   /** Why it cannot be ticked, or `null`. */
@@ -244,6 +262,51 @@ function listWords(words: ReadonlyArray<string>): string {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+/** What the overview says about where the task goes. */
+interface Destination {
+  readonly person: boolean;
+  /** Whether the target team's GitHub connection decides which code moves. */
+  readonly coverage: boolean;
+  readonly name: string;
+  readonly goesTo: string;
+  readonly computers: string;
+  readonly credits: string;
+  readonly readers: string;
+  readonly undo: string;
+  readonly moveLabel: string;
+  readonly fallbackComputer: string;
+}
+
+function destinationOf(inputs: MoveInputs): Destination {
+  const team = inputs.teamName;
+  if (inputs.direction === "team-to-person") {
+    return {
+      person: true,
+      coverage: false,
+      name: team,
+      goesTo: "Personal. You own the task and pay from now on.",
+      computers: "your computers",
+      credits: "your credits",
+      readers: "Only you can read it.",
+      undo: "This cannot be undone. Only you can move the task out again.",
+      moveLabel: "Move to Personal",
+      fallbackComputer: "your computer",
+    };
+  }
+  return {
+    person: false,
+    coverage: true,
+    name: team,
+    goesTo: `${team}. It owns the task and pays from now on.`,
+    computers: `${team}'s computers`,
+    credits: "team credits",
+    readers: `Everyone in ${team} will be able to read it.`,
+    undo: `This cannot be undone. Only an Admin of ${team} can move the task out again.`,
+    moveLabel: `Move to ${team}`,
+    fallbackComputer: "the team computer",
+  };
+}
+
 /** Every refusal code, as the sentence the person reads. */
 export function taskMoveRefusalSentence(
   code: TaskMoveRefusalCode,
@@ -318,8 +381,12 @@ function pickTarget(
   return best.length > 0 ? best[0] : null;
 }
 
-function targetNote(target: TargetComputer, repos: ReadonlyArray<string>) {
-  if (target.sandbox) return "uses team credits while awake";
+function targetNote(
+  target: TargetComputer,
+  repos: ReadonlyArray<string>,
+  credits: string,
+) {
+  if (target.sandbox) return `uses ${credits} while awake`;
   if (repos.length === 0 || target.clonePaths === null) return "";
   const held = repos.filter((repo) => target.clonePaths?.has(repo)).length;
   if (held === 0) return "has none of the folders";
@@ -327,60 +394,134 @@ function targetNote(target: TargetComputer, repos: ReadonlyArray<string>) {
   return `already has ${String(held)} of the ${String(repos.length)} folders`;
 }
 
+/** An agent with every sub-agent under it: the server moves or keeps it whole. */
+interface ChatTree {
+  readonly root: MoveChat;
+  readonly members: ReadonlyArray<MoveChat>;
+}
+
 interface ChatSplit {
-  /** Chats already on the team's computers (a lent task): they stay put. */
+  /** Chats already on the target's computers (a lent task): they stay put. */
   readonly staysOnTeam: ReadonlyArray<MoveChat>;
   /** Every chat that could change owner. */
   readonly candidates: ReadonlyArray<MoveChat>;
-  /** Moving chats on a switched-off computer: each one asks. */
-  readonly offline: ReadonlyArray<MoveChat>;
+  /** Trees started by one of the person's private agents: they move if ticked. */
+  readonly privateTrees: ReadonlyArray<ChatTree>;
+  /** Private sub-agents of shared agents: they come along, and the target sees them. */
+  readonly privateUnderShared: number;
+  /** Moving trees with an agent on a switched-off computer: each one asks. */
+  readonly offline: ReadonlyArray<{
+    readonly root: MoveChat;
+    readonly hostId: string;
+  }>;
+  /** Roots of the trees left with the person. */
   readonly leftChatIds: ReadonlyArray<string>;
-  /** Moving chats taken from their last synced copy. */
+  /** Roots of the trees taken from their last synced copy. */
   readonly cloudCopyChatIds: ReadonlyArray<string>;
   readonly moving: ReadonlyArray<MoveChat>;
 }
 
+/** Whether a team owns the task: its computers that cannot answer ask nothing. */
+function teamSource(inputs: MoveInputs): boolean {
+  return inputs.direction !== "personal-to-team";
+}
+
+/**
+ * Every chat grouped under the top agent of its tree, as the server groups
+ * them: each answer (tick, leave, synced copy) is about a whole tree.
+ */
+function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
+  const byId = new Map(candidates.map((chat) => [chat.chatId, chat]));
+  const rootOf = (chat: MoveChat): MoveChat => {
+    let current = chat;
+    const seen = new Set<string>();
+    while (current.parentChatId !== null && !seen.has(current.chatId)) {
+      seen.add(current.chatId);
+      const parent = byId.get(current.parentChatId);
+      if (parent === undefined) break;
+      current = parent;
+    }
+    return current;
+  };
+  const trees = new Map<string, { root: MoveChat; members: MoveChat[] }>();
+  for (const chat of candidates) {
+    const root = rootOf(chat);
+    const tree = trees.get(root.chatId) ?? { root, members: [] };
+    tree.members.push(chat);
+    trees.set(root.chatId, tree);
+  }
+  return [...trees.values()];
+}
+
+/** Hosts whose chats move from their last synced copy, and hosts that ask. */
+function hostStates(inputs: MoveInputs): {
+  readonly offHosts: ReadonlySet<string>;
+  readonly copyHosts: ReadonlySet<string>;
+} {
+  // A team's computer that cannot answer is not asked about: its chats move
+  // from their last synced copy, like a computer that cannot take part.
+  const asks = !teamSource(inputs);
+  const offHosts = new Set<string>();
+  const copyHosts = new Set<string>();
+  for (const source of inputs.sources) {
+    if (source.state === "outdated") copyHosts.add(source.hostId);
+    if (source.state !== "off") continue;
+    if (asks) offHosts.add(source.hostId);
+    else copyHosts.add(source.hostId);
+  }
+  return { offHosts, copyHosts };
+}
+
 function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
-  const offHosts = new Set(
-    inputs.sources
-      .filter((source) => source.state === "off")
-      .map((source) => source.hostId),
-  );
+  const { offHosts, copyHosts } = hostStates(inputs);
   const staysOnTeam = inputs.chats.filter((chat) =>
     inputs.teamHostIds.has(chat.hostId),
   );
   const candidates = inputs.chats.filter(
     (chat) => !inputs.teamHostIds.has(chat.hostId),
   );
-  const wanted = candidates.filter(
-    (chat) => !chat.isPrivate || choices.privateTicked.has(chat.chatId),
+  const trees = treesOf(candidates);
+  const privateTrees = trees.filter((tree) => tree.root.isPrivate);
+  const wanted = trees.filter(
+    (tree) =>
+      !tree.root.isPrivate || choices.privateTicked.has(tree.root.chatId),
   );
-  const offline = wanted.filter((chat) => offHosts.has(chat.hostId));
-  const leftChatIds = offline
-    .filter((chat) => choices.offline[chat.chatId] === "leave")
-    .map((chat) => chat.chatId);
-  const moving = wanted.filter((chat) => !leftChatIds.includes(chat.chatId));
-  // A switched-off computer's chat answered "Move its last synced copy", and
-  // every chat of a computer that cannot take part.
-  const outdatedHosts = new Set(
-    inputs.sources
-      .filter((source) => source.state === "outdated")
-      .map((source) => source.hostId),
+  const offline = wanted.flatMap((tree) => {
+    const off = tree.members.find((chat) => offHosts.has(chat.hostId));
+    return off === undefined ? [] : [{ root: tree.root, hostId: off.hostId }];
+  });
+  const answerOf = (tree: { readonly root: MoveChat }) =>
+    choices.offline[tree.root.chatId];
+  const offRoots = new Set(offline.map((entry) => entry.root.chatId));
+  const movingTrees = wanted.filter(
+    (tree) => !offRoots.has(tree.root.chatId) || answerOf(tree) !== "leave",
   );
-  const cloudCopyChatIds = moving
+  // A tree with an agent on a computer that cannot take part, and a tree
+  // answered "Move its last synced copy", moves whole from the cloud's copy.
+  const cloudCopyChatIds = movingTrees
     .filter(
-      (chat) =>
-        outdatedHosts.has(chat.hostId) ||
-        (offHosts.has(chat.hostId) && choices.offline[chat.chatId] === "sync"),
+      (tree) =>
+        tree.members.some((chat) => copyHosts.has(chat.hostId)) ||
+        (offRoots.has(tree.root.chatId) && answerOf(tree) === "sync"),
     )
-    .map((chat) => chat.chatId);
+    .map((tree) => tree.root.chatId);
   return {
     staysOnTeam,
     candidates,
+    privateTrees,
+    privateUnderShared: trees
+      .filter((tree) => !tree.root.isPrivate)
+      .reduce(
+        (sum, tree) =>
+          sum + tree.members.filter((chat) => chat.isPrivate).length,
+        0,
+      ),
     offline,
-    leftChatIds,
+    leftChatIds: offline
+      .filter((entry) => answerOf(entry) === "leave")
+      .map((entry) => entry.root.chatId),
     cloudCopyChatIds,
-    moving,
+    moving: movingTrees.flatMap((tree) => tree.members),
   };
 }
 
@@ -430,7 +571,7 @@ interface FolderOutcome {
 }
 
 interface FolderContext {
-  readonly team: string;
+  readonly destination: Destination;
   readonly target: TargetComputer | null;
   readonly targetName: string;
   readonly sandbox: TargetComputer | null;
@@ -465,7 +606,7 @@ function noRemoteFolder(
         folderKey: entry.key,
         question: `${name} is not a git repo. Should it come along?`,
         copyLabel: `Copy it to ${context.targetName}`,
-        copySub: `Everyone in ${context.team} will be able to read it.`,
+        copySub: context.destination.readers,
         leaveLabel: `Leave it on ${entry.sourceLabel}`,
         leaveSub: `${travelWords(entry.agentCount)}, without the folder.`,
         answer,
@@ -536,6 +677,7 @@ function repoFolder(
               : {
                   hostId: context.sandbox.hostId,
                   label: context.sandbox.label,
+                  sub: `It clones the repo, and uses ${context.destination.credits} while awake.`,
                 },
           withoutCodeSub: `${travelWords(entry.agentCount)}, without the code.`,
           addFirst: `Or add ${repo} to ${context.targetName}, then check again.`,
@@ -693,33 +835,67 @@ function noAccountNote(
   ];
 }
 
+/**
+ * Why a computer's agents move from their last synced copy: it cannot take
+ * part, or (a team's task) this app cannot reach it. `null`: it takes part.
+ */
+/**
+ * The agents of a computer that cannot take part, or (a team's task) that
+ * this app cannot reach, by the computer's name or its owner's: they move
+ * from their last synced copy.
+ */
+function syncedCopyNote(
+  source: SourceComputer,
+  count: number,
+  inputs: MoveInputs,
+): string | null {
+  const its =
+    count === 1 ? "Its agent moves" : `Its ${String(count)} agents move`;
+  if (source.state === "outdated") {
+    return `${source.label} needs an update to take part. ${its} from the last synced copy.`;
+  }
+  if (source.state !== "off" || !teamSource(inputs)) return null;
+  return count === 1
+    ? `${source.label}’s agent moves from its last synced copy.`
+    : `${source.label}’s ${String(count)} agents move from their last synced copy.`;
+}
+
+function syncedCopyNotes(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+): ReadonlyArray<string> {
+  return inputs.sources.flatMap((source) => {
+    const count = moving.filter((chat) => chat.hostId === source.hostId).length;
+    const note = count === 0 ? null : syncedCopyNote(source, count, inputs);
+    return note === null ? [] : [note];
+  });
+}
+
 function noteLines(
   inputs: MoveInputs,
   split: ChatSplit,
   repos: ReadonlyArray<string>,
   target: TargetComputer | null,
 ): ReadonlyArray<string> {
-  const team = inputs.teamName;
-  const notes: string[] = [...noAccountNote(split.moving, target)];
-  for (const source of inputs.sources) {
-    if (source.state !== "outdated") continue;
-    const count = split.moving.filter(
-      (chat) => chat.hostId === source.hostId,
-    ).length;
-    if (count === 0) continue;
-    notes.push(
-      `${source.label} needs an update to take part. ${count === 1 ? "Its agent moves" : `Its ${String(count)} agents move`} from the last synced copy.`,
-    );
-  }
-  for (const repo of repos) {
+  const destination = destinationOf(inputs);
+  const notes: string[] = [
+    ...noAccountNote(split.moving, target),
+    ...syncedCopyNotes(inputs, split.moving),
+  ];
+  for (const repo of destination.coverage ? repos : []) {
     if (coveredBy(inputs.preview)(repo) !== false) continue;
     notes.push(
-      `${team}'s GitHub connection does not include ${repo}. Its agents move without its code.`,
+      `${destination.name}'s GitHub connection does not include ${repo}. Its agents move without its code.`,
+    );
+  }
+  if (split.privateUnderShared > 0 && !destination.person) {
+    notes.push(
+      `${plural(split.privateUnderShared, "private sub-agent", "private sub-agents")} of shared agents ${split.privateUnderShared === 1 ? "comes" : "come"} along. The team will see ${split.privateUnderShared === 1 ? "it" : "them"}.`,
     );
   }
   if (split.staysOnTeam.length > 0) {
     notes.push(
-      `${plural(split.staysOnTeam.length, "agent is", "agents are")} already on ${team}'s computers and stay where they are.`,
+      `${plural(split.staysOnTeam.length, "agent is", "agents are")} already on ${destination.computers} and stay where they are.`,
     );
   }
   const ownStaying = split.candidates.length - split.moving.length;
@@ -747,14 +923,14 @@ function staysWithYouOf(
   tooLarge: ReadonlyMap<string, number>,
   team: string,
 ): MoveOverview["staysWithYou"] {
-  const privateChats = split.candidates.filter((chat) => chat.isPrivate);
+  const privateChats = split.privateTrees.flatMap((tree) => tree.members);
   const leftTitles = split.offline
-    .filter((chat) => split.leftChatIds.includes(chat.chatId))
-    .map((chat) => chat.title);
+    .filter((entry) => split.leftChatIds.includes(entry.root.chatId))
+    .map((entry) => entry.root.title);
   if (privateChats.length === 0 && leftTitles.length === 0) return null;
-  const unticked = privateChats.filter(
-    (chat) => !choices.privateTicked.has(chat.chatId),
-  ).length;
+  const unticked = split.privateTrees
+    .filter((tree) => !choices.privateTicked.has(tree.root.chatId))
+    .reduce((sum, tree) => sum + tree.members.length, 0);
   const words = [
     ...(unticked === 0
       ? []
@@ -766,16 +942,22 @@ function staysWithYouOf(
       words.length > 0
         ? listWords(words)
         : `Nothing. ${allPrivateMove(privateChats.length)}`,
-    privateAgents: privateChats.map((chat) => {
-      const bytes = tooLarge.get(chat.chatId);
+    privateAgents: split.privateTrees.map(({ root, members }) => {
+      const large = members.find((chat) => tooLarge.has(chat.chatId));
+      const bytes =
+        large === undefined ? undefined : tooLarge.get(large.chatId);
+      const subs = members.length - 1;
       return {
-        chatId: chat.chatId,
-        title: chat.title,
-        ticked: choices.privateTicked.has(chat.chatId),
+        chatId: root.chatId,
+        title:
+          subs === 0
+            ? root.title
+            : `${root.title} and its ${plural(subs, "sub-agent", "sub-agents")}`,
+        ticked: choices.privateTicked.has(root.chatId),
         refusal:
           bytes === undefined
             ? null
-            : `Its history is too large to move (${formatSize(bytes)}).`,
+            : `${large === root ? "Its" : `${large?.title ?? "A sub-agent"}'s`} history is too large to move (${formatSize(bytes)}).`,
       };
     }),
     tickSub: `A ticked agent moves, and everyone in ${team} can read it.`,
@@ -823,6 +1005,7 @@ function blockersOf(
   target: TargetComputer | null,
 ): ReadonlyArray<string> {
   const team = inputs.teamName;
+  const destination = destinationOf(inputs);
   const blockers = (inputs.preview?.refusals ?? []).map((code) =>
     taskMoveRefusalSentence(code, team),
   );
@@ -860,7 +1043,9 @@ function blockersOf(
   }
   blockers.push(...placeBlockers(inputs, moving, target));
   if (target === null) {
-    blockers.push(`None of ${team}'s computers is on. Turn one on, then move.`);
+    blockers.push(
+      `None of ${destination.computers} is on. Turn one on, then move.`,
+    );
   }
   return blockers;
 }
@@ -891,10 +1076,11 @@ function comesAlongSubOf(
 
 function unpushedOf(
   withWork: ReadonlyArray<SourceFolder>,
+  unchecked: ReadonlyArray<SourceFolder>,
   bringIt: boolean,
   targetName: string,
 ): MoveOverview["unpushed"] {
-  if (withWork.length === 0) return null;
+  if (withWork.length === 0 && unchecked.length === 0) return null;
   const commits = withWork.reduce(
     (sum, entry) => sum + entry.folder.unpushedCommits,
     0,
@@ -907,16 +1093,27 @@ function unpushedOf(
     ...(commits > 0 ? [plural(commits, "commit", "commits")] : []),
     ...(files > 0 ? [plural(files, "file", "files")] : []),
   ].join(" and ");
-  const names = listWords(
-    withWork.map((entry) => basenameOfPath(entry.folder.folderPath)),
-  );
-  const sources = [...new Set(withWork.map((entry) => entry.sourceLabel))];
+  const nameOf = (entry: SourceFolder) =>
+    basenameOfPath(entry.folder.folderPath);
+  // A folder that could not be counted is named apart: it may hold work too.
+  const what = [
+    ...(withWork.length === 0
+      ? []
+      : [`${work} in ${listWords(withWork.map(nameOf))}`]),
+    ...(unchecked.length === 0
+      ? []
+      : [`anything unpushed in ${listWords(unchecked.map(nameOf))}`]),
+  ].join(", and ");
+  const sentence = `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+  const sources = [
+    ...new Set([...withWork, ...unchecked].map((entry) => entry.sourceLabel)),
+  ];
   const home = sources.length === 1 ? sources[0] : "your computers";
   return {
     label: "Bring my unpushed work",
     sub: bringIt
-      ? `${work} in ${names}. Only ${targetName} can open it. Deleted once applied.`
-      : `${work} in ${names} stay on ${home}.`,
+      ? `${sentence}. Only ${targetName} can open it. Deleted once applied.`
+      : `${sentence} ${withWork.length === 0 ? "stays" : "stay"} on ${home}.`,
   };
 }
 
@@ -931,15 +1128,17 @@ function losesAccessOf(inputs: MoveInputs): string | null {
         return "your organization";
       case "link":
         return "the share link";
+      case "unknown":
+        return "others";
     }
   });
   return losers.length === 0 ? null : listWords(losers);
 }
 
-function runsOnOf(target: TargetComputer | null): string {
+function runsOnOf(target: TargetComputer | null, credits: string): string {
   if (target === null) return "";
   return target.sandbox
-    ? `Runs on ${target.label}, which uses team credits while awake`
+    ? `Runs on ${target.label}, which uses ${credits} while awake`
     : `Runs on ${target.label}`;
 }
 
@@ -953,6 +1152,29 @@ function tooLargeChats(inputs: MoveInputs): ReadonlyMap<string, number> {
   return sizes;
 }
 
+/** Brought folders whose unpushed work could not be counted. */
+function uncheckedFolders(
+  sourceFolders: ReadonlyArray<SourceFolder>,
+  plan: TaskMovePlan["folders"],
+): ReadonlyArray<SourceFolder> {
+  return sourceFolders.filter(
+    (entry, index) =>
+      plan.at(index)?.bring === true &&
+      entry.folder.limits.includes("not-checked"),
+  );
+}
+
+/** Such a folder never reads as "nothing unpushed": the overview says so. */
+function uncheckedNotes(
+  unchecked: ReadonlyArray<SourceFolder>,
+): ReadonlyArray<string> {
+  if (unchecked.length === 0) return [];
+  const names = unchecked.map((entry) =>
+    basenameOfPath(entry.folder.folderPath),
+  );
+  return [`${listWords(names)} could not be checked for unpushed work.`];
+}
+
 /**
  * The overview and the plan for one set of answers. Pure: the dialog calls it
  * on every render with what it has read so far.
@@ -962,6 +1184,7 @@ export function buildMoveOverview(
   choices: MoveChoices,
 ): MoveOverview {
   const team = inputs.teamName;
+  const destination = destinationOf(inputs);
   const split = splitChats(inputs, choices);
   const sourceFolders = collectFolders(inputs.sources, split.moving);
   const repos = [
@@ -972,15 +1195,17 @@ export function buildMoveOverview(
     ),
   ];
   const target = pickTarget(inputs.targets, repos, choices.targetHostId);
-  const targetName = target?.label ?? "the team computer";
+  const targetName = target?.label ?? destination.fallbackComputer;
   const folders = planFolders(
     sourceFolders,
     {
-      team,
+      destination,
       target,
       targetName,
       sandbox: inputs.targets.find((candidate) => candidate.sandbox) ?? null,
-      covered: coveredBy(inputs.preview),
+      // The person's own access decides what they can clone; no team
+      // connection is asked.
+      covered: destination.coverage ? coveredBy(inputs.preview) : () => null,
     },
     choices,
   );
@@ -990,24 +1215,28 @@ export function buildMoveOverview(
   // Folder questions first, then agents on switched-off computers.
   const choiceRows: MoveChoiceRow[] = [
     ...folders.choices,
-    ...split.offline.map((chat): MoveChoiceRow => {
-      const label = labels.get(chat.hostId) ?? "a computer";
+    ...split.offline.map(({ root, hostId }): MoveChoiceRow => {
+      const label = labels.get(hostId) ?? "a computer";
       return {
         kind: "offline-agent",
-        chatId: chat.chatId,
-        question: `${chat.title} is on ${label}, which is off.`,
+        chatId: root.chatId,
+        question: `${root.title} is on ${label}, which is off.`,
         computerLabel: label,
-        answer: choices.offline[chat.chatId] ?? null,
+        answer: choices.offline[root.chatId] ?? null,
       };
     }),
   ];
   const choicesLeft = choiceRows.filter((row) => row.answer === null).length;
+  const unchecked = uncheckedFolders(sourceFolders, folders.plan);
+
   const blockers = blockersOf(inputs, split.moving, target);
   const draftPlan: TaskMovePlan | null =
     target === null
       ? null
       : {
-          to: { kind: "team", environmentId: inputs.environmentId },
+          to: destination.person
+            ? { kind: "personal" }
+            : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
           privateChatIds: [...choices.privateTicked],
           leaveChatIds: [...split.leftChatIds],
@@ -1023,10 +1252,10 @@ export function buildMoveOverview(
     targetOptions: inputs.targets.map((candidate) => ({
       hostId: candidate.hostId,
       label: candidate.label,
-      note: targetNote(candidate, repos),
+      note: targetNote(candidate, repos, destination.credits),
     })),
-    goesTo: `${team}. It owns the task and pays from now on.`,
-    runsOn: runsOnOf(target),
+    goesTo: destination.goesTo,
+    runsOn: runsOnOf(target, destination.credits),
     comesAlong:
       sourceFolders.length === 0
         ? agentWords
@@ -1041,13 +1270,17 @@ export function buildMoveOverview(
           ),
     unpushed: unpushedOf(
       folders.withWork,
+      unchecked,
       choices.bringUnpushedWork,
       targetName,
     ),
     choices: choiceRows,
     choicesLeft,
     staysWithYou: staysWithYouOf(split, choices, tooLargeChats(inputs), team),
-    notes: noteLines(inputs, split, repos, target),
+    notes: [
+      ...noteLines(inputs, split, repos, target),
+      ...uncheckedNotes(unchecked),
+    ],
     losesAccess: losesAccessOf(inputs),
     notCarried:
       folders.notCarried.length === 0
@@ -1056,8 +1289,8 @@ export function buildMoveOverview(
     blockers,
     folders: folders.rows,
     foldersLabel: `Folders on ${targetName}`,
-    undoLine: `This cannot be undone. Only an Admin of ${team} can move the task out again.`,
-    moveLabel: `Move to ${team}`,
+    undoLine: destination.undo,
+    moveLabel: destination.moveLabel,
     draftPlan,
     plan:
       ready && draftPlan !== null

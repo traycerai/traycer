@@ -51,6 +51,8 @@ export type EpicMoveSourceChat = z.infer<typeof epicMoveSourceChatSchema>;
  * `operation-in-progress` (a merge, rebase, cherry-pick or revert) until it
  * is finished; the rest stay behind: Git LFS files of unpushed commits,
  * changes inside submodules, stashes, and a sparse checkout's settings.
+ * `not-checked`: counting its unpushed work failed or timed out, so its three
+ * counts say nothing; it never reads as "nothing unpushed".
  */
 const epicMoveFolderLimitSchema = lazySchema(() =>
   z.enum([
@@ -60,6 +62,7 @@ const epicMoveFolderLimitSchema = lazySchema(() =>
     "sparse-checkout",
     "operation-in-progress",
     "unresolved-conflicts",
+    "not-checked",
   ]),
 );
 export type EpicMoveFolderLimit = z.infer<typeof epicMoveFolderLimitSchema>;
@@ -82,7 +85,7 @@ const epicMoveSourceFolderSchema = lazySchema(() =>
     unpushedCommits: countSchema,
     editedFiles: countSchema,
     newFiles: countSchema,
-    limits: z.array(epicMoveFolderLimitSchema).max(6),
+    limits: z.array(epicMoveFolderLimitSchema).max(7),
   }),
 );
 export type EpicMoveSourceFolder = z.infer<typeof epicMoveSourceFolderSchema>;

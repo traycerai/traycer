@@ -1797,14 +1797,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
   }
   // A person's message refused by the chat it was sent to: an agent's chat,
   // one its host is still updating, could not check, has a kind conflict on, or
-  // could not load access facts for. The host's sentence says which; it is the
-  // person's answer, not a CLI defect.
+  // could not load access facts for, or whose task is moving. The host's
+  // sentence says which; it is the person's answer, not a CLI defect.
   if (
     err.code === "AGENT_CHAT_READ_ONLY" ||
     err.code === "CHAT_BEING_UPDATED" ||
     err.code === "CHAT_NOT_CHECKED" ||
     err.code === "CHAT_KIND_CONFLICT" ||
-    err.code === "CHAT_ACCESS_UNAVAILABLE"
+    err.code === "CHAT_ACCESS_UNAVAILABLE" ||
+    err.code === "TASK_MOVING"
   ) {
     return cliError({
       code: CLI_ERROR_CODES.CHAT_READ_ONLY,

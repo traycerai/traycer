@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   epicMoveNudgeV10,
+  epicMoveSourceFactsResponseSchema,
   epicMoveSourceFactsV10,
 } from "@traycer/protocol/host/epic/task-move";
 import {
@@ -28,6 +29,24 @@ describe("task move host methods", () => {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
     },
   );
+
+  it("carries a folder whose unpushed work could not be counted", () => {
+    const facts = epicMoveSourceFactsResponseSchema.parse({
+      chats: [],
+      folders: [
+        {
+          folderPath: "/code/web",
+          repo: { owner: "acme", repo: "web" },
+          branch: "main",
+          unpushedCommits: 0,
+          editedFiles: 0,
+          newFiles: 0,
+          limits: ["not-checked"],
+        },
+      ],
+    });
+    expect(facts.folders[0]?.limits).toEqual(["not-checked"]);
+  });
 });
 
 describe("task move cloud routes", () => {
@@ -92,6 +111,35 @@ describe("task move cloud routes", () => {
     });
     expect(answer.move?.state).toBe("unknown");
     expect(answer.move?.endReason).toBe("unknown");
+  });
+
+  it("reads a place and a lost access a newer server added as unknown", () => {
+    const answer = taskMoveResponseSchema.parse({
+      move: {
+        moveId: MOVE_ID,
+        from: { kind: "organization", organizationId: "org-1" },
+        to: { kind: "personal", userId: "user-2" },
+        targetHostId: null,
+        state: "requested",
+        endReason: null,
+        chats: [],
+        folders: [],
+      },
+    });
+    expect(answer.move?.from).toEqual({ kind: "unknown" });
+    expect(answer.move?.to).toEqual({ kind: "personal", userId: "user-2" });
+    const preview = taskMovePreviewResponseSchema.parse({
+      refusals: [],
+      losesAccess: [{ kind: "link" }, { kind: "guest", guestId: "g-1" }],
+      blockingChats: [],
+      stayingChats: 0,
+      attachmentBytes: 0,
+      repos: [],
+    });
+    expect(preview.losesAccess).toEqual([
+      { kind: "link" },
+      { kind: "unknown" },
+    ]);
   });
 
   it("reads the newer blocking reasons and refusal as themselves", () => {

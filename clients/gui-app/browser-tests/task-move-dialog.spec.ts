@@ -211,6 +211,113 @@ test("a tab left on the old computer opens where the agent went", async ({
   await picture(page, testInfo, "stale");
 });
 
+// A team's task: an Admin asks a member, the member accepts and picks their
+// own computer; or the task moves to another team.
+test("an Admin picks a member of the team to ask", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "person");
+  await expect(dialog).toContainText(
+    "Move “Checkout latency regression” to a person",
+  );
+  await expect(dialog.getByTestId("task-move-member")).toHaveCount(3);
+  await expect(dialog.getByTestId("task-move-send-request")).toBeEnabled();
+  await picture(page, testInfo, "person");
+});
+
+test("a waiting request leaves a quiet line with Cancel request", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "waiting");
+  const bar = page.getByTestId("task-move-request-bar");
+  await expect(bar).toContainText(
+    "Waiting for Dana Whitfield to accept the move",
+  );
+  await expect(
+    bar.getByRole("button", { name: "Cancel request" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("sample-composer")).toContainText(
+    "Ask anything",
+  );
+  await picture(page, testInfo, "waiting");
+});
+
+test("the member asked reads what accepting means", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "accept");
+  await expect(dialog).toContainText(
+    "Take over “Checkout latency regression”?",
+  );
+  await expect(dialog).toContainText(
+    "Acme Platform loses access once it has moved.",
+  );
+  await expect(dialog.getByTestId("task-move-decline")).toBeVisible();
+  await expect(dialog.getByTestId("task-move-choose")).toHaveText(
+    "Choose computer and folders",
+  );
+  await picture(page, testInfo, "accept");
+});
+
+test("the member's overview moves the task to their own computer", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "to-person");
+  await expect(dialog).toContainText(
+    "Move “Checkout latency regression” to Personal",
+  );
+  await expect(dialog).toContainText(
+    "Personal. You own the task and pay from now on.",
+  );
+  await expect(dialog).toContainText("Runs on Anurag’s MacBook Pro");
+  await expect(dialog).not.toContainText("GitHub connection");
+  await expect(dialog.getByTestId("task-move-start")).toHaveText(
+    "Move to Personal",
+  );
+  await picture(page, testInfo, "to-person");
+});
+
+test("a team's task to another team names the member computer it cannot reach", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "team-source");
+  await expect(dialog).toContainText(
+    "Dana Whitfield’s agent moves from its last synced copy.",
+  );
+  await expect(dialog).toContainText(
+    "Northwind Labs's GitHub connection does not include acme/web.",
+  );
+  await expect(dialog).toContainText("Dana Whitfield and priya@contoso.com");
+  await picture(page, testInfo, "team-source");
+});
+
+test("a shared agent's private sub-agent comes along, and the overview says so", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "sub-agents");
+  await expect(dialog).toContainText(
+    "1 private sub-agent of shared agents comes along. The team will see it.",
+  );
+  await picture(page, testInfo, "sub-agents");
+});
+
+test("the two notices: a request waits for an answer, an end opens the task", async ({
+  page,
+}, testInfo) => {
+  await page.goto(`${fixture("task-move-notices")}?theme=dark`);
+  const list = page.getByTestId("task-move-notices");
+  await expect(list.getByTestId("notification-title")).toHaveText([
+    "Take over “Checkout latency regression”?",
+    ...Array.from({ length: 5 }, () => "Checkout latency regression"),
+  ]);
+  await expect(list.getByTestId("notification-body").nth(1)).toContainText(
+    "Task moved.",
+  );
+  await expect(list.getByTestId("notification-unread-rail")).toHaveCount(6);
+  await nextFrames(page, 6);
+  await picture(page, testInfo, "notices");
+});
+
 test("walks overview, Move, the move running, done", async ({
   browser,
 }, testInfo) => {

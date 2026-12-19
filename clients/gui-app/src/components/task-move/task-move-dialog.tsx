@@ -20,10 +20,14 @@ import {
   type MoveChoices,
 } from "@/lib/task-move/task-move-overview";
 import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
+import { buildTaskMoveAcceptModel } from "@/lib/task-move/task-move-progress";
+import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
 import {
   useTaskMoveDialogStore,
+  type TaskMoveAcceptTarget,
   type TaskMoveDialogTarget,
 } from "@/stores/task-move/task-move-dialog-store";
+import { TaskMoveAcceptView, TaskMoveRequestDialog } from "./task-move-request";
 import {
   TaskMoveChangeView,
   TaskMoveDialogContent,
@@ -38,23 +42,133 @@ import {
 export function TaskMoveDialogHost(): ReactNode {
   const target = useTaskMoveDialogStore((state) => state.target);
   const close = useTaskMoveDialogStore((state) => state.closeOverview);
+  const requestTarget = useTaskMoveDialogStore((state) => state.requestTarget);
+  const closeRequest = useTaskMoveDialogStore((state) => state.closeRequest);
+  const acceptTarget = useTaskMoveDialogStore((state) => state.acceptTarget);
+  const closeAccept = useTaskMoveDialogStore((state) => state.closeAccept);
   return (
-    <Dialog
-      open={target !== null}
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-    >
-      <TaskMoveDialogContent>
-        {target === null ? null : (
-          <TaskMoveOverviewDialog
-            key={`${target.taskId}\n${target.environmentId}`}
-            target={target}
-            onClose={close}
-          />
-        )}
-      </TaskMoveDialogContent>
-    </Dialog>
+    <>
+      <Dialog
+        open={target !== null}
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+      >
+        <TaskMoveDialogContent>
+          {target === null ? null : (
+            <TaskMoveOverviewDialog
+              key={`${target.taskId}\n${target.environmentId}`}
+              target={target}
+              acceptMoveId={null}
+              onClose={close}
+            />
+          )}
+        </TaskMoveDialogContent>
+      </Dialog>
+      <Dialog
+        open={requestTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) closeRequest();
+        }}
+      >
+        <TaskMoveDialogContent>
+          {requestTarget === null ? null : (
+            <TaskMoveRequestDialog
+              key={requestTarget.taskId}
+              target={requestTarget}
+              onClose={closeRequest}
+            />
+          )}
+        </TaskMoveDialogContent>
+      </Dialog>
+      <Dialog
+        open={acceptTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) closeAccept();
+        }}
+      >
+        <TaskMoveDialogContent>
+          {acceptTarget === null ? null : (
+            <TaskMoveAcceptDialog
+              key={acceptTarget.moveId}
+              target={acceptTarget}
+              onClose={closeAccept}
+            />
+          )}
+        </TaskMoveDialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/**
+ * The request as its member opens it, then the overview of a move to their
+ * own computer. Accepting is the start of the request's move: the freeze
+ * begins there, not at the request.
+ */
+function TaskMoveAcceptDialog(props: {
+  readonly target: TaskMoveAcceptTarget;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { target, onClose } = props;
+  const openTitle = useRegisteredEpicTitle(target.taskId);
+  const taskTitle = target.taskTitle ?? openTitle ?? "this task";
+  const [choosing, setChoosing] = useState(target.atOverview);
+  const request = useAcceptedRequest(target);
+  const decline = useTaskMoveSendMutation((answer, call) => {
+    if (call.op !== "decline") return;
+    if (answer.kind === "refused") {
+      toast.error(
+        taskMoveRefusalSentence(answer.code, request.teamName ?? "the team"),
+      );
+      return;
+    }
+    onClose();
+    toast("You declined the move. Nothing changed.");
+  });
+  if (choosing && request.personalEnvironmentId !== null && request.open) {
+    return (
+      <TaskMoveOverviewDialog
+        target={{
+          taskId: target.taskId,
+          taskTitle,
+          environmentId: request.personalEnvironmentId,
+          teamName: "Personal",
+        }}
+        acceptMoveId={target.moveId}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <TaskMoveAcceptView
+      model={
+        request.teamName === null
+          ? null
+          : buildTaskMoveAcceptModel({
+              taskTitle,
+              teamName: request.teamName,
+              agentCount: request.agentCount,
+            })
+      }
+      closedLine={request.closedLine}
+      declining={decline.isPending}
+      onDecline={() =>
+        decline.mutate(
+          {
+            op: "decline",
+            body: { taskId: target.taskId, moveId: target.moveId },
+          },
+          {
+            onError: () => {
+              toast.error("Couldn't decline. Try again.");
+            },
+          },
+        )
+      }
+      onChoose={() => setChoosing(true)}
+      onClose={onClose}
+    />
   );
 }
 
@@ -65,9 +179,16 @@ export function TaskMoveDialogHost(): ReactNode {
  */
 function TaskMoveOverviewDialog(props: {
   readonly target: TaskMoveDialogTarget;
+  /**
+   * The request this person accepts, its move moving the team's task to
+   * their own computer (`target` is their own environment); `null` for a
+   * move to a team.
+   */
+  readonly acceptMoveId: string | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { target } = props;
+  const { target, acceptMoveId } = props;
+  const toPerson = acceptMoveId !== null;
   const queryClient = useQueryClient();
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
@@ -76,9 +197,11 @@ function TaskMoveOverviewDialog(props: {
     "overview",
   );
   const [choices, setChoices] = useState<MoveChoices>(INITIAL_MOVE_CHOICES);
-  // One id per open dialog: a start sent twice is one move.
-  const [moveId] = useState(() => crypto.randomUUID());
-  const reads = useTaskMoveReads(target);
+  // One id per open dialog: a start sent twice is one move. Accepting starts
+  // the request's own move.
+  const [mintedMoveId] = useState(() => crypto.randomUUID());
+  const moveId = acceptMoveId ?? mintedMoveId;
+  const reads = useTaskMoveReads(target, toPerson);
   const baseInputs = reads.inputs;
   const draftPlan = buildMoveOverview(baseInputs, choices).draftPlan;
   const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
@@ -91,7 +214,7 @@ function TaskMoveOverviewDialog(props: {
   const previewBlocker = serverBlockerOf(
     current,
     previewQuery.data,
-    previewQuery.isError,
+    previewQuery.isError || reads.failed,
     target.teamName,
   );
   // Move is never pressed on an answer for an older plan.
@@ -105,11 +228,7 @@ function TaskMoveOverviewDialog(props: {
         : [previewBlocker, ...overview.blockers],
     plan: previewBlocker === null && previewCurrent ? overview.plan : null,
   };
-  const checking =
-    reads.loading ||
-    (draftPlan !== null &&
-      previewQuery.data === undefined &&
-      !previewQuery.isError);
+  const checking = stillChecking(reads.loading, draftPlan, previewQuery);
 
   const send = useStartedMoveHandOff(
     target,
@@ -161,6 +280,7 @@ function TaskMoveOverviewDialog(props: {
     <TaskMoveOverviewView
       taskTitle={taskTitle}
       teamName={target.teamName}
+      toPerson={toPerson}
       overview={checking ? null : shownOverview}
       bringUnpushedWork={choices.bringUnpushedWork}
       starting={send.isPending}
@@ -195,6 +315,16 @@ function TaskMoveOverviewDialog(props: {
       }}
     />
   );
+}
+
+/** The reads, or the first preview of a plan, are still out. */
+function stillChecking(
+  readsLoading: boolean,
+  draftPlan: TaskMovePlan | null,
+  preview: { readonly data: unknown; readonly isError: boolean },
+): boolean {
+  if (readsLoading) return true;
+  return draftPlan !== null && preview.data === undefined && !preview.isError;
 }
 
 /** Why the server stops this move now, or `null`. */
@@ -253,10 +383,18 @@ function useStartedMoveHandOff(
       toast.error(taskMoveRefusalSentence(answer.code, teamName));
       return;
     }
+    // A request answered as it stands did not start: nothing moves yet.
+    if (answer.move?.state === "requested") {
+      toast("The move didn't start. Check it, then press Move again.");
+      return;
+    }
     showStarted({ taskId, moveId, teamName, plan: call.body.plan });
   });
+  // A request's move is this move's id before it starts: only a start counts.
   const ownMoveSeen =
-    current?.kind === "move" && current.move?.moveId === moveId;
+    current?.kind === "move" &&
+    current.move?.moveId === moveId &&
+    current.move.state !== "requested";
   // Showing it closes this dialog, so this runs once.
   useEffect(() => {
     if (ownMoveSeen) showStarted({ taskId, moveId, teamName, plan });

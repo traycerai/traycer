@@ -38,11 +38,22 @@ export const TASK_MOVING_CODE = "TASK_MOVING";
 /** A move's id, minted by the app that starts it so a repeated start is one move. */
 export const taskMoveIdSchema = lazySchema(() => z.string().uuid());
 
-/** Where a task lives: a person's own (`userId`) or a team's (`environmentId`). */
+/** Any other `kind` a newer server sends, read as `unknown`. */
+const unknownKindSchema = lazySchema(() =>
+  z
+    .object({ kind: z.string() })
+    .transform(() => ({ kind: "unknown" as const })),
+);
+
+/**
+ * Where a task lives: a person's own (`userId`) or a team's (`environmentId`);
+ * a place this build does not know reads as `unknown`.
+ */
 export const taskMovePlaceSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+  z.union([
     z.object({ kind: z.literal("personal"), userId: idSchema }),
     z.object({ kind: z.literal("team"), environmentId: idSchema }),
+    unknownKindSchema,
   ]),
 );
 export type TaskMovePlace = z.infer<typeof taskMovePlaceSchema>;
@@ -154,9 +165,12 @@ export type TaskMoveRefusalCode = z.infer<typeof taskMoveRefusalCodeSchema>;
  *   from an earlier move; pick another computer or try again later.
  * - `no-synced-copy`: chosen to move from its last synced copy, but its
  *   computer never synced it; turn that computer on, or leave it.
+ *
+ * A plain union, not a discriminated one: a reason this build does not know
+ * must read as `unknown`, never fail the whole preview.
  */
 const taskMoveBlockingChatSchema = lazySchema(() =>
-  z.discriminatedUnion("reason", [
+  z.union([
     z.object({
       chatId: idSchema,
       reason: z.literal("too-large"),
@@ -227,13 +241,17 @@ export type TaskMovePreviewRequest = z.infer<
   typeof taskMovePreviewRequestSchema
 >;
 
-/** Someone who can open the task now and cannot once it has moved. */
+/**
+ * Someone who can open the task now and cannot once it has moved; a kind this
+ * build does not know reads as `unknown`.
+ */
 const taskMoveAccessLossSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+  z.union([
     z.object({ kind: z.literal("person"), userId: idSchema }),
     z.object({ kind: z.literal("team"), environmentId: idSchema }),
     z.object({ kind: z.literal("organization"), organizationId: idSchema }),
     z.object({ kind: z.literal("link") }),
+    unknownKindSchema,
   ]),
 );
 

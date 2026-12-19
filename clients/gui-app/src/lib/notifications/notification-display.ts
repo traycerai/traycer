@@ -986,6 +986,8 @@ function hostEntityReplaceKey(
     // One queue per environment: a newer count replaces the older row.
     case "a2aReviewQueue":
       return `host:a2a-review-queue:${payload.environmentId}`;
+    case "taskMoveRequest":
+      return `host:task-move-request:${payload.moveId}`;
   }
 }
 

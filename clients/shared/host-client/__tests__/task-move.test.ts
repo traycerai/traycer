@@ -80,4 +80,52 @@ describe("taskMoveViaHttp", () => {
     );
     expect(offline).toEqual({ kind: "unavailable" });
   });
+
+  it("reads the blocking reasons a preview now names as themselves, and one it does not know as unknown", async () => {
+    const preview = await taskMoveViaHttp(
+      BASE,
+      "jwt",
+      null,
+      answering({
+        status: 200,
+        text: JSON.stringify({
+          refusals: [],
+          losesAccess: [],
+          blockingChats: [
+            { chatId: "chat-1", reason: "kept-copy-on-target" },
+            { chatId: "chat-2", reason: "no-synced-copy" },
+            { chatId: "chat-3", reason: "being-audited" },
+          ],
+          stayingChats: 0,
+          attachmentBytes: 0,
+          repos: [],
+        }),
+      }),
+      {
+        op: "preview",
+        body: {
+          taskId: "task-1",
+          plan: {
+            to: { kind: "personal" },
+            targetHostId: "host-9",
+            privateChatIds: [],
+            leaveChatIds: [],
+            cloudCopyChatIds: [],
+            folders: [],
+            bringUnpushedWork: true,
+          },
+        },
+      },
+    );
+    expect(preview).toEqual({
+      kind: "preview",
+      preview: expect.objectContaining({
+        blockingChats: [
+          { chatId: "chat-1", reason: "kept-copy-on-target" },
+          { chatId: "chat-2", reason: "no-synced-copy" },
+          { chatId: "chat-3", reason: "unknown" },
+        ],
+      }),
+    });
+  });
 });

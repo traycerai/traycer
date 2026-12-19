@@ -13,6 +13,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
+import { useMergedNotificationSelector } from "@/stores/notifications/merged-notifications";
 import {
   useEpicAgentActivityTiers,
   useEpicArtifactRecords,
@@ -38,11 +39,19 @@ const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
 /**
  * The task's newest move, read every 2 seconds while it freezes the task.
  * The task's own `get` answers it, so a reopened app finds a move under way.
- * Only an owner or editor may read it: a viewer asks nothing.
+ * An owner or editor reads it; a viewer only when a notice says the task's
+ * team asks them to take it.
  */
 export function useTaskMove(taskId: string): TaskMove | null {
-  const mayRead = isEditableRole(useEpicPermissionRole());
-  return useTaskMoveRead(mayRead ? taskId : null);
+  const editable = isEditableRole(useEpicPermissionRole());
+  const asked = useMergedNotificationSelector((rows) =>
+    rows.some(
+      (row) =>
+        row.payload?.kind === "taskMoveRequest" &&
+        row.payload.epicId === taskId,
+    ),
+  );
+  return useTaskMoveRead(editable || asked ? taskId : null);
 }
 
 function useTaskMoveRead(taskId: string | null): TaskMove | null {
@@ -125,7 +134,11 @@ function namesOf(
   environments: EnvironmentListResponse["environments"],
 ): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
-  for (const person of collaborators?.directUsers ?? []) {
+  // The owning team's members too: a request names the member it asks.
+  for (const person of [
+    ...(collaborators?.directUsers ?? []),
+    ...(collaborators?.ownerTeam?.members ?? []),
+  ]) {
     if (person.userId === null) continue;
     names.set(
       person.userId,
@@ -143,10 +156,15 @@ function toNameOf(
   move: TaskMove | null,
   names: ReadonlyMap<string, string>,
   startedTeamName: string | null,
+  viewerId: string,
 ): string {
   const to = move?.to ?? null;
   if (to === null) return startedTeamName ?? "the team";
-  if (to.kind === "personal") return names.get(to.userId) ?? "a teammate";
+  if (to.kind === "personal") {
+    if (to.userId === viewerId) return "Personal";
+    return names.get(to.userId) ?? "a teammate";
+  }
+  if (to.kind === "unknown") return startedTeamName ?? "the team";
   return names.get(to.environmentId) ?? startedTeamName ?? "the team";
 }
 
@@ -180,7 +198,7 @@ export function useTaskMoveSurroundings(
     const names = namesOf(collaborators, environments ?? []);
     const chats = records.filter((record) => record.type === "chat");
     return {
-      toName: toNameOf(move, names, started?.teamName ?? null),
+      toName: toNameOf(move, names, started?.teamName ?? null, viewerId),
       agentTitles: new Map(chats.map((record) => [record.id, record.name])),
       agentHosts: new Map(chats.map((record) => [record.id, record.hostId])),
       // A turn holds the move; background work does not.

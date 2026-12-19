@@ -3128,7 +3128,9 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       title: presentation.title,
       body: presentation.body,
       payload:
-        known === null ? null : navigationPayloadFromKnown(known, entry.readAt),
+        known === null
+          ? null
+          : navigationPayloadFromKnown(known, entry.readAt, entry.epicId),
       agentSurface: agentSurfaceOfKnown(known),
       requestKind: requestKindOfKnown(known),
       chatSender,
@@ -3214,8 +3216,10 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     sender,
     common,
   );
+  const epicTitle = nonEmptyCloudPresentationTitle(row.presentation.epicTitle);
   const title =
-    nonEmptyCloudPresentationTitle(row.presentation.epicTitle) ??
+    taskMoveRowTitle(row.entry.kind, epicTitle, fallback.title) ??
+    epicTitle ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
     fallback.title;
   return {
@@ -3226,11 +3230,11 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     createdAt: row.entry.updatedAt,
     readAt: row.entry.readAt,
     title,
-    body: fallback.body,
+    body: taskMoveRowBody(row.entry.kind, epicTitle, fallback),
     payload:
       known === null
         ? null
-        : navigationPayloadFromKnown(known, row.entry.readAt),
+        : navigationPayloadFromKnown(known, row.entry.readAt, row.entry.epicId),
     agentSurface: agentSurfaceOfKnown(known),
     requestKind: requestKindOfKnown(known),
     reviewQueue: reviewQueueOfKnown(known),
@@ -3250,6 +3254,30 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     category: categoryForHostNotification("cloud", row.entry.kind),
   };
 });
+
+/**
+ * A move request asks about its task by name: "Take over “Checkout
+ * latency”?". A move's end keeps the task's name as its title, as every row
+ * about a task does, and says how it ended in the body. `null` for others.
+ */
+function taskMoveRowTitle(
+  kind: HostNotificationFeedEntry["kind"],
+  epicTitle: string | null,
+  title: string,
+): string | null {
+  if (kind !== "task.move.requested") return null;
+  return epicTitle === null ? title : `Take over “${epicTitle}”?`;
+}
+
+function taskMoveRowBody(
+  kind: HostNotificationFeedEntry["kind"],
+  epicTitle: string | null,
+  fallback: { readonly title: string; readonly body: string },
+): string {
+  return kind === "task.move.ended" && epicTitle !== null
+    ? `${fallback.title}. ${fallback.body}`
+    : fallback.body;
+}
 
 function nonEmptyCloudPresentationTitle(title: string | null): string | null {
   return title !== null && title.length > 0 ? title : null;
@@ -3425,8 +3453,7 @@ function agentSurfaceOfKnown(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens. A task
- * move's rows say how the move went; the row's task opens the task.
+ * open. A bot's rows name a conversation nothing in the app opens.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3446,8 +3473,6 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
-  "task_move_requested",
-  "task_move_ended",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */
@@ -3479,11 +3504,19 @@ function isUnnavigablePayload(
   return UNNAVIGABLE_PAYLOAD_KIND_SET.has(known.kind);
 }
 
+/**
+ * Where a row's click goes. `epicId` is the row's own task (its durable
+ * column): a task move's payload names no task, the row does.
+ */
 function navigationPayloadFromKnown(
   known: HostNotificationKnownPayload,
   readAt: number | null,
+  epicId: string | null,
 ): NotificationPayload | null {
   if (isUnnavigablePayload(known)) return null;
+  if (isTaskMoveRowPayload(known)) {
+    return navigationPayloadForTaskMoveRow(known, epicId);
+  }
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
   if (isA2aReviewRowPayload(known)) {
     return navigationPayloadForA2aReviewRow(known);
@@ -3541,6 +3574,33 @@ function navigationPayloadFromKnown(
     case "workspace_recovery":
       return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
   }
+}
+
+type TaskMoveRowPayload = Extract<
+  HostNotificationKnownPayload,
+  { readonly kind: "task_move_requested" | "task_move_ended" }
+>;
+
+function isTaskMoveRowPayload(
+  known: HostNotificationKnownPayload,
+): known is TaskMoveRowPayload {
+  return (
+    known.kind === "task_move_requested" || known.kind === "task_move_ended"
+  );
+}
+
+/**
+ * A move request opens the task with the request over it, to accept or
+ * decline; a move's end opens the task, wherever it is now.
+ */
+function navigationPayloadForTaskMoveRow(
+  known: TaskMoveRowPayload,
+  epicId: string | null,
+): NotificationPayload | null {
+  if (epicId === null) return null;
+  return known.kind === "task_move_requested"
+    ? { kind: "taskMoveRequest", epicId, moveId: known.moveId }
+    : { kind: "epic", epicId };
 }
 
 const A2A_REVIEW_ROW_PAYLOAD_KINDS = [

@@ -13,6 +13,7 @@ import {
 } from "@/components/task-move/task-move-moving";
 import { Toaster } from "@/components/ui/sonner";
 import {
+  buildTaskMoveAcceptModel,
   buildTaskMoveFinalModel,
   buildTaskMoveMovingModel,
   taskMoveEndedLine,
@@ -27,6 +28,11 @@ import {
   TaskMoveDialogContent,
   TaskMoveOverviewView,
 } from "@/components/task-move/task-move-views";
+import {
+  TaskMoveAcceptView,
+  TaskMoveRequestBarView,
+  TaskMoveRequestPickerView,
+} from "@/components/task-move/task-move-request";
 import {
   buildMoveOverview,
   folderKeyOf,
@@ -45,7 +51,12 @@ import "@/index.css";
  * the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
  * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `cancelled`, `stale` (a tab left on the old
- * computer), and `walk` (overview, Move, the move running, done). `?theme=dark`
+ * computer), and `walk` (overview, Move, the move running, done). A team's
+ * task: `person` (an Admin picks a member), `waiting` (the request's line on
+ * the task), `accept` (the member opens it), `to-person` (their overview)
+ * `team-source` (to another team, a member's computer out of reach) and
+ * `sub-agents` (a shared agent's private sub-agent comes along).
+ * The two notices are in `task-move-notices`. `?theme=dark`
  * draws it dark. `browser-tests/task-move-dialog.spec.ts` checks Move against the
  * answers left and keeps a picture of each state.
  */
@@ -61,6 +72,7 @@ const MINI = "host-mini";
 const NOTES_KEY = folderKeyOf(LAPTOP, "/Users/anurag/code/latency-notes");
 
 const INPUTS: MoveInputs = {
+  direction: "personal-to-team",
   teamName: "Acme Platform",
   environmentId: "env-acme",
   chats: [
@@ -70,6 +82,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: false,
       providerId: "claude-code",
+      parentChatId: null,
     },
     {
       chatId: "a2",
@@ -77,6 +90,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: false,
       providerId: "claude-code",
+      parentChatId: null,
     },
     {
       chatId: "a3",
@@ -84,6 +98,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: false,
       providerId: "claude-code",
+      parentChatId: null,
     },
     {
       chatId: "a4",
@@ -91,6 +106,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: false,
       providerId: "codex",
+      parentChatId: null,
     },
     {
       chatId: "a5",
@@ -98,6 +114,7 @@ const INPUTS: MoveInputs = {
       hostId: MINI,
       isPrivate: false,
       providerId: "claude-code",
+      parentChatId: null,
     },
     {
       chatId: "a7",
@@ -105,6 +122,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: true,
       providerId: "claude-code",
+      parentChatId: null,
     },
     {
       chatId: "a8",
@@ -112,6 +130,7 @@ const INPUTS: MoveInputs = {
       hostId: LAPTOP,
       isPrivate: true,
       providerId: "claude-code",
+      parentChatId: null,
     },
   ],
   sources: [
@@ -222,6 +241,99 @@ const INPUTS: MoveInputs = {
   },
   names: new Map([["user-priya", "priya@contoso.com"]]),
 };
+
+/** A team's task moving to the member who accepted: their own computers. */
+const PERSON_INPUTS: MoveInputs = {
+  ...INPUTS,
+  direction: "team-to-person",
+  teamName: "Personal",
+  environmentId: "env-me",
+  chats: INPUTS.chats.filter((chat) => !chat.isPrivate),
+  sources: INPUTS.sources.map((source) => ({
+    ...source,
+    label: source.hostId === LAPTOP ? "build-box-01" : "Dana Whitfield",
+  })),
+  targets: [
+    {
+      hostId: "host-me",
+      label: "Anurag’s MacBook Pro",
+      sandbox: false,
+      clonePaths: new Map([
+        ["acme/checkout-api", "/Users/anurag/code/checkout-api"],
+        ["acme/web", "/Users/anurag/code/web"],
+      ]),
+      providerIds: new Set(["claude-code", "codex"]),
+    },
+    {
+      hostId: "host-me-sandbox",
+      label: "anurag-sandbox",
+      sandbox: true,
+      clonePaths: new Map(),
+      providerIds: null,
+    },
+  ],
+  teamHostIds: new Set(["host-me", "host-me-sandbox"]),
+  preview: {
+    refusals: [],
+    losesAccess: [{ kind: "team", environmentId: "env-acme" }],
+    blockingChats: [],
+    stayingChats: 1,
+    attachmentBytes: 12_400_000,
+    repos: [],
+  },
+  names: new Map([["env-acme", "Acme Platform"]]),
+};
+
+/** A team's task moving to another team; one member's computer is out of reach. */
+const TEAM_INPUTS: MoveInputs = {
+  ...INPUTS,
+  direction: "team-to-team",
+  teamName: "Northwind Labs",
+  environmentId: "env-north",
+  sources: INPUTS.sources.map((source) =>
+    source.hostId === LAPTOP ? source : { ...source, label: "Dana Whitfield" },
+  ),
+  preview: {
+    refusals: [],
+    losesAccess: [
+      { kind: "person", userId: "user-dana" },
+      { kind: "person", userId: "user-priya" },
+    ],
+    blockingChats: [],
+    stayingChats: 2,
+    attachmentBytes: 12_400_000,
+    repos: [
+      { repo: { owner: "acme", repo: "checkout-api" }, covered: true },
+      { repo: { owner: "acme", repo: "web" }, covered: false },
+    ],
+  },
+  names: new Map([
+    ["user-dana", "Dana Whitfield"],
+    ["user-priya", "priya@contoso.com"],
+  ]),
+};
+
+/** A shared agent with a private sub-agent: it comes along, and the team sees it. */
+const SUB_AGENT_INPUTS: MoveInputs = {
+  ...TEAM_INPUTS,
+  chats: [
+    ...TEAM_INPUTS.chats,
+    {
+      chatId: "a9",
+      title: "Scratch notes on the cart query",
+      hostId: LAPTOP,
+      isPrivate: true,
+      providerId: "claude-code",
+      parentChatId: "a1",
+    },
+  ],
+};
+
+const MEMBERS = [
+  { userId: "user-me", label: "You", sub: null },
+  { userId: "user-dana", label: "Dana Whitfield", sub: "dana@acme.com" },
+  { userId: "user-lee", label: "Lee Park", sub: "lee@acme.com" },
+];
 
 const ANSWERED: MoveChoices = {
   ...INITIAL_MOVE_CHOICES,
@@ -581,6 +693,7 @@ function WalkFixture(): ReactElement {
             <TaskMoveOverviewView
               taskTitle="Checkout latency regression"
               teamName={INPUTS.teamName}
+              toPerson={false}
               overview={buildMoveOverview(INPUTS, ANSWERED)}
               bringUnpushedWork
               starting={false}
@@ -635,7 +748,67 @@ function WalkFixture(): ReactElement {
   );
 }
 
+function RequestFixture(): ReactElement {
+  const [picked, setPicked] = useState<string | null>("user-dana");
+  if (STATE === "waiting") {
+    return (
+      <SampleTask
+        composer={OPEN_COMPOSER}
+        top={
+          <TaskMoveRequestBarView
+            line="Waiting for Dana Whitfield to accept the move"
+            action={{ label: "Cancel request", run: NO_OP }}
+            pending={false}
+          />
+        }
+      >
+        {null}
+      </SampleTask>
+    );
+  }
+  return (
+    <SampleTask top={null} composer={OPEN_COMPOSER}>
+      <Dialog open>
+        <TaskMoveDialogContent>
+          {STATE === "person" ? (
+            <TaskMoveRequestPickerView
+              taskTitle="Checkout latency regression"
+              teamName="Acme Platform"
+              members={MEMBERS}
+              picked={picked}
+              sending={false}
+              onPick={setPicked}
+              onCancel={NO_OP}
+              onSend={NO_OP}
+            />
+          ) : (
+            <TaskMoveAcceptView
+              model={buildTaskMoveAcceptModel({
+                taskTitle: "Checkout latency regression",
+                teamName: "Acme Platform",
+                agentCount: 5,
+              })}
+              closedLine={null}
+              declining={false}
+              onDecline={NO_OP}
+              onChoose={NO_OP}
+              onClose={NO_OP}
+            />
+          )}
+        </TaskMoveDialogContent>
+      </Dialog>
+    </SampleTask>
+  );
+}
+
 export function Fixture(): ReactElement {
+  if (STATE === "person" || STATE === "waiting" || STATE === "accept") {
+    return (
+      <TooltipProvider>
+        <RequestFixture />
+      </TooltipProvider>
+    );
+  }
   if (STATE === "walk") {
     return (
       <TooltipProvider>
@@ -657,14 +830,18 @@ function OverviewFixture(): ReactElement {
   const [choices, setChoices] = useState<MoveChoices>(
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );
-  const overview = buildMoveOverview(INPUTS, choices);
+  let inputs = INPUTS;
+  if (STATE === "to-person") inputs = PERSON_INPUTS;
+  if (STATE === "team-source") inputs = TEAM_INPUTS;
+  if (STATE === "sub-agents") inputs = SUB_AGENT_INPUTS;
+  const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>
       <Dialog open>
         <TaskMoveDialogContent>
           {STATE === "change" ? (
             <TaskMoveChangeView
-              teamName={INPUTS.teamName}
+              teamName={inputs.teamName}
               overview={overview}
               onBack={NO_OP}
               onPickTarget={(hostId) =>
@@ -682,7 +859,8 @@ function OverviewFixture(): ReactElement {
           ) : (
             <TaskMoveOverviewView
               taskTitle="Checkout latency regression"
-              teamName={INPUTS.teamName}
+              teamName={inputs.teamName}
+              toPerson={inputs.direction === "team-to-person"}
               overview={STATE === "checking" ? null : overview}
               bringUnpushedWork={choices.bringUnpushedWork}
               starting={false}

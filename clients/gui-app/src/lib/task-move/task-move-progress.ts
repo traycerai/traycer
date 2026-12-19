@@ -39,20 +39,47 @@ export interface TaskMoveViewer {
 /**
  * Whether `viewer` may cancel `move` now: only before the owner changed, and
  * only whoever started it or an Admin of the team it leaves. A personal task
- * is moved by its owner only, so the owner is the one who started it.
+ * is moved by its owner only, so the owner is the one who started it; a
+ * team's task moving to a member was started by that member's accept.
  */
 export function canCancelTaskMove(
   move: TaskMove,
   viewer: TaskMoveViewer,
 ): boolean {
   if (move.state !== "preparing") return false;
-  return startedByViewer(move.from, viewer);
+  return startedByViewer(move.from, viewer) || acceptedByViewer(move, viewer);
+}
+
+function acceptedByViewer(move: TaskMove, viewer: TaskMoveViewer): boolean {
+  return move.to.kind === "personal" && move.to.userId === viewer.userId;
+}
+
+/**
+ * Whether `viewer` may cancel a request waiting for its member's answer: an
+ * Admin of the team that asked (the Admin who sent it is one).
+ */
+function canCancelTaskMoveRequest(
+  move: TaskMove,
+  viewer: TaskMoveViewer,
+): boolean {
+  return (
+    move.state === "requested" &&
+    move.from.kind === "team" &&
+    startedByViewer(move.from, viewer)
+  );
+}
+
+/** Whether `viewer` is the member a waiting request asks. */
+function isTaskMoveRecipient(move: TaskMove, viewer: TaskMoveViewer): boolean {
+  return move.state === "requested" && acceptedByViewer(move, viewer);
 }
 
 function startedByViewer(from: TaskMovePlace, viewer: TaskMoveViewer) {
-  return from.kind === "personal"
-    ? from.userId === viewer.userId
-    : viewer.adminOfEnvironmentIds.has(from.environmentId);
+  if (from.kind === "personal") return from.userId === viewer.userId;
+  if (from.kind === "team") {
+    return viewer.adminOfEnvironmentIds.has(from.environmentId);
+  }
+  return false;
 }
 
 /** What the app knows of the task's agents and computers. */
@@ -192,9 +219,13 @@ function prepSub(move: TaskMove, plan: TaskMovePlan | null): string {
 /** Who moves the task, for someone who did not start it. */
 function moverName(move: TaskMove, surroundings: TaskMoveSurroundings) {
   const from = move.from;
-  return from.kind === "personal"
-    ? (surroundings.names.get(from.userId) ?? "Its owner")
-    : (surroundings.names.get(from.environmentId) ?? "Its team");
+  if (from.kind === "personal") {
+    return surroundings.names.get(from.userId) ?? "Its owner";
+  }
+  if (from.kind === "team") {
+    return surroundings.names.get(from.environmentId) ?? "Its team";
+  }
+  return "Its owner";
 }
 
 function movingDescription(
@@ -203,7 +234,10 @@ function movingDescription(
 ): string {
   if (move.state === "rolling_back") return "Putting everything back";
   if (move.state === "unknown") return "Moving…";
-  if (startedByViewer(move.from, surroundings.viewer)) {
+  if (
+    startedByViewer(move.from, surroundings.viewer) ||
+    acceptedByViewer(move, surroundings.viewer)
+  ) {
     return "This task is read-only until the move is done. You can use your other tasks.";
   }
   return `${moverName(move, surroundings)} is moving this task. It is read-only until the move is done.`;
@@ -270,6 +304,36 @@ export function buildTaskMoveMovingModel(
   };
 }
 
+/**
+ * The quiet line a request waiting on its task shows, and what the viewer
+ * may do: the member asked opens it; an Admin of the team may cancel it.
+ */
+export function taskMoveRequestLine(
+  move: TaskMove,
+  surroundings: TaskMoveSurroundings,
+): {
+  readonly line: string;
+  readonly action: "open" | "cancel" | null;
+  readonly teamName: string;
+} | null {
+  if (move.state !== "requested") return null;
+  const teamName = moverName(move, surroundings);
+  if (isTaskMoveRecipient(move, surroundings.viewer)) {
+    return {
+      line: `${teamName} asks you to take over this task`,
+      action: "open",
+      teamName,
+    };
+  }
+  return {
+    line: `Waiting for ${surroundings.toName} to accept the move`,
+    action: canCancelTaskMoveRequest(move, surroundings.viewer)
+      ? "cancel"
+      : null,
+    teamName,
+  };
+}
+
 /** The hidden dialog's quiet line: "Moving to Acme · 2 of 6 agents". */
 export function taskMoveHiddenLine(model: TaskMoveMovingModel): string {
   return `${model.title} · ${String(model.moved)} of ${String(model.total)} agents`;
@@ -296,10 +360,12 @@ export function buildTaskMoveFinalModel(
   const withoutCode = move.folders
     .filter((folder) => folder.state === "skipped")
     .map((folder) => folderLabel(folder, surroundings.plan));
-  const owns =
-    move.to.kind === "team"
-      ? `${surroundings.toName} owns this task and pays for it from now on.`
-      : `${surroundings.toName} owns this task from now on.`;
+  let owns = `${surroundings.toName} owns this task from now on.`;
+  if (move.to.kind === "team") {
+    owns = `${surroundings.toName} owns this task and pays for it from now on.`;
+  } else if (acceptedByViewer(move, surroundings.viewer)) {
+    owns = "You own this task and pay for it from now on.";
+  }
   const codeLine =
     withoutCode.length === 0
       ? ""
@@ -328,4 +394,42 @@ export function taskMoveEndedLine(move: TaskMove, toName: string): string {
     case null:
       return "The move ended. Nothing changed.";
   }
+}
+
+/** What the member asked reads before choosing a computer (frame P3). */
+export interface TaskMoveAcceptModel {
+  readonly title: string;
+  readonly description: string;
+  readonly rows: ReadonlyArray<{
+    readonly label: string;
+    readonly value: string;
+  }>;
+}
+
+export function buildTaskMoveAcceptModel(input: {
+  readonly taskTitle: string;
+  readonly teamName: string;
+  /** Agents that change owner, `null` while unknown. */
+  readonly agentCount: number | null;
+}): TaskMoveAcceptModel {
+  const { teamName } = input;
+  return {
+    title: `Take over “${input.taskTitle}”?`,
+    description: `${teamName} wants to move it to Personal. It will run on your computer, and your accounts pay from then on. ${teamName} loses access once it has moved.`,
+    rows: [
+      { label: "From", value: teamName },
+      ...(input.agentCount === null
+        ? []
+        : [
+            {
+              label: "Agents",
+              value: `${String(input.agentCount)}, with their history`,
+            },
+          ]),
+      {
+        label: "Folders",
+        value: "You choose where they go on your computer.",
+      },
+    ],
+  };
 }

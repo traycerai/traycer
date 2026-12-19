@@ -1,8 +1,20 @@
 import { useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import {
+  useEnvironmentHostLists,
+  type EnvironmentHostLists,
+} from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
+import {
+  useEpicCollaboratorsQuery,
+  type EpicCollaboratorsView,
+} from "@/hooks/epics/use-epic-collaborators-query";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  EnvironmentHostRecordV11,
+  EnvironmentListResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
+import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import {
   useTaskMoveSourceComputers,
   useTaskMoveTargetComputers,
@@ -10,7 +22,13 @@ import {
 import { useHostClient } from "@/lib/host";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import type { MoveChat, MoveInputs } from "@/lib/task-move/task-move-overview";
+import type {
+  MoveChat,
+  MoveDirection,
+  MoveInputs,
+  SourceComputer,
+  TargetComputer,
+} from "@/lib/task-move/task-move-overview";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -18,74 +36,326 @@ import {
 import type { TaskMoveDialogTarget } from "@/stores/task-move/task-move-dialog-store";
 
 const EMPTY_HOSTS: never[] = [];
+const NO_CHATS: never[] = [];
+const NO_LABELS: ReadonlyMap<string, string> = new Map();
+const NO_ENVIRONMENTS: never[] = [];
 
 /**
  * Everything the overview reads before the preview: the task's chats, what
- * the person's computers say about them, the team's computers and the names
- * of who loses access. `loading` until the first answers are in. The move
+ * the computers that run them say, the target's computers and the names of
+ * who loses access. `loading` until the first answers are in. The move
  * dialog is app-wide, so these account-wide cloud reads go through the
  * app's own client.
+ *
+ * `toPerson`: `target` is the person's own environment, taking a team's
+ * task. Who owns the task now is read from its collaborators: a team's task
+ * moves the chats of every computer that runs one, and a computer this app
+ * cannot reach (a member's own) is not asked.
  */
-export function useTaskMoveReads(target: TaskMoveDialogTarget): {
+export function useTaskMoveReads(
+  target: TaskMoveDialogTarget,
+  toPerson: boolean,
+): {
   readonly inputs: MoveInputs;
   readonly loading: boolean;
+  /** Who owns the task could not be read: nothing can be planned. */
+  readonly failed: boolean;
 } {
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-
   const client = useHostClient();
   const chatList = useCloudChatList({
     client,
     taskId: target.taskId,
     enabled: true,
   });
-  const teamHostLists = useEnvironmentHostLists([target.environmentId], true);
-  const teamHosts =
-    teamHostLists.hostsByEnvironmentId.get(target.environmentId) ?? null;
+  const owner = useTaskMoveOwner(target, toPerson);
+  const { direction, names, teamHosts, sourceTeamHosts } = owner;
   const teamHostIds = useMemo(
     () => new Set((teamHosts ?? EMPTY_HOSTS).map((host) => host.hostId)),
     [teamHosts],
   );
-  const chats = useMemo((): ReadonlyArray<MoveChat> => {
-    // The agent's provider, from the open task's records; a task that is not
-    // open here names none, and its overview says nothing about accounts.
-    const projected =
-      getOpenEpicRegistry().peek(target.taskId)?.store.getState().chats.byId ??
-      null;
-    return (chatList.data?.chats ?? []).map((chat) => {
-      const harnessId =
-        projected?.[chat.identity.chatId]?.listedHarnessId ?? null;
-      return {
-        chatId: chat.identity.chatId,
-        title: chat.title ?? "Untitled agent",
-        hostId: chat.ownerHostId,
-        isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
-        providerId:
-          harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
-      };
-    });
-  }, [chatList.data, target.taskId]);
-  // Only the person's own computers that run the task's chats are asked,
-  // once the team's computers are known (a lent task's chats on them stay).
-  const sourceHostIds = useMemo(
-    () =>
-      teamHosts === null
+  const directory = useHostDirectoryList().data ?? [];
+  const listedChats = chatList.data?.chats ?? NO_CHATS;
+  const chats = useMemo(
+    () => moveChatsOf(listedChats, target.taskId),
+    [listedChats, target.taskId],
+  );
+  // `null` until the target's computers and the owner are known; a lent
+  // task's chats on the target's computers stay.
+  const sourceLabels =
+    teamHosts === null || !owner.known
+      ? null
+      : sourceLabelsOf({
+          chats: listedChats,
+          direction,
+          targetHostIds: teamHostIds,
+          sourceTeamHosts,
+          names,
+        });
+  const askedHostIds = askedHostIdsOf(
+    sourceLabels ?? NO_LABELS,
+    direction,
+    new Set([
+      ...directory.map((entry) => entry.hostId),
+      ...sourceTeamHosts
+        .filter((host) => host.reachable)
+        .map((host) => host.hostId),
+    ]),
+  );
+  const asked = useTaskMoveSourceComputers(target.taskId, askedHostIds);
+  const sources = withUnreached(asked, sourceLabels ?? NO_LABELS, askedHostIds);
+  const targets = useTaskMoveTargetComputers(
+    teamHosts ?? EMPTY_HOSTS,
+    reposOf(sources),
+  );
+  const inputs: MoveInputs = {
+    direction,
+    teamName: target.teamName,
+    environmentId: target.environmentId,
+    chats,
+    sources,
+    targets,
+    teamHostIds,
+    preview: null,
+    names,
+  };
+  const waiting = chatList.data === undefined || sourceLabels === null;
+  return {
+    inputs,
+    failed: owner.failed,
+    loading: (!owner.failed && waiting) || stillAsking(sources, targets),
+  };
+}
+
+/**
+ * Who owns the task and which computers take part: the target's, and for a
+ * team's task the team's own. `known` once both answered (nothing is planned
+ * before: a team computer not yet known as one would read as out of reach
+ * and move from a stale copy); `failed` when either cannot be read.
+ */
+function useTaskMoveOwner(
+  target: TaskMoveDialogTarget,
+  toPerson: boolean,
+): {
+  readonly direction: MoveDirection;
+  readonly names: ReadonlyMap<string, string>;
+  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV11> | null;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly known: boolean;
+  readonly failed: boolean;
+} {
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const collaborators = useEpicCollaboratorsQuery(target.taskId, {
+    client: useHostClient(),
+    enabled: cloudAuthorized,
+    poll: false,
+    staleTime: undefined,
+  });
+  const environments =
+    useEnvironmentListQuery(true).data?.environments ?? NO_ENVIRONMENTS;
+  const { direction, sourceEnvironmentId } = ownerOf(
+    collaborators.data,
+    environments,
+    toPerson,
+  );
+  const hostLists = useEnvironmentHostLists(
+    sourceEnvironmentId === null
+      ? [target.environmentId]
+      : [target.environmentId, sourceEnvironmentId],
+    true,
+  );
+  const source = sourceHostsOf(hostLists, sourceEnvironmentId, direction);
+  const names = useMemo(
+    () => namesOf(collaborators.data, environments),
+    [collaborators.data, environments],
+  );
+  const known = collaborators.data !== undefined && source.known;
+  return {
+    direction,
+    names,
+    teamHosts: hostLists.hostsByEnvironmentId.get(target.environmentId) ?? null,
+    sourceTeamHosts: source.hosts,
+    known,
+    failed: !known && (collaborators.isError || source.failed),
+  };
+}
+
+type Environments = EnvironmentListResponseV11["environments"];
+
+/** Who owns the task now, and so which way it moves. */
+function ownerOf(
+  collaborators: EpicCollaboratorsView | undefined,
+  environments: Environments,
+  toPerson: boolean,
+): {
+  readonly direction: MoveDirection;
+  readonly sourceEnvironmentId: string | null;
+} {
+  const ownerTeam = collaborators?.ownerTeam ?? null;
+  const sourceTeamId = ownerTeam?.role === "owner" ? ownerTeam.teamId : null;
+  const sourceEnvironmentId =
+    environments.find(
+      (environment) =>
+        environment.kind === "team" && environment.ownerId === sourceTeamId,
+    )?.environmentId ?? null;
+  if (toPerson) return { direction: "team-to-person", sourceEnvironmentId };
+  return {
+    direction: sourceTeamId === null ? "personal-to-team" : "team-to-team",
+    sourceEnvironmentId,
+  };
+}
+
+/** People (and the owning team's members) by user id, teams by environment id. */
+function namesOf(
+  collaborators: EpicCollaboratorsView | undefined,
+  environments: Environments,
+): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const people = [
+    ...(collaborators?.directUsers ?? []),
+    ...(collaborators?.ownerTeam?.members ?? []),
+  ];
+  for (const person of people) {
+    if (person.userId === null) continue;
+    map.set(
+      person.userId,
+      person.displayName.length > 0 ? person.displayName : person.email,
+    );
+  }
+  for (const environment of environments) {
+    map.set(environment.environmentId, environment.label);
+  }
+  return map;
+}
+
+/**
+ * The computers that run chats which change owner, each with its name: the
+ * team's computer by the team's name for it, a member's by the member
+ * ("" keeps the directory's name). A person's own task moves only theirs.
+ */
+function sourceLabelsOf(input: {
+  readonly chats: ReadonlyArray<CloudChatSummary>;
+  readonly direction: MoveDirection;
+  readonly targetHostIds: ReadonlySet<string>;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly names: ReadonlyMap<string, string>;
+}): ReadonlyMap<string, string> {
+  const { chats, direction, targetHostIds, sourceTeamHosts, names } = input;
+  const labels = new Map<string, string>();
+  const teamLabels = new Map(
+    sourceTeamHosts.map((host) => [host.hostId, host.hostLabel ?? ""]),
+  );
+  for (const chat of chats) {
+    if (targetHostIds.has(chat.ownerHostId)) continue;
+    if (direction === "personal-to-team" && !chat.isOwnedByViewer) continue;
+    const member = chat.isOwnedByViewer
+      ? undefined
+      : names.get(chat.identity.ownerUserId);
+    // A member's computer is named by its owner: "Dana Whitfield’s agent".
+    labels.set(
+      chat.ownerHostId,
+      teamLabels.get(chat.ownerHostId) ?? member ?? "",
+    );
+  }
+  return labels;
+}
+
+/**
+ * The owning team's computers, and whether their list answered: a team's
+ * task plans nothing until it has.
+ */
+function sourceHostsOf(
+  hostLists: EnvironmentHostLists,
+  sourceEnvironmentId: string | null,
+  direction: MoveDirection,
+): {
+  readonly hosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly known: boolean;
+  readonly failed: boolean;
+} {
+  if (direction === "personal-to-team") {
+    return { hosts: EMPTY_HOSTS, known: true, failed: false };
+  }
+  if (sourceEnvironmentId === null) {
+    return { hosts: EMPTY_HOSTS, known: false, failed: false };
+  }
+  const hosts = hostLists.hostsByEnvironmentId.get(sourceEnvironmentId);
+  return {
+    hosts: hosts ?? EMPTY_HOSTS,
+    known: hosts !== undefined,
+    failed: hostLists.failedEnvironmentIds.has(sourceEnvironmentId),
+  };
+}
+
+/**
+ * Only computers this app can reach are asked: the person's own, and the
+ * team's that are on. The rest move from their last synced copy.
+ */
+function askedHostIdsOf(
+  sourceLabels: ReadonlyMap<string, string>,
+  direction: MoveDirection,
+  reachable: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  return [...sourceLabels.keys()].filter(
+    (hostId) => direction === "personal-to-team" || reachable.has(hostId),
+  );
+}
+
+/** The asked computers' answers, named, and every one not asked as `off`. */
+function withUnreached(
+  asked: ReadonlyArray<SourceComputer>,
+  sourceLabels: ReadonlyMap<string, string>,
+  askedHostIds: ReadonlyArray<string>,
+): ReadonlyArray<SourceComputer> {
+  const named = asked.map((source) => {
+    const label = sourceLabels.get(source.hostId) ?? "";
+    return label.length > 0 ? { ...source, label } : source;
+  });
+  const unreached = [...sourceLabels].flatMap(
+    ([hostId, label]): SourceComputer[] =>
+      askedHostIds.includes(hostId)
         ? []
         : [
-            ...new Set(
-              (chatList.data?.chats ?? [])
-                .filter(
-                  (chat) =>
-                    chat.isOwnedByViewer && !teamHostIds.has(chat.ownerHostId),
-                )
-                .map((chat) => chat.ownerHostId),
-            ),
+            {
+              hostId,
+              label: label.length > 0 ? label : "A member",
+              state: "off",
+            },
           ],
-    [chatList.data, teamHosts, teamHostIds],
   );
-  const sources = useTaskMoveSourceComputers(target.taskId, sourceHostIds);
-  const repos = [
+  return [...named, ...unreached];
+}
+
+/** The task's chats as the overview reads them. */
+function moveChatsOf(
+  chats: ReadonlyArray<CloudChatSummary>,
+  taskId: string,
+): ReadonlyArray<MoveChat> {
+  // The agent's provider, from the open task's records; a task that is not
+  // open here names none, and its overview says nothing about accounts.
+  const projected =
+    getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
+  return chats.map((chat) => {
+    const harnessId =
+      projected?.[chat.identity.chatId]?.listedHarnessId ?? null;
+    return {
+      chatId: chat.identity.chatId,
+      title: chat.title ?? "Untitled agent",
+      hostId: chat.ownerHostId,
+      isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
+      providerId:
+        harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
+      parentChatId: chat.parentChatId,
+    };
+  });
+}
+
+/** Every repo, by `owner/repo`, of the folders the computers named. */
+function reposOf(
+  sources: ReadonlyArray<SourceComputer>,
+): ReadonlyArray<string> {
+  return [
     ...new Set(
       sources.flatMap((source) =>
         source.state === "ok"
@@ -98,46 +368,15 @@ export function useTaskMoveReads(target: TaskMoveDialogTarget): {
       ),
     ),
   ];
-  const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS, repos);
+}
 
-  const collaborators = useEpicCollaboratorsQuery(target.taskId, {
-    client,
-    enabled: cloudAuthorized,
-    poll: false,
-    staleTime: undefined,
-  });
-  const environments = useEnvironmentListQuery(true);
-  const names = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const person of collaborators.data?.directUsers ?? []) {
-      if (person.userId === null) continue;
-      map.set(
-        person.userId,
-        person.email.length > 0 ? person.email : person.displayName,
-      );
-    }
-    for (const environment of environments.data?.environments ?? []) {
-      map.set(environment.environmentId, environment.label);
-    }
-    return map;
-  }, [collaborators.data, environments.data]);
-
-  const inputs: MoveInputs = {
-    teamName: target.teamName,
-    environmentId: target.environmentId,
-    chats,
-    sources,
-    targets,
-    teamHostIds,
-    preview: null,
-    names,
-  };
-  return {
-    inputs,
-    loading:
-      chatList.data === undefined ||
-      teamHosts === null ||
-      sources.some((source) => source.state === "checking") ||
-      targets.some((candidate) => candidate.clonePaths === null),
-  };
+/** A computer has not answered yet. */
+function stillAsking(
+  sources: ReadonlyArray<SourceComputer>,
+  targets: ReadonlyArray<TargetComputer>,
+): boolean {
+  return (
+    sources.some((source) => source.state === "checking") ||
+    targets.some((candidate) => candidate.clonePaths === null)
+  );
 }

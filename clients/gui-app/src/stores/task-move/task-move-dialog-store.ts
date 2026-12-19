@@ -10,6 +10,34 @@ export interface TaskMoveDialogTarget {
   readonly teamName: string;
 }
 
+/** A team's request that one of its members take a task, as that member opens it. */
+export interface TaskMoveAcceptTarget {
+  readonly taskId: string;
+  /** The request's move id: accepting starts that move. */
+  readonly moveId: string;
+  /** `null`: the dialog reads the open task's title itself. */
+  readonly taskTitle: string | null;
+  /**
+   * Opens straight at the overview: an Admin who asked themself has nothing
+   * to read before choosing a computer.
+   */
+  readonly atOverview: boolean;
+}
+
+/**
+ * A request waiting on a task, as the task's moving layer last read it: the
+ * quiet line above its tabs, and what the viewer may do about it.
+ */
+export interface WaitingTaskMoveRequest {
+  readonly moveId: string;
+  /** "Waiting for dana@acme.com to accept the move". */
+  readonly line: string;
+  /** `open`: the viewer is asked; `cancel`: they may cancel it. */
+  readonly action: "open" | "cancel" | null;
+  /** The team that asked, by name. */
+  readonly teamName: string;
+}
+
 /** A move the overview started; the moving dialog shows it. */
 export interface StartedTaskMove {
   readonly taskId: string;
@@ -38,6 +66,15 @@ interface TaskMoveDialogState {
   /** The overview dialog's subject; `null` is closed. */
   readonly target: TaskMoveDialogTarget | null;
   /**
+   * The team task whose Admin picks a member to ask (`environmentId` and
+   * `teamName` are the team that owns it); `null` is closed.
+   */
+  readonly requestTarget: TaskMoveDialogTarget | null;
+  /** The request its recipient answers; `null` is closed. */
+  readonly acceptTarget: TaskMoveAcceptTarget | null;
+  /** Requests waiting on a task, by task id. */
+  readonly requests: ReadonlyMap<string, WaitingTaskMoveRequest>;
+  /**
    * The move the overview started. The moving dialog over the task reads the
    * move from the server; this only names the team before the first answer
    * and carries the plan.
@@ -57,6 +94,14 @@ interface TaskMoveDialogState {
   readonly frozenTasks: ReadonlyMap<string, FrozenTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
+  readonly openRequest: (target: TaskMoveDialogTarget) => void;
+  readonly closeRequest: () => void;
+  readonly openAccept: (target: TaskMoveAcceptTarget) => void;
+  readonly closeAccept: () => void;
+  readonly setTaskRequest: (
+    taskId: string,
+    request: WaitingTaskMoveRequest | null,
+  ) => void;
   readonly showStarted: (started: StartedTaskMove) => void;
   readonly setMoveHidden: (moveId: string, hidden: boolean) => void;
   readonly setFinalMoveId: (moveId: string | null) => void;
@@ -75,6 +120,9 @@ interface TaskMoveDialogState {
  */
 export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
   target: null,
+  requestTarget: null,
+  acceptTarget: null,
+  requests: new Map(),
   started: null,
   hiddenMoveIds: new Set(),
   finalMoveId: null,
@@ -84,7 +132,27 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
   frozenTasks: new Map(),
   openOverview: (target) => set({ target }),
   closeOverview: () => set({ target: null }),
-  showStarted: (started) => set({ target: null, started }),
+  openRequest: (requestTarget) => set({ requestTarget }),
+  closeRequest: () => set({ requestTarget: null }),
+  openAccept: (acceptTarget) => set({ acceptTarget }),
+  closeAccept: () => set({ acceptTarget: null }),
+  setTaskRequest: (taskId, request) =>
+    set((state) => {
+      const current = state.requests.get(taskId) ?? null;
+      if (
+        current?.moveId === request?.moveId &&
+        current?.line === request?.line &&
+        current?.action === request?.action &&
+        current?.teamName === request?.teamName
+      ) {
+        return state;
+      }
+      const next = new Map(state.requests);
+      if (request === null) next.delete(taskId);
+      else next.set(taskId, request);
+      return { requests: next };
+    }),
+  showStarted: (started) => set({ target: null, acceptTarget: null, started }),
   setMoveHidden: (moveId, hidden) =>
     set((state) => {
       const next = new Set(state.hiddenMoveIds);

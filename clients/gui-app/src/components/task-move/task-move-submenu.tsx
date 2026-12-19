@@ -3,6 +3,7 @@ import { Move } from "lucide-react";
 import {
   ContextMenuItem,
   ContextMenuLabel,
+  ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
@@ -10,12 +11,17 @@ import {
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
-import { useTaskMoveTeams } from "@/hooks/task-move/use-task-move-teams";
+import {
+  useTaskMoveTeams,
+  type TaskMoveTeam,
+  type TaskMoveTeams,
+} from "@/hooks/task-move/use-task-move-teams";
 import type { PermissionRole } from "@/lib/epic-collaborator-roles";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
@@ -26,11 +32,65 @@ export interface TaskMoveSource {
   readonly permissionRole: PermissionRole | null;
 }
 
+/** The menu parts of one kind of menu: a context menu or a dropdown. */
+const MENU_PARTS = {
+  context: {
+    Sub: ContextMenuSub,
+    SubTrigger: ContextMenuSubTrigger,
+    SubContent: ContextMenuSubContent,
+    Label: ContextMenuLabel,
+    Item: ContextMenuItem,
+    Separator: ContextMenuSeparator,
+  },
+  dropdown: {
+    Sub: DropdownMenuSub,
+    SubTrigger: DropdownMenuSubTrigger,
+    SubContent: DropdownMenuSubContent,
+    Label: DropdownMenuLabel,
+    Item: DropdownMenuItem,
+    Separator: DropdownMenuSeparator,
+  },
+};
+
 /**
- * A task menu's "Move to…": the teams the person may move the task to. Shown
- * only when the server offers moves, no move of the task is under way, and
- * the person may move it: its owner for their own task, an Admin of the team
- * for a team's task.
+ * What "Move to…" offers the person: the other teams they hold a seat in
+ * and, to an Admin of the team that owns the task, its members
+ * (`toPerson`, that team, whose Admin seat makes it one of the targets).
+ */
+function moveOffer(
+  source: TaskMoveSource,
+  teams: TaskMoveTeams,
+): {
+  readonly targets: ReadonlyArray<TaskMoveTeam>;
+  readonly toPerson: TaskMoveTeam | null;
+  readonly offered: boolean;
+} {
+  const targets = teams.targets.filter((team) => team.teamId !== source.teamId);
+  if (source.teamId === null) {
+    return {
+      targets,
+      toPerson: null,
+      offered: teams.known && targets.length > 0,
+    };
+  }
+  if (!teams.adminOf.has(source.teamId)) {
+    return { targets: [], toPerson: null, offered: false };
+  }
+  const toPerson =
+    teams.targets.find((team) => team.teamId === source.teamId) ?? null;
+  return {
+    targets,
+    toPerson,
+    offered: teams.known && (targets.length > 0 || toPerson !== null),
+  };
+}
+
+/**
+ * A task menu's "Move to…": the teams the person may move the task to and,
+ * for an Admin of the team that owns it, "A person…" (a member of that team,
+ * who must accept). Shown only when the server offers moves, no move of the
+ * task is under way, and the person may move it: its owner for their own
+ * task, an Admin of the team for a team's task.
  */
 export function TaskMoveSubmenu(props: {
   readonly taskId: string;
@@ -47,22 +107,14 @@ export function TaskMoveSubmenu(props: {
       ? source.permissionRole === "owner"
       : source.permissionRole !== null;
   const teams = useTaskMoveTeams(rowAllows);
-  const mayMove = source.teamId === null || teams.adminOf.has(source.teamId);
-  const targets = teams.targets.filter((team) => team.teamId !== source.teamId);
-  const offered = teams.known && mayMove && targets.length > 0;
+  const { targets, toPerson, offered } = moveOffer(source, teams);
   const available = useTaskMoveAvailable(offered ? props.taskId : null);
   const openOverview = useTaskMoveDialogStore((state) => state.openOverview);
+  const openRequest = useTaskMoveDialogStore((state) => state.openRequest);
   if (!rowAllows) return null;
   if (teams.known && (!offered || available === false)) return null;
-  const Sub = props.dropdown ? DropdownMenuSub : ContextMenuSub;
-  const SubTrigger = props.dropdown
-    ? DropdownMenuSubTrigger
-    : ContextMenuSubTrigger;
-  const SubContent = props.dropdown
-    ? DropdownMenuSubContent
-    : ContextMenuSubContent;
-  const Label = props.dropdown ? DropdownMenuLabel : ContextMenuLabel;
-  const Item = props.dropdown ? DropdownMenuItem : ContextMenuItem;
+  const { Sub, SubTrigger, SubContent, Label, Item, Separator } =
+    MENU_PARTS[props.dropdown ? "dropdown" : "context"];
   return (
     <Sub>
       <SubTrigger data-testid="task-move-menu" disabled={available !== true}>
@@ -70,7 +122,7 @@ export function TaskMoveSubmenu(props: {
         Move to…
       </SubTrigger>
       <SubContent>
-        <Label>Teams</Label>
+        {targets.length === 0 ? null : <Label>Teams</Label>}
         {targets.map((team) => (
           <Item
             key={team.environmentId}
@@ -86,6 +138,24 @@ export function TaskMoveSubmenu(props: {
             {team.name}
           </Item>
         ))}
+        {toPerson === null ? null : (
+          <>
+            {targets.length === 0 ? null : <Separator />}
+            <Item
+              data-testid="task-move-to-person"
+              onSelect={() =>
+                openRequest({
+                  taskId: props.taskId,
+                  taskTitle: props.title,
+                  environmentId: toPerson.environmentId,
+                  teamName: toPerson.name,
+                })
+              }
+            >
+              A person…
+            </Item>
+          </>
+        )}
       </SubContent>
     </Sub>
   );

@@ -35,12 +35,17 @@ import {
   taskMoveEndedLine,
   taskMoveFreezes,
   taskMoveHiddenLine,
+  taskMoveRequestLine,
   type TaskMoveFinalModel,
   type TaskMoveFolderProblem,
   type TaskMoveMovingModel,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  useTaskMoveDialogStore,
+  type WaitingTaskMoveRequest,
+} from "@/stores/task-move/task-move-dialog-store";
+import { TaskMoveRequestBarView } from "./task-move-request";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 /** Every read a moved chat's old owner or computer shows. */
@@ -341,6 +346,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       ? buildTaskMoveMovingModel(move, surroundings)
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
+  usePublishedRequest(epicId, move, surroundings);
   useMoveNudges(move, started?.moveId ?? null, hidden, nudge);
   const finalMoveId = useWatchedMoveEnd(
     epicId,
@@ -472,9 +478,9 @@ function useMovingActions(
 }
 
 /**
- * The quiet way back to a hidden moving dialog, above the task's tabs:
- * "Moving to Acme · 2 of 6 agents" and Show. Reads what the task's moving
- * layer published.
+ * The quiet line above the task's tabs: the way back to a hidden moving
+ * dialog ("Moving to Acme · 2 of 6 agents" and Show), or a request waiting
+ * for its member's answer. Reads what the task's moving layer published.
  */
 export function TaskMoveHiddenBar(props: {
   readonly epicId: string;
@@ -483,7 +489,13 @@ export function TaskMoveHiddenBar(props: {
   const hidden = useTaskMoveDialogStore(
     (state) => frozen !== null && state.hiddenMoveIds.has(frozen.moveId),
   );
+  const request = useTaskMoveDialogStore(
+    (state) => state.requests.get(props.epicId) ?? null,
+  );
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
+  if (frozen === null && request !== null) {
+    return <TaskMoveRequestBar epicId={props.epicId} request={request} />;
+  }
   if (frozen === null || !hidden) return null;
   return (
     <TaskMoveHiddenBarView
@@ -523,6 +535,80 @@ export function TaskMoveHiddenBarView(props: {
       </Button>
     </div>
   );
+}
+
+/** A waiting request's line, with Open for its member and Cancel request for an Admin. */
+function TaskMoveRequestBar(props: {
+  readonly epicId: string;
+  readonly request: WaitingTaskMoveRequest;
+}): ReactNode {
+  const { epicId, request } = props;
+  const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
+  const send = useTaskMoveSendMutation((answer) => {
+    if (answer.kind === "refused") {
+      toast(taskMoveRefusalSentence(answer.code, request.teamName));
+    }
+  });
+  let action: { readonly label: string; readonly run: () => void } | null =
+    null;
+  if (request.action === "open") {
+    action = {
+      label: "Open request",
+      run: () =>
+        openAccept({
+          taskId: epicId,
+          moveId: request.moveId,
+          taskTitle: null,
+          atOverview: false,
+        }),
+    };
+  } else if (request.action === "cancel") {
+    action = {
+      label: "Cancel request",
+      run: () =>
+        send.mutate(
+          { op: "cancel", body: { taskId: epicId, moveId: request.moveId } },
+          {
+            onError: () => {
+              toast.error("Couldn't cancel the request. Try again.");
+            },
+          },
+        ),
+    };
+  }
+  return (
+    <TaskMoveRequestBarView
+      line={request.line}
+      action={action}
+      pending={send.isPending}
+    />
+  );
+}
+
+/** Publishes a request waiting on the task for its quiet line, and withdraws it. */
+function usePublishedRequest(
+  epicId: string,
+  move: TaskMove | null,
+  surroundings: TaskMoveSurroundings,
+): void {
+  const setTaskRequest = useTaskMoveDialogStore(
+    (state) => state.setTaskRequest,
+  );
+  const waiting =
+    move === null ? null : taskMoveRequestLine(move, surroundings);
+  const moveId = move?.moveId ?? null;
+  const line = waiting?.line ?? null;
+  const action = waiting?.action ?? null;
+  const teamName = waiting?.teamName ?? "";
+  useEffect(() => {
+    setTaskRequest(
+      epicId,
+      moveId === null || line === null
+        ? null
+        : { moveId, line, action, teamName },
+    );
+  }, [epicId, moveId, line, action, teamName, setTaskRequest]);
+  useEffect(() => () => setTaskRequest(epicId, null), [epicId, setTaskRequest]);
 }
 
 /**
