@@ -168,6 +168,8 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
 vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
   downloadBlobToDevice: mocks.downloadBlobToDevice,
+  downloadBlobToDeviceWithAdmission: (blob: Blob, name: string) =>
+    mocks.downloadBlobToDevice(blob, name),
 }));
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
   useFrameCommentsEnabled: () => true,

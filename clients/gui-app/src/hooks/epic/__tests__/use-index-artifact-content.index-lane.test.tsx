@@ -35,6 +35,7 @@ import {
 } from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -422,8 +423,9 @@ describe("useIndexArtifactContent on the index lane", () => {
       let settled = false;
       const waiting = reader
         .awaitAnswer(SHA, new AbortController().signal)
-        .then(() => {
+        .then((answered) => {
           settled = true;
+          return answered;
         });
 
       await act(async () => {
@@ -433,24 +435,50 @@ describe("useIndexArtifactContent on the index lane", () => {
       act(() => {
         rig.lane.upsert([headEntry(HEAD)]);
       });
-      await waiting;
+      expect(await waiting).toBe(true);
 
       expect(settled).toBe(true);
       expect(reader.maySend(SHA)).toBe(true);
     });
 
-    it("settles at once when its signal aborts, and when nothing is waited for", async () => {
+    it("settles false when its signal aborts, and true at once when nothing is waited for", async () => {
       const reader = await retainedUnavailable();
       const controller = new AbortController();
       const waiting = reader.awaitAnswer(SHA, controller.signal);
 
       controller.abort();
-      await waiting;
+      expect(await waiting).toBe(false);
 
       act(() => {
         rig.lane.upsert([headEntry(HEAD)]);
       });
-      await reader.awaitAnswer(SHA, new AbortController().signal);
+      expect(await reader.awaitAnswer(SHA, new AbortController().signal)).toBe(
+        true,
+      );
+    });
+
+    it("settles false when the index session closes while it waits for the pin's answer", async () => {
+      rig.lane.upsert([headEntry(HEAD)]);
+      const view = mountHook();
+      await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+      const shown = view.result.current;
+      if (shown?.state !== "shown") throw new Error("not shown");
+      rig.lane.mode = "queued";
+      act(() => {
+        rig.lane.session.drop();
+        rig.lane.session.connect();
+      });
+      expect(shown.shown.reader.waits(SHA)).toBe(true);
+      const waiting = shown.shown.reader.awaitAnswer(
+        SHA,
+        new AbortController().signal,
+      );
+
+      act(() => {
+        __getOpenEpicRegistryForTests().disposeAll();
+      });
+
+      expect(await waiting).toBe(false);
     });
   });
 

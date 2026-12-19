@@ -217,8 +217,36 @@ function nextStoreChange(
 }
 
 /**
- * Whether the pin's own answer names `sha256`, waiting for it while the pin
- * is pending or answers without references while retaining the object: what
+ * The pin's view once it no longer awaits an answer for `sha256`, waiting
+ * while the pin is pending or answers without references while retaining the
+ * object. `null` when the wait ends without one: `signal` aborted or the
+ * session closed.
+ */
+async function answerFor(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+  signal: AbortSignal,
+): Promise<ArtifactPinView | null> {
+  for (;;) {
+    const view = readArtifactPin(session, artifactId, "content");
+    if (view.state === "pending") {
+      const answer = await session.awaitPinAnswer(
+        artifactId,
+        "content",
+        signal,
+      );
+      if (answer.state === "cancelled") return null;
+    } else if (!awaitsAnswer(view, sha256)) {
+      return view;
+    } else if (!(await nextStoreChange(session, signal))) {
+      return null;
+    }
+  }
+}
+
+/**
+ * Whether the pin's own answer names `sha256`, waiting for that answer: what
  * a previous answer or retained content names keeps bytes already read
  * servable, but starts no read.
  */
@@ -228,21 +256,8 @@ async function liveAnswerNames(
   sha256: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  for (;;) {
-    const view = readArtifactPin(session, artifactId, "content");
-    if (view.state === "pending") {
-      const answer = await session.awaitPinAnswer(
-        artifactId,
-        "content",
-        signal,
-      );
-      if (answer.state === "cancelled") return false;
-    } else if (!awaitsAnswer(view, sha256)) {
-      return view.state === "live" && contentNames(view.content, sha256);
-    } else if (!(await nextStoreChange(session, signal))) {
-      return false;
-    }
-  }
+  const view = await answerFor(session, artifactId, sha256, signal);
+  return view?.state === "live" && contentNames(view.content, sha256);
 }
 
 /**
@@ -388,10 +403,9 @@ function createIndexContentReader(input: {
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
       maySend,
       waits,
-      awaitAnswer: async (sha256, signal) => {
-        if (waits(sha256))
-          await liveAnswerNames(session, artifactId, sha256, signal);
-      },
+      awaitAnswer: async (sha256, signal) =>
+        !waits(sha256) ||
+        (await answerFor(session, artifactId, sha256, signal)) !== null,
       holds: authorityHolds,
     },
     setHandedOut: (next) => {

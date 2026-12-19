@@ -5,7 +5,10 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
-import { saveBlobToDiskWithAdmission } from "@/lib/files/save-blob-to-disk";
+import {
+  downloadBlobToDeviceWithAdmission,
+  saveBlobToDiskWithAdmission,
+} from "@/lib/files/save-blob-to-disk";
 
 const LOST = "The export was interrupted.";
 
@@ -39,6 +42,22 @@ function shellHost(): { host: IFileSaveHost; saves: unknown[] } {
     downloadUrl: null,
   };
   return { host, saves };
+}
+
+/** A shell that downloads straight into the device's storage. */
+function downloadingHost(): { host: IFileSaveHost; downloads: unknown[] } {
+  const downloads: unknown[] = [];
+  const host: IFileSaveHost = {
+    saveFile: () => Promise.resolve(null),
+    openSavedFile: null,
+    downloadFile: (request) => {
+      downloads.push(request);
+      return Promise.resolve({ name: request.name, path: null });
+    },
+    saveRoute: "share",
+    downloadUrl: null,
+  };
+  return { host, downloads };
 }
 
 function installPicker(picker: unknown): void {
@@ -203,5 +222,62 @@ describe("saveBlobToDiskWithAdmission", () => {
     await expect(result).rejects.toThrow(LOST);
     expect(click).not.toHaveBeenCalled();
     click.mockRestore();
+  });
+});
+
+describe("downloadBlobToDeviceWithAdmission", () => {
+  it("hands the shell's download nothing when admission is lost while the bytes are being prepared", async () => {
+    const { host, downloads } = downloadingHost();
+    const gate = Promise.withResolvers<ArrayBuffer>();
+    const blob = new Blob(["zip"], { type: "application/zip" });
+    vi.spyOn(blob, "arrayBuffer").mockReturnValue(gate.promise);
+    const held = admission();
+
+    const result = downloadBlobToDeviceWithAdmission(
+      blob,
+      "Epic.zip",
+      host,
+      held,
+    );
+    held.lose();
+    gate.resolve(new ArrayBuffer(3));
+
+    await expect(result).rejects.toThrow(LOST);
+    expect(downloads).toEqual([]);
+  });
+
+  it("hands the shell's download the file once when admission holds to the end", async () => {
+    const { host, downloads } = downloadingHost();
+    const blob = new Blob(["zip"], { type: "application/zip" });
+
+    const saved = await downloadBlobToDeviceWithAdmission(
+      blob,
+      "Epic.zip",
+      host,
+      admission(),
+    );
+
+    expect(saved).toEqual({ name: "Epic.zip", path: null });
+    expect(downloads).toHaveLength(1);
+  });
+
+  it("carries the admission to the delegated save on a shell with no direct download, so a loss while the bytes are prepared hands it nothing", async () => {
+    const { host, saves } = shellHost();
+    const gate = Promise.withResolvers<ArrayBuffer>();
+    const blob = new Blob(["zip"], { type: "application/zip" });
+    vi.spyOn(blob, "arrayBuffer").mockReturnValue(gate.promise);
+    const held = admission();
+
+    const result = downloadBlobToDeviceWithAdmission(
+      blob,
+      "Epic.zip",
+      host,
+      held,
+    );
+    held.lose();
+    gate.resolve(new ArrayBuffer(3));
+
+    await expect(result).rejects.toThrow(LOST);
+    expect(saves).toEqual([]);
   });
 });

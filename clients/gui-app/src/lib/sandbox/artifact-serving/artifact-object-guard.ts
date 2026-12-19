@@ -23,11 +23,15 @@ export interface ArtifactObjectGuard {
    */
   readonly waits: (sha256: string) => boolean;
   /**
-   * Settles once the answer a request waits for has come, or `signal`
-   * aborts: at once where nothing is waited for. Whether the request may be
-   * sent then is `maySend`'s to say.
+   * Settles `true` once the answer a request waits for has come, and at once
+   * where nothing is waited for; `false` when the wait ends without an
+   * answer, on `signal` aborting or the index closing. Whether the request may
+   * be sent then is `maySend`'s to say.
    */
-  readonly awaitAnswer: (sha256: string, signal: AbortSignal) => Promise<void>;
+  readonly awaitAnswer: (
+    sha256: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   /** Whether what was got for the object may still be used or handed on. */
   readonly holds: (sha256: string) => boolean;
 }

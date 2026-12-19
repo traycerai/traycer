@@ -25,9 +25,10 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   canDownloadToDevice,
-  downloadBlobToDevice,
+  downloadBlobToDeviceWithAdmission,
   hasSeparateDownloadRoute,
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
+  type SaveAdmission,
 } from "@/lib/files/save-blob-to-disk";
 import {
   artifactFileViewer,
@@ -233,12 +234,24 @@ export function FileArtifactViewer(props: {
     fileSave,
     guard: props.guard,
   });
-  // A guarded press ends with its viewer: nothing it gets is handed on once
-  // the viewer has closed. An unguarded one saves as it always has.
-  const pressSignal = (): AbortSignal =>
-    props.guard === null
-      ? new AbortController().signal
-      : (lifetime.current ?? AbortSignal.abort());
+  // A guarded press ends with its viewer: what it gets is handed on, up to
+  // the shell's own save, only while the viewer is open and the press's
+  // answer still holds the object. An unguarded one saves as it always has.
+  const startPress = (): {
+    readonly signal: AbortSignal;
+    readonly admission: SaveAdmission | null;
+  } => {
+    const { guard } = props;
+    if (guard === null)
+      return { signal: new AbortController().signal, admission: null };
+    const signal = lifetime.current ?? AbortSignal.abort();
+    const check = (): void => {
+      signal.throwIfAborted();
+      if (!guard.holds(object.sha256))
+        throw new Error("The file's answer has ended");
+    };
+    return { signal, admission: { signal, check } };
+  };
   const save = async (route: "download" | "share"): Promise<void> => {
     if (
       ((route === "download" && cloudDownload !== null) ||
@@ -248,26 +261,23 @@ export function FileArtifactViewer(props: {
       return;
     setSaving(true);
     setSaveError(null);
-    const press = pressSignal();
+    const press = startPress();
     try {
       if (route === "download" && cloudDownload !== null) {
-        const routed = await cloudDownload(press);
+        const routed = await cloudDownload(press.signal);
         if (routed !== "bytes") return;
       }
       const blob =
         query.data?.size === object.byteLength
           ? query.data
           : await readWholeFile();
-      if (press.aborted) return;
       // Bytes, even ones already read, are not saved once what the press
       // was for has ended.
-      if (props.guard?.holds(object.sha256) === false)
-        throw new Error("The file's answer has ended");
-      await (route === "download" ? downloadBlobToDevice : saveBlobToDisk)(
-        blob,
-        name,
-        fileSave,
-      );
+      await (
+        route === "download"
+          ? downloadBlobToDeviceWithAdmission
+          : saveBlobToDiskWithAdmission
+      )(blob, name, fileSave, press.admission);
     } catch {
       setSaveError("Couldn't save this file. Please retry.");
     } finally {
@@ -448,9 +458,14 @@ function useCloudDownload(input: {
       // A press made, or withdrawn, while its answer is still to come takes
       // its route on that answer: never the bytes in its place, which would
       // read a whole recording into memory.
-      await guard?.awaitAnswer(sha256, signal);
+      const answered = await guard?.awaitAnswer(sha256, signal);
       if (ended()) return "cancelled";
-      if (!mayAsk()) return "bytes";
+      const access = objectAccess(guard, sha256);
+      // Another wait may open before the press resumes on the answer that
+      // ended this one: that answer is awaited too. Each turn rests on an
+      // answer that came, so a wait that ended without one ends the loop.
+      if (access === "wait" && answered === true) continue;
+      if (access !== "send") return "bytes";
       const minted = await requestAddress(client, object, mayAsk);
       if (ended()) return "cancelled";
       // Withdrawn, or answered, while the answer moved to one still to come:
