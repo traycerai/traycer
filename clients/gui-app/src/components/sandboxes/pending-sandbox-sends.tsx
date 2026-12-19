@@ -1172,7 +1172,14 @@ function pendingStageObservation(
   const send = sends[id];
   const surfaceKey = pendingSendSurfaceKey(id);
   const stage = readStagedSandbox(surfaceKey);
-  if (stage === null) return null;
+  // A layout update can replace the request before this effect. Only
+  // its own render has the readiness callback for the new handoff.
+  if (
+    stage === null ||
+    (stage.phase === "handoff" &&
+      (captured.phase !== "handoff" || !sameHandoffTarget(stage, captured)))
+  )
+    return null;
   const retry = stage.retryRequest;
   const action = retry?.action ?? "send-again";
   const requestedRetry =
@@ -1189,10 +1196,7 @@ function pendingStageObservation(
       ...environment,
       stageStatus: stage.phase,
       stageGone: stagedSandboxProvedGone(stage.failure),
-      stageCurrent:
-        stage.clientRequestId === captured.clientRequestId &&
-        stage.createdHostId === captured.createdHostId &&
-        stage.phase === "handoff",
+      stageCurrent: stage.phase === "handoff",
       retryAction: action,
       retryObservation: event,
     }),

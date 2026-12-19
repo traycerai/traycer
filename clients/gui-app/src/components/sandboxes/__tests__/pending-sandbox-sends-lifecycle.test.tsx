@@ -3604,42 +3604,52 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
-  it("restarts preparation for a replacement request after the held preparation releases", async () => {
-    seed(SEEDED);
-    answerHost(SANDBOX_HOST, CODEX_READY);
-    const started = deferred<void>();
-    const release = deferred<void>();
-    const prepare = vi
-      .spyOn(annotationImages, "resolveAnnotationImageAtoms")
-      .mockImplementationOnce(async () => {
-        started.resolve();
+  it.each(["layout", "preparation"])(
+    "delivers a replacement request once when it arrives during %s",
+    async (when) => {
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const prepare = vi
+        .spyOn(annotationImages, "resolveAnnotationImageAtoms")
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return [];
+        });
+      onTestFinished(() => prepare.mockRestore());
+      const before = readStagedSandbox(SURFACE);
+      if (!before) throw new Error("missing initial stage");
+      const replacementRequestId = `${before.clientRequestId}:replacement`;
+      const replace = () => {
+        useStagedSandboxStore.getState().report(SURFACE, {
+          clientRequestId: replacementRequestId,
+        });
+      };
+      settingsNeverAnswer();
+      mount();
+      await settleAsyncWork();
+      expect(prepare).not.toHaveBeenCalled();
+      answerReadySettings();
+      if (when === "layout") mocks.afterSettingsRender = replace;
+      notifyAnswerListeners();
+      await started.promise;
+      if (when === "preparation") act(replace);
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
+        replacementRequestId,
+      );
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        release.resolve();
         await release.promise;
-        return [];
       });
-    onTestFinished(() => prepare.mockRestore());
-    mount();
-    await started.promise;
-    const before = readStagedSandbox(SURFACE);
-    if (!before) throw new Error("missing initial stage");
-    const replacementRequestId = `${before.clientRequestId}:replacement`;
-    act(() => {
-      useStagedSandboxStore.getState().report(SURFACE, {
-        clientRequestId: replacementRequestId,
-      });
-    });
-    expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
-      replacementRequestId,
-    );
-    expect(prepare).toHaveBeenCalledTimes(1);
-    expect(createChatCalls()).toEqual([]);
-    await act(async () => {
-      release.resolve();
-      await release.promise;
-    });
-    await settleAsyncWork();
-    expect(prepare).toHaveBeenCalledTimes(2);
-    expect(createChatCalls()).toHaveLength(1);
-  });
+      await settleAsyncWork();
+      expect(prepare).toHaveBeenCalledTimes(when === "layout" ? 1 : 2);
+      expect(createChatCalls()).toHaveLength(1);
+    },
+  );
 
   it("still holds a claiming-page claim when host registration flaps A -> B -> A on the same start", async () => {
     seed(SEEDED);
