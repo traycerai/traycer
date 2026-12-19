@@ -646,6 +646,7 @@ describe("one Retry per failed pod across surfaces", () => {
               credits={TEAM}
               unreachable={false}
               frozenOffersAddCredits={false}
+              now={Date.now()}
               settingsFailed={false}
             />
           </section>

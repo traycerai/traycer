@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Square } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -9,8 +10,10 @@ import { type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { isUnknownHost } from "@/lib/host/constants";
 import { agentMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -23,11 +26,11 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
  * absent from the directory.
  */
 function useStableHostEntry(hostId: string | null): HostDirectoryEntry | null {
-  const list = useHostDirectoryList();
+  const { entries } = useHostDirectoryReading(hostId !== null);
   return useMemo(() => {
     if (hostId === null) return null;
-    return list.data?.find((entry) => entry.hostId === hostId) ?? null;
-  }, [hostId, list.data]);
+    return entries?.find((entry) => entry.hostId === hostId) ?? null;
+  }, [hostId, entries]);
 }
 
 function StopButtonShell(props: {
@@ -95,6 +98,7 @@ function StopButtonShell(props: {
 /** Renders the live button once we hold a client for a reachable host. */
 function ReachableStopButton(props: {
   readonly client: HostClient<HostRpcRegistry>;
+  readonly targetHostId: string;
   readonly epicId: string;
   readonly agentId: string;
   readonly label: string;
@@ -102,31 +106,53 @@ function ReachableStopButton(props: {
   readonly scope: string | null;
   readonly testId: string | undefined;
 }) {
+  const queryClient = useQueryClient();
+  const slot = useWriteSlot<"stop">();
+  const stopKey = useMemo(
+    () =>
+      agentMutationKeys.stopTarget(
+        props.targetHostId,
+        props.epicId,
+        props.agentId,
+      ),
+    [props.targetHostId, props.epicId, props.agentId],
+  );
+  const targetMutating =
+    useIsMutatingOf({ mutationKey: stopKey, exact: true }) > 0;
   const stop = useHostMutation<HostRpcRegistry, "agent.stop">({
     client: props.client,
     method: "agent.stop",
     mapVariables: (variables) => variables,
     options: {
-      mutationKey: agentMutationKeys.stop(),
+      mutationKey: stopKey,
       onError: (error) => toastFromHostError(error, "Couldn't stop agent."),
     },
   });
+  const pending = slot.holder !== null || stop.isPending || targetMutating;
   return (
     <StopButtonShell
       tooltip={undefined}
       scope={props.scope}
       label={props.label}
-      disabled={stop.isPending}
-      pending={stop.isPending}
+      disabled={pending}
+      pending={pending}
       iconOnly={props.iconOnly}
       testId={props.testId}
-      onClick={() =>
-        stop.mutate({
-          epicId: props.epicId,
-          agentId: props.agentId,
-          cascade: true,
-        })
-      }
+      onClick={() => {
+        if (queryClient.isMutating({ mutationKey: stopKey, exact: true }) > 0) {
+          return;
+        }
+        const release = slot.take("stop");
+        if (release === null) return;
+        void stop
+          .mutateAsync({
+            epicId: props.epicId,
+            agentId: props.agentId,
+            cascade: true,
+          })
+          .catch(() => undefined)
+          .finally(release);
+      }}
     />
   );
 }
@@ -152,6 +178,7 @@ export function AgentStopButton(props: {
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
   const local = isUnknownHost(props.hostId) || props.hostId === tabHostId;
+  const targetHostId = isUnknownHost(props.hostId) ? tabHostId : props.hostId;
   const reachability = useHostReachability(props.hostId);
   const entry = useStableHostEntry(local ? null : props.hostId);
   const transientClient = useHostClientFor(entry);
@@ -183,6 +210,7 @@ export function AgentStopButton(props: {
   return (
     <ReachableStopButton
       client={client}
+      targetHostId={targetHostId}
       epicId={props.epicId}
       agentId={props.agentId}
       label={props.label}

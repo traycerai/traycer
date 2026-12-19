@@ -25,7 +25,10 @@ import {
   remoteEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  hostRpcRouteOf,
+  settleProcessHostRpcTierPlan,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { EFFECTIVE_HOST_POST_SESSION_CEILING_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -52,6 +55,7 @@ import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { readCloudDraftImageBytes } from "@/lib/drafts/cloud-draft-image-recovery";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import { isComputerNeeded } from "@/hooks/host/use-computer-needed";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -328,6 +332,21 @@ describe("a computer-only read while Traycer cloud serves", () => {
       "E_COMPUTER_NEEDED",
     ]);
     expect(messenger.calls).toEqual([]);
+  });
+});
+
+describe("sandbox usage reads while the pool or the cloud serves", () => {
+  it("never asks for a computer, while a target-host method still does", () => {
+    for (const method of [
+      "host.usage.sandboxResources",
+      "host.usage.sandboxSummary",
+    ]) {
+      expect(isComputerNeeded(method, POOL_HOST_ID, true)).toBe(false);
+      expect(isComputerNeeded(method, null, true)).toBe(false);
+    }
+    const control = "host.sandbox.repairGuestConfiguration";
+    expect(hostRpcRouteOf(control)).toBe("target-host");
+    expect(isComputerNeeded(control, POOL_HOST_ID, true)).toBe(true);
   });
 });
 

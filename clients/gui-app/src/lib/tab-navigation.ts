@@ -1052,6 +1052,23 @@ export class TabNavigationController {
     this.resolveExternalLocation(location, false, false, navigate);
   }
 
+  /** Clears pre-replay history tracking when the restored route replaces the startup entry. */
+  noteRestoredRouteReplay(): void {
+    this.lastObservedKey = null;
+    this.queuedExternal = null;
+  }
+
+  private hasPreHydrationNavigationAt(
+    location: TabNavigationLocation,
+  ): boolean {
+    return (
+      !this.hydrationReady &&
+      this.queuedExternal !== null &&
+      !this.queuedExternal.preserveStartupFocus &&
+      sameQueuedLocation(this.queuedExternal, location)
+    );
+  }
+
   synchronizeInitialLocation(): void {
     const location = this.readCurrentLocation();
     const navigate = this.navigator;
@@ -1060,7 +1077,9 @@ export class TabNavigationController {
     const previousKey = this.lastObservedKey;
     const synchronizationOnly =
       previousKey !== null && key !== null && previousKey === key;
-    const preserveStartupFocus = previousKey === null || synchronizationOnly;
+    const preserveStartupFocus =
+      (previousKey === null || synchronizationOnly) &&
+      !this.hasPreHydrationNavigationAt(location);
     this.currentLocation = location;
     this.lastObservedKey = key;
     if (!this.hydrationReady) {

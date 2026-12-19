@@ -152,6 +152,28 @@ const LISTED_CATALOGUE: SandboxCatalogue = {
 };
 
 const mocks = vi.hoisted(() => ({
+  /**
+   * The fakes below stand for reads a row subscribes to (the directory, its
+   * host's status). Rows are memoised, so a change reaches a row only as the
+   * real reads deliver it: announced, never by re-rendering the page.
+   */
+  changes: (() => {
+    let version = 0;
+    const listeners = new Set<() => void>();
+    return {
+      subscribe: (listener: () => void): (() => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      version: (): number => version,
+      announce: (): void => {
+        version += 1;
+        for (const listener of listeners) listener();
+      },
+    };
+  })(),
   binding: null as FakeSandboxBinding | null,
   fallbackBinding: null as FakeSandboxBinding | null,
   entry: null as HostDirectoryEntry | null,
@@ -285,9 +307,15 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({ data: { items: mocks.settingsItems } }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useSandboxSettingsStatus: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return { data: { items: mocks.settingsItems } };
+    },
+  };
+});
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
@@ -333,9 +361,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () =>
     mocks.realSessions ? requireTeamHostClient() : null,
 }));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => mocks.entry,
-}));
+vi.mock("@/hooks/host/use-host-directory-entry", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useHostDirectoryEntry: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return mocks.entry;
+    },
+  };
+});
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-session-report",
   async (importOriginal) => {
@@ -343,12 +377,14 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/sandboxes/use-sandbox-session-report")
       >();
+    const { useSyncExternalStore } = await import("react");
     return {
       useSandboxSessionReport: () => ({
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
       useSandboxRowSessionReport: (summary: SandboxSummary) => {
+        useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
         const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
           ? real
@@ -447,6 +483,7 @@ vi.mock(
         unreachable: boolean;
         frozenOffersAddCredits: boolean;
         settingsFailed: boolean;
+        now: number;
       }) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
@@ -615,9 +652,17 @@ function hostPage(): TeamPageHarness {
   return harness;
 }
 
+/** `rerender` first announces what the test changed in the fakes. */
 function renderUi(ui: ReactElement) {
   const page = harness ?? hostPage();
-  return render(ui, { wrapper: page.Wrapper });
+  const view = render(ui, { wrapper: page.Wrapper });
+  return {
+    ...view,
+    rerender: (next: ReactElement): void => {
+      act(() => mocks.changes.announce());
+      view.rerender(next);
+    },
+  };
 }
 
 function renderPanel(sandboxes: readonly SandboxSummary[]): void {
@@ -1232,7 +1277,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", () => {
+  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "u-viewer", username: "viewer" },
@@ -1240,15 +1285,23 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sessionFailed = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
     const sandbox = row("setup-unreachable", { state: "awake" });
-    mocks.sandboxes = [sandbox];
-
-    const panel = renderUi(<SandboxesSettingsPanel />);
-    panel.rerender(<SandboxesSettingsPanel />);
-
-    const failed = within(rowOf(sandbox.id));
-    expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
-      "Running, but Traycer can't connect",
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    // The row's own check re-reads the list; that read still lists it awake.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
     );
+
+    renderUi(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(
+        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
+          .textContent,
+      ).toBe("Running, but Traycer can't connect"),
+    );
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    const failed = within(rowOf(sandbox.id));
     expect(
       failed.getAllByText("Compute is charged while it is awake."),
     ).toHaveLength(1);
@@ -1413,6 +1466,178 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(
       within(rowOf("agent-1")).getByTestId("row-primary").textContent,
     ).toBe("Keep this sandbox");
+  });
+
+  describe("an agent sandbox's idle and resting line", () => {
+    function clockOf(id: string): string {
+      return within(rowOf(id)).getByTestId("sandboxes-row-clock").textContent;
+    }
+
+    it("says a setup build's sandbox is removed when the build ends, with no Keep, awake or at rest", () => {
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("build")).toContain("· removed when the setup build ends");
+      expect(
+        within(rowOf("build")).getByTestId("row-primary").textContent,
+      ).toBe("");
+      expect(clockOf("build-rest")).toContain(
+        "· removed when the setup build ends",
+      );
+    });
+
+    it("draws no Keep and no primary button on an awake setup build's row, and keeps its menu", async () => {
+      mocks.realActions = true;
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+      ]);
+      const build = within(rowOf("build"));
+      expect(build.queryByTestId("sandbox-row-keep")).toBeNull();
+      expect(
+        build.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Details", ""]);
+      await userEvent.click(
+        build.getByRole("button", { name: "More actions for build" }),
+      );
+      const menu = await screen.findByTestId("sandbox-row-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual([
+        "Open a tab",
+        "Open terminal",
+        "Rename",
+        "Idle settings…",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("starts an agent's and a setup build's clause lowercase mid-line, as an ordinary row's", () => {
+      renderPanel([
+        row("ordinary", { state: "awake" }),
+        row("agent", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("ordinary")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain(
+        " · destroyed after 7 days suspended or stopped",
+      );
+      expect(clockOf("build-rest")).toContain(
+        "· resumes on your next action · removed when the setup build ends",
+      );
+    });
+
+    it("keeps a kept setup build's ordinary actions and gives it no Keep", () => {
+      renderPanel([
+        row("kept-build", {
+          state: "awake",
+          burst: false,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("kept-build")).toContain(
+        "· removed when the setup build ends",
+      );
+      expect(
+        within(rowOf("kept-build")).getByTestId("row-primary").textContent,
+      ).toBe("Suspend");
+    });
+
+    it("says an agent sandbox with no resting period is kept until you destroy it, awake and at rest", () => {
+      renderPanel([
+        row("kept", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("kept-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("kept")).toContain(
+        "· suspends after 10 idle min · kept until you destroy it",
+      );
+      expect(clockOf("kept-rest")).toContain("kept until you destroy it");
+    });
+
+    it("says only the idle rule when the server reports neither a setup build nor a resting period", () => {
+      renderPanel([
+        row("unreported", {
+          state: "awake",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("unreported-rest", {
+          state: "suspended",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("unreported")).toContain("· suspends after 10 idle min");
+      expect(clockOf("unreported")).not.toContain("kept until you destroy it");
+      expect(clockOf("unreported-rest")).not.toContain(
+        "kept until you destroy it",
+      );
+      expect(clockOf("unreported-rest")).not.toContain("destroyed after");
+    });
+
+    it("says an agent sandbox with a resting period is destroyed after it", () => {
+      renderPanel([
+        row("periodic", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+      ]);
+      expect(clockOf("periodic")).toContain(
+        "· suspends after 10 idle min · destroyed after 7 days suspended or stopped",
+      );
+    });
+
+    it("says only the idle rule on a withdrawn agent sandbox", () => {
+      renderPanel([
+        row("withdrawn", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+          withdrawalEndsAt: 1_900_000_000_000,
+        }),
+      ]);
+      expect(clockOf("withdrawn")).toContain("· suspends after 10 idle min");
+      expect(clockOf("withdrawn")).not.toContain("destroyed after");
+    });
+
+    it("still offers an ordinary awake agent sandbox Keep", () => {
+      renderPanel([
+        row("ordinary", { state: "awake", burst: true, setupBuild: false }),
+      ]);
+      expect(
+        within(rowOf("ordinary")).getByTestId("row-primary").textContent,
+      ).toBe("Keep this sandbox");
+    });
   });
 
   describe("row ordering", () => {
@@ -3588,6 +3813,21 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
       expect(screen.getByTestId("sandboxes-list-header").textContent).toContain(
         "2 sandboxes and Automations",
+      );
+    });
+
+    it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
+      const automation = { ...OPENED, displayName: "Night   shift" };
+      const ordinary = row("ordinary", { displayName: "Night shift" });
+      renderPanel([automation, ordinary]);
+
+      const search = screen.getByTestId("sandboxes-search");
+      fireEvent.change(search, { target: { value: "night   SHIFT" } });
+      expect(names()).toEqual([automation.displayName]);
+
+      fireEvent.change(search, { target: { value: "night shift" } });
+      expect(names().sort()).toEqual(
+        [automation.displayName, ordinary.displayName].sort(),
       );
     });
 

@@ -7,6 +7,7 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  sandboxCardRestingRetentionLine,
   sandboxCardActions,
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
@@ -500,12 +501,18 @@ describe("sandboxIdleLine", () => {
     ).toBe("Stops after 30 min idle");
   });
 
-  it("says Suspends for a normal row and Destroyed for a burst row", () => {
+  it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
     ).toBe("Suspends after 30 min idle");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
+    ).toBe("Suspends after 30 min idle");
+    expect(
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 30 min idle");
   });
 
@@ -514,7 +521,10 @@ describe("sandboxIdleLine", () => {
       "Suspends after 10 min idle",
     );
     expect(
-      sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 10 min idle");
   });
 
@@ -781,5 +791,95 @@ describe("sandboxBilledPriceField", () => {
 
   it.each(HOST_SANDBOX_STATES)("names the price %s accrues", (state) => {
     expect(sandboxBilledPriceField(state)).toBe(BILLED[state]);
+  });
+});
+
+describe("sandboxCardRestingRetentionLine", () => {
+  const date = Date.UTC(2027, 0, 15, 12);
+  const dated = summaryOf({ state: "suspended", destroyAt: date });
+
+  it("omits the policy when only the resolved row is frozen", () => {
+    expect(
+      sandboxCardRestingRetentionLine(
+        { ...dated, frozen: false },
+        "suspended",
+        true,
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([null, date])(
+    "withholds the cached policy when the registry supplies lifecycle (deadline %s)",
+    (destroyAt) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, frozen: false, destroyAt },
+          "suspended",
+          false,
+          true,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it.each(HOST_SANDBOX_STATES)(
+    "only gives the removal date at rest (%s)",
+    (state) => {
+      const expected =
+        state === "suspended" || state === "stopped"
+          ? `Will be removed on ${formatSandboxDate(date, true)}`
+          : null;
+      expect(sandboxCardRestingRetentionLine(dated, state, false, false)).toBe(
+        expected,
+      );
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, state },
+          null,
+          false,
+          false,
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days suspended or stopped"],
+  ] as const)(
+    "describes resting retention before a deadline is stamped (%s)",
+    (period, line) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          {
+            ...dated,
+            destroyAt: null,
+            destroyAfterRestingMinutes: period,
+          },
+          null,
+          false,
+          false,
+        ),
+      ).toBe(line);
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: date },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAt: null, destroyAfterRestingMinutes: null },
+  ] as const)("omits a resting policy for %o", (overrides) => {
+    expect(
+      sandboxCardRestingRetentionLine(
+        { ...dated, ...overrides },
+        null,
+        false,
+        false,
+      ),
+    ).toBeNull();
   });
 });

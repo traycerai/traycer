@@ -737,9 +737,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(status).getByText("An agent")).toBeTruthy();
     expect(within(status).getByText("State")).toBeTruthy();
     expect(within(status).getByText("Awake")).toBeTruthy();
-    expect(
-      within(status).getByText("destroys itself after 10 idle min"),
-    ).toBeTruthy();
+    expect(within(status).getByText("suspends after 10 idle min")).toBeTruthy();
     const history = screen.getByTestId("sandbox-details-history");
     expect(history.textContent).toContain("Created");
     expect(history.textContent).toContain("by an agent");
@@ -759,6 +757,102 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(kept).queryByText("For task")).toBeNull();
     expect(within(kept).queryByText("Created by")).toBeNull();
   });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      const ordinary = { ...build, id: "sbx-ordinary", setupBuild: false };
+      list.data = { sandboxes: [build, ordinary] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails(build.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "removed when the setup build ends",
+        ),
+      ).toBeTruthy();
+      act(() => {
+        openSandboxDetails(ordinary.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "destroys itself after 10 idle min",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    {
+      kind: "a setup build's",
+      overrides: { setupBuild: true, destroyAfterRestingMinutes: null },
+      idle: "removed when the setup build ends",
+      resting: null,
+    },
+    {
+      kind: "a kept setup build's",
+      overrides: {
+        burst: false,
+        setupBuild: true,
+        destroyAfterRestingMinutes: null,
+      },
+      idle: "removed when the setup build ends",
+      resting: null,
+    },
+    {
+      kind: "an agent's with no resting period",
+      overrides: { setupBuild: false, destroyAfterRestingMinutes: null },
+      idle: "suspends after 10 idle min",
+      resting: "kept until you destroy it",
+    },
+    {
+      kind: "an agent's with a resting period",
+      overrides: { setupBuild: false, destroyAfterRestingMinutes: 7 * 24 * 60 },
+      idle: "suspends after 10 idle min",
+      resting: "destroyed after 7 days",
+    },
+    {
+      kind: "an agent's whose server reports neither",
+      overrides: { destroyAfterRestingMinutes: null },
+      idle: "suspends after 10 idle min",
+      resting: null,
+    },
+  ] as const)(
+    "shows $kind sandbox's Idle and Suspended or stopped rows",
+    ({ overrides, idle, resting }) => {
+      const summary = sandboxSummaryFixture({
+        state: "awake",
+        burst: true,
+        ...overrides,
+      });
+      list.data = { sandboxes: [summary] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails(summary.id);
+      });
+
+      const status = screen.getByTestId("sandbox-details-status");
+      expect(within(status).getByText(idle)).toBeTruthy();
+      if (resting === null) {
+        expect(
+          within(status).queryByText("Suspended or stopped for"),
+        ).toBeNull();
+      } else {
+        expect(
+          within(status).getByText("Suspended or stopped for"),
+        ).toBeTruthy();
+        expect(within(status).getByText(resting)).toBeTruthy();
+      }
+    },
+  );
 
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
     "shows the %s failure reason in Details",
