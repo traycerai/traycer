@@ -19,6 +19,8 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  *
  *   pending → waitingProjection → waitingChat
  *      └── (driver may be terminated by markFailed at any of the above)
+ *   pending / waitingProjection + delivery view names the message (not
+ *      importedPending) → "consume" (no send; direct proof the host holds it)
  *   waitingChat (here) → tile mounts → "send"
  *   waitingChat + message in messages[] or delivery view names it → "consume" (no send)
  *   "send" → markSending → driver returns "noop" until the host acks
@@ -103,6 +105,10 @@ export function nextHandoffTransition(
     return { kind: "noop" };
   }
 
+  if (canConsumeBeforeWaitingChat(handoff, ctx)) {
+    return { kind: "consume", clientActionId: null };
+  }
+
   if (handoff.status === "waitingChat") {
     if (!ctx.snapshotLoaded) {
       return { kind: "noop" };
@@ -125,6 +131,18 @@ export function nextHandoffTransition(
   }
 
   return { kind: "noop" };
+}
+
+function canConsumeBeforeWaitingChat(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): boolean {
+  return (
+    (handoff.status === "pending" || handoff.status === "waitingProjection") &&
+    handoff.importedPending !== true &&
+    ctx.snapshotLoaded &&
+    deliveryViewNamesHandoff(handoff, ctx)
+  );
 }
 
 function failedSendStep(

@@ -334,16 +334,24 @@ export const AGENT_CHAT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 
 /**
+ * Whether Send is open. Owner controls (`canAct`) keep the host's last answer
+ * while the verdict in force is pending; Send waits for that verdict.
+ */
+function sendOpen(access: ChatLowerAccessState): boolean {
+  return access.canAct && !access.accessPending;
+}
+
+/**
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
  * folds role and connection: a viewer can never act; a non-viewer with
  * `canAct === false` means the chat stream is not open (host reconnecting
- * after a drop / renderer resume) or its access verdict is still pending.
+ * after a drop / renderer resume) or the host has not answered yet.
  */
 function chatSendDisabledHint(
   access: ChatLowerAccessState,
   chatKind: ChatTitleKind,
 ): string | null {
-  if (access.canAct) return null;
+  if (sendOpen(access)) return null;
   if (access.accessPending) return "Checking access…";
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
@@ -372,6 +380,8 @@ export interface ChatLowerTurnState {
   /** Own live stream's draft-blob bridge capability. */
   readonly getDraftBlobBridgeSupported: () => boolean;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
+  /** Reads the live session: a steer with other settings ends the turn. */
+  readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
   /** Reads the live active turn at submit time for the Cmd+Enter drift check. */
   readonly getActiveTurnForSteer: () => ChatActiveTurn | null;
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
@@ -614,6 +624,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       props.turn.getDraftBlobBridgeSupported;
     const turnGetQueuedSteerRestartConfirmationSupported =
       props.turn.getQueuedSteerRestartConfirmationSupported;
+    const turnGetSteerWithOtherSettingsEndsTurn =
+      props.turn.getSteerWithOtherSettingsEndsTurn;
     const turnGetActiveTurnForSteer = props.turn.getActiveTurnForSteer;
     const turnGetStopConfirmationTarget = props.turn.getStopConfirmationTarget;
 
@@ -668,6 +680,8 @@ const ChatLowerInteractionSurfacesBody = memo(
         getDraftBlobBridgeSupported: turnGetDraftBlobBridgeSupported,
         getQueuedSteerRestartConfirmationSupported:
           turnGetQueuedSteerRestartConfirmationSupported,
+        getSteerWithOtherSettingsEndsTurn:
+          turnGetSteerWithOtherSettingsEndsTurn,
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
@@ -681,6 +695,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnUltracodeProtocolSupported,
         turnGetDraftBlobBridgeSupported,
         turnGetQueuedSteerRestartConfirmationSupported,
+        turnGetSteerWithOtherSettingsEndsTurn,
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
@@ -2244,7 +2259,7 @@ function composerSendGate(
   return {
     disabled:
       model.access.isViewer ||
-      (!model.access.canAct &&
+      (!sendOpen(model.access) &&
         !restingMessage &&
         !evictedMessage &&
         !openingMessage),
@@ -2371,6 +2386,9 @@ function LiveChatComposer(props: {
       getDraftBlobBridgeSupported={model.turn.getDraftBlobBridgeSupported}
       getQueuedSteerRestartConfirmationSupported={
         model.turn.getQueuedSteerRestartConfirmationSupported
+      }
+      getSteerWithOtherSettingsEndsTurn={
+        model.turn.getSteerWithOtherSettingsEndsTurn
       }
       getActiveTurnForSteer={model.turn.getActiveTurnForSteer}
       editingQueueItemId={model.queue.editingItem?.queueItemId ?? null}

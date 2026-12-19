@@ -23,6 +23,14 @@ export interface CourierExchange {
   /** How many messages the line stands for, at least one. */
   readonly messages: number;
   /**
+   * How many of them are sends that did not reach the other chat: refused,
+   * failed, or a delivery to another computer that failed or expired
+   * (`exchangeLineFailure`).
+   */
+  readonly failed: number;
+  /** The chats those sends went to, once each, in order. */
+  readonly failedPeers: ReadonlyArray<string>;
+  /**
    * The receiver's message id of the line's first message, as the task's
    * communication log names it: where the conversation opens. `null` for a
    * send with no receipt.
@@ -75,6 +83,8 @@ export function joinedExchange(
     direction: line.direction === next.direction ? line.direction : "both",
     peers: joinedExchangePeers(line.peers, next.peers),
     messages: line.messages + next.messages,
+    failed: line.failed + next.failed,
+    failedPeers: joinedExchangePeers(line.failedPeers, next.failedPeers),
     // A send with no receipt is nowhere to open at, so the run opens at the
     // next message with one, when it is in the same chat's conversation.
     messageId:
@@ -116,6 +126,17 @@ export function exchangeLineWords(exchange: CourierExchange): {
     before,
     after: messages === 2 ? "twice" : `${String(messages)} times`,
   };
+}
+
+/**
+ * What a line adds for its sends that did not arrive, or `null` when every
+ * one did: "not delivered" for a line that is one send, and otherwise how
+ * many did not arrive, "2 not delivered". It never names the chats.
+ */
+export function exchangeLineFailure(exchange: CourierExchange): string | null {
+  const { failed, messages } = exchange;
+  if (failed === 0) return null;
+  return messages === 1 ? "not delivered" : `${String(failed)} not delivered`;
 }
 
 /** How many of `segments` are lines before the first that is not. */

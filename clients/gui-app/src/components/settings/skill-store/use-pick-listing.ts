@@ -10,9 +10,9 @@ import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import {
   listRows,
   pickList,
-  waitingLinesFor,
+  waitingRowsFor,
   type PickList,
-  type WaitingLine,
+  type WaitingRow,
 } from "./skill-list-model";
 
 /** Where Traycer's built-ins stand: read from a computer of the environment, or why not. */
@@ -23,9 +23,9 @@ export type ShippedRead =
   | { readonly kind: "failed"; readonly retry: () => void };
 
 export interface PickListing {
-  /** What the pick lists, and Needs approval's lines; undefined until the list and Deleted have answered. */
+  /** What the pick lists, and Needs approval's rows (one per skill); undefined until the list and Deleted have answered. */
   readonly list:
-    | { readonly groups: PickList; readonly waiting: readonly WaitingLine[] }
+    | { readonly groups: PickList; readonly waiting: readonly WaitingRow[] }
     | undefined;
   readonly shipped: ShippedRead;
   /**
@@ -84,7 +84,7 @@ export function usePickListing(
   return {
     list: {
       groups,
-      waiting: waitingLinesFor(pick, rows, groups, skills.skills),
+      waiting: waitingRowsFor(pick, rows, groups, skills.skills),
     },
     shipped: read,
     noComputer,

@@ -52,6 +52,7 @@ import type {
   HostVersionPolicyResult,
   UpdateHostVersionPolicyInput,
 } from "./host-version-policy-fetcher";
+import { ACQUISITION_TIMEOUT_MS } from "../auth/google-token-exchange";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
@@ -69,6 +70,14 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /** Per-request budget of the reads. */
 export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * The longest a list read can take: the proxy token step a request may take
+ * first, then the request's own budget. It holds where each step's fetch
+ * honours its abort signal.
+ */
+export const SANDBOX_LIST_READ_LIMIT_MS =
+  ACQUISITION_TIMEOUT_MS + SANDBOX_CONTROL_FETCH_TIMEOUT_MS;
 
 /**
  * A create waits for the provider's capacity, its boot and the boot-token
@@ -1151,9 +1160,16 @@ export async function runSandboxVerbViaHttpWithSignal(
     parsed.success && parsed.data.sandbox.id === sandboxId
       ? parsed.data.sandbox
       : null;
+  // A wake is done only when its own row says awake or at rest; any other
+  // 200 (a proxy page, another sandbox's row) leaves the outcome to the list.
+  const wake = verb === "start" || verb === "resume";
   return {
     kind: "ok",
-    settled: raw.status !== 202,
+    settled:
+      raw.status !== 202 &&
+      (!wake ||
+        (sandbox !== null &&
+          (sandbox.state === "awake" || isSandboxAtRest(sandbox.state)))),
     state: sandbox?.state ?? null,
     ...(sandbox === null ? {} : { sandbox }),
     ...(sandbox?.wakeOperationId === undefined
@@ -1375,13 +1391,16 @@ export interface EnsureSandboxAwakeDeps {
   /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
    * what is left of the wake's budget (the verb's own limit with none), and
-   * the request is aborted once it is spent.
+   * the request is aborted once it is spent. `signal` aborts at that cutoff
+   * or when the wait ends: a caller that sends the verb again, such as after
+   * a bearer refresh, must send nothing once it has aborted.
    */
   readonly wake: (
     sandboxId: string,
     verb: SandboxWakeVerb,
     timeoutMs: number,
     waitForCapacity: boolean,
+    signal: AbortSignal,
   ) => Promise<WakeReply>;
   /** A fresh list read. `null` when the row is gone, `undefined` if the read failed. */
   readonly readFacts: () => Promise<SandboxDialFacts | null | undefined>;
@@ -1550,7 +1569,7 @@ export async function ensureSandboxAwake(
     let result: WakeReply;
     try {
       result = await untilAborted(
-        deps.wake(initial.id, action, timeoutMs, waitForCapacity),
+        deps.wake(initial.id, action, timeoutMs, waitForCapacity, post.signal),
         post.signal,
       );
     } catch (error) {

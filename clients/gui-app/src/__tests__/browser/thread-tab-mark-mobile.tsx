@@ -4,6 +4,7 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import {
@@ -21,6 +22,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  editChatDraft,
+  readChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -63,6 +68,8 @@ interface ThreadMarkProbe {
   readonly createChatCount: () => number;
   /** The names of the draft tabs open in the task's canvas. */
   readonly draftTabNames: () => ReadonlyArray<string>;
+  readonly frontTileId: () => string | null;
+  readonly editFrontDraft: (text: string) => Promise<void>;
   readonly showFront: (tileId: string) => void;
 }
 
@@ -306,6 +313,25 @@ window.__threadMarkProbe = {
     if (canvas === undefined)
       throw new Error("the task's canvas is not seeded");
     return Object.keys(canvas.tilesByInstanceId);
+  },
+  frontTileId: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return canvas === undefined
+      ? null
+      : (selectMobileTile(canvas)?.ref.instanceId ?? null);
+  },
+  editFrontDraft: async (text) => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    const tile = canvas === undefined ? null : selectMobileTile(canvas);
+    if (tile?.ref.type !== "chat-draft") throw new Error("no draft in front");
+    const draft = await readChatDraft(OWNER_ID, tile.ref.id);
+    if (draft === undefined) throw new Error("the draft was not saved");
+    await editChatDraft(draft, {
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    });
   },
   showFront: (tileId) => {
     const tile = TILES.find(

@@ -906,6 +906,7 @@ describe("<HostSwitcher /> trigger status", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({
           id: "sbx-sandbox-a",
@@ -946,6 +947,7 @@ describe("<HostSwitcher /> trigger status", () => {
       },
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: null,
         ownerKind: "unknown",
@@ -968,6 +970,7 @@ describe("<HostSwitcher /> trigger status", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           ownerKind: "unknown",
@@ -995,6 +998,7 @@ describe("<HostSwitcher /> trigger status", () => {
         kind: "sandbox",
         sandbox: {
           ...sandboxState,
+          registryState: sandboxState.state,
           summary: null,
           ownerKind: "unknown",
           teamOwned: false,

@@ -113,7 +113,8 @@ export function cancelSandboxWakeCommand(
       isUnauthorized: isUnauthorized401,
     });
     if (result.kind === "unauthorized") throw signInChanged();
-    await checkedTaskBearer(cloud);
+    // The server confirmed the cancel for the ids the person gave; a sign-in
+    // lost after that answer does not undo it. The check still guards the reread.
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
@@ -121,6 +122,7 @@ export function cancelSandboxWakeCommand(
         exitCode: 0,
       };
     }
+    await checkedTaskBearer(cloud);
     if (result.kind === "refused") {
       if (result.status === 404)
         throw failure(
@@ -132,10 +134,24 @@ export function cancelSandboxWakeCommand(
         result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
       ) {
         const rows = await readTaskSandboxes(cloud, null);
-        const current = rows?.find((row) => row.id === sandboxId);
+        if (rows === undefined)
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "Couldn't check whether that wake is still waiting. Repeat the same cancel command.",
+          );
+        const current = rows.find((row) => row.id === sandboxId);
+        // The server can refuse a cancel while the same wait is still queued.
+        if (
+          current !== undefined &&
+          sandboxCapacityWait(current)?.operationId === operationId
+        )
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "That wake is still waiting. Repeat the same cancel command.",
+          );
         const detail =
           current === undefined
-            ? "Check `traycer sandbox waits`."
+            ? "Check `traycer sandbox waits` or repeat the same cancel command."
             : current.wakeOperationId !== operationId &&
                 sandboxCapacityWait(current) !== null
               ? "A different wake is waiting for capacity."

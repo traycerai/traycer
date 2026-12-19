@@ -43,20 +43,19 @@ export function chatTreeFrontOf(
 
 /**
  * Whether "Working" keeps a chat: it runs a turn or background work, or it
- * waits on the person (an approval, a question or a fork), from the two
+ * waits on the person (an approval or a question), from the two
  * sources the row's status icon reads.
  */
 export function chatIsWorking(
   indicator: Pick<
     NotificationIndicatorState,
-    "pendingApproval" | "pendingInterview" | "pendingFork"
+    "pendingApproval" | "pendingInterview"
   >,
   tier: AgentActivityTier | undefined,
 ): boolean {
   return (
     tier !== undefined ||
     indicator.pendingApproval ||
-    indicator.pendingInterview ||
-    indicator.pendingFork
+    indicator.pendingInterview
   );
 }

@@ -23,8 +23,8 @@
  *     it, and nothing owed to restore the row until the next poll.
  *  2. **A per-row revision guard**, in the same direction on both paths: a row
  *     that does not strictly exceed what is held is a replay, a reorder or a
- *     duplicate, and dropping it is what makes those harmless with no merge
- *     logic anywhere. NOT a timestamp comparison - host clocks skew and
+ *     duplicate. A plane can admit a fact that becomes known at the same
+ *     revision without replacing the row. Host clocks skew and
  *     `updatedAt` is display metadata no ordering decision may read. Planes
  *     that have a row shape the comparison cannot judge narrow it through
  *     {@link RecordTablePlane.supersedesOnSnapshot}.
@@ -315,19 +315,23 @@ export interface RecordTableRecencyRules<TRow> {
 /**
  * Which rule admitted a row: an answer's
  * ({@link RecordTablePlane.supersedesOnSnapshot}, a point read included), a
- * delta's ({@link RecordTablePlane.supersedesOnUpsert}), or a watermark above
+ * delta's ({@link RecordTablePlane.supersedesOnUpsert}), a refinement of
+ * held facts, or a watermark above
  * the held row's, which replaces it whatever the plane's rules say: the
  * candidate is a later copy of the identity, and nothing of the old one
  * carries.
  */
-export type RecordAdmissionRule = "snapshot" | "upsert" | "watermark";
+export type RecordAdmissionRule =
+  | "snapshot"
+  | "upsert"
+  | "refinement"
+  | "watermark";
 
 /**
  * Everything the shared algorithm cannot know about one plane's rows.
  *
  * Every member here is a fact about the plane, not a tuning knob: a wrong
- * answer to any of them is a data defect, so they are all required and none
- * has a default.
+ * answer to any of them is a data defect.
  */
 export interface RecordTablePlane<TRow, TSlice> {
   /**
@@ -370,6 +374,8 @@ export interface RecordTablePlane<TRow, TSlice> {
   readonly supersedesOnSnapshot: (candidate: TRow, held: TRow) => boolean;
   /** Whether a row a DELTA carried replaces the one held. */
   readonly supersedesOnUpsert: (candidate: TRow, held: TRow) => boolean;
+  /** Whether the same copy carries a fact to merge into the held row. */
+  readonly refinesRow?: (candidate: TRow, held: TRow) => boolean;
   /**
    * The row an admitted `candidate` leaves in the map: the one place a plane
    * keeps a held value no replacement may move. `rule` names the supersession
@@ -683,7 +689,7 @@ export function createRecordTable<TRow, TSlice>(
   function admission(
     candidate: TRow,
     held: TRow | undefined,
-    rule: Exclude<RecordAdmissionRule, "watermark">,
+    rule: "snapshot" | "upsert",
   ): RecordAdmissionRule | null {
     if (held === undefined) return rule;
     const candidateRank = plane.watermarkOf(candidate);
@@ -694,7 +700,8 @@ export function createRecordTable<TRow, TSlice>(
       rule === "snapshot"
         ? plane.supersedesOnSnapshot(candidate, held)
         : plane.supersedesOnUpsert(candidate, held);
-    return supersedes ? rule : null;
+    if (supersedes) return rule;
+    return plane.refinesRow?.(candidate, held) ? "refinement" : null;
   }
 
   /** Local ingest order per row, and the watermark the last answer left. */
@@ -714,9 +721,8 @@ export function createRecordTable<TRow, TSlice>(
    * row: the row is content-of-N, and this is "a patch told me N+k moved the
    * recency". See the module doc for what stamping it onto the row costs.
    *
-   * Dropped the moment the row itself is written or deleted - a served row
-   * carries its own revision AND its own `updatedAt`, so there is nothing left
-   * for a remembered patch revision to gate.
+   * Dropped when the row is replaced or deleted. A refinement leaves its
+   * content revision and recency intact.
    */
   const recencyRevision = new Map<string, number>();
 
@@ -725,13 +731,13 @@ export function createRecordTable<TRow, TSlice>(
    * row enters the map, so the three books that have to move together (the row,
    * its ingest order, and the patch revision this supersedes) cannot drift.
    */
-  function setRow(key: string, row: TRow): void {
+  function setRow(key: string, row: TRow, rule: RecordAdmissionRule): void {
     if (!rows.has(key) && retractions.has(plane.retractionIdOf(row))) {
       retractionsInForceMoved = true;
     }
     accountRow(key, row);
     rows.set(key, row);
-    recencyRevision.delete(key);
+    if (rule !== "refinement") recencyRevision.delete(key);
     ingestSeq += 1;
     rowSeq.set(key, ingestSeq);
   }
@@ -876,7 +882,7 @@ export function createRecordTable<TRow, TSlice>(
           if (admitted === null) continue;
           rule = admitted;
         }
-        setRow(key, plane.landedRow(row, held, rule));
+        setRow(key, plane.landedRow(row, held, rule), rule);
       }
       snapshotFence = ingestSeq;
       if (fenceHeldBack) snapshotIncompleteSeq += 1;
@@ -948,7 +954,7 @@ export function createRecordTable<TRow, TSlice>(
       // Past the fence the last snapshot left: an answer already in flight
       // cannot carry this row's new version, so its omission - or its stale
       // copy, via the revision test above - must not defeat it.
-      setRow(key, plane.landedRow(row, held, rule));
+      setRow(key, plane.landedRow(row, held, rule), rule);
       // AFTER admission, not before: a delta the supersession rules rejected
       // introduced nothing, so it left the representation exactly as complete
       // as it found it.
@@ -962,7 +968,7 @@ export function createRecordTable<TRow, TSlice>(
       const key = plane.rowKey(row);
       const held = rows.get(key);
       const rule = admission(row, held, "snapshot");
-      if (rule !== null) setRow(key, plane.landedRow(row, held, rule));
+      if (rule !== null) setRow(key, plane.landedRow(row, held, rule), rule);
       return recompute(false);
     },
     removeRow(rowKey) {

@@ -166,12 +166,12 @@ describe("SideTabMeter", () => {
     ["approval", "waiting"],
     ["reply", "waiting"],
     ["failed", "failed"],
-    ["unread", "unread"],
   ] as const)("maps the %s badge to the %s pip colour", (badge, pip) => {
     render(
       <SideTabMeter agents={NO_LIVE_AGENTS} attention={badge} size="tile" />,
     );
     expect(pipKinds(meter())).toEqual([pip]);
+    expect(pipKinds(meter())).not.toContain("unread");
   });
 
   it("breathes turn pips only while motion is enabled", () => {
@@ -649,7 +649,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
 
     function renderMeter(options: {
       readonly agents: SideTabLiveAgents;
-      readonly attention: RailBadgeKind | null;
+      readonly attention: Exclude<RailBadgeKind, "unread"> | null;
       readonly paneVisible?: boolean;
       readonly tabSelected?: boolean;
     }) {

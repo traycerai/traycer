@@ -55,6 +55,7 @@ function sleeping(
     },
     sandbox: {
       state,
+      registryState: state,
       frozen: false,
       ownerKind: "team",
       teamOwned: true,

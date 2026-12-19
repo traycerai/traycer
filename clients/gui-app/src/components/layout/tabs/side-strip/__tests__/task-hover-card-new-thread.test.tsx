@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -21,6 +22,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -38,6 +43,7 @@ import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-b
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "@/components/task-bots/task-panel/task-rail-context";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+
 import { TaskHoverCard } from "../task-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -53,15 +59,17 @@ const OPEN_TASK = "task-hover-open";
 const CLOSED_TASK = "task-hover-closed";
 /** The computer an open task's session runs on in these fixtures. */
 const SESSION_HOST = "test-host";
+const OTHER_HOST = "other-host";
 const OWNER = "owner-1";
 
 const closedTask = vi.hoisted((): { rows: unknown[] } => ({ rows: [] }));
+const viewer = vi.hoisted((): { id: string | null } => ({ id: "owner-1" }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "owner-1",
+  useCloudChatViewerId: () => viewer.id,
 }));
 vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => ({
   ...(await importOriginal<
@@ -103,6 +111,7 @@ const DONE: ChatMigrationResult = {
 };
 
 function signIn(userId: string | null): void {
+  viewer.id = userId;
   useAuthStore.setState({
     profile:
       userId === null
@@ -110,6 +119,8 @@ function signIn(userId: string | null): void {
         : { userId, userName: "Person", email: "person@example.com" },
   });
 }
+
+const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
 
 beforeEach(() => {
   taskPanelLayout.reset();
@@ -122,6 +133,7 @@ beforeEach(() => {
   recordNegotiatedHostManifest(SESSION_HOST, {
     "epic.createChat": { major: 1, minor: 6 },
   });
+  indicators.setState({ epics: {}, chats: {} }, true);
 });
 
 afterEach(() => {
@@ -137,7 +149,41 @@ afterEach(() => {
     mainCollapsedByTabId: {},
   });
   closedTask.rows = [];
+  vi.restoreAllMocks();
 });
+
+function setHostIndicatorAnswer(
+  hostId: string,
+  chatIds: ReadonlyArray<string>,
+  unreadIds: ReadonlySet<string>,
+): void {
+  indicators.setState((state) => ({
+    ...state,
+    byOriginHostId: {
+      ...state.byOriginHostId,
+      [hostId]: {
+        epics: {},
+        chats: Object.fromEntries(
+          chatIds.map((chatId) => [
+            chatId,
+            {
+              pendingFork: false,
+              pendingApproval: false,
+              pendingInterview: false,
+              unreadFailure: false,
+              unreadDone: unreadIds.has(chatId),
+              unreadCount: 0,
+            },
+          ]),
+        ),
+      },
+    },
+  }));
+}
+
+function unreadReplies(...chatIds: ReadonlyArray<string>): void {
+  setHostIndicatorAnswer(SESSION_HOST, chatIds, new Set(chatIds));
+}
 
 function renderCard(taskId: string): void {
   const queryClient = new QueryClient({
@@ -146,23 +192,26 @@ function renderCard(taskId: string): void {
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <TaskHoverCard
-          task={{
-            id: taskId,
-            title: "A task",
-            onOpen: () => undefined,
-            servingHostId: null,
-            tabId: "tab-1",
-            factoryBadge: null,
-            environmentName: null,
-            close: {
-              label: "Close",
-              testId: "tab-close-task-1",
-              disabled: false,
-              onClose: () => undefined,
-            },
-          }}
-        />
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          <TaskHoverCard
+            task={{
+              id: taskId,
+              title: "A task",
+              onOpen: () => undefined,
+              servingHostId: null,
+              tabId: "tab-1",
+              factoryBadge: null,
+              environmentName: null,
+              counts: null,
+              close: {
+                label: "Close",
+                testId: "tab-close-task-1",
+                disabled: false,
+                onClose: () => undefined,
+              },
+            }}
+          />
+        </NotificationIndicatorsContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -311,7 +360,11 @@ describe("the hover card of a task that is not open", () => {
 });
 
 /** The person (or another) the open task's records name as a chat's starter. */
-function startedBy(chatId: string, starterUserId: string): void {
+function startedBy(
+  chatId: string,
+  starterUserId: string,
+  hostId: string,
+): void {
   const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
   if (handle === null) throw new Error("the task is not open");
   const held = handle.store.getState().chatRecordStarters;
@@ -319,7 +372,7 @@ function startedBy(chatId: string, starterUserId: string): void {
     handle.store.setState({
       chatRecordStarters: {
         ...held,
-        [chatRecordKey(OWNER, SESSION_HOST, chatId)]: starterUserId,
+        [chatRecordKey(OWNER, hostId, chatId)]: starterUserId,
       },
     });
   });
@@ -355,7 +408,8 @@ describe("the hover card's links to the task's column panels", () => {
         updatedAt: 6,
       }),
     ]);
-    startedBy("thread-1", OWNER);
+    startedBy("thread-1", OWNER, SESSION_HOST);
+    unreadReplies("thread-1");
   }
 
   function switchOff(...regions: ReadonlyArray<"railBots">) {
@@ -434,28 +488,31 @@ describe("the hover card's links to the task's column panels", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
-            <EpicSessionContext value={handle}>
-              <TaskPanelDrawerContext value={null}>
-                <TaskHoverCard
-                  task={{
-                    id: OPEN_TASK,
-                    title: "A task",
-                    onOpen: () => undefined,
-                    servingHostId: null,
-                    tabId,
-                    factoryBadge: null,
-                    environmentName: null,
-                    close: {
-                      label: "Close",
-                      testId: "tab-close-task-1",
-                      disabled: false,
-                      onClose: () => undefined,
-                    },
-                  }}
-                />
-                <MountedBots />
-              </TaskPanelDrawerContext>
-            </EpicSessionContext>
+            <NotificationIndicatorsContext.Provider value={indicators}>
+              <EpicSessionContext value={handle}>
+                <TaskPanelDrawerContext value={null}>
+                  <TaskHoverCard
+                    task={{
+                      id: OPEN_TASK,
+                      title: "A task",
+                      onOpen: () => undefined,
+                      servingHostId: null,
+                      tabId,
+                      factoryBadge: null,
+                      environmentName: null,
+                      counts: null,
+                      close: {
+                        label: "Close",
+                        testId: "tab-close-task-1",
+                        disabled: false,
+                        onClose: () => undefined,
+                      },
+                    }}
+                  />
+                  <MountedBots />
+                </TaskPanelDrawerContext>
+              </EpicSessionContext>
+            </NotificationIndicatorsContext.Provider>
           </TooltipProvider>
         </QueryClientProvider>,
       );
@@ -502,28 +559,61 @@ describe("the hover card's unread threads", () => {
     });
   }
 
-  function thread(id: string, under: string) {
+  function thread(id: string, under: string, hostId: string) {
     return chatProjection(id, {
       title: id,
       chatKind: "thread",
       threadOf: under,
       userId: OWNER,
-      hostId: SESSION_HOST,
+      hostId,
       createdAt: 6,
       updatedAt: 6,
     });
   }
 
   describe("of an open task", () => {
+    it("updates the thread count from the host-scoped indicator as it is read", async () => {
+      const threadId = "same-id-on-two-hosts";
+      const state = (unreadDone: boolean) => ({
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadFailure: false,
+        unreadDone,
+        unreadCount: 0,
+      });
+      indicators.setState({
+        epics: {},
+        chats: {},
+        byOriginHostId: {
+          [SESSION_HOST]: { epics: {}, chats: { [threadId]: state(false) } },
+          [OTHER_HOST]: { epics: {}, chats: { [threadId]: state(true) } },
+        },
+      });
+      sawThreadsEarly(threadId);
+      warmEpic(OPEN_TASK, [bot(1), thread(threadId, "bot-1", SESSION_HOST)]);
+      startedBy(threadId, OWNER, SESSION_HOST);
+      renderCard(OPEN_TASK);
+
+      await waitFor(() => expect(screen.queryByText("1 unread")).toBeNull());
+      act(() =>
+        setHostIndicatorAnswer(SESSION_HOST, [threadId], new Set([threadId])),
+      );
+      expect(await screen.findByText("1 unread")).not.toBeNull();
+      act(() => setHostIndicatorAnswer(SESSION_HOST, [threadId], new Set()));
+      await waitFor(() => expect(screen.queryByText("1 unread")).toBeNull());
+    });
+
     it("counts an unread thread the person started and not one a teammate started", () => {
+      unreadReplies("mine", "theirs");
       sawThreadsEarly("mine", "theirs");
       warmEpic(OPEN_TASK, [
         bot(1),
-        thread("mine", "bot-1"),
-        thread("theirs", "bot-1"),
+        thread("mine", "bot-1", SESSION_HOST),
+        thread("theirs", "bot-1", SESSION_HOST),
       ]);
-      startedBy("mine", OWNER);
-      startedBy("theirs", TEAMMATE);
+      startedBy("mine", OWNER, SESSION_HOST);
+      startedBy("theirs", TEAMMATE, SESSION_HOST);
 
       renderCard(OPEN_TASK);
 
@@ -531,14 +621,15 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts across every bot, the ones beyond the four the card lists too", () => {
+      unreadReplies("in-first", "in-fifth");
       sawThreadsEarly("in-first", "in-fifth");
       warmEpic(OPEN_TASK, [
         ...[1, 2, 3, 4, 5].map(bot),
-        thread("in-first", "bot-1"),
-        thread("in-fifth", "bot-5"),
+        thread("in-first", "bot-1", SESSION_HOST),
+        thread("in-fifth", "bot-5", SESSION_HOST),
       ]);
-      startedBy("in-first", OWNER);
-      startedBy("in-fifth", OWNER);
+      startedBy("in-first", OWNER, SESSION_HOST);
+      startedBy("in-fifth", OWNER, SESSION_HOST);
 
       renderCard(OPEN_TASK);
 
@@ -547,9 +638,20 @@ describe("the hover card's unread threads", () => {
     });
 
     it("shows no row when every unread thread is a teammate's", () => {
+      unreadReplies("theirs");
       sawThreadsEarly("theirs");
-      warmEpic(OPEN_TASK, [bot(1), thread("theirs", "bot-1")]);
-      startedBy("theirs", TEAMMATE);
+      warmEpic(OPEN_TASK, [bot(1), thread("theirs", "bot-1", SESSION_HOST)]);
+      startedBy("theirs", TEAMMATE, SESSION_HOST);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
+
+    it("does not count a thread from this device's read timestamp alone", () => {
+      sawThreadsEarly("mine");
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1", SESSION_HOST)]);
+      startedBy("mine", OWNER, SESSION_HOST);
 
       renderCard(OPEN_TASK);
 
@@ -560,8 +662,8 @@ describe("the hover card's unread threads", () => {
       useThreadReadStore.setState({
         byChatId: { mine: { lastSeenAt: 6 } },
       });
-      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1")]);
-      startedBy("mine", OWNER);
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1", SESSION_HOST)]);
+      startedBy("mine", OWNER, SESSION_HOST);
 
       renderCard(OPEN_TASK);
 
@@ -570,9 +672,10 @@ describe("the hover card's unread threads", () => {
 
     it("counts nothing while the person is not known", () => {
       signIn(null);
+      unreadReplies("mine");
       sawThreadsEarly("mine");
-      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1")]);
-      startedBy("mine", OWNER);
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1", SESSION_HOST)]);
+      startedBy("mine", OWNER, SESSION_HOST);
 
       renderCard(OPEN_TASK);
 
@@ -625,6 +728,7 @@ describe("the hover card's unread threads", () => {
     }
 
     it("counts an unread thread its record says the person started and not a teammate's", () => {
+      unreadReplies("mine", "theirs");
       sawThreadsEarly("mine", "theirs");
       closedTask.rows = [
         closedBot(1),
@@ -638,6 +742,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts across every bot, the ones beyond the four the card lists too", () => {
+      unreadReplies("in-first", "in-fifth");
       sawThreadsEarly("in-first", "in-fifth");
       closedTask.rows = [
         ...[1, 2, 3, 4, 5].map(closedBot),
@@ -651,6 +756,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts a thread whose record names no starter when the person owns it", () => {
+      unreadReplies("older");
       sawThreadsEarly("older");
       closedTask.rows = [
         closedBot(1),
@@ -663,6 +769,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("shows no row when every unread thread is a teammate's or the system's", () => {
+      unreadReplies("theirs", "system");
       sawThreadsEarly("theirs", "system");
       closedTask.rows = [
         closedBot(1),

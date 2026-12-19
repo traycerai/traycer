@@ -1,5 +1,4 @@
 import {
-  GitFork,
   MessageSquareCheck,
   MessageSquareWarning,
   MessageSquareX,
@@ -19,12 +18,11 @@ import type {
  * per-row `NotificationIndicatorIcon` and the chat tree's descendant-status
  * rollup badge derive their glyph and color from these, so the two surfaces
  * cannot drift apart. `attentionTone` also encodes the high-attention tier
- * precedence (non-terminal failure > fork > interview > approval); the running,
+ * precedence (non-terminal failure > interview > approval); the running,
  * unread-done, and terminal-failure tiers slot in below it at each consumer.
  */
 export type NotificationStatusKind =
   | "failure"
-  | "fork"
   | "interview"
   | "interview-resolved"
   | "browser"
@@ -61,16 +59,6 @@ export const NOTIFICATION_STATUS_TONES: Readonly<
     title: "Task needs attention",
     className: "text-destructive",
     Icon: MessageSquareX,
-  },
-  fork: {
-    testId: "fork",
-    // States the temporary condition, and nothing else. The dialog and the
-    // resolve RPC this copy used to point at are gone: the host submits the
-    // deterministic decision itself and files a notification afterwards, so
-    // there is no choice for a user to go looking for.
-    title: "Agent publishing paused while a fork is resolved",
-    className: "text-warning-foreground",
-    Icon: GitFork,
   },
   interview: {
     testId: "interview",
@@ -112,7 +100,6 @@ export const TERMINAL_FAILURE_TONE: IndicatorTone = {
   className: FAILURE_TONE.className,
   Icon: TerminalSquare,
 };
-export const FORK_TONE = NOTIFICATION_STATUS_TONES.fork;
 export const INTERVIEW_TONE = NOTIFICATION_STATUS_TONES.interview;
 export const APPROVAL_TONE = NOTIFICATION_STATUS_TONES.approval;
 export const RESOLVED_INTERVIEW_TONE =
@@ -139,7 +126,6 @@ export function attentionTone(
   state: NotificationIndicatorState,
 ): IndicatorTone | null {
   if (hasUnreadNonTerminalFailure(state)) return FAILURE_TONE;
-  if (state.pendingFork) return FORK_TONE;
   if (state.pendingInterview) return INTERVIEW_TONE;
   if (state.pendingApproval) return APPROVAL_TONE;
   return null;

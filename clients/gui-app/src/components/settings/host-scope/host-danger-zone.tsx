@@ -120,7 +120,7 @@ function HostRemovalRow(props: {
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
-        hostState={host.sandbox?.state ?? null}
+        hostState={host.sandbox?.registryState ?? null}
         onDestroyed={props.onRemoved}
       />
     );
@@ -140,7 +140,10 @@ function HostRemovalRow(props: {
 
 function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
-  /** The registry's state, which offered this Destroy. */
+  /**
+   * The registry's own state for the sandbox, `null` with no registry answer.
+   * The host row's state, not this, decides that Destroy is offered.
+   */
   readonly hostState: HostSandboxState | null;
   readonly onDestroyed: () => void;
 }): ReactNode {

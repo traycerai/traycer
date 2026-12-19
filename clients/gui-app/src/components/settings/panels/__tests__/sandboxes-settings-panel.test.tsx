@@ -3575,7 +3575,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeGreaterThan(1);
       expect(
         within(automations).getByText(
-          "Runs your long-running shells · agents can't run here · no charge",
+          "Runs your long-running shells · agents can't run here",
         ),
       ).toBeTruthy();
       expect(

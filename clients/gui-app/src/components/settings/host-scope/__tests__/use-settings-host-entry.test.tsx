@@ -322,6 +322,7 @@ function targetOption(
       kind === "sandbox"
         ? {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: null,
             ownerKind: "unknown",

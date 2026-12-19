@@ -333,6 +333,36 @@ describe("taskBotMentionEntries threads", () => {
     ]);
   });
 
+  it("leaves out a thread nobody has written in, but lists one written in and one whose host says nothing, and still lists a never-written bot", () => {
+    const quietBot = chat("bot-q", "Quiet", {
+      chatKind: "bot",
+      createdAt: 1,
+      firstMessageAt: null,
+    });
+    const never = chat("thread-never", "Never", {
+      chatKind: "thread",
+      threadOf: "bot-q",
+      createdAt: 3,
+      firstMessageAt: null,
+    });
+    const numbered = chat("thread-numbered", "Numbered", {
+      chatKind: "thread",
+      threadOf: "bot-q",
+      createdAt: 4,
+      firstMessageAt: 9,
+    });
+    const olderHost = chat("thread-older", "Older", {
+      chatKind: "thread",
+      threadOf: "bot-q",
+      createdAt: 5,
+    });
+    const chats = [quietBot, never, numbered, olderHost];
+
+    expect(botIds(chats, null)).toEqual(["bot-q"]);
+    expect(threadIds(chats, null)).toEqual(["thread-older", "thread-numbered"]);
+    expect(unlistedIds(chats, null)).toEqual(["thread-never"]);
+  });
+
   it("leaves out the threads of an archived bot", () => {
     const orphaned = chat("thread-z", "Zeta thread", {
       chatKind: "thread",

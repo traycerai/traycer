@@ -1070,3 +1070,23 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
     }
   });
 });
+
+test("bolds only bot and thread names with unread replies", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bots-panel-list")}?unread=1`);
+  await page.waitForFunction(() => window.__botsPanelProbe?.ready === true);
+  await nextFrames(page, 6);
+  const botRow = page.locator('[data-sidebar-node-id="wp-docs-bot"]');
+  const releaseRow = page.locator('[data-sidebar-node-id="wp-release-bot"]');
+  const bot = botRow.getByRole("button", { name: /Docs writer.*unread/ });
+  const release = releaseRow.getByRole("button", {
+    name: "Release helper",
+    exact: true,
+  });
+  const thread = page.locator('[data-sidebar-node-id="wp-thread"]');
+  await expect(bot).toHaveCSS("font-weight", "600");
+  await expect(thread).toHaveCSS("font-weight", "600");
+  await expect(release).toHaveCSS("font-weight", "400");
+  await expect(botRow.getByTestId("side-tab-failed-chip")).toBeVisible();
+});

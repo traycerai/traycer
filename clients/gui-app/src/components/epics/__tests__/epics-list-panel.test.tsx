@@ -10,6 +10,11 @@ import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/
 import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import {
+  findFactoryBadge,
+  requireFactoryBadge,
+} from "@/components/task-bots/__tests__/factory-badge-probe";
 
 // The in-progress lift (`useInProgressHistoryItems`) backfills a running task
 // no listed page carries through `epic.getTaskContexts`, which needs a host
@@ -28,7 +33,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
+    data: { epics: testState.notificationIndicatorsByEpicId, chats: {} },
     copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
@@ -349,6 +354,7 @@ const testState = vi.hoisted(() => ({
   availableRepos: [] as string[],
   availableWorkspaces: [] as HistoryItem["linkedWorkspaces"],
   activityByEpicId: new Map<string, "idle" | "turn" | "background">(),
+  notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
   facets: {
     repos: [] as HistoryFacets["repos"],
     workspaces: [] as HistoryFacets["workspaces"],
@@ -995,6 +1001,7 @@ describe("<EpicsListPanel />", () => {
     testState.chatSearchClient = null;
     testState.chatSearchHits = { kind: "absent" };
     testState.activityByEpicId.clear();
+    testState.notificationIndicatorsByEpicId = {};
     testState.backfillItems = [];
     organizationState.value = null;
     organizationState.openDialog.mockReset();
@@ -5939,6 +5946,51 @@ describe("<EpicsListPanel />", () => {
     ).toBeTruthy();
   });
 
+  it("includes Factory in the filter badge count, marks message hits as unfiltered for taskKinds alone, and clears taskKinds on Clear", async () => {
+    seedMessageHits([messageMatch("chat-hit")]);
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "matching",
+        taskKinds: ["factory"],
+      } satisfies HistorySearchState,
+    });
+
+    renderPanel("page", "/");
+    const filterButton = await screen.findByRole("button", {
+      name: /filter/i,
+    });
+    expect(within(filterButton).getByText("1")).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
+    const messageRegion = await screen.findByRole("region", {
+      name: /Message matches/,
+    });
+    expect(
+      within(messageRegion).getByText("Filters apply to tasks only."),
+    ).toBeTruthy();
+
+    act(() => {
+      useHistorySearchStore.setState({
+        search: {
+          ...useHistorySearchStore.getState().search,
+          labelNames: ["Review"],
+        },
+      });
+    });
+    expect(await within(filterButton).findByText("2")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(useHistorySearchStore.getState().search).toMatchObject({
+        taskKinds: [],
+        labelNames: [],
+      });
+    });
+    expect(within(filterButton).queryByText("2")).toBeNull();
+    expect(within(filterButton).queryByText("1")).toBeNull();
+  });
+
   it("does not mark message hits as filtered for the query alone", async () => {
     seedMessageHits([messageMatch("chat-hit")]);
     renderPanel("page", "/");
@@ -5970,5 +6022,201 @@ describe("<EpicsListPanel />", () => {
     expect(
       screen.queryByRole("region", { name: /^Message matches/ }),
     ).toBeNull();
+  });
+
+  describe("factory badge leading icon", () => {
+    function rowForTitle(title: string): HTMLElement {
+      const row = screen
+        .getAllByTestId("epics-list-row")
+        .find((el) => el.textContent.includes(title));
+      if (row === undefined) throw new Error(`expected row for ${title}`);
+      return row;
+    }
+
+    it("renders coloured and unset FactoryBadge on idle factories without the grey Layers icon", async () => {
+      testState.items = [
+        historyItem({
+          id: "history-factory-green",
+          epicId: "factory-green",
+          title: "Release Bot",
+          kind: "factory",
+          badgeColor: "green",
+        }),
+        historyItem({
+          id: "history-factory-unset",
+          epicId: "factory-unset",
+          title: "Draft Bot",
+          kind: "factory",
+          badgeColor: null,
+        }),
+      ];
+      renderPanel("page", "/");
+
+      await screen.findByText("Release Bot");
+      const greenRow = rowForTitle("Release Bot");
+      const unsetRow = rowForTitle("Draft Bot");
+
+      const greenBadge = requireFactoryBadge(greenRow);
+      expect(greenBadge.fill).toBe("#3fa66a");
+      expect(greenRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(greenRow.querySelector('[role="status"]')).toBeNull();
+
+      const unsetBadge = requireFactoryBadge(unsetRow);
+      expect(unsetBadge.fill).toBe("#7d8582");
+      expect(unsetRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(unsetRow.querySelector('[role="status"]')).toBeNull();
+    });
+
+    it.each([
+      {
+        label: "running spinner",
+        itemOverrides: {},
+        activity: "turn" as const,
+        indicator: null,
+        statusTestId: "epics-list-row-activity-factory-active",
+      },
+      {
+        label: "needs-you approval notification",
+        itemOverrides: {},
+        activity: null,
+        indicator: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+        statusTestId: "epics-list-row-approval-factory-active",
+      },
+      {
+        label: "unread done notification",
+        itemOverrides: {},
+        activity: null,
+        indicator: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+        statusTestId: "epics-list-row-done-factory-active",
+      },
+      {
+        label: "failed notification",
+        itemOverrides: {},
+        activity: null,
+        indicator: {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+        statusTestId: "epics-list-row-failure-factory-active",
+      },
+      {
+        label: "preserved-orphan provenance dot",
+        itemOverrides: { isPreservedOrphan: true },
+        activity: null,
+        indicator: null,
+        statusTestId:
+          "epics-list-row-provenance-preserved-orphan-factory-active",
+      },
+      {
+        label: "local-only provenance dot",
+        itemOverrides: { isLocalHome: true },
+        activity: null,
+        indicator: null,
+        statusTestId: "epics-list-row-provenance-local-only-factory-active",
+      },
+    ])(
+      "keeps the coloured FactoryBadge beside the $label before the title",
+      async ({ itemOverrides, activity, indicator, statusTestId }) => {
+        testState.items = [
+          historyItem({
+            id: "history-factory-active",
+            epicId: "factory-active",
+            title: "Active Bot",
+            kind: "factory",
+            badgeColor: "green",
+            ...itemOverrides,
+          }),
+        ];
+        if (activity !== null) {
+          testState.activityByEpicId.set("factory-active", activity);
+        }
+        if (indicator !== null) {
+          testState.notificationIndicatorsByEpicId = {
+            "factory-active": indicator,
+          };
+        }
+        renderPanel("page", "/");
+
+        const titleEl = await screen.findByText("Active Bot");
+        const row = rowForTitle("Active Bot");
+        const statusEl = within(row).getByTestId(statusTestId);
+        const badge = requireFactoryBadge(row);
+
+        expect(badge.fill).toBe("#3fa66a");
+        expect(row.querySelector("svg.lucide-layers")).toBeNull();
+        expect(
+          statusEl.compareDocumentPosition(badge.svg) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(
+          badge.svg.compareDocumentPosition(titleEl) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      },
+    );
+
+    it("keeps ordinary tasks and phases unchanged without FactoryBadge", async () => {
+      testState.items = [
+        historyItem({
+          id: "history-idle-task",
+          epicId: "idle-task",
+          title: "Idle task",
+          kind: "task",
+          badgeColor: null,
+        }),
+        historyItem({
+          id: "history-busy-task",
+          epicId: "busy-task",
+          title: "Busy task",
+          kind: "task",
+          badgeColor: null,
+        }),
+        historyItem({
+          id: "phase-legacy",
+          epicId: "phase-legacy",
+          taskType: "phase",
+          title: "Legacy phase",
+          kind: "factory",
+          badgeColor: "green",
+        }),
+      ];
+      testState.activityByEpicId.set("busy-task", "turn");
+      renderPanel("page", "/");
+
+      await screen.findByText("Idle task");
+      const idleRow = rowForTitle("Idle task");
+      const busyRow = rowForTitle("Busy task");
+      const phaseRow = rowForTitle("Legacy phase");
+
+      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(findFactoryBadge(idleRow)).toBeNull();
+
+      expect(
+        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
+      ).toBeTruthy();
+      expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(findFactoryBadge(busyRow)).toBeNull();
+
+      expect(phaseRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(findFactoryBadge(phaseRow)).toBeNull();
+    });
   });
 });

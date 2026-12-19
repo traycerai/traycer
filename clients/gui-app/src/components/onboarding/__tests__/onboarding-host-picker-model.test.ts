@@ -18,6 +18,7 @@ const SANDBOX = hostScopeOptionFixture({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: sandboxSummaryFixture({ hostId: "sbx-1", burst: false }),
     ownerKind: "unknown",

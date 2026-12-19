@@ -97,11 +97,41 @@ describe("ViewReplicaStore: warm and first paint", () => {
     expect(page?.completeness?.cloudPage).toBe("unavailable");
     expect(page?.nextCursor).toBeUndefined();
   });
+
+  it("reuses the cached History page across writes to another sort and reads its replacement", async () => {
+    const rig = await warmedWithPage(ACCOUNT);
+    const held = readPage(rig.store, ACCOUNT);
+    expect(held).not.toBeNull();
+
+    const otherSort = historyReplicaAddress(ACCOUNT, HOST, {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      sort: "title-asc",
+    });
+    if (otherSort === null) throw new Error("Expected a History address");
+
+    rig.store.write(historyReplicaService, otherSort, mixedPage(), stamp(200));
+    expect(readPage(rig.store, ACCOUNT)).toBe(held);
+
+    rig.store.write(
+      historyReplicaService,
+      addressFor(ACCOUNT),
+      historyPage([taskLight("replacement", null)]),
+      stamp(300),
+    );
+    await rig.store.drain();
+
+    const replacement = readPage(rig.store, ACCOUNT);
+    expect(replacement === null ? null : taskIds(replacement)).toEqual([
+      "replacement",
+    ]);
+  });
 });
 
 describe("ViewReplicaStore: scope withdrawal", () => {
   it("removes a team's rows from the cached page, keeps the page, and survives a reload", async () => {
     const rig = await warmedWithPage(ACCOUNT);
+    const before = readPage(rig.store, ACCOUNT);
+    expect(before === null ? null : taskIds(before)).toEqual(["mine", "teams"]);
 
     await rig.store.evict({
       kind: "scope-withdrawn",

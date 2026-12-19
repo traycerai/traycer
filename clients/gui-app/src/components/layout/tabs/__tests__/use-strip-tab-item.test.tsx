@@ -206,7 +206,11 @@ const ALT_LEADER: LeaderState = {
 /** The host has a row for the epic and no prompt notification is lit for it. */
 const NO_PROMPT_LIT_INDICATORS: SurfaceNotificationIndicators = {
   epics: {
-    [EPIC_ID]: { ...EMPTY_NOTIFICATION_INDICATOR_STATE, unreadCount: 0 },
+    [EPIC_ID]: {
+      ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+      pendingFork: false,
+      unreadCount: 0,
+    },
   },
   chats: {},
 };
@@ -1073,7 +1077,10 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     await renderInApp(
       <BareRow input={makeInput()} />,
@@ -1097,7 +1104,10 @@ describe("useStripTabItem through a bare presentation", () => {
       hostId: "host-a",
       writes: [],
     }).handle;
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
     await renderInApp(
       <BareRow input={makeInput()} />,
       IDLE_LEADER,

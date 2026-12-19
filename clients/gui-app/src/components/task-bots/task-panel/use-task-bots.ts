@@ -19,6 +19,7 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   useChatFailures,
+  useChatUnreadReplies,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
@@ -59,6 +60,7 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
+  writtenThreadsOnly,
 } from "./task-bots-model";
 import { useFirstTaskBot } from "./use-first-task-bot";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
@@ -230,7 +232,27 @@ export function useTaskChatFailures(
   taskId: string,
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, boolean> {
-  const entities = useMemo(() => {
+  const entities = useTaskChatEntities(taskId, chats);
+  return heldFailures(entities, useChatFailures(entities));
+}
+
+/**
+ * Whether a bot sent the person a message they have not read in each of a
+ * task's chats that is not archived, read as {@link useTaskChatFailures} reads
+ * failures. Keyed by `chatFailureKey`.
+ */
+export function useTaskChatUnreadReplies(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, boolean> {
+  return useChatUnreadReplies(useTaskChatEntities(taskId, chats));
+}
+
+function useTaskChatEntities(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<ChatFailureEntity> {
+  return useMemo(() => {
     if (chats.length === 0) return NO_FAILURE_ENTITIES;
     let byTask = entitiesByRows.get(chats);
     if (byTask === undefined) {
@@ -247,7 +269,6 @@ export function useTaskChatFailures(
     byTask.set(taskId, result);
     return result;
   }, [chats, taskId]);
-  return heldFailures(entities, useChatFailures(entities));
 }
 
 /**
@@ -283,7 +304,7 @@ function sameFailures(
   return true;
 }
 
-/** The open task's bots, their states and threads. */
+/** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
@@ -295,14 +316,15 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * Whether anything in the open task shows an unread failure, as its bots'
- * rows read it: a bot whose own chat, a thread or a worker it lists failed
+ * How many of the open task's bots show an unread failure, as their rows read
+ * it: a bot whose own chat, a thread or a worker it lists failed
  * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
  * without meeting the task's threads, so a row that only shows the task
  * leaves its threads unread.
  */
-export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+export function useOpenTaskFailedCount(epicId: string): number {
+  return useOpenTaskBotSummaries(epicId).filter((bot) => bot.state.failed)
+    .length;
 }
 
 /**
@@ -340,14 +362,16 @@ export function useOpenTaskBotSummaries(
           needsYou,
         ],
         () =>
-          summarizeTaskBots({
-            chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-            uncheckedChatIds,
-            activity,
-            needsYou,
-            failures,
-          }),
+          writtenThreadsOnly(
+            summarizeTaskBots({
+              chats: rows,
+              artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+              uncheckedChatIds,
+              activity,
+              needsYou,
+              failures,
+            }),
+          ),
       ),
     [
       activity,

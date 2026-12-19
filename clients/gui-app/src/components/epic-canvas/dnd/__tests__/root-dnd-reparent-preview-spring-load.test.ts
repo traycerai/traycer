@@ -33,6 +33,8 @@ const SOURCE: Extract<
   nodeId: "dragged",
   ownerUserId: null,
   chatRow: false,
+  rowKind: null,
+  title: null,
   mentionOnly: false,
 };
 

@@ -169,7 +169,7 @@ describe("question answer bubble actions", () => {
     );
   });
 
-  it("still labels the action Create thread, and keeps the chip, when the viewer already has a thread at the answer", () => {
+  it("offers Open thread and keeps the chip for the viewer's existing answer thread", () => {
     const handle = __getOpenEpicRegistryForTests().peek(REQUEST_IDS.epicId);
     if (handle === null) throw new Error("The answer action task is not open");
     const thread = chatProjection(THREAD_ID, {
@@ -190,8 +190,8 @@ describe("question answer bubble actions", () => {
     seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", true);
 
-    expect(screen.getByRole("button", { name: "Create thread" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
     expect(screen.getByTestId("courier-thread-chip")).toBeTruthy();
   });
 

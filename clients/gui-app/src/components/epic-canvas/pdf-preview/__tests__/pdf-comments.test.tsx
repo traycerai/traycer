@@ -1,0 +1,203 @@
+import { useRef } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { PdfComments } from "../pdf-comments";
+
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => true,
+}));
+const feed = vi.hoisted(() => ({
+  threads: [] as {
+    threadId: string;
+    resolved: boolean;
+    data: {
+      anchorKind: "element";
+      artboard: string;
+      elementId: string;
+      label: string;
+    };
+  }[],
+}));
+vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
+  useFrameCommentThreads: () => feed.threads,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/components/comments/anchored-draft-popover", () => ({
+  AnchoredDraftPopover: () => null,
+}));
+
+const scope = {
+  epicId: "pdf-epic",
+  artifactId: "pdf",
+  tileId: "pdf-tile",
+  viewTabId: "pdf-tab",
+  sha256: "a".repeat(64),
+};
+
+function Surface() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <PdfComments
+        scope={scope}
+        containerRef={containerRef}
+        ready
+        rotation={0}
+        pageCount={1}
+      />
+      <div ref={containerRef}>
+        <div className="page" data-page-number="1" data-testid="pdf-test-page">
+          <div className="textLayer">
+            <span>Revenue forecast</span>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function openComments(): HTMLElement {
+  render(<Surface />);
+  const page = screen.getByTestId("pdf-test-page");
+  page.getBoundingClientRect = () => new DOMRect(10, 20, 200, 300);
+  Object.defineProperties(page, {
+    clientWidth: { value: 200 },
+    clientHeight: { value: 300 },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+  return page;
+}
+
+afterEach(() => {
+  cleanup();
+  feed.threads = [];
+  useCommentThreadsStore.getState().setActiveThread(scope.epicId, null);
+  document.getSelection()?.removeAllRanges();
+  useAnchoredDraftStore.getState().clearDrafts();
+});
+
+it("uses the selected text and page coordinates for the comment draft", () => {
+  openComments();
+  const range = document.createRange();
+  range.selectNodeContents(screen.getByText("Revenue forecast"));
+  range.getBoundingClientRect = () => new DOMRect(30, 50, 100, 30);
+  act(() => {
+    document.getSelection()?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Comment on selected text" }),
+  );
+  expect(useAnchoredDraftStore.getState().byEpicId[scope.epicId]).toMatchObject(
+    {
+      artifactType: "file",
+      quotedText: "Revenue forecast",
+      anchor: {
+        artboard: "Page 1",
+        elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
+      },
+    },
+  );
+});
+
+function pointer(
+  target: HTMLElement,
+  type: string,
+  clientX: number,
+  clientY: number,
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    clientX,
+    clientY,
+    button: 0,
+  });
+  Object.defineProperties(event, {
+    isPrimary: { value: true },
+    pointerId: { value: 1 },
+  });
+  fireEvent(target, event);
+}
+
+it.each([0, 15])(
+  "opens a region draft after scrolling %ipx during a drag",
+  (scroll) => {
+    const page = openComments();
+    const container = page.parentElement;
+    if (container === null) throw new Error("Missing viewer container");
+    container.setPointerCapture = vi.fn();
+    container.hasPointerCapture = () => true;
+    container.releasePointerCapture = vi.fn();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Draw a comment area" }),
+    );
+    pointer(page, "pointerdown", 30, 50);
+    page.getBoundingClientRect = () => new DOMRect(10, 20 - scroll, 200, 300);
+    pointer(container, "pointerup", 130, 80 - scroll);
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[scope.epicId],
+    ).toMatchObject({
+      quotedText: "",
+      anchor: {
+        artboard: "Page 1",
+        elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
+      },
+    });
+  },
+);
+
+it("opens a saved pin and reveals it from the sidebar only on its revision", () => {
+  feed.threads = [
+    {
+      threadId: "saved",
+      resolved: false,
+      data: {
+        anchorKind: "element",
+        artboard: "Page 1",
+        elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
+        label: "Page 1 · Forecast",
+      },
+    },
+    {
+      threadId: "earlier",
+      resolved: false,
+      data: {
+        anchorKind: "element",
+        artboard: "Page 1",
+        elementId: "b".repeat(64) + ":pdf:1000:1000:6000:2000",
+        label: "Page 1 · Earlier revision",
+      },
+    },
+  ];
+  const page = openComments();
+  const container = page.parentElement;
+  if (container === null) throw new Error("Missing viewer container");
+  const scroll = vi.fn();
+  container.scrollBy = scroll;
+  fireEvent.click(
+    screen.getByRole("button", { name: "Show comment on Page 1 · Forecast" }),
+  );
+  expect(useCommentThreadsStore.getState().activeByEpicId[scope.epicId]).toBe(
+    "saved",
+  );
+  scroll.mockClear();
+  act(() => {
+    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "earlier");
+  });
+  expect(scroll).not.toHaveBeenCalled();
+  act(() => {
+    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
+  });
+  expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
+});

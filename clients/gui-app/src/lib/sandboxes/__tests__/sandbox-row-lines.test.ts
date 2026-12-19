@@ -1109,12 +1109,12 @@ describe("a stopped row's clock, by who stopped it", () => {
     gesture: null,
     ...overrides,
   });
-  const lead = (stopped: SandboxOperation | null): string =>
+  const leadOf = (overrides: Partial<SandboxSummary>): string =>
     sandboxClockLine({
       summary: sandboxSummaryFixture({
         state: "stopped",
         restingSince: SINCE,
-        operation: stopped,
+        ...overrides,
       }),
       configuration: { kind: "personal" },
       credits: { kind: "personal" },
@@ -1124,6 +1124,8 @@ describe("a stopped row's clock, by who stopped it", () => {
       reachability: { unreachable: false, lastContactAt: null },
       now: new Date(2026, 9, 25, 14, 0).getTime(),
     }).split(" since ")[0];
+  const lead = (stopped: SandboxOperation | null): string =>
+    leadOf({ operation: stopped });
 
   it("says Stopped by you for the viewer's own stop, and by the member's name for another's", () => {
     expect(lead(operation({}))).toBe("Stopped by you");
@@ -1136,6 +1138,90 @@ describe("a stopped row's clock, by who stopped it", () => {
     expect(
       lead(operation({ cause: "wake", outcomeCause: "failure", actor: null })),
     ).toBe("Stopped after a failed wake");
+  });
+
+  it("says Stopped unexpectedly for a stop its node's deletion caused", () => {
+    expect(
+      lead(
+        operation({
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "node-deleted",
+          actor: null,
+        }),
+      ),
+    ).toBe("Stopped unexpectedly");
+  });
+
+  it("says Stopped unexpectedly for a node-loss failure code with no operation on the row", () => {
+    expect(leadOf({ operation: null, failureCode: "node-deleted" })).toBe(
+      "Stopped unexpectedly",
+    );
+  });
+
+  it.each([
+    {
+      name: "the provider lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "the reconciler found the provider had lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "reconcile",
+          outcomeCause: "reconcile",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "a provider-loss failure code with no operation on the row",
+      summary: { operation: null, failureCode: "provider-lost" },
+    },
+  ])("says Stopped unexpectedly when $name", ({ summary }) => {
+    expect(leadOf(summary)).toBe("Stopped unexpectedly");
+  });
+
+  it.each([
+    { name: "the operation's detail", failureCode: null },
+    { name: "the row's failure code too", failureCode: "node-deleted" },
+  ])(
+    "says Stopped after a failed wake for a Start that failed back to stopped whose node was deleted ($name), as History does",
+    ({ failureCode }) => {
+      expect(
+        leadOf({
+          failureCode,
+          operation: operation({
+            fromState: "stopped",
+            outcomeCause: "failure",
+            outcomeDetail: "node-deleted",
+          }),
+        }),
+      ).toBe("Stopped after a failed wake");
+    },
+  );
+
+  it("guard: says Stopped for a Start cancelled while it waited", () => {
+    expect(
+      leadOf({
+        failureCode: "capacity-wait-cancelled",
+        operation: operation({
+          fromState: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      }),
+    ).toBe("Stopped");
   });
 
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {
@@ -1589,8 +1675,15 @@ describe("a row's credits are not the page's", () => {
 
   it("states what an Automations host is for and costs by its owner, and only what it cannot run while that is not known", () => {
     const automations = sandboxSummaryFixture({ kind: "automation" });
+    const unpriced = sandboxSummaryFixture({
+      kind: "automation",
+      priceMcPerHour: null,
+    });
 
     expect(sandboxRowShapeAndCostLine(automations, PERSONAL)).toBe(
+      "Runs your long-running shells · agents can't run here · $0.12 an hour while awake · uses your credits",
+    );
+    expect(sandboxRowShapeAndCostLine(unpriced, PERSONAL)).toBe(
       "Runs your long-running shells · agents can't run here · no charge",
     );
     expect(sandboxRowShapeAndCostLine(automations, ACME)).toBe(

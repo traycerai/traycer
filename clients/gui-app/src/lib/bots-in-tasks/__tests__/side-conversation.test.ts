@@ -1,5 +1,6 @@
 import "./start-thread-stubs";
 import { describe, expect, it } from "vitest";
+import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   BOT_ID,
   TASK_ID,
@@ -41,7 +42,7 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("an agent is forked, the only chat that is", async () => {
+  it("an agent is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
@@ -52,27 +53,25 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("a chat not in the task is refused, never forked", async () => {
+  it("a chat not in the task is forked", async () => {
     const app = await boot();
 
     expect(app.sideConversationOf("unknown", app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Start a thread from a bot you own in this task.",
+      kind: "fork",
     });
   });
 
-  it("a task that is not open is refused", async () => {
+  it("a task that is not open is forked", async () => {
     const app = await boot();
     const { sideConversationOf } =
       await import("@/lib/bots-in-tasks/start-thread");
 
     expect(sideConversationOf("no-such-task", BOT_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Reopen this conversation and try again.",
+      kind: "fork",
     });
   });
 
-  it("a thread whose bot is missing is refused, never forked", async () => {
+  it("a thread whose bot is missing is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) =>
@@ -83,12 +82,12 @@ describe("sideConversationOf", () => {
         ),
     ]);
 
-    expect(app.sideConversationOf(THREAD_ID, app.taskHostId).kind).toBe(
-      "refused",
-    );
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
   });
 
-  it("a thread of a chat that is not a bot is refused", async () => {
+  it("a thread of a chat that is not a bot is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
@@ -101,12 +100,11 @@ describe("sideConversationOf", () => {
     ]);
 
     expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
+      kind: "fork",
     });
   });
 
-  it("a teammate's bot is refused", async () => {
+  it("a teammate's bot is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) =>
@@ -114,12 +112,11 @@ describe("sideConversationOf", () => {
     ]);
 
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Start a thread from a bot you own in this task.",
+      kind: "fork",
     });
   });
 
-  it("a teammate's thread of a teammate's bot is refused", async () => {
+  it("a teammate's thread of a teammate's bot is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) =>
@@ -139,26 +136,21 @@ describe("sideConversationOf", () => {
     ]);
 
     expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Start a thread from a bot you own in this task.",
+      kind: "fork",
     });
   });
 
-  it("a host whose epic.createChat is below 1.6 is refused with the older-computer notice", async () => {
+  it("a host whose epic.createChat is below 1.6 is forked", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     app.negotiateCreateChat(app.taskHostId, 5);
 
-    const side = app.sideConversationOf(BOT_ID, app.taskHostId);
-
-    expect(side).toEqual({
-      kind: "refused",
-      message:
-        "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
     });
   });
 
-  it("a host that has not shaken hands is refused until it reconnects", async () => {
+  it("a host that has not shaken hands is forked", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const { resetNegotiatedManifests } =
@@ -166,8 +158,7 @@ describe("sideConversationOf", () => {
     resetNegotiatedManifests();
 
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Reconnect to the bot's computer and try again.",
+      kind: "fork",
     });
   });
 
@@ -176,21 +167,13 @@ describe("sideConversationOf", () => {
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     app.runOlderTraycerOnTaskHost();
 
-    expect(app.sideConversationOf(BOT_ID, app.taskHostId).kind).toBe("refused");
-  });
-
-  it("a bot a person may not write to is refused with the bot's notice", async () => {
-    const app = await boot();
-    app.putRows([(hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId)]);
-    app.nameBotUnchecked();
-
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
       kind: "refused",
-      message: "We couldn't finish checking this bot. It's read-only for now.",
+      message: chatPowersNotice("older", "bot"),
     });
   });
 
-  it("a thread with no stated kind is refused, never read as a thread by its threadOf alone", async () => {
+  it("a thread with no stated kind is forked, never read as a thread by its threadOf alone", async () => {
     const app = await boot();
     app.putRows([
       (hostId) => chatRow(BOT_ID, {}, hostId),
@@ -203,20 +186,28 @@ describe("sideConversationOf", () => {
     ]);
 
     expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
+      kind: "fork",
     });
   });
 
-  it("an archived bot is refused", async () => {
+  it("an archived bot is forked", async () => {
     const app = await boot();
     app.putRows([
       (hostId) => chatRow(BOT_ID, { archived: true, archivedAt: 3 }, hostId),
     ]);
 
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "Restore the bot before starting a thread.",
+      kind: "fork",
+    });
+  });
+
+  it("a chat with no stated kind is forked even when the host names it unchecked", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId)]);
+    app.nameBotUnchecked();
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
     });
   });
 
@@ -232,6 +223,19 @@ describe("sideConversationOf", () => {
 });
 
 describe("forkDestinationOf", () => {
+  it("refuses a same-host fork of a settled bot on a computer that runs an older Traycer, with the bot's notice", async () => {
+    const app = await boot();
+    const { forkDestinationOf } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.runOlderTraycerOnTaskHost();
+
+    expect(forkDestinationOf(TASK_ID, BOT_ID, app.taskHostId)).toEqual({
+      kind: "refused",
+      message: chatPowersNotice("older", "bot"),
+    });
+  });
+
   it("routes a same-host fork of the viewer's live bot or thread to a thread, while cross-host, teammate, archived, older-host and unknown forks stay plain forks", async () => {
     const app = await boot();
     const { forkDestinationOf } =
@@ -284,7 +288,19 @@ describe("forkDestinationOf", () => {
     });
   });
 
-  it("refuses a same-host fork when the viewer's bot is read-only", async () => {
+  it("forks a tile on a host other than the bot's, where /btw is refused", async () => {
+    const app = await boot();
+    const { forkDestinationOf } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    expect(forkDestinationOf(TASK_ID, BOT_ID, OTHER_HOST_ID)).toEqual({
+      kind: "fork",
+    });
+    expect(app.sideConversationOf(BOT_ID, OTHER_HOST_ID).kind).toBe("refused");
+  });
+
+  it("forks an own chat with no stated kind that the host names unchecked", async () => {
     const app = await boot();
     const { forkDestinationOf } =
       await import("@/lib/bots-in-tasks/start-thread");
@@ -292,8 +308,7 @@ describe("forkDestinationOf", () => {
     app.nameBotUnchecked();
 
     expect(forkDestinationOf(TASK_ID, BOT_ID, app.taskHostId)).toEqual({
-      kind: "refused",
-      message: "We couldn't finish checking this bot. It's read-only for now.",
+      kind: "fork",
     });
   });
 });

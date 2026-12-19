@@ -122,6 +122,7 @@ describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
       kind: "sandbox",
       sandbox: {
         state: "failed",
+        registryState: "failed",
         frozen: false,
         summary: listedSummary({
           hostId: "sbx-literal",

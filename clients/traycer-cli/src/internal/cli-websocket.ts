@@ -12,6 +12,11 @@ import { isValidLocalHostWebsocketUrl } from "../host/pid-metadata";
 import { createWebSocketProxyDispatcher } from "../net/env-proxy";
 
 const CLOSE_GRACE_MS = 500;
+/** The managed door's stream twin, where a stream dials the managed `/rpc` URL (`toStreamDialUrl`). */
+const MANAGED_CLI_STREAM_PATH = MANAGED_CLI_RPC_PATH.replace(
+  /\/rpc$/,
+  "/stream",
+);
 
 /** A one-shot CLI cannot leave an upgraded socket waiting indefinitely for a close reply. */
 export function createCliStreamWebSocketFactory(): IStreamWebSocketFactory {
@@ -38,6 +43,7 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
     const endpoint = new URL(url);
     if (
       endpoint.pathname === MANAGED_CLI_RPC_PATH ||
+      endpoint.pathname === MANAGED_CLI_STREAM_PATH ||
       endpoint.pathname === "/stream"
     )
       endpoint.pathname = "/rpc";

@@ -1024,6 +1024,79 @@ describe("useEpicCreateForClient", () => {
     ]);
   });
 
+  it("does not optimistically insert a newly created plain task into a taskKinds- or label-filtered History cache", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const unfilteredKey = cloudEpicTasksQueryKey(
+      "host-1",
+      "user-1",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const factoryFilteredKey = cloudEpicTasksQueryKey("host-1", "user-1", {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      filters: { taskKinds: ["factory"], labelMatchMode: "any" },
+    });
+    const labelFilteredKey = cloudEpicTasksQueryKey("host-1", "user-1", {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      filters: { labelNames: ["Ops"], labelMatchMode: "any" },
+    });
+    const existingTask = makeTask({
+      id: "existing",
+      title: "Existing task",
+      createdBy: "user-1",
+      updatedAt: 1,
+      repos: [],
+      workspaces: [],
+    });
+    const createdTask = makeTask({
+      id: "new-plain",
+      title: "New plain task",
+      createdBy: "user-1",
+      updatedAt: 2,
+      repos: [],
+      workspaces: [],
+    });
+
+    for (const key of [unfilteredKey, factoryFilteredKey, labelFilteredKey]) {
+      queryClient.setQueryData<ListTasksResponse>(key, {
+        tasks: [existingTask],
+        hasMore: false,
+      });
+    }
+
+    renderHook(() => useEpicCreateForClient(useHostClient()), {
+      wrapper: makeWrapper(queryClient),
+    });
+    const options = testState.capturedOptions;
+    if (options === null) throw new Error("expected mutation options");
+
+    const stagedVariables = {
+      epic: { id: "new-plain" },
+      chat: null,
+      workspaces: [],
+    };
+    options.onSuccess(
+      { task: createdTask },
+      stagedVariables,
+      options.onMutate(stagedVariables),
+    );
+
+    expect(taskIds(queryClient.getQueryData(unfilteredKey))).toEqual([
+      "new-plain",
+      "existing",
+    ]);
+    expect(taskIds(queryClient.getQueryData(factoryFilteredKey))).toEqual([
+      "existing",
+    ]);
+    expect(taskIds(queryClient.getQueryData(labelFilteredKey))).toEqual([
+      "existing",
+    ]);
+  });
+
   it("preserves an existing generated title when the live epic session is gone", () => {
     const queryClient = new QueryClient({
       defaultOptions: {

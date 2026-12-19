@@ -391,6 +391,7 @@ describe("<HostScopeGate /> empty and failed states", () => {
               kind: "sandbox",
               sandbox: {
                 state: "stopped",
+                registryState: "stopped",
                 frozen: false,
                 summary: null,
                 teamOwned: false,

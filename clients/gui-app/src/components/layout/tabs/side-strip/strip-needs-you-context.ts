@@ -1,5 +1,6 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import type { NeedsYouItem } from "@/stores/notifications/needs-you-items";
+import type { KeyedSource } from "./keyed-source";
 
 const NO_ITEMS: ReadonlyArray<NeedsYouItem> = [];
 
@@ -18,10 +19,27 @@ export const NO_STRIP_NEEDS_YOU: StripNeedsYou = {
 
 export const StripNeedsYouContext = createContext(NO_STRIP_NEEDS_YOU);
 
-/** One task's waiting prompts; none for a tab that is not a task. */
+/** The same prompts by task, which each task's group reads its own entry of. */
+export const StripTaskNeedsYouContext = createContext<KeyedSource<
+  ReadonlyArray<NeedsYouItem>
+> | null>(null);
+
+const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
+
+/**
+ * One task's waiting prompts; none for a tab that is not a task. A task's
+ * group re-renders only when its own prompts change.
+ */
 export function useStripTaskNeedsYou(
   epicId: string | null,
 ): ReadonlyArray<NeedsYouItem> {
-  const { byEpic } = useContext(StripNeedsYouContext);
-  return epicId === null ? NO_ITEMS : (byEpic.get(epicId) ?? NO_ITEMS);
+  const source = useContext(StripTaskNeedsYouContext);
+  return useSyncExternalStore(
+    source?.subscribe ?? NO_SUBSCRIPTION,
+    () =>
+      source === null || epicId === null
+        ? NO_ITEMS
+        : (source.get(epicId) ?? NO_ITEMS),
+    () => NO_ITEMS,
+  );
 }

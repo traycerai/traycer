@@ -255,6 +255,7 @@ function SandboxLifecycleRowActions(
   const giveAnother = sandboxGiveAnotherLabel(summary, now);
   const inlineActions = settingsFailureInlineActions(
     actions.menu,
+    summary.kind,
     props.settingsFailure,
     pendingVerb,
   );
@@ -466,12 +467,15 @@ function SandboxLifecycleRowActions(
 /** Setup remedies stay inline only while the lifecycle still offers them. */
 function settingsFailureInlineActions(
   menu: readonly SandboxRowAction[],
+  kind: SandboxSummary["kind"],
   settingsFailure: boolean,
   pendingVerb: SandboxRowVerb | null,
 ): readonly SandboxRowAction[] {
   if (!settingsFailure || pendingVerb !== null) return [];
   return menu.filter(
-    (action) => action === "open-terminal" || action === "stop",
+    (action) =>
+      action === "open-terminal" ||
+      (action === "stop" && kind !== "automation"),
   );
 }
 
