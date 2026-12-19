@@ -516,11 +516,15 @@ function mergeFirstMessageAt(
   held: HeldChatRecordRow,
 ): HeldChatRecordRow["firstMessageAt"] {
   const incoming = candidate.firstMessageAt;
-  if (candidate.revision < held.revision || incoming === undefined)
+  if (candidate.revision < held.revision) return held.firstMessageAt;
+  // A newer omission can mean the host knows there was a message but omits
+  // its time. The old empty claim is stale, while a known time still proves
+  // that a message was accepted.
+  if (candidate.revision === held.revision && incoming === undefined)
     return held.firstMessageAt;
   if (
     typeof held.firstMessageAt === "number" &&
-    (incoming === null || candidate.revision === held.revision)
+    (typeof incoming !== "number" || candidate.revision === held.revision)
   )
     return held.firstMessageAt;
   return incoming;

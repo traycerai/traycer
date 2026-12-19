@@ -713,44 +713,70 @@ describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
     expect(table.current().byId[CHAT].updatedAt).toBe(80);
   });
 
+  const BOT = "bot-1";
+  const bot: RowFacts = {
+    ...HELD_ROW,
+    chatId: BOT,
+    title: "A bot",
+    chatKind: "bot",
+  };
+  const thread = (said: Stated): RowFacts => ({
+    ...HELD_ROW,
+    chatKind: "thread",
+    threadOf: BOT,
+    parentChatId: BOT,
+    ...stating(said),
+  });
+  const listedThreads = (table: ChatRecordTable): readonly string[] =>
+    taskPanelBotsAndThreads({
+      chats: table.current(),
+      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    })
+      .filter((entry) => entry.kind === "thread")
+      .map((entry) => entry.chat.id);
+
   it("lists an unanchored thread in its bot's Bots list by what the fact says, never losing it once a time is held", () => {
-    const BOT = "bot-1";
-    const bot: RowFacts = {
-      ...HELD_ROW,
-      chatId: BOT,
-      title: "A bot",
-      chatKind: "bot",
-    };
-    const thread = (said: Stated): RowFacts => ({
-      ...HELD_ROW,
-      chatKind: "thread",
-      threadOf: BOT,
-      parentChatId: BOT,
-      ...stating(said),
-    });
     const table = freshTable(OWNER);
-    const listedThreads = (): readonly string[] =>
-      taskPanelBotsAndThreads({
-        chats: table.current(),
-        artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-        deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
-        chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
-      })
-        .filter((entry) => entry.kind === "thread")
-        .map((entry) => entry.chat.id);
 
     apply(table, [bot, thread("omitted")]);
-    expect(listedThreads()).toEqual([CHAT]);
+    expect(listedThreads(table)).toEqual([CHAT]);
 
     apply(table, [bot, thread(null)]);
-    expect(listedThreads()).toEqual([]);
+    expect(listedThreads(table)).toEqual([]);
 
     apply(table, [bot, thread(1_700)]);
-    expect(listedThreads()).toEqual([CHAT]);
+    expect(listedThreads(table)).toEqual([CHAT]);
 
     apply(table, [bot, thread(null)]);
-    expect(listedThreads()).toEqual([CHAT]);
+    expect(listedThreads(table)).toEqual([CHAT]);
     apply(table, [bot, thread("omitted")]);
-    expect(listedThreads()).toEqual([CHAT]);
+    expect(listedThreads(table)).toEqual([CHAT]);
   });
+
+  it.each([
+    { held: null, initiallyListed: [], afterOmission: "omitted" },
+    { held: 0, initiallyListed: [CHAT], afterOmission: 0 },
+  ] as const)(
+    "matches a fresh Bots list after a newer omission with $held held",
+    ({ held, initiallyListed, afterOmission }) => {
+      const warm = freshTable(OWNER);
+      apply(warm, [bot, thread(held)]);
+      expect(listedThreads(warm)).toEqual(initiallyListed);
+
+      apply(warm, [bot, thread("omitted")]);
+      expect(projectedFact(warm)).toBe(held);
+      expect(listedThreads(warm)).toEqual(initiallyListed);
+
+      const newer = { ...thread("omitted"), revision: HELD_ROW.revision + 1 };
+      const fresh = freshTable(OWNER);
+      apply(fresh, [bot, newer]);
+      expect(listedThreads(fresh)).toEqual([CHAT]);
+
+      apply(warm, [bot, newer]);
+      expect(listedThreads(warm)).toEqual(listedThreads(fresh));
+      expect(projectedFact(warm)).toBe(afterOmission);
+    },
+  );
 });
