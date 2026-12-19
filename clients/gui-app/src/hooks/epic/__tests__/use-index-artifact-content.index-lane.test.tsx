@@ -3,7 +3,13 @@
  * the answers of one authority, and the pair shown under an earlier one is
  * never carried to the next.
  */
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -12,6 +18,7 @@ import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-ind
 import {
   useIndexArtifactContent,
   useIndexPagePlacement,
+  type IndexContentReader,
 } from "@/hooks/epic/use-index-artifact-content";
 import {
   createIndexLaneRig,
@@ -266,6 +273,79 @@ describe("useIndexArtifactContent on the index lane", () => {
     const after = view.result.current;
     if (after?.state !== "shown") throw new Error(`state ${after?.state}`);
     expect(after.shown.reader.scope).not.toBe(before.shown.reader.scope);
+  });
+
+  describe("readers of one artifact handed out together", () => {
+    /** Viewers of the artifact, each keeping the reader it was handed. */
+    const handed = new Map<string, IndexContentReader>();
+
+    function Viewer(props: { readonly name: string }): ReactNode {
+      const held = useIndexArtifactContent("page");
+      if (held?.state === "shown") handed.set(props.name, held.shown.reader);
+      return null;
+    }
+
+    function viewers(names: readonly string[]): ReactNode {
+      return (
+        <rig.Wrapper>
+          <WhenSessionOpen>
+            {names.map((name) => (
+              <Viewer key={name} name={name} />
+            ))}
+          </WhenSessionOpen>
+        </rig.Wrapper>
+      );
+    }
+
+    function readerOf(name: string): IndexContentReader {
+      const reader = handed.get(name);
+      if (reader === undefined) throw new Error(`no reader for ${name}`);
+      return reader;
+    }
+
+    async function mountViewers(names: readonly string[]) {
+      handed.clear();
+      rig.lane.upsert([headEntry(HEAD)]);
+      const view = render(viewers(names));
+      await waitFor(() => {
+        for (const name of names) readerOf(name);
+      });
+      return {
+        show: (next: readonly string[]) => view.rerender(viewers(next)),
+      };
+    }
+
+    it("keeps a closed viewer's reader fenced when the artifact is opened again", async () => {
+      const view = await mountViewers(["first"]);
+      const first = readerOf("first");
+      expect([first.maySend(SHA), first.holds(SHA)]).toEqual([true, true]);
+
+      view.show([]);
+      expect([first.maySend(SHA), first.holds(SHA)]).toEqual([false, false]);
+      view.show(["reopened"]);
+      await waitFor(() => {
+        readerOf("reopened");
+      });
+
+      expect([first.maySend(SHA), first.holds(SHA)]).toEqual([false, false]);
+      expect(readerOf("reopened").maySend(SHA)).toBe(true);
+    });
+
+    it("lets a reader read while another viewer of the artifact is open, and fences it once all have closed", async () => {
+      const view = await mountViewers(["a", "b"]);
+      const a = readerOf("a");
+
+      view.show(["b"]);
+      expect(a.holds(SHA)).toBe(true);
+      view.show([]);
+      expect(a.holds(SHA)).toBe(false);
+      view.show(["c"]);
+      await waitFor(() => {
+        readerOf("c");
+      });
+
+      expect(a.holds(SHA)).toBe(false);
+    });
   });
 
   describe("a page's placement", () => {

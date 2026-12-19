@@ -113,13 +113,21 @@ const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 const tokens = new WeakMap<object, number>();
 let lastToken = 0;
 /**
- * The readers handed out under each scope. Readers of one scope read for the
- * same requester, authority and artifact, and their viewers share what is
- * read (a query keyed by the scope runs one viewer's read for all of them),
- * so a reader reads while any reader of its scope is handed out: closing one
- * viewer withdraws no read another viewer of the artifact still waits on.
+ * Readers of one scope handed out together. They read for the same requester,
+ * authority and artifact, and their viewers share what is read (a query keyed
+ * by the scope runs one viewer's read for all of them), so each reads while
+ * any of its cohort is handed out: closing one viewer withdraws no read
+ * another still waits on.
  */
-const handedOutReaders = new Map<string, Set<object>>();
+interface ReaderCohort {
+  readonly readers: Set<object>;
+}
+/**
+ * The cohort of each scope with a reader handed out. A cohort ends when its
+ * last reader is released, and a reader handed out after that starts a new
+ * one, so a viewer opened later never revives an ended cohort's reads.
+ */
+const liveCohorts = new Map<string, ReaderCohort>();
 
 /** A number naming `value` for as long as it lives. */
 function tokenOf(value: object): number {
@@ -224,7 +232,7 @@ function createIndexContentReader(input: {
   readonly reader: IndexContentReader;
   /**
    * Whether this reader is handed out: it reads only while it, or another
-   * reader of its scope, is.
+   * reader of its cohort, is.
    */
   readonly setHandedOut: (handedOut: boolean) => void;
 } {
@@ -239,12 +247,14 @@ function createIndexContentReader(input: {
   ]);
   const self = {};
   let handedOut = true;
+  // The cohort this reader was last handed out in.
+  let cohort: ReaderCohort | null = null;
   // What bytes already read are served under: they stay servable through a
   // reconnect and while the pin waits or retains them.
   const authorityHolds = (sha256: string): boolean => {
     const ready = readHostReadiness(client);
     return (
-      (handedOut || handedOutReaders.has(scope)) &&
+      (handedOut || (cohort !== null && liveCohorts.get(scope) === cohort)) &&
       ready.hostId === binding.hostId &&
       ready.requestContextUserId === binding.userId &&
       getEpicSessionController().readArtifactIndexSession(session.epicId) ===
@@ -333,11 +343,16 @@ function createIndexContentReader(input: {
     },
     setHandedOut: (next) => {
       handedOut = next;
-      const readers = handedOutReaders.get(scope) ?? new Set<object>();
-      if (next) readers.add(self);
-      else readers.delete(self);
-      if (readers.size === 0) handedOutReaders.delete(scope);
-      else handedOutReaders.set(scope, readers);
+      if (next) {
+        const joined = liveCohorts.get(scope) ?? { readers: new Set<object>() };
+        joined.readers.add(self);
+        liveCohorts.set(scope, joined);
+        cohort = joined;
+        return;
+      }
+      cohort?.readers.delete(self);
+      if (cohort?.readers.size === 0 && liveCohorts.get(scope) === cohort)
+        liveCohorts.delete(scope);
     },
   };
 }
@@ -366,7 +381,7 @@ function useIndexContentReader(artifactId: string): IndexContentReader | null {
     [session, client, hostId, userId, epoch, artifactId],
   );
   // A replaced or unmounted reader reads only for another viewer still
-  // holding a reader of its scope.
+  // holding a reader of its cohort.
   useLayoutEffect(() => {
     if (made === null) return undefined;
     made.setHandedOut(true);

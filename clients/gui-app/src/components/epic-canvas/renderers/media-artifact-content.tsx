@@ -138,6 +138,13 @@ function useMediaSource(
     options: {
       enabled: source === null && isLocalHost && mayProbe,
       staleTime: 0,
+      // The first answer settles the choice, so the probe is not polled.
+      // Unpolled, a failed probe is asked once more, and at once: the host
+      // may hold it together with another viewing's identical probe, sent
+      // only if that viewing's answer allows it, and withdraw both unsent.
+      // A retry after the deadline would find the choice already made.
+      poll: false,
+      retryDelay: 0,
     },
   });
   useEffect(() => {
@@ -145,9 +152,8 @@ function useMediaSource(
     const timer = setTimeout(() => setSource("cloud"), PROBE_DEADLINE_MS);
     return () => clearTimeout(timer);
   }, [source, mayProbe]);
-  // Latched during render from the first answer: the method's policy keeps
-  // polling a `downloading` answer, and a later "bytes" must not move a
-  // playing element off the cloud.
+  // Latched during render from the first answer: a later "bytes" must not
+  // move a playing element off the cloud.
   const answer = probe.data?.kind;
   if (source === null) {
     if (localHostId !== null && !isLocalHost) {
