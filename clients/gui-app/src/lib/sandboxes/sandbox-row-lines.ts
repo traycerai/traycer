@@ -343,15 +343,18 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  // A pod's displayed label collapses whitespace, and search reads it so.
-  const search =
-    summary.kind === "automation"
-      ? sandboxVisibleName(filter.search)
-      : filter.search.trim();
+  const automation = summary.kind === "automation";
+  const search = automation
+    ? sandboxVisibleName(filter.search)
+    : filter.search.trim();
   const term = search.toLowerCase();
   if (term.length === 0) return true;
+  // Personal automations have no preformatted team pod label.
+  const name = automation
+    ? sandboxVisibleName(summary.displayName)
+    : summary.displayName;
   return (
-    summary.displayName.toLowerCase().includes(term) ||
+    name.toLowerCase().includes(term) ||
     (summary.createdByTaskTitle?.toLowerCase().includes(term) ?? false) ||
     (summary.createdByTaskId?.toLowerCase().includes(term) ?? false)
   );
@@ -604,29 +607,46 @@ export function formatSandboxUtcDay(at: number): string {
   });
 }
 
-/** `Oct 31`, `Oct 31 at 23:40` with a time. */
-export function formatSandboxDate(at: number, withTime: boolean): string {
-  const date = new Date(at);
-  const day = date.toLocaleDateString(undefined, {
+/**
+ * The formats `toLocaleDateString` and `toLocaleTimeString` build on every
+ * call, built once: a list formats every row's times on each render, and
+ * building a format is most of that. They format in UTC a time already moved
+ * by its own local offset (`localWallClock`), so it reads in whatever zone
+ * the computer is in now.
+ */
+const SANDBOX_DATE_FORMATS = {
+  day: new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
-  });
-  if (!withTime) return day;
-  const time = date.toLocaleTimeString(undefined, {
+    timeZone: "UTC",
+  }),
+  weekday: new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    timeZone: "UTC",
+  }),
+  time: new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  });
-  return `${day} at ${time}`;
+    timeZone: "UTC",
+  }),
+};
+
+function localWallClock(at: number): number {
+  return at - new Date(at).getTimezoneOffset() * 60_000;
+}
+
+/** `Oct 31`, `Oct 31 at 23:40` with a time. */
+export function formatSandboxDate(at: number, withTime: boolean): string {
+  const local = localWallClock(at);
+  const day = SANDBOX_DATE_FORMATS.day.format(local);
+  if (!withTime) return day;
+  return `${day} at ${SANDBOX_DATE_FORMATS.time.format(local)}`;
 }
 
 /** `23:40`. */
 export function formatSandboxTime(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return SANDBOX_DATE_FORMATS.time.format(localWallClock(at));
 }
 
 /**
@@ -654,7 +674,7 @@ export function formatSandboxSince(at: number, now: number): string {
   if (now - at < MS_PER_DAY) return formatSandboxTime(at);
   const day =
     now - at < 6 * MS_PER_DAY
-      ? new Date(at).toLocaleDateString(undefined, { weekday: "short" })
+      ? SANDBOX_DATE_FORMATS.weekday.format(localWallClock(at))
       : formatSandboxDate(at, false);
   return `${day} ${formatSandboxTime(at)}`;
 }
