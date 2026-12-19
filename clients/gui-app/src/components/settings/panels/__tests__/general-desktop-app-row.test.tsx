@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -198,7 +199,13 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     renderGeneralPanel(makeRunnerHostWithUpdates(harness.bridge));
 
     const section = await screen.findByTestId("settings-general-desktop-app");
-    expect(section.textContent).toContain("Traycer Desktop");
+    expect(
+      within(section).queryByRole("heading", { name: "Traycer Desktop" }),
+    ).toBeNull();
+    expect(within(section).getAllByText("Traycer Desktop")).toHaveLength(1);
+    expect(
+      section.querySelector('[data-settings-anchor="general-desktop-app"]'),
+    ).not.toBeNull();
     expect(await screen.findByText("Version 1.9.0")).not.toBeNull();
     expect(screen.queryByTestId("host-overview-desktop-app-row")).toBeNull();
 
@@ -240,6 +247,11 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
       "host-overview-desktop-app-row",
     );
     expect(activeRow).not.toBeNull();
+    const section = screen.getByTestId("settings-general-desktop-app");
+    expect(
+      within(section).queryByRole("heading", { name: "Traycer Desktop" }),
+    ).toBeNull();
+    expect(within(section).getAllByText("Traycer Desktop")).toHaveLength(1);
     expect(
       screen.getByTestId("host-overview-desktop-app-state").textContent,
     ).toContain("v1.10.0 available");

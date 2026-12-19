@@ -33,6 +33,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import {
+  HostOverviewPageContext,
+  type HostOverviewPageContextValue,
+} from "@/components/settings/hosts/host-overview-page-context";
+import {
   hostSettingsCardState,
   hostSettingsRowModel,
 } from "@/components/settings/panels/host-overview-settings-card-model";
@@ -256,6 +260,7 @@ interface CardRenderOptions {
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
   readonly statusController?: CardStatusController;
+  readonly pageContext?: HostOverviewPageContextValue | null;
 }
 
 interface CardStatusController {
@@ -337,25 +342,27 @@ function renderCardWithBinding(
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
   const cardTree = (cardStatus: EnvironmentStatusResponseV14) => (
     <QueryClientProvider client={queryClient}>
-      <WithReceipt>
-        {(receipt) => (
-          <HostOverviewSettingsCard
-            client={client}
-            hostId={hostId}
-            hostName="Old laptop"
-            status={cardStatus}
-            binding={
-              options.binding.hostId === hostId
-                ? options.binding
-                : { ...options.binding, hostId }
-            }
-            owner={options.owner}
-            isLocalMachine={options.isLocalMachine}
-            receipt={receipt}
-            railFollowRef={railFollowRef}
-          />
-        )}
-      </WithReceipt>
+      <HostOverviewPageContext.Provider value={options.pageContext ?? null}>
+        <WithReceipt>
+          {(receipt) => (
+            <HostOverviewSettingsCard
+              client={client}
+              hostId={hostId}
+              hostName="Old laptop"
+              status={cardStatus}
+              binding={
+                options.binding.hostId === hostId
+                  ? options.binding
+                  : { ...options.binding, hostId }
+              }
+              owner={options.owner}
+              isLocalMachine={options.isLocalMachine}
+              receipt={receipt}
+              railFollowRef={railFollowRef}
+            />
+          )}
+        </WithReceipt>
+      </HostOverviewPageContext.Provider>
     </QueryClientProvider>
   );
   const view = render(cardTree(status));
@@ -1571,5 +1578,44 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     });
+  });
+
+  it("keeps Personal on the rail when viewing a Still local row inside Personal › Hosts", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: PERSONAL_PICK,
+      defaultPick: PERSONAL_PICK,
+    });
+    const actsBefore = useSettingsEnvironmentPickStore.getState().acts;
+    renderCardWithBinding(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: true,
+        pageContext: {
+          environmentId: null,
+          isLocalSettingsHost: true,
+          environmentName: "Personal",
+          isTeamEnvironment: false,
+          isStillLocal: true,
+          isStillLocalViewedFromPersonal: true,
+          onOpenStillLocalSettings: () => undefined,
+          duplicateShortId: null,
+          duplicateNameCount: 0,
+          versionFacts: null,
+          overrideEntries: [],
+        },
+      },
+    );
+    await screen.findByTestId("host-settings-source");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(useSettingsEnvironmentPickStore.getState().acts).toBe(actsBefore);
   });
 });

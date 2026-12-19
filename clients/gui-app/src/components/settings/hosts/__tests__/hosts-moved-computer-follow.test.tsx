@@ -99,6 +99,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -151,6 +152,7 @@ import { world } from "@/components/settings/personal/__tests__/local-pick-compu
 import { SettingsModalContent } from "@/components/settings/settings-modal-content";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { browserTabId } from "@/lib/browser-tab-identity";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -205,6 +207,7 @@ let macPlace: MacPlace = ON_TEAM_T;
  */
 let macRestart: Deferred | null = null;
 let failMacStatus: () => boolean = () => false;
+let failPersonalHostList: () => boolean = () => false;
 
 let restoreListLayout: (() => void) | null = null;
 
@@ -227,6 +230,7 @@ function SettingsShell(): ReactNode {
 }
 
 afterEach(() => {
+  setPhoneLayoutOnly(false);
   setSystemModalsAvailable(false);
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
@@ -245,6 +249,7 @@ afterEach(() => {
   macRestart?.resolve();
   macRestart = null;
   failMacStatus = () => false;
+  failPersonalHostList = () => false;
 });
 
 function teamOwnerId(environmentId: string): string {
@@ -439,13 +444,18 @@ function mountShell(generation: (() => number) | undefined): {
         teamRow("env-team-v", "Team V"),
       ],
     }),
-    "environment.host.list": (params) => ({
-      hosts: (members.get(params.environmentId) ?? []).map((hostId) => ({
-        ...reachableHost,
-        hostId,
-        hostLabel: hostId,
-      })),
-    }),
+    "environment.host.list": (params) => {
+      if (params.environmentId === PERSONAL_ENV && failPersonalHostList()) {
+        throw new Error("personal host list unavailable");
+      }
+      return {
+        hosts: (members.get(params.environmentId) ?? []).map((hostId) => ({
+          ...reachableHost,
+          hostId,
+          hostLabel: hostId,
+        })),
+      };
+    },
   });
   return {
     retryVerdict: () =>
@@ -1503,6 +1513,366 @@ describe("Settings after the window's computer moved out of a team", () => {
         hostId: WINDOW_HOST_ID,
       }),
     );
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+    const reopenedSearch =
+      await screen.findByTestId<HTMLInputElement>("hosts-search-input");
+    expect(reopenedSearch.value).toBe("");
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${OTHER_HOST_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .hasAttribute("aria-current"),
+    ).toBe(false);
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("keeps the failed Personal host-list error and Retry visible instead of auto-selecting Still local, then returns D on Retry", async () => {
+    macPlace = { kind: "local" };
+    let failing = true;
+    failPersonalHostList = () => failing;
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: null,
+        },
+        version: 1,
+      }),
+    );
+    render(tree());
+
+    await screen.findByTestId("host-scope-lists-failed");
+    const retry = await screen.findByTestId("host-scope-retry-lists");
+    const macRow = await screen.findByTestId(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    expect(macRow.hasAttribute("aria-current")).toBe(false);
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${OTHER_HOST_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    expect(shownHostName()).toBe("D name");
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .hasAttribute("aria-current"),
+    ).toBe(false);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("still allows explicitly selecting a Still local computer while the Personal host-list read has failed", async () => {
+    macPlace = { kind: "local" };
+    failPersonalHostList = () => true;
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: null,
+        },
+        version: 1,
+      }),
+    );
+    render(tree());
+
+    await screen.findByTestId("host-scope-lists-failed");
+    const macRow = await screen.findByTestId(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    fireEvent.click(macRow);
+    await showsMac("explicit Still local choice during failed Personal list");
+    expect(
+      await screen.findByTestId("host-identity-open-local-settings"),
+    ).not.toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("exposes Personal host-list Retry on the phone list with detail closed while keeping Still local selectable, then loads D on Retry", async () => {
+    setPhoneLayoutOnly(true);
+    macPlace = { kind: "local" };
+    let failing = true;
+    failPersonalHostList = () => failing;
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: null,
+        },
+        version: 1,
+      }),
+    );
+    render(tree());
+
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(false);
+    await screen.findByTestId("host-scope-lists-failed");
+    const retry = await screen.findByTestId("host-scope-retry-lists");
+    const macRow = await screen.findByTestId(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    expect(macRow.hasAttribute("aria-current")).toBe(false);
+
+    fireEvent.click(macRow);
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(true);
+    await showsMac("explicit phone Still local choice during failed list");
+    expect(
+      await screen.findByTestId("host-identity-open-local-settings"),
+    ).not.toBeNull();
+
+    fireEvent.click(await screen.findByTestId("hosts-mobile-back"));
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(false);
+    const retryOnList = await screen.findByTestId("host-scope-retry-lists");
+    failing = false;
+    fireEvent.click(retryOnList);
+    expect(retry).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull(),
+    );
+    const otherOnList = await screen.findByTestId(
+      `hosts-list-row-${OTHER_HOST_ID}`,
+    );
+    fireEvent.click(otherOnList);
+    await waitFor(() => expect(shownHostName()).toBe("D name"));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("keeps Forget visible for a vanished saved Personal host when Personal answers empty with one Still local Mac, while allowing explicit Still local click", async () => {
+    macPlace = { kind: "local" };
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, []);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: {
+            environment: "personal",
+            hostId: OTHER_HOST_ID,
+            name: "D name",
+          },
+        },
+        version: 1,
+      }),
+    );
+    const view = render(tree());
+
+    const vanished = await screen.findByTestId("host-scope-vanished");
+    expect(vanished.textContent).toContain("D name");
+    await screen.findByTestId("host-scope-forget-vanished");
+    const macRow = await screen.findByTestId(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    expect(macRow.hasAttribute("aria-current")).toBe(false);
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+
+    fireEvent.click(macRow);
+    await showsMac(
+      "explicit Still local choice while saved Personal D vanished",
+    );
+    expect(
+      await screen.findByTestId("host-identity-open-local-settings"),
+    ).not.toBeNull();
+
+    view.unmount();
+    render(tree());
+    const forget = await screen.findByTestId("host-scope-forget-vanished");
+    fireEvent.click(forget);
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull(),
+    );
+    await showsMac("Still local fallback after forgetting vanished Personal D");
+    expect(
+      await screen.findByTestId("host-identity-open-local-settings"),
+    ).not.toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("selects a Still local computer under Personal › Hosts without leaving Personal until Open, and reopens Personal without bouncing back", async () => {
+    macPlace = { kind: "local" };
+    const { tree } = mountShell(undefined);
+    members.set(TEAM_ID, []);
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    window.localStorage.setItem(
+      recordNameOf(browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: { kind: "personal" },
+          host: {
+            environment: "personal",
+            hostId: OTHER_HOST_ID,
+            name: "D name",
+          },
+        },
+        version: 1,
+      }),
+    );
+    const view = render(tree());
+    const otherRow = await screen.findByTestId(
+      `hosts-list-row-${OTHER_HOST_ID}`,
+    );
+    const macRow = await screen.findByTestId(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    await waitFor(() =>
+      expect(otherRow.getAttribute("aria-current")).toBe("true"),
+    );
+    expect(macRow.hasAttribute("aria-current")).toBe(false);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+
+    const acts = useSettingsEnvironmentPickStore.getState().acts;
+    fireEvent.click(macRow);
+    await showsMac("Still local selected in Personal › Hosts");
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+    expect(
+      within(screen.getByTestId("host-identity-name-row")).getByText("Local"),
+    ).not.toBeNull();
+    const open = await screen.findByTestId("host-identity-open-local-settings");
+    expect(open.textContent).toBe(`Open ${MAC_NAME}'s settings`);
+    expect(
+      await screen.findByTestId("host-environment-move-personal"),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-providers")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-variables")).toBeNull();
+
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("hosts-list-pane")).toBeNull(),
+    );
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+    await screen.findByTestId("hosts-list-pane");
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${OTHER_HOST_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .hasAttribute("aria-current"),
+    ).toBe(false);
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`));
+    await screen.findByTestId("host-identity-open-local-settings");
+    view.unmount();
+    render(tree());
+    await screen.findByTestId("hosts-list-pane");
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId(`hosts-list-row-${OTHER_HOST_ID}`)
+          .getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .hasAttribute("aria-current"),
+    ).toBe(false);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
   });
 
   it("keeps a duplicate identity in a direct Local Overview without a list", async () => {

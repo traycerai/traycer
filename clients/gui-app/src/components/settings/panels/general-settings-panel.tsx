@@ -198,7 +198,7 @@ function GeneralDesktopAppSection() {
   return (
     <SettingsGroup
       group={GENERAL.definitions.desktopApp}
-      showTitle
+      showTitle={false}
       tone="default"
       dataTestId="settings-general-desktop-app"
       fill={false}

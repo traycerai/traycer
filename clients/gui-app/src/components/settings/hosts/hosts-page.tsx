@@ -20,6 +20,7 @@ import { useConfigurationName } from "@/components/settings/environment/team-pic
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
   useHostScope,
   useHostScopeFor,
@@ -231,6 +232,7 @@ interface HostsPageInventoryData {
   readonly isPersonalPick: boolean;
   readonly isTeamPick: boolean;
   readonly isLocalPick: boolean;
+  readonly personalEmptyAnswered: boolean;
   readonly canEdit: boolean;
   readonly resolvedEnvironmentId: string | null;
   readonly envName: string;
@@ -244,6 +246,48 @@ interface HostsPageInventoryData {
     string,
     readonly HostOverrideSummaryEntry[]
   > | null;
+}
+
+function isPersonalEmptyAnswered(input: {
+  readonly isPersonalPick: boolean;
+  readonly membershipState: "ready" | "loading" | "failed";
+  readonly membershipReadFailed: boolean;
+  readonly scope: SettingsHostScope;
+}): boolean {
+  return (
+    input.isPersonalPick &&
+    input.membershipState === "ready" &&
+    !input.membershipReadFailed &&
+    !input.scope.isLoading &&
+    !input.scope.listsFailed &&
+    input.scope.vanishedSelection === null
+  );
+}
+
+function buildMobileListRecoveryNotice(scope: SettingsHostScope): ReactNode {
+  const needsRecovery =
+    (scope.host === null && scope.listsFailed) ||
+    scope.vanishedSelection !== null;
+  if (!needsRecovery) return null;
+  return (
+    <div className="p-2 pb-0">
+      <HostScopeGate scope={scope} skeleton={null}>
+        {null}
+      </HostScopeGate>
+    </div>
+  );
+}
+
+function shouldShowHostsListPane(
+  inventory: HostsPageInventoryData,
+  totalRows: number,
+  isFiltered: boolean,
+): boolean {
+  if (inventory.isLocalPick) return false;
+  if (totalRows > 1 || isFiltered) return true;
+  return (
+    inventory.stillLocalHosts.length > 0 && !inventory.personalEmptyAnswered
+  );
 }
 
 function useHostsPageInventory(
@@ -349,6 +393,12 @@ function useHostsPageInventory(
     if (localHost !== null) byId.set(localHost.hostId, localHost.name);
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
+  const personalEmptyAnswered = isPersonalEmptyAnswered({
+    isPersonalPick,
+    membershipState: membership.state,
+    membershipReadFailed: membership.readFailed,
+    scope,
+  });
   return {
     pick,
     knownNames,
@@ -356,6 +406,7 @@ function useHostsPageInventory(
     isPersonalPick,
     isTeamPick,
     isLocalPick,
+    personalEmptyAnswered,
     canEdit,
     resolvedEnvironmentId,
     envName,
@@ -370,6 +421,7 @@ function useHostsPageInventory(
 function findActiveStillLocalRow(input: {
   readonly isPersonalPick: boolean;
   readonly waitingPersonalHost: boolean;
+  readonly personalEmptyAnswered: boolean;
   readonly stillLocalSelectedId: string | null;
   readonly reveal: { readonly hostId: string; readonly at: number } | null;
   readonly envHosts: readonly HostListRowItem[];
@@ -391,12 +443,85 @@ function findActiveStillLocalRow(input: {
   }
   if (
     !input.waitingPersonalHost &&
+    input.personalEmptyAnswered &&
     input.envHosts.length === 0 &&
     input.stillLocalHosts.length > 0
   ) {
     return input.stillLocalHosts[0];
   }
   return null;
+}
+
+function useConsumeHostReveal(input: {
+  readonly inventory: HostsPageInventoryData;
+  readonly presentation: HostsListPresentation;
+  readonly rowById: ReadonlyMap<string, HostListRowItem>;
+  readonly reveal: { readonly hostId: string; readonly at: number } | null;
+  readonly listSegment: "computers" | "sandboxes";
+  readonly suspendedExpanded: boolean;
+  readonly offlineShown: number;
+  readonly localOfflineShown: boolean;
+}): void {
+  const {
+    inventory,
+    presentation,
+    rowById,
+    reveal,
+    listSegment,
+    suspendedExpanded,
+    offlineShown,
+    localOfflineShown,
+  } = input;
+  const handledRevealRef = useRef<{
+    readonly hostId: string;
+    readonly at: number;
+  } | null>(null);
+  const seenRevealRef = useRef<{
+    readonly hostId: string;
+    readonly at: number;
+  } | null>(null);
+  useEffect(() => {
+    if (reveal === null) return;
+    seenRevealRef.current = reveal;
+    const targetRow = rowById.get(reveal.hostId);
+    if (targetRow === undefined || presentation.isFiltered) return;
+    if (handledRevealRef.current !== reveal) {
+      handledRevealRef.current = reveal;
+      revealRowInBuckets({
+        targetRow,
+        envHosts: inventory.envHosts,
+        listSegment,
+        suspendedExpanded,
+        offlineShown,
+        localOfflineShown,
+      });
+    }
+    const visible = presentation.virtualItems.some(
+      (item) => item.kind === "host" && item.host.hostId === reveal.hostId,
+    );
+    if (visible && useHostsPageStore.getState().reveal === reveal) {
+      useHostsPageStore.setState({ reveal: null });
+    }
+  }, [
+    inventory.envHosts,
+    listSegment,
+    localOfflineShown,
+    offlineShown,
+    presentation.isFiltered,
+    presentation.virtualItems,
+    reveal,
+    rowById,
+    suspendedExpanded,
+  ]);
+  useEffect(
+    () => () => {
+      const seen = seenRevealRef.current;
+      if (seen !== null && useHostsPageStore.getState().reveal === seen) {
+        useHostsPageStore.setState({ reveal: null });
+      }
+    },
+    [],
+  );
 }
 
 function resolveSelectedHostId(input: {
@@ -433,6 +558,37 @@ function resolveSelectedHostId(input: {
   return input.scopeHostId;
 }
 
+function useStillLocalSelectionState(input: {
+  readonly isPersonalPick: boolean;
+  readonly reveal: { readonly hostId: string; readonly at: number } | null;
+  readonly rowById: ReadonlyMap<string, HostListRowItem>;
+}): readonly [string | null, (nextHostId: string | null) => void] {
+  const { isPersonalPick, reveal, rowById } = input;
+  const [stillLocalSelectedId, setStillLocalSelectedId] = useState<
+    string | null
+  >(null);
+  const [appliedReveal, setAppliedReveal] = useState<{
+    readonly hostId: string;
+    readonly at: number;
+  } | null>(null);
+
+  if (reveal === null && appliedReveal !== null) {
+    setAppliedReveal(null);
+  } else if (reveal !== null && reveal !== appliedReveal) {
+    const revealedRow = rowById.get(reveal.hostId);
+    if (revealedRow !== undefined) {
+      setAppliedReveal(reveal);
+      setStillLocalSelectedId(
+        isPersonalPick && revealedRow.isStillLocal ? revealedRow.hostId : null,
+      );
+    }
+  }
+  if (!isPersonalPick && stillLocalSelectedId !== null) {
+    setStillLocalSelectedId(null);
+  }
+  return [stillLocalSelectedId, setStillLocalSelectedId];
+}
+
 function useHostsSelectionAndDetailScope(input: {
   readonly scope: SettingsHostScope;
   readonly inventory: HostsPageInventoryData;
@@ -460,10 +616,6 @@ function useHostsSelectionAndDetailScope(input: {
   const revealHost = useHostsPageStore((state) => state.revealHost);
   const noteDetailHost = useHostsPageStore((state) => state.noteDetailHost);
 
-  const [stillLocalSelectedId, setStillLocalSelectedId] = useState<
-    string | null
-  >(null);
-
   const rowById = useMemo(() => {
     const map = new Map<string, HostListRowItem>();
     for (const row of inventory.envHosts) map.set(row.hostId, row);
@@ -471,11 +623,19 @@ function useHostsSelectionAndDetailScope(input: {
     return map;
   }, [inventory.envHosts, inventory.stillLocalHosts]);
 
+  const [stillLocalSelectedId, setStillLocalSelectedId] =
+    useStillLocalSelectionState({
+      isPersonalPick: inventory.isPersonalPick,
+      reveal,
+      rowById,
+    });
+
   const savedLocalRow = useMemo(
     () =>
       findActiveStillLocalRow({
         isPersonalPick: inventory.isPersonalPick,
         waitingPersonalHost: scope.waitingPersonalHost,
+        personalEmptyAnswered: inventory.personalEmptyAnswered,
         stillLocalSelectedId,
         reveal,
         envHosts: inventory.envHosts,
@@ -484,6 +644,7 @@ function useHostsSelectionAndDetailScope(input: {
     [
       inventory.envHosts,
       inventory.isPersonalPick,
+      inventory.personalEmptyAnswered,
       inventory.stillLocalHosts,
       reveal,
       scope.waitingPersonalHost,
@@ -515,7 +676,7 @@ function useHostsSelectionAndDetailScope(input: {
       },
       defaultsToFirstHost: false,
     }),
-    [activeStillLocalRow?.hostId],
+    [activeStillLocalRow?.hostId, setStillLocalSelectedId],
   );
   const rawStillLocalScope = useHostScopeFor(stillLocalSelection);
 
@@ -565,31 +726,16 @@ function useHostsSelectionAndDetailScope(input: {
     }
   }, [differs, selectedRow, setStickHostId, stickHostId]);
 
-  const handledRevealAtRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (reveal === null || handledRevealAtRef.current === reveal.at) return;
-    const targetRow = rowById.get(reveal.hostId);
-    if (targetRow === undefined) return;
-    if (presentation.isFiltered) return;
-    handledRevealAtRef.current = reveal.at;
-    revealRowInBuckets({
-      targetRow,
-      envHosts: inventory.envHosts,
-      listSegment,
-      suspendedExpanded,
-      offlineShown,
-      localOfflineShown,
-    });
-  }, [
-    inventory.envHosts,
-    listSegment,
-    localOfflineShown,
-    offlineShown,
-    presentation.isFiltered,
-    reveal,
+  useConsumeHostReveal({
+    inventory,
+    presentation,
     rowById,
+    reveal,
+    listSegment,
     suspendedExpanded,
-  ]);
+    offlineShown,
+    localOfflineShown,
+  });
 
   const selectHostById = useCallback(
     (hostId: string): void => {
@@ -606,7 +752,15 @@ function useHostsSelectionAndDetailScope(input: {
       }
       revealHost(hostId);
     },
-    [differs, noteDetailHost, revealHost, rowById, scope, setStickHostId],
+    [
+      differs,
+      noteDetailHost,
+      revealHost,
+      rowById,
+      scope,
+      setStickHostId,
+      setStillLocalSelectedId,
+    ],
   );
 
   return {
@@ -731,6 +885,7 @@ function buildOverviewPageContext(input: {
     const targetId = selectedRow.hostId;
     const targetName = selectedRow.name;
     onOpenStillLocalSettings = () => {
+      useHostsPageStore.setState({ query: "", reveal: null });
       useSettingsEnvironmentPickStore.getState().setPick({
         kind: "local",
         hostId: targetId,
@@ -1015,8 +1170,11 @@ function HostsPageBody(props: {
 
   const totalRows =
     inventory.envHosts.length + inventory.stillLocalHosts.length;
-  const showListPane =
-    !inventory.isLocalPick && (totalRows > 1 || presentation.isFiltered);
+  const showListPane = shouldShowHostsListPane(
+    inventory,
+    totalRows,
+    presentation.isFiltered,
+  );
 
   const title = inventory.isLocalPick ? "Host" : "Hosts";
   const subtitleText = resolveHostsSubtitleText({
@@ -1151,6 +1309,7 @@ function HostsPageBody(props: {
         title={title}
         description={descriptionNode}
         headerAction={headerAction}
+        mobileListNotice={buildMobileListRecoveryNotice(props.scope)}
         listPane={listPane}
         detailPane={detailPane}
         onCloseMobileDetail={closeMobileDetail}
@@ -1168,6 +1327,7 @@ function HostsPageShellLayout(props: {
   readonly title: string;
   readonly description: ReactNode;
   readonly headerAction: ReactNode | undefined;
+  readonly mobileListNotice: ReactNode;
   readonly listPane: ReactNode;
   readonly detailPane: ReactNode;
   readonly onCloseMobileDetail: () => void;
@@ -1221,6 +1381,7 @@ function HostsPageShellLayout(props: {
           </div>
         ) : (
           <div className="flex max-h-[70vh] min-h-80 flex-col">
+            {props.mobileListNotice}
             {props.listPane}
           </div>
         )}
