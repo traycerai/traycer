@@ -218,6 +218,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrows, Home and End walking the minimap's own list - named keys inside an
   // open card, not chords.
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
+  // Enter and Space activate a focused row. A departing row blocks both keys.
+  "gui-app/src/components/notifications/notification-row.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
   // A task menu's Labels panel walks itself: Up and Down through its rows,
