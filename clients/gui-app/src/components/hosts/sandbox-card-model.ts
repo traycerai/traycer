@@ -402,12 +402,15 @@ function formatMinutes(minutes: number): string {
 export function sandboxCardRestingRetentionLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
+  frozen: boolean,
+  lifecycleFromRegistry: boolean,
 ): string | null {
+  // After a failed refresh the cached deadline may belong to an earlier rest.
+  if (lifecycleFromRegistry || frozen || summary.frozen) return null;
   const effectiveState = state ?? summary.state;
   if (effectiveState !== "suspended" && effectiveState !== "stopped")
     return null;
   if (
-    summary.frozen ||
     summary.kind === "automation" ||
     sandboxIdleKind(summary) !== "suspends" ||
     sandboxRetentionIsWithdrawn(summary)

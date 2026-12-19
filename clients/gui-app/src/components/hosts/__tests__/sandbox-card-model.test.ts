@@ -798,6 +798,31 @@ describe("sandboxCardRestingRetentionLine", () => {
   const date = Date.UTC(2027, 0, 15, 12);
   const dated = summaryOf({ state: "suspended", destroyAt: date });
 
+  it("omits the policy when only the resolved row is frozen", () => {
+    expect(
+      sandboxCardRestingRetentionLine(
+        { ...dated, frozen: false },
+        "suspended",
+        true,
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([null, date])(
+    "withholds the cached policy when the registry supplies lifecycle (deadline %s)",
+    (destroyAt) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, frozen: false, destroyAt },
+          "suspended",
+          false,
+          true,
+        ),
+      ).toBeNull();
+    },
+  );
+
   it.each(HOST_SANDBOX_STATES)(
     "only gives the removal date at rest (%s)",
     (state) => {
@@ -805,10 +830,17 @@ describe("sandboxCardRestingRetentionLine", () => {
         state === "suspended" || state === "stopped"
           ? `Will be removed on ${formatSandboxDate(date, true)}`
           : null;
-      expect(sandboxCardRestingRetentionLine(dated, state)).toBe(expected);
-      expect(sandboxCardRestingRetentionLine({ ...dated, state }, null)).toBe(
+      expect(sandboxCardRestingRetentionLine(dated, state, false, false)).toBe(
         expected,
       );
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, state },
+          null,
+          false,
+          false,
+        ),
+      ).toBe(expected);
     },
   );
 
@@ -827,6 +859,8 @@ describe("sandboxCardRestingRetentionLine", () => {
             destroyAfterRestingMinutes: period,
           },
           null,
+          false,
+          false,
         ),
       ).toBe(line);
     },
@@ -840,7 +874,12 @@ describe("sandboxCardRestingRetentionLine", () => {
     { burst: true, destroyAt: null, destroyAfterRestingMinutes: null },
   ] as const)("omits a resting policy for %o", (overrides) => {
     expect(
-      sandboxCardRestingRetentionLine({ ...dated, ...overrides }, null),
+      sandboxCardRestingRetentionLine(
+        { ...dated, ...overrides },
+        null,
+        false,
+        false,
+      ),
     ).toBeNull();
   });
 });

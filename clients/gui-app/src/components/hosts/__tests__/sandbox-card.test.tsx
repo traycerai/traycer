@@ -657,6 +657,59 @@ describe("per state", () => {
     );
   }
 
+  it.each([
+    { frozen: true, destroyAt: null, period: null },
+    { frozen: false, destroyAt: removalDate - 86_400_000, period: 10_080 },
+  ])(
+    "hides removal policy after a failed sandbox refresh (frozen $frozen)",
+    ({ frozen, destroyAt, period }) => {
+      const sandbox = resolvedSandbox({
+        listed: { state: "suspended", frozen },
+        summaryFrozen: false,
+        sandboxListFailed: true,
+        retention: {
+          state: "awake",
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      expect(sandbox).toMatchObject({
+        state: "suspended",
+        frozen,
+        lifecycleFromRegistry: true,
+        summary: {
+          state: "awake",
+          frozen: false,
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      renderCardWithMenuClosed(sandbox);
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it("shows the current removal deadline after a successful sandbox refresh", async () => {
+    renderCardWithMenuClosed(
+      resolvedSandbox({
+        listed: { state: "suspended", frozen: false },
+        summaryFrozen: false,
+        sandboxListFailed: false,
+        retention: {
+          state: "suspended",
+          destroyAt: removalDate,
+          destroyAfterRestingMinutes: 10_080,
+        },
+      }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+  });
+
   it.each(["suspended", "stopped"] as const)(
     "shows the %s card's removal deadline on hover",
     (state) => {
@@ -1089,6 +1142,12 @@ function resolvedSandbox(input: {
     readonly frozen: boolean;
   } | null;
   readonly summaryFrozen: boolean;
+  readonly sandboxListFailed: boolean;
+  readonly retention: {
+    readonly state: "awake" | "suspended";
+    readonly destroyAt: number | null;
+    readonly destroyAfterRestingMinutes: number | null;
+  } | null;
 }): HostScopeSandbox {
   const item: HostListItem = {
     hostId: "sbx-host",
@@ -1136,9 +1195,11 @@ function resolvedSandbox(input: {
         displayName: NAME,
         state: "suspended",
         frozen: input.summaryFrozen,
+        burst: false,
+        ...input.retention,
       }),
     ],
-    sandboxListFailed: false,
+    sandboxListFailed: input.sandboxListFailed,
     nowMs: 0,
   });
   const sandbox = options.find(
@@ -1155,6 +1216,8 @@ describe("facts as the scope resolves them", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },
       summaryFrozen: true,
+      sandboxListFailed: false,
+      retention: null,
     });
     // The control plane's row is the record: it says frozen.
     expect(sandbox.frozen).toBe(true);
@@ -1169,6 +1232,8 @@ describe("facts as the scope resolves them", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: true },
       summaryFrozen: false,
+      sandboxListFailed: false,
+      retention: null,
     });
     expect(sandbox.frozen).toBe(false);
 
@@ -1183,7 +1248,12 @@ describe("facts as the scope resolves them", () => {
   });
 
   it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
-    const sandbox = resolvedSandbox({ listed: null, summaryFrozen: true });
+    const sandbox = resolvedSandbox({
+      listed: null,
+      summaryFrozen: true,
+      sandboxListFailed: false,
+      retention: null,
+    });
     // The builder's fallback, not a hand-written prop.
     expect(sandbox.frozen).toBe(true);
     expect(sandbox.state).toBe("suspended");

@@ -146,6 +146,8 @@ export function SandboxInstallationGroup(props: {
         <>
           <SandboxFacts
             summary={summary}
+            frozen={frozen}
+            lifecycleFromRegistry={props.sandbox.lifecycleFromRegistry === true}
             teamOwned={teamOwned}
             state={state}
             viewerUserId={viewerUserId}
@@ -444,6 +446,8 @@ function SandboxDetailsMissing(props: {
 
 function SandboxFacts(props: {
   readonly summary: SandboxSummary;
+  readonly frozen: boolean;
+  readonly lifecycleFromRegistry: boolean;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
   readonly viewerUserId: string | null;
@@ -463,6 +467,8 @@ function SandboxFacts(props: {
   const restingRetention = sandboxCardRestingRetentionLine(
     summary,
     props.state,
+    props.frozen,
+    props.lifecycleFromRegistry,
   );
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs">
