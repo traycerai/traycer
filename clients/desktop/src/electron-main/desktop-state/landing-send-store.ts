@@ -249,6 +249,7 @@ export interface LandingSendsLedger {
       readonly row: string;
     },
     earlierEditIds: ReadonlySet<string>,
+    hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded";
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -1454,7 +1455,9 @@ export class LandingSendStore {
       const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
       if (
         latest !== undefined &&
-        ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
+        ledger.reinstallDraftRestore?.(latest, earlier, (draftId) =>
+          byRow.has(restoreReceiptRow({ ...latest, draftId })),
+        ) === "reinstalled"
       )
         unsaved.add(row);
     }

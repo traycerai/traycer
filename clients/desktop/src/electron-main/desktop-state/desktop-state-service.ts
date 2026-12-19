@@ -4441,6 +4441,7 @@ export class DesktopStateService {
       readonly row: string;
     },
     earlierEditIds: ReadonlySet<string>,
+    hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded" {
     const stamped = this.draftTakeSlot(restored.address);
     // The receipt identifies the owner even if a later edit of this draft
@@ -4448,8 +4449,15 @@ export class DesktopStateService {
     const preClaim =
       stamped === null ? this.unstampedPreClaimSlot(restored.address) : null;
     const current = stamped ?? preClaim;
+    // A take may already have advanced a rowless slot. Do not let an
+    // unrelated receipt hide the slot from its own restore in this pass.
+    if (
+      current !== null &&
+      current.draftId !== restored.draftId &&
+      (current.row !== null || hasReceipt(current.draftId))
+    )
+      return "superseded";
     if (current !== null && current.row !== null) {
-      if (current.draftId !== restored.draftId) return "superseded";
       if (current.editId === restored.editId && preClaim === null)
         return "present";
       // Only an earlier restore of this row landed; anything else is newer.

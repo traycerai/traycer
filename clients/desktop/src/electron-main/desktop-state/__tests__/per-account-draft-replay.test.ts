@@ -361,67 +361,70 @@ describe("replay of pre-update drafts and saved takes", () => {
     });
   });
 
-  it("does not move a rowless lease or its canvas sidecar for A's mismatched receipt before B claims it", async () => {
-    const key = "epic-r:chat-mismatch";
-    const annotation = canvasAnnotation("lease-y-sidecar");
-    await seedComposer({
-      drafts: {},
-      draftSlotsByAddress: { [key]: { draftId: "lease-y", used: true } },
-      canvasByWindow: {
-        w1: { [key]: JSON.stringify([annotation]) },
-        w2: { [key]: JSON.stringify([annotation]) },
-      },
-    });
-    const receiptX = receiptFor(
-      key,
-      "claim-x",
-      "receipt-x",
-      "ed-x:1",
-      serializedRow("receipt-x", "ed-x:1", "A receipt X"),
-      false,
-    );
-    const receiptY = receiptFor(
-      key,
-      "claim-y",
-      "lease-y",
-      "ed-y:1",
-      serializedRow("lease-y", "ed-y:1", "B receipt Y"),
-      false,
-    );
-    await seedLanding({
-      restoreReceipts: [
-        receiptX,
-        { ...receiptY, claim: { ...receiptY.claim, accountId: ACCT_B } },
-      ],
-    });
+  it.each([ACCT_A, ACCT_B])(
+    "keeps a rowless lease and annotations with %s despite A’s earlier mismatched receipt",
+    async (owner) => {
+      const key = "epic-r:chat-mismatch";
+      const annotation = canvasAnnotation("lease-y-sidecar");
+      await seedComposer({
+        drafts: {},
+        draftSlotsByAddress: { [key]: { draftId: "lease-y", used: true } },
+        canvasByWindow: {
+          w1: { [key]: JSON.stringify([annotation]) },
+          w2: { [key]: JSON.stringify([annotation]) },
+        },
+      });
+      const receiptX = receiptFor(
+        key,
+        "claim-x",
+        "receipt-x",
+        "ed-x:1",
+        serializedRow("receipt-x", "ed-x:1", "A receipt X"),
+        false,
+      );
+      const receiptY = receiptFor(
+        key,
+        "claim-y",
+        "lease-y",
+        "ed-y:1",
+        serializedRow("lease-y", "ed-y:1", "Matching receipt Y"),
+        true,
+      );
+      await seedLanding({
+        restoreReceipts: [
+          receiptX,
+          { ...receiptY, claim: { ...receiptY.claim, accountId: owner } },
+        ],
+      });
 
-    const first = await start("active");
-    await claimOwnerless(first, ACCT_B);
+      const first = await start("active");
+      await claimOwnerless(first, ACCT_B);
 
-    const slots = await mapOf("draftSlotsByAddress");
-    expect(slots[stampDraftKey(ACCT_A, key)]).not.toEqual(
-      expect.objectContaining({ draftId: "lease-y" }),
-    );
-    expect(slots[stampDraftKey(ACCT_B, key)]).toMatchObject({
-      draftId: "lease-y",
-      used: true,
-    });
-    const canvas = await mapOf("canvasByWindow");
-    const expected = {
-      [stampDraftKey(ACCT_B, key)]: JSON.stringify([annotation]),
-    };
-    expect(canvas).toEqual({ w1: expected, w2: expected });
+      const slots = await mapOf("draftSlotsByAddress");
+      expect((await mapOf("drafts"))[stampDraftKey(owner, key)]).toEqual(
+        expect.stringContaining("Matching receipt Y"),
+      );
+      expect(slots[stampDraftKey(owner, key)]).toMatchObject({
+        draftId: "lease-y",
+        used: true,
+      });
+      const canvas = await mapOf("canvasByWindow");
+      const expected = {
+        [stampDraftKey(owner, key)]: JSON.stringify([annotation]),
+      };
+      expect(canvas).toEqual({ w1: expected, w2: expected });
 
-    const second = await restart();
-    await claimOwnerless(second, ACCT_B);
-    expect(
-      (await mapOf("draftSlotsByAddress"))[stampDraftKey(ACCT_B, key)],
-    ).toMatchObject({
-      draftId: "lease-y",
-      used: true,
-    });
-    expect(await mapOf("canvasByWindow")).toEqual(canvas);
-  });
+      const second = await restart();
+      await claimOwnerless(second, ACCT_B);
+      expect(
+        (await mapOf("draftSlotsByAddress"))[stampDraftKey(owner, key)],
+      ).toMatchObject({
+        draftId: "lease-y",
+        used: true,
+      });
+      expect(await mapOf("canvasByWindow")).toEqual(canvas);
+    },
+  );
 
   it("finishes a take-to-receipt migration before B can claim its raw canvas sidecar", async () => {
     const key = "epic-r:chat-take-cleanup";
@@ -470,7 +473,17 @@ describe("replay of pre-update drafts and saved takes", () => {
           ],
         },
       ],
-      restoreReceipts: [receipt],
+      restoreReceipts: [
+        receiptFor(
+          key,
+          "claim-old",
+          "draft-d",
+          "ed-d:1",
+          serializedRow("draft-d", "ed-d:1", "Submitted D"),
+          true,
+        ),
+        receipt,
+      ],
     });
 
     const first = await start("active");
