@@ -473,7 +473,7 @@ describe("a reply to a read by id that a stream write overtook", () => {
     await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
   });
 
-  it("keeps no refusal for an id whose record facts moved while its read was out, and reads it again once asked for again while out", async () => {
+  it("keeps no refusal for an id held and dropped while its read was out, and reads it again with no later ask when asked for again while out", async () => {
     const refuse: Array<() => void> = [];
     host.answer = () =>
       new Promise<LookupReply>((_resolve, reject) => {
@@ -484,28 +484,10 @@ describe("a reply to a read by id that a stream write overtook", () => {
     attach(host);
     ensureChatsHeld(session.store, ["x"]);
     await expect.poll(() => refuse.length).toBe(1);
-    const { applyChatRecordRefs } = session.store.getState();
-    applyChatRecordRefs(
-      [
-        {
-          chatId: "x",
-          ownerUserId: LOOKUP_VIEWER,
-          originHostId: "host-1",
-          title: "x",
-          publicId: null,
-          pendingMove: false,
-        },
-      ],
-      null,
-      true,
-      LOOKUP_VIEWER,
-    );
-    applyChatRecordRefs(
-      [],
-      session.store.getState().chatRecordRefs.seq,
-      true,
-      LOOKUP_VIEWER,
-    );
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
     ensureChatsHeld(session.store, ["x"]);
     host.answer = allAbsent;
 
@@ -536,6 +518,55 @@ describe("a reply to a read by id that a stream write overtook", () => {
     ensureChatsHeld(session.store, ["x"]);
 
     await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
+  it("keeps no notChat verdict for an id held and dropped while its read was out, with no record-facts change", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
+
+    late.release[0]({ kind: "rows", chats: [], absent: [], notChat: ["x"] });
+    await answerSettled();
+    host.answer = allAbsent;
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
+  it("gives a failed batch no further attempt for a change to its ids' record facts during its last one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const failLast: Array<() => void> = [];
+    let calls = 0;
+    host.answer = () => {
+      calls += 1;
+      if (calls < 3) throw lookupFailure("RPC_ERROR");
+      return new Promise<LookupReply>((_resolve, reject) => {
+        failLast.push(() => {
+          reject(lookupFailure("RPC_ERROR"));
+        });
+      });
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["x", "y"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([
+      ["x", "y"],
+      ["x", "y"],
+      ["x", "y"],
+    ]);
+
+    streamUpsert("x");
+    ensureChatsHeld(session.store, ["x"]);
+    failLast[0]();
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toHaveLength(3);
   });
 
   it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {

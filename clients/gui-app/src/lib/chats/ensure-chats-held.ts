@@ -120,11 +120,16 @@ interface SentBatch {
   /** The chat ingest counter when its latest attempt left: a row written after it is newer than the answer. */
   issuedAtSeq: number;
   /**
-   * Its ids whose record facts moved, or that came to be held, while its
-   * latest attempt was out, even if they moved back or left again: its
-   * answer for them is not the newest.
+   * Its ids whose record facts moved while its latest attempt was out, even
+   * if they moved back: its answer for them is not the newest.
    */
   readonly moved: Set<string>;
+  /**
+   * Its ids that came to be held while its latest attempt was out, even if
+   * they left again: the task could see them, so neither its answer nor its
+   * failure for them is the newest.
+   */
+  readonly joined: Set<string>;
   /**
    * Its ids asked for again while it was out: one whose answer a change
    * overtook is still needed, so it is read again.
@@ -556,10 +561,11 @@ function foundByWalk(
  * Ends the verdict about each id that came to be held between `previous` and
  * `state`, asked for or not: one dropped again later, as a snapshot drops an
  * archived row, is read again even with its record facts back where they
- * were when the verdict was given. An id of the read still out counts as
- * moved, so its answer, which a row overtook, is not kept even once the row
- * has left again. No verdict is written for a held id, so only the ids
- * joining the held ones are looked at, and only when their list moved.
+ * were when the verdict was given. An id of the read still out is marked
+ * joined, so neither its answer nor its failure, which a row overtook, is
+ * kept even once the row has left again. No verdict is written for a held
+ * id, so only the ids joining the held ones are looked at, and only when
+ * their list moved.
  */
 function noteJoined(
   reader: ChatLookupReader,
@@ -573,7 +579,7 @@ function noteJoined(
   for (const id of allIds) {
     if (Object.hasOwn(previous.chats.byId, id)) continue;
     reader.settled.delete(id);
-    if (out?.ids.includes(id) === true) out.moved.add(id);
+    if (out?.ids.includes(id) === true) out.joined.add(id);
   }
 }
 
@@ -718,6 +724,7 @@ function send(
     absentIdsGeneration: state.absentIdsGeneration,
     issuedAtSeq: state.chatIngestSeq,
     moved: new Set(),
+    joined: new Set(),
     askedAgain: new Set(),
   };
   const options = hostQueryOptions<
@@ -760,6 +767,7 @@ function send(
         // Its answer is as new as this attempt, a retry's included.
         sent.issuedAtSeq = reader.store.getState().chatIngestSeq;
         sent.moved.clear();
+        sent.joined.clear();
       },
       requiredHostMethodVersion: () => LOOKUP_FLOOR,
       mapResponse: ({ response }) => response,
@@ -855,12 +863,12 @@ function settle(
     return;
   }
   const state = reader.store.getState();
-  // A stream write or a snapshot that named an id while the read was out is
-  // newer than the read's answer for it, and a row of an identity this app
-  // has deleted is one the record table leaves out: neither a row nor a
-  // verdict is kept for such an id. It is read again if it was asked for
-  // again while out, and is still unknown and wanted.
-  const unknown = new Set(sent.moved);
+  // A stream write or a snapshot that named an id while the read was out, or
+  // a row of it held meanwhile, is newer than the read's answer for it, and
+  // a row of an identity this app has deleted is one the record table leaves
+  // out: neither a row nor a verdict is kept for such an id. It is read again
+  // if it was asked for again while out, and is still unknown and wanted.
+  const unknown = new Set([...sent.moved, ...sent.joined]);
   for (const row of answer.chats) {
     if (deletedHere(state, row)) unknown.add(row.chatId);
   }
@@ -975,11 +983,13 @@ function markUnanswered(
         answerSequence: state.chatRecordListAnswerSequence,
         sender: senderKeyOf(reader),
       };
-  // Moved or held since it left: as with an answer, no verdict about it is
-  // kept, and it is read again if it was asked for again while out.
+  // Held since it left, even if it left again: the task could see it, so no
+  // failure is kept for it, and it is read again if it was asked for again
+  // while out. A change to its record facts alone is no such sign, so the
+  // attempts a failed batch has are not renewed by one.
   const unknown: string[] = [];
   for (const id of sent.ids) {
-    if (sent.moved.has(id) || Object.hasOwn(state.chats.byId, id)) {
+    if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
       unknown.push(id);
     } else {
       reader.settled.set(id, settlement);
