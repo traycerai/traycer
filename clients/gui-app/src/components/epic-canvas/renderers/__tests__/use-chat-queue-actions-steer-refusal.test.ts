@@ -1133,6 +1133,47 @@ describe("steering a queued prompt from the row", () => {
   });
 });
 
+describe("a host's refusal that names other settings", () => {
+  it("names the agent the turn would switch to when the refused message is on another harness", () => {
+    const handle = createHandle();
+    handle.store.setState({
+      connectionStatus: "open",
+      access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      activeTurn: {
+        ...runningTurn("turn-1"),
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+      },
+      runStatus: "running",
+      queue: { status: "idle", items: [queuedRow()] },
+      steerRestartRefusals: [
+        {
+          ...refusalFrom("tile-a", "steer-1"),
+          reasons: ["settings"],
+          newSettings: SETTINGS,
+        },
+      ],
+    });
+
+    const tile = renderHook(() =>
+      useChatQueueActions(
+        tileInput(
+          handle,
+          "tile-a",
+          vi.fn<ChatActions["queueSteerNow"]>(() => null),
+        ),
+      ),
+    );
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.changed).toEqual(["agent"]);
+    expect(tile.result.current.steerRestart.agentSwitch).toEqual({
+      from: "claude",
+      to: "codex",
+    });
+  });
+});
+
 describe("explainWaitingSend", () => {
   function setupWaiting(input: {
     readonly activeTurn: ChatActiveTurn | null;

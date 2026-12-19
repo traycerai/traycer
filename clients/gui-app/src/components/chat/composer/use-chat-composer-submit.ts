@@ -288,7 +288,6 @@ function steerMayAsk(input: {
 }
 
 /** The question to ask, or `null` where the person asked not to be asked. */
-
 function steerConflictQuestion(input: {
   readonly queueEdit: boolean;
   readonly endsTurn: boolean;

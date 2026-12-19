@@ -49,7 +49,7 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
         "This agent can't take images while its turn is running.",
         "A slash command can't run inside a turn that is already running.",
         "A skill can't be added to a turn that is already running.",
-        "It waits for the current turn to end. Ending the turn now sends it at once.",
+        "It waits for the current turn to end. Ending the turn sends it.",
       ].join(" "),
     );
   });
@@ -64,7 +64,7 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
       screen.getByTestId("steer-settings-conflict-dialog"),
     );
     expect(screen.getByRole("dialog").textContent).toContain(
-      "The current turn uses a different model, so this message waits for it to end. Ending the turn now sends it at once, under the new settings.",
+      "The current turn uses a different model, so this message waits for it to end. Ending the turn sends it under the new settings.",
     );
     expect(
       screen.getByTestId("steer-settings-conflict-confirm").textContent,
@@ -332,7 +332,20 @@ describe("<SteerSettingsConflictDialog /> for a message that ends the turn", () 
       screen.getByText("End the current turn and switch to Codex?"),
     ).toBeDefined();
     expect(screen.getByRole("dialog").textContent).toContain(
-      "The current turn is running on Claude Code, so this message waits for it to end. Ending the turn now sends it at once on Codex.",
+      "The current turn is running on Claude Code, so this message waits for it to end. Ending the turn sends it on Codex.",
+    );
+  });
+
+  it("names Esc on Wait only where Esc answers as Wait does", () => {
+    renderEnding(null);
+    expect(screen.getByRole("button", { name: /^wait/i }).textContent).toBe(
+      "Wait",
+    );
+    cleanup();
+
+    renderDialog();
+    expect(screen.getByRole("button", { name: /^wait/i }).textContent).toBe(
+      "Wait (esc)",
     );
   });
 

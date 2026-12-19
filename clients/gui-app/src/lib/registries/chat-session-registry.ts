@@ -1549,7 +1549,6 @@ function useChatSessionBinding(
           result.client.queuedSteerRestartConfirmationSupported(),
         steerWithOtherSettingsEndsTurn: () =>
           result.client.steerWithOtherSettingsEndsTurn(),
-
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
         accessPublicationProtocolSupported: () =>

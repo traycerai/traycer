@@ -185,6 +185,23 @@ function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
 }
 
 /**
+ * What a host's refusal that names other settings says differs: the labels
+ * and agent switch of `settings` against the running turn, or none.
+ */
+function refusedSettingsAsked(
+  activeTurn: ChatActiveTurn | null,
+  settings: ChatRunSettings | null,
+  reasons: ReadonlyArray<ChatQueueSteerRestartReason>,
+): Pick<WaitingSendQuestion, "changed" | "agentSwitch"> {
+  const decision = reasons.includes("settings")
+    ? decideSteerSettings(activeTurn, settings)
+    : null;
+  return decision?.kind === "interrupt_restart"
+    ? { changed: decision.changed, agentSwitch: decision.agentSwitch }
+    : { changed: [], agentSwitch: null };
+}
+
+/**
  * What the question about a waiting message offers, whether or not it can be
  * answered now: ending the turn (`restart`: other settings, a harness that
  * cannot steer, or the host's refusal), or an unconfirmed steer (`send_now`).
@@ -200,8 +217,7 @@ function waitingSendStep(
     return {
       kind: "restart",
       reasons: refusal.reasons,
-      changed: [],
-      agentSwitch: null,
+      ...refusedSettingsAsked(activeTurn, item.settings, refusal.reasons),
     };
   }
   const decision = decideSteerSettings(activeTurn, item.settings);
@@ -568,17 +584,24 @@ export function useChatQueueActions(
       };
     }
     if (ownRefusal === null) return null;
+    const state = handle.store.getState();
+    const item = state.queue.items.find(
+      (candidate) => candidate.queueItemId === ownRefusal.queueItemId,
+    );
     return {
       queueItemId: ownRefusal.queueItemId,
       newSettings: ownRefusal.newSettings,
       reasons: ownRefusal.reasons,
-      changed: [],
-      agentSwitch: null,
+      ...refusedSettingsAsked(
+        state.activeTurn,
+        ownRefusal.newSettings ??
+          (item?.kind === "prompt" ? item.settings : null),
+        ownRefusal.reasons,
+      ),
       refusedTurnId: ownRefusal.turnId,
-
       editSettings: ownRefusal.editSettings,
     };
-  }, [ownRefusal, pendingSteerRestart]);
+  }, [handle.store, ownRefusal, pendingSteerRestart]);
   const queuedEditRestoreDraftRef = useRef<QueuedEditDraftSnapshot | null>(
     null,
   );
@@ -863,6 +886,12 @@ export function useChatQueueActions(
         );
         const turnId = state.activeTurn?.turnId;
         if (actionId !== null && turnId !== undefined) {
+          // A press made against an earlier turn can no longer be confirmed.
+          for (const [pressId, pressTurnId] of sendNowPressTurns.current) {
+            if (pressTurnId !== turnId) {
+              sendNowPressTurns.current.delete(pressId);
+            }
+          }
           sendNowPressTurns.current.set(actionId, turnId);
         }
         return;
@@ -1244,7 +1273,6 @@ export function useChatQueueActions(
             changed: steerRestartPrompt?.changed ?? [],
             agentSwitch: steerRestartPrompt?.agentSwitch ?? null,
             waiting: null,
-
             onOpenChange: handleSteerRestartOpenChange,
             onRestart: confirmSteerRestart,
           },

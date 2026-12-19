@@ -86,8 +86,7 @@ export const GENERAL = defineSettingsSection("general", {
     search: { anchor: "general-ask-before-ending-turn" },
     label: "Ask before ending a turn to send a message",
     description:
-      "When off, a message that needs the running turn to end ends it at once.",
-
+      "When off, a message that ends the current turn ends it without asking.",
     availableWhen: alwaysAvailable,
     keywords: ["steer", "interrupt", "end turn", "confirm", "don't ask again"],
   },

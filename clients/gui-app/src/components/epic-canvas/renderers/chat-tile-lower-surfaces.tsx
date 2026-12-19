@@ -2382,7 +2382,6 @@ function LiveChatComposer(props: {
       getSteerWithOtherSettingsEndsTurn={
         model.turn.getSteerWithOtherSettingsEndsTurn
       }
-
       getActiveTurnForSteer={model.turn.getActiveTurnForSteer}
       editingQueueItemId={model.queue.editingItem?.queueItemId ?? null}
       onCancelQueueEdit={model.queue.onCancelEdit}

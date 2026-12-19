@@ -5,6 +5,7 @@ import {
   useState,
   type PointerEvent,
   type MouseEvent,
+  type RefObject,
 } from "react";
 import type { ChatQueueSteerRestartReason } from "@traycer/protocol/host/agent/gui/subscribe";
 import { Button } from "@/components/ui/button";
@@ -45,7 +46,8 @@ interface SteerSettingsConflictDialogProps {
   readonly onRestart: () => void;
   /**
    * Wait's answer where it does more than close: a person's own send then
-   * goes after the turn. `null`: Wait closes, as Esc does.
+   * goes after the turn, while Esc only closes. `null`: Wait closes, as Esc
+   * does.
    */
   readonly onWait: (() => void) | null;
   // Why sending now ends the running turn: the host's reasons for a queued
@@ -110,7 +112,7 @@ function endsTurnCopy(input: {
     const to = harnessLabel(input.agentSwitch.to);
     return {
       title: `End the current turn and switch to ${to}?`,
-      description: `The current turn is running on ${from}, so this message waits for it to end. Ending the turn now sends it at once on ${to}.`,
+      description: `The current turn is running on ${from}, so this message waits for it to end. Ending the turn sends it on ${to}.`,
       confirm: "End turn and send",
       cancel: "Wait",
     };
@@ -120,8 +122,8 @@ function endsTurnCopy(input: {
       ? "End the current turn to send with new settings?"
       : "End the current turn to send this now?",
     description: input.settingsOnly
-      ? `${runningTurnDiffers(input.changed)}, so this message waits for it to end. Ending the turn now sends it at once, under the new settings.`
-      : `${reasonsText(input.reasons, input.changed, input.noun)} It waits for the current turn to end. Ending the turn now sends it at once.`,
+      ? `${runningTurnDiffers(input.changed)}, so this message waits for it to end. Ending the turn sends it under the new settings.`
+      : `${reasonsText(input.reasons, input.changed, input.noun)} It waits for the current turn to end. Ending the turn sends it.`,
     confirm: "End turn and send",
     cancel: "Wait",
   };
@@ -235,16 +237,20 @@ function ConflictAnswers(props: {
   readonly open: boolean;
   readonly copy: ConflictCopy;
   readonly offerDontAsk: boolean;
+  /** Whether Esc answers as Wait does, so Wait names it. */
+  readonly escWaits: boolean;
+  readonly waitRef: RefObject<HTMLButtonElement | null>;
   readonly onRestart: () => void;
   readonly onWait: () => void;
 }) {
-  const { copy, onRestart } = props;
+  const { copy, escWaits, offerDontAsk, onRestart, onWait, open, waitRef } =
+    props;
   const [dontAsk, setDontAsk] = useState(false);
   const dontAskId = useId();
   const setAskBeforeEndingTurn = useSettingsStore(
     (s) => s.setAskBeforeEndingTurn,
   );
-  const confirmPress = useConfirmPressGuard(props.open, () => {
+  const confirmPress = useConfirmPressGuard(open, () => {
     if (dontAsk) setAskBeforeEndingTurn(false);
     onRestart();
   });
@@ -252,7 +258,7 @@ function ConflictAnswers(props: {
     <>
       <div className="min-h-0 space-y-3 overflow-y-auto px-5 py-4">
         <DialogDescription>{copy.description}</DialogDescription>
-        {props.offerDontAsk ? (
+        {offerDontAsk ? (
           <div className="flex items-center gap-2">
             <Checkbox
               id={dontAskId}
@@ -274,13 +280,16 @@ function ConflictAnswers(props: {
 
       <DialogFooter className="mt-2">
         <Button
+          ref={waitRef}
           type="button"
           variant="ghost"
           size="sm"
-          onClick={props.onWait}
-          data-testid="steer-settings-conflict-wait"
+          onClick={onWait}
         >
-          {copy.cancel} <span className="text-muted-foreground/70">(esc)</span>
+          {copy.cancel}
+          {escWaits ? (
+            <span className="text-muted-foreground/70"> (esc)</span>
+          ) : null}
         </Button>
         {copy.confirm === null ? null : (
           <Button
@@ -306,8 +315,9 @@ function ConflictAnswers(props: {
  * unsupported command or skill for the next turn. The Focus view opens it
  * from a waiting message's "Waiting" too (`waiting`). Confirming ends the
  * current turn and sends the prompt as a new one; Wait leaves the prompt
- * queued and the turn running. Enter activates the focused button and Esc
- * waits. No in-dialog pending state - the queue/turn reflects the result.
+ * queued and the turn running. Enter activates the focused button; Esc closes
+ * the dialog, which is Wait unless Wait queues a person's own send. No
+ * in-dialog pending state - the queue/turn reflects the result.
  * A question that ends the turn offers "Don't ask again", which turns off
  * `askBeforeEndingTurn` when confirmed.
  */
@@ -319,7 +329,7 @@ export function SteerSettingsConflictDialog(
   const noun = chatNoun(useTileChatTitleKind());
   const changeList = changed.length > 0 ? changed.join(", ") : "settings";
   const settingsOnly = reasons.length === 1 && reasons[0] === "settings";
-  // Enter and Esc wait: focus opens on Wait, not on "Don't ask again".
+  const waitRef = useRef<HTMLButtonElement>(null);
   const asked = { reasons, changed, noun };
   const endsTurn = waiting === null && props.runsNext !== true;
   let copy: ConflictCopy;
@@ -339,15 +349,10 @@ export function SteerSettingsConflictDialog(
         className="flex w-full min-w-0 flex-col overflow-hidden"
         style={{ maxWidth: "min(92vw, 34rem)" }}
         showCloseButton={false}
+        // Focus opens on Wait, not on "Don't ask again": Enter waits.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          const content = event.target;
-          if (!(content instanceof HTMLElement)) return;
-          content
-            .querySelector<HTMLElement>(
-              '[data-testid="steer-settings-conflict-wait"]',
-            )
-            ?.focus();
+          waitRef.current?.focus();
         }}
         data-testid="steer-settings-conflict-dialog"
       >
@@ -358,6 +363,8 @@ export function SteerSettingsConflictDialog(
           open={open}
           copy={copy}
           offerDontAsk={endsTurn}
+          escWaits={onWait === null}
+          waitRef={waitRef}
           onRestart={onRestart}
           onWait={
             onWait ??

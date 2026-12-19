@@ -790,7 +790,6 @@ export const useSettingsStore = create<SettingsState>()(
       setAgentTabSurfacing: makeSetter(set, "agentTabSurfacing"),
       setSteerOnModEnterEnabled: makeSetter(set, "steerOnModEnterEnabled"),
       setAskBeforeEndingTurn: makeSetter(set, "askBeforeEndingTurn"),
-
       setDiffViewerPreferences: makeSetter(set, "diffViewerPreferences"),
       patchDiffViewerPreferences: (patch) => {
         set((s) => ({

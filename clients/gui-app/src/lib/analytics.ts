@@ -1571,7 +1571,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     steerOnModEnterEnabled: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
-
     storageChats: true,
     storageFileEditSnapshots: true,
     storageIdleTasks: true,
