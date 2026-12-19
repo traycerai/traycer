@@ -131,6 +131,7 @@ class FrameTreeHarness {
   readonly frameIdBySessionId = new Map<string, string>();
   private nextSessionSeq = 0;
   private failNextDispatchSession: string | null = null;
+  private failNextMouseDispatchOnce = false;
   private failBoxModel = false;
   private failLayoutMetrics = false;
   private onBeforeHitTest: (() => void) | null = null;
@@ -196,6 +197,10 @@ class FrameTreeHarness {
 
   hasPendingFailNextDispatch(): boolean {
     return this.failNextDispatchSession !== null;
+  }
+
+  failNextMouseDispatchTransient(): void {
+    this.failNextMouseDispatchOnce = true;
   }
 
   removeFrame(frameId: string, parentFrameId: string): void {
@@ -313,6 +318,14 @@ class FrameTreeHarness {
         undefined,
       );
       return Promise.reject(new Error("Target closed"));
+    }
+
+    if (
+      method === "Input.dispatchMouseEvent" &&
+      this.failNextMouseDispatchOnce
+    ) {
+      this.failNextMouseDispatchOnce = false;
+      return Promise.reject(new Error("Transient mouse dispatch failure"));
     }
 
     if (method === "Input.dispatchMouseEvent") {
@@ -2332,6 +2345,158 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         button: "left",
         x: 100,
         y: -130,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("preserves live press owner A when a buttonless mousePressed (button: none) arrives over B and succeeds or fails", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 101,
+            frameId: "oopif-a",
+            borderBox: { left: 40, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 102,
+            frameId: "oopif-b",
+            borderBox: { left: 400, top: 200, width: 300, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "oopif-b",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Left down in frame A.
+    const leftDown = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 100, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(leftDown.ok).toBe(true);
+    const sessionA = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionA).toBeTruthy();
+
+    // Succeeding button: "none" mousePressed over frame B must stay on live owner A.
+    const okNonePress = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 500, 250, {
+        button: "none",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(okNonePress.ok).toBe(true);
+
+    // Failing button: "none" mousePressed over frame B triggers rollbackPress("none")
+    // and must NOT wipe heldButtons or pressed owner A.
+    harness.failNextMouseDispatchTransient();
+    const failedNonePress = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 500, 250, {
+        button: "none",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(failedNonePress.ok).toBe(false);
+
+    // Subsequent left release over frame B must still land on live owner A.
+    const leftUp = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 500, 250, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    expect(leftUp).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    expect(harness.sessionByFrameId.has("oopif-b")).toBe(false);
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        button: cmd.params["button"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      {
+        sessionId: sessionA,
+        type: "mousePressed",
+        button: "left",
+        x: 60,
+        y: 50,
+      },
+      {
+        sessionId: sessionA,
+        type: "mousePressed",
+        button: "none",
+        x: 460,
+        y: 50,
+      },
+      {
+        sessionId: sessionA,
+        type: "mousePressed",
+        button: "none",
+        x: 460,
+        y: 50,
+      },
+      {
+        sessionId: sessionA,
+        type: "mouseReleased",
+        button: "left",
+        x: 460,
+        y: 50,
       },
     ]);
 

@@ -156,8 +156,9 @@ export class BrowserPointerFrames {
   rollbackPress(button: string | null): void {
     const key = pressButtonKey(button);
     if (key === null) {
-      this.heldButtons.clear();
-      this.pressed = null;
+      if (this.heldButtons.size === 0) {
+        this.pressed = null;
+      }
       return;
     }
     this.heldButtons.delete(key);
@@ -199,19 +200,21 @@ export class BrowserPointerFrames {
     point: Point,
     buttonKey: string | null,
   ): Promise<PointerFramePlan> {
-    // Chorded press while another button already owns a live press keeps that
-    // owner so releasing or failing the second press never drops the first.
+    // Chorded or buttonless press while another button already owns a live
+    // press keeps that owner so releasing or failing the second press never
+    // drops the first.
     const hasOtherHeldButton =
       this.pressed !== null &&
       this.heldButtons.size > 0 &&
-      buttonKey !== null &&
-      (!this.heldButtons.has(buttonKey) || this.heldButtons.size > 1);
+      (buttonKey === null ||
+        !this.heldButtons.has(buttonKey) ||
+        this.heldButtons.size > 1);
     if (hasOtherHeldButton && this.pressed !== null) {
       const owner = this.pressed;
       const followed = await this.follow(owner, point);
       if (followed !== null) {
         return planFor(owner, followed, [], () => {
-          this.heldButtons.add(buttonKey);
+          if (buttonKey !== null) this.heldButtons.add(buttonKey);
           this.hover = owner;
         });
       }
