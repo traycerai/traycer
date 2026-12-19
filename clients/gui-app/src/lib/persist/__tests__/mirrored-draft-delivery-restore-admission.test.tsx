@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  scopedComposerDraftKey,
+} from "@traycer-clients/shared/chat-draft-address";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -7,6 +14,7 @@ import {
   harness,
   mirroredDraft,
   openRenderer,
+  openRendererForAccount,
 } from "./mirrored-draft-delivery.fixture";
 import {
   DesktopStateTestAuthSession,
@@ -16,6 +24,7 @@ import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/des
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
@@ -25,6 +34,7 @@ import {
   holdComposerProjections,
   publishDraftProjection,
   savedLease,
+  savedComposerState,
   target,
   type Renderer,
   withdrawOpening,
@@ -51,13 +61,28 @@ interface Window {
 }
 
 const plainTarget: ChatRestoreDraftTarget = { resolve: () => address };
+const UNTOUCHED = { epicId: address.epicId, chatId: "legacy-untouched" };
 
 async function openWindow(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
   windowId: string,
 ): Promise<Window> {
-  const renderer = await openRenderer(main, ledger, windowId);
+  return openWindowForAccount(main, ledger, windowId, target.accountId);
+}
+
+async function openWindowForAccount(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  windowId: string,
+  accountId: string,
+): Promise<Window> {
+  const renderer = await openRendererForAccount(
+    main,
+    ledger,
+    windowId,
+    accountId,
+  );
   // Loaded now, while this window's module graph is the live one.
   const { renderHook } = await import("@testing-library/react");
   const { useChatMessageDeliveryRestoreDriver } =
@@ -73,7 +98,7 @@ async function openWindow(
             waitingForFollowUps: false,
             handle: renderer.session.handle,
             draftTarget: props.target,
-            profileUserId: target.accountId,
+            profileUserId: accountId,
           }),
         { initialProps: { target: initial } },
       );
@@ -123,6 +148,140 @@ async function sendAndLeaveLeased(
     }),
   );
   await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+  const lease = await savedLease(main);
+  if (lease === undefined) throw new Error("main left no lease");
+  return { messageId, freshId: lease.draftId };
+}
+
+async function seedUnownedComposerRows(main: DesktopStateTestMain) {
+  const canonical = chatDraftKey(address);
+  const untouched = chatDraftKey(UNTOUCHED);
+  const legacyComposerRow = JSON.stringify({
+    draftId: "legacy-typed-draft",
+    content: MESSAGE_CONTENT,
+    selection: null,
+  });
+  await main.service.setItem({
+    requestId: "seed-unowned-composer-rows",
+    id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+    value: {
+      version: 1,
+      state: {
+        drafts: {
+          [canonical]: legacyComposerRow,
+          [untouched]: JSON.stringify({
+            draftId: "legacy-untouched-draft",
+            content: composerDoc("legacy untouched"),
+            selection: null,
+          }),
+        },
+        pendingSubmittedDraftDeletes: {},
+        draftSlotsByAddress: {
+          [canonical]: { draftId: "legacy-typed-draft", used: true },
+        },
+        canvasByWindow: {
+          w1: { [canonical]: JSON.stringify([CANVAS_CAPTURE]) },
+        },
+      },
+    },
+  });
+  await main.flush();
+  return {
+    canonical,
+    untouched,
+    scoped: scopedComposerDraftKey(target.accountId, canonical),
+    legacyComposerRow,
+  };
+}
+
+async function restoreLegacyRowAtCanonicalKey(input: {
+  readonly main: DesktopStateTestMain;
+  readonly canonical: string;
+  readonly scoped: string;
+  readonly legacyComposerRow: string;
+  readonly windowId: string;
+}): Promise<void> {
+  const { main, canonical, scoped, legacyComposerRow, windowId } = input;
+  const parsedRecord: unknown = JSON.parse(
+    await readFile(
+      join(main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    ),
+  );
+  const record = parsedRecord;
+  if (
+    !isFieldRecord(record) ||
+    !isFieldRecord(record.body) ||
+    !isFieldRecord(record.body.state)
+  )
+    throw new Error("main has no composer record state");
+  const state = record.body.state;
+  const drafts = state.drafts;
+  if (!isFieldRecord(drafts)) throw new Error("main has no composer draft map");
+  const canvasByWindow = state.canvasByWindow;
+  if (!isFieldRecord(canvasByWindow))
+    throw new Error("main has no canvas sidecar map");
+  const sourceCanvas = canvasByWindow.w1;
+  if (!isFieldRecord(sourceCanvas))
+    throw new Error("main has no source window canvas map");
+  const nextDrafts = { ...drafts };
+  delete nextDrafts[scoped];
+  nextDrafts[canonical] = legacyComposerRow;
+  const nextCanvas = { ...sourceCanvas };
+  delete nextCanvas[scoped];
+  nextCanvas[canonical] = JSON.stringify([CANVAS_CAPTURE]);
+  await main.service.setItem({
+    requestId: "restore-canonical-legacy-row",
+    id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+    value: {
+      version: 1,
+      state: {
+        ...state,
+        drafts: nextDrafts,
+        canvasByWindow: {
+          ...canvasByWindow,
+          [windowId]: nextCanvas,
+        },
+      },
+    },
+  });
+  await main.flush();
+}
+
+function composerFileWithCanonicalRow(
+  bytes: string,
+  canonical: string,
+  row: string,
+): string {
+  const parsed: unknown = JSON.parse(bytes);
+  if (
+    !isFieldRecord(parsed) ||
+    !isFieldRecord(parsed.body) ||
+    !isFieldRecord(parsed.body.state) ||
+    !isFieldRecord(parsed.body.state.drafts)
+  )
+    throw new Error("composer file has no draft map");
+  return JSON.stringify({
+    ...parsed,
+    body: {
+      ...parsed.body,
+      state: {
+        ...parsed.body.state,
+        drafts: { ...parsed.body.state.drafts, [canonical]: row },
+      },
+    },
+  });
+}
+
+async function sendExistingDraftAndLeaveLeased(
+  main: DesktopStateTestMain,
+  renderer: Renderer,
+): Promise<{ readonly messageId: string; readonly freshId: string }> {
+  const before = renderer.composer.readComposerDraftSnapshot(address);
+  if (before.draftId === null) throw new Error("legacy draft was not loaded");
   const messageId = dispatchCaptured(renderer);
   renderer.composer.detachComposerDraftAfterDispatch(address);
   await main.flush();
@@ -366,6 +525,237 @@ function metadataOf(renderer: Renderer) {
 }
 
 const METADATA = { owed: [OWED_DELIVERY], canvas: ["canvas-capture"] };
+
+it("withdrawal restores an unowned typed row onto its scoped lease, moves canvas state, and leaves only untouched rows readable by released builds", async () => {
+  const { main, ledger } = await newMain();
+  const { canonical, untouched, scoped, legacyComposerRow } =
+    await seedUnownedComposerRows(main);
+  const w1 = await openWindow(main, ledger, "w1");
+  expect(
+    w1.renderer.composer.readComposerDraftSnapshot(address).content,
+  ).toEqual(MESSAGE_CONTENT);
+
+  const { messageId, freshId } = await sendExistingDraftAndLeaveLeased(
+    main,
+    w1.renderer,
+  );
+  const parsedLegacyRow: unknown = JSON.parse(legacyComposerRow);
+  if (!isFieldRecord(parsedLegacyRow))
+    throw new Error("legacy composer row is not an object");
+  const legacyRestoreRow = JSON.stringify({
+    ...parsedLegacyRow,
+    draftId: freshId,
+  });
+  await restoreLegacyRowAtCanonicalKey({
+    main,
+    canonical,
+    scoped,
+    legacyComposerRow: legacyRestoreRow,
+    windowId: "w1-restore",
+  });
+  const beforeRestore = await savedComposerState(main);
+  expect(beforeRestore.drafts[canonical]).toBe(legacyRestoreRow);
+  expect(beforeRestore.drafts[scoped]).toBeUndefined();
+  const restoreWindow = await openWindow(main, ledger, "w1-restore");
+  expect(
+    restoreWindow.renderer.composer.readComposerDraftSnapshot(address).content,
+  ).toEqual(MESSAGE_CONTENT);
+  withdrawOpening(restoreWindow.renderer, messageId, RESTORED);
+  await restoreWindow.mountDelivery(plainTarget);
+  await main.flush();
+  expect(restoreWindow.restoreRequests).toMatchObject([
+    {
+      kind: "restore-draft",
+      expected: { kind: "row" },
+      edit: { legacyComposerRow: legacyRestoreRow },
+    },
+  ]);
+
+  const row =
+    restoreWindow.renderer.composer.readComposerDraftSnapshot(address);
+  const restoredWithLegacy = {
+    type: "doc",
+    content: [...(RESTORED.content ?? []), ...(MESSAGE_CONTENT.content ?? [])],
+  };
+  expect(row).toMatchObject({ content: restoredWithLegacy, draftId: freshId });
+  expect(row.browserAnnotations).toMatchObject([
+    { annotationId: "canvas-capture" },
+  ]);
+  expect(await savedLease(main)).toMatchObject({
+    draftId: freshId,
+    used: true,
+  });
+  const state = await savedComposerState(main);
+  const persisted = JSON.parse(
+    await readFile(
+      join(main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    ),
+  ) as {
+    body: {
+      state: {
+        canvasByWindow?: Record<string, Record<string, string>>;
+      };
+    };
+  };
+  expect(state.drafts[canonical]).toBeUndefined();
+  expect(state.drafts[scoped]).toContain("restored opening");
+  expect(state.drafts[scoped]).toContain("fix the login bug");
+  expect(
+    Object.keys(persisted.body.state.canvasByWindow?.["w1-restore"] ?? {}),
+  ).toEqual([scoped]);
+
+  const releasedKeys = Object.keys(state.drafts).filter((key) =>
+    chatDraftAddressFromKey(key),
+  );
+  expect(releasedKeys).toEqual([untouched]);
+
+  const w2 = await openWindowForAccount(main, ledger, "w2", "account-b");
+  expect(
+    w2.renderer.composer.useComposerDraftStore.getState().drafts[
+      chatDraftKey(address)
+    ],
+  ).toBeUndefined();
+  expect(
+    w2.renderer.composer.readComposerDraftSnapshot(UNTOUCHED).content,
+  ).toEqual(composerDoc("legacy untouched"));
+  const reloadedA = await openWindow(main, ledger, "w1-reloaded");
+  expect(
+    reloadedA.renderer.composer.readComposerDraftSnapshot(address),
+  ).toMatchObject({ content: restoredWithLegacy, draftId: freshId });
+
+  expect(reloadedA.renderer.composer.applyComposerHostDelete(freshId)).toBe(
+    true,
+  );
+  await main.flush();
+  const deleted = await savedComposerState(main);
+  expect(deleted.drafts[scoped]).not.toContain("restored opening");
+  expect(
+    Object.keys(deleted.drafts)
+      .filter((key) => chatDraftAddressFromKey(key))
+      .sort(),
+  ).toEqual([untouched]);
+  const afterDelete = await openWindowForAccount(
+    main,
+    ledger,
+    "w2-reloaded",
+    "account-b",
+  );
+  expect(
+    afterDelete.renderer.composer.readComposerDraftSnapshot(UNTOUCHED).content,
+  ).toEqual(composerDoc("legacy untouched"));
+  expect(
+    afterDelete.renderer.composer.useComposerDraftStore.getState().drafts[
+      chatDraftKey(address)
+    ],
+  ).toBeUndefined();
+});
+
+it.each(["exact predecessor", "changed predecessor"] as const)(
+  "replays a withdrawn restore after restart only while its canonical source remains the %s",
+  async (predecessor) => {
+    const { main, ledger } = await newMain();
+    const { canonical, scoped, legacyComposerRow } =
+      await seedUnownedComposerRows(main);
+    const sender = await openWindow(main, ledger, "w1");
+    const { messageId, freshId } = await sendExistingDraftAndLeaveLeased(
+      main,
+      sender.renderer,
+    );
+    const parsedLegacyRow: unknown = JSON.parse(legacyComposerRow);
+    if (!isFieldRecord(parsedLegacyRow))
+      throw new Error("legacy composer row is not an object");
+    const expectedPredecessor = JSON.stringify({
+      ...parsedLegacyRow,
+      draftId: freshId,
+    });
+    await restoreLegacyRowAtCanonicalKey({
+      main,
+      canonical,
+      scoped,
+      legacyComposerRow: expectedPredecessor,
+      windowId: "w1-replay",
+    });
+    const composerPath = join(main.directory, "composer-drafts-by-task.json");
+    const preRestoreBytes = await readFile(composerPath, "utf8");
+    const restoreWindow = await openWindow(main, ledger, "w1-replay");
+    withdrawOpening(restoreWindow.renderer, messageId, RESTORED);
+    await restoreWindow.mountDelivery(plainTarget);
+    await main.flush();
+    expect(restoreWindow.restoreRequests).toMatchObject([
+      { edit: { legacyComposerRow: expectedPredecessor } },
+    ]);
+    expect(
+      restoreWindow.renderer.composer.readComposerDraftSnapshot(address)
+        .draftId,
+    ).toBe(freshId);
+
+    await ledger.close();
+    await main.quit();
+    const replayBytes =
+      predecessor === "exact predecessor"
+        ? preRestoreBytes
+        : composerFileWithCanonicalRow(
+            preRestoreBytes,
+            canonical,
+            JSON.stringify({
+              ...parsedLegacyRow,
+              draftId: freshId,
+              content: composerDoc("different raw canonical row"),
+            }),
+          );
+    await writeFile(composerPath, replayBytes);
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const replayLedger = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = replayLedger;
+    window.localStorage.clear();
+    const reader = await openWindow(restarted, replayLedger, "replay-reader");
+    await restarted.flush();
+
+    if (predecessor === "exact predecessor") {
+      expect(
+        reader.renderer.composer.readComposerDraftSnapshot(address),
+      ).toMatchObject({
+        content: {
+          type: "doc",
+          content: [
+            ...(RESTORED.content ?? []),
+            ...(MESSAGE_CONTENT.content ?? []),
+          ],
+        },
+        draftId: freshId,
+      });
+      const state = await savedComposerState(restarted);
+      expect(state.drafts[canonical]).toBeUndefined();
+      expect(state.drafts[scoped]).toContain("restored opening");
+    } else {
+      expect(
+        reader.renderer.composer.readComposerDraftSnapshot(address),
+      ).toMatchObject({
+        content: composerDoc("different raw canonical row"),
+        draftId: freshId,
+      });
+      expect(
+        reader.renderer.composer.readComposerDraftSnapshot(address).content,
+      ).not.toEqual({
+        type: "doc",
+        content: [
+          ...(RESTORED.content ?? []),
+          ...(MESSAGE_CONTENT.content ?? []),
+        ],
+      });
+    }
+  },
+);
 
 it("keeps the draft deliveries a row still owes and this window's canvas annotations through a restore and a reload", async () => {
   const { main, ledger } = await newMain();

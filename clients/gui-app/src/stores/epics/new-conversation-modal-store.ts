@@ -659,6 +659,7 @@ export function newChatDraftTakeSource(
     { kind: "new-chat", key: epicId },
     patch.draftId,
     { ...persistedPatch(patch) },
+    undefined,
   );
 }
 

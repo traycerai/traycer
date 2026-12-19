@@ -153,7 +153,7 @@ function storedComposerOwner(value: PreferenceFieldValue): string | null {
 }
 
 /** The exact legacy row offered to the window before a scoped draft exists. */
-function unownedLegacyComposerRow(
+export function unownedLegacyComposerRow(
   record: PreferenceFieldRecord | null,
   scopedKey: string,
 ): string | undefined {

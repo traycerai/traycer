@@ -35,6 +35,7 @@ export const draftTakeSourceSchema = z.strictObject({
   ...sourceFields,
   observedEditId: id.nullable(),
   pendingEdit: authoredDraftEditSchema.optional(),
+  legacyComposerRow: z.string().optional(),
 });
 
 export type DraftTakeSource = z.infer<typeof draftTakeSourceSchema>;
@@ -47,6 +48,7 @@ export const draftTakeSchema = z.strictObject({
   clearGeneration: z.number().int().nonnegative(),
   submitted: z.string(),
   kept: z.string().nullable(),
+  legacyComposerRow: z.string().optional(),
 });
 
 export type DraftTake = z.infer<typeof draftTakeSchema>;

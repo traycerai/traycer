@@ -94,6 +94,12 @@ export function admitAuthoredDraftEdit(
   };
 }
 
+export interface PreparedDraftRestore {
+  readonly kind: "admit";
+  readonly slot: DraftTakeSlot;
+  readonly legacyComposerRow: string | undefined;
+}
+
 export interface DraftRestoreConflict {
   readonly kind: "conflict";
   readonly draftId: string;

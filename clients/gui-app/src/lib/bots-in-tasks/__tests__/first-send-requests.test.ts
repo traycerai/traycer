@@ -35,6 +35,107 @@ import {
 beforeEach(startFirstSendTest);
 
 describe("the first Send of a thread draft", () => {
+  it("keeps a file, browser note and crop through close, sweep and reopen, then sends without explicit picks", async () => {
+    const r = await rig();
+    const draft = await opened(r, THREAD_TARGET);
+    const bytes = new Uint8Array([4, 3, 2, 1]);
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const hash = await sha256Hex(bytes);
+    const file = {
+      hash,
+      fileName: "notes.txt",
+      mediaType: "text/plain",
+      file: new File([bytes], "notes.txt", { type: "text/plain" }),
+    };
+    const binary = String.fromCharCode(...bytes);
+    const annotation = {
+      kind: "browser-annotation" as const,
+      annotationId: "legacy-note",
+      source: {
+        kind: "canvas" as const,
+        artifactId: "artifact-legacy",
+        boardPath: "board.canvas",
+        canvasPage: null,
+        artifactTitle: "Board",
+      },
+      capturedAt: 1,
+      comment: "Keep this note with the draft.",
+      counts: { elements: 0, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+      droppedElementCount: 0,
+    };
+    const content = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [
+            { type: "text" as const, text: "Read the attachment." },
+            {
+              type: "fileAttachment" as const,
+              attrs: {
+                id: "legacy-file",
+                hash,
+                fileName: file.fileName,
+                mediaType: file.mediaType,
+                size: file.file.size,
+                uploadState: null,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    r.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(bodyAddress(draft), content, null);
+    await r.store.changeChatDraft(draft, (current) => ({
+      ...current,
+      files: [file],
+      browserAnnotations: [annotation],
+      crops: [
+        {
+          id: "legacy-crop",
+          fileName: "crop.png",
+          mimeType: "image/png",
+          size: bytes.byteLength,
+          b64content: btoa(binary),
+          hash,
+        },
+      ],
+    }));
+
+    await r.store.closeChatDraft(USER, draft.id);
+    await r.store.sweepClosedChatDrafts(USER, new Set());
+
+    const reopened = await restart();
+    const restored = await reopened.store.readChatDraft(USER, draft.id);
+    expect(restored?.files.map(({ fileName }) => fileName)).toEqual([
+      "notes.txt",
+    ]);
+    expect(restored?.browserAnnotations).toEqual([annotation]);
+    expect(restored?.crops).toMatchObject([{ id: "legacy-crop", hash }]);
+    if (restored === undefined) throw new Error("expected reopened draft");
+    const dispatch = vi.fn<Dispatch>(created(restored));
+
+    await sendOf(reopened, restored, dispatch);
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request.settings).toBeUndefined();
+    expect(request.initialMessage?.settings).toBeUndefined();
+    expect(request.initialMessage?.browserAnnotations).toEqual([annotation]);
+    const sentContent = JSON.stringify(request.initialMessage?.content);
+    expect(sentContent).toContain('"type":"fileAttachment"');
+    expect(sentContent).toContain(`"hash":"${hash}"`);
+    expect(sentContent).toContain('"type":"imageAttachment"');
+    expect(sentContent).toContain(`"b64content":"${btoa(binary)}"`);
+    expect((await stored(reopened, restored)).submission?.files).toMatchObject([
+      { hash, fileName: "notes.txt" },
+    ]);
+  });
+
   it("is one epic.createChat carrying the proposed ids, the thread and the message", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "first words");

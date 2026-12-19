@@ -131,12 +131,7 @@ export function ChatDraftTile(props: TileProps) {
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
-      .then((value) => {
-        setFailed(!value);
-        if (value?.pendingBodySettlement !== undefined)
-          return finishRecordedReceipt(value);
-        return undefined;
-      })
+      .then((value) => setFailed(!value))
       .catch(() => setFailed(true));
   }, [id, userId]);
   useEffect(load, [load]);
@@ -145,6 +140,14 @@ export function ChatDraftTile(props: TileProps) {
     draft.userId === userId &&
     draft.hostId === hostId &&
     draft.epicId === props.epicId;
+  const settleReceipt = useCallback(() => {
+    if (!usable || draft.pendingBodySettlement === undefined) return;
+    void finishRecordedReceipt(draft).then(
+      () => setFailed(false),
+      () => setFailed(true),
+    );
+  }, [draft, usable]);
+  useEffect(settleReceipt, [settleReceipt]);
   // Another device sent it: the chat exists, so this tab becomes the chat.
   const chatExists = useEpicStore(
     (s) => draft !== undefined && Object.hasOwn(s.chats.byId, draft.chatId),
@@ -164,7 +167,25 @@ export function ChatDraftTile(props: TileProps) {
     );
   }
   if (draft.pendingBodySettlement !== undefined) {
-    return <div className="p-4">Opening draft…</div>;
+    return (
+      <div className="p-4">
+        {failed ? (
+          <>
+            Couldn’t finish opening this draft.{" "}
+            <Button
+              onClick={() => {
+                setFailed(false);
+                settleReceipt();
+              }}
+            >
+              Retry
+            </Button>
+          </>
+        ) : (
+          "Opening draft…"
+        )}
+      </div>
+    );
   }
   const confirmedChatId =
     draft.destination ??

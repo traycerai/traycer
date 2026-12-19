@@ -21,6 +21,7 @@ import {
   editBody,
   held,
   rig,
+  restart,
   sendOf,
   stored,
   typed,
@@ -161,13 +162,77 @@ describe("an edit made while the first Send is out", () => {
   });
 });
 
+describe("a first Send receipt", () => {
+  it("records a completed dispatch after sign-out without settling the composer in memory", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "sent words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+
+    r.auth.useAuthStore.getState().setSignedOut();
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+
+    expect(r.store.useChatDrafts.getState().size).toBe(0);
+    const receipt = await stored(r, draft);
+    expect(receipt.destination).toBe(draft.chatId);
+    expect(receipt.pendingBodySettlement).toBeDefined();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("resumes an interrupted receipt settlement after sign-in without another send", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "sent words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    r.auth.useAuthStore.getState().setSignedOut();
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+    const receipt = await stored(r, draft);
+    expect(receipt.destination).toBe(draft.chatId);
+    expect(receipt.pendingBodySettlement).toBeDefined();
+
+    const settled = new Promise<void>((resolve) => {
+      const unsubscribe = r.store.useChatDrafts.subscribe((drafts) => {
+        const current = drafts.get(draft.id);
+        if (
+          current?.destination === draft.chatId &&
+          current.pendingBodySettlement === undefined
+        ) {
+          unsubscribe();
+          resolve();
+        }
+      });
+    });
+    r.auth.useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER, userName: USER, email: `${USER}@test.dev` },
+        { userId: USER, username: USER },
+        [],
+      );
+    await settled;
+
+    expect((await stored(r, draft)).pendingBodySettlement).toBeUndefined();
+    expect(
+      r.composer.readComposerDraftSnapshot(bodyAddress(draft)).opening,
+    ).toBeNull();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a later edit once the sent chat is here", () => {
   it("moves into the sent chat's message box, and the draft points at the chat", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "sent words");
+    // These fixtures may install fake IndexedDB when the graph loads.
+    const database = globalThis.indexedDB;
     const { newEmptyEpicSession } =
       await import("@/stores/epics/open-epic/test-support/empty-epic-session");
     const { chatRow } = await import("./start-thread-harness");
+    globalThis.indexedDB = database;
     const epic = newEmptyEpicSession(EPIC, HOST).handle;
     const state = epic.store.getState();
     state.applyChatRecords(
@@ -214,7 +279,7 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
 
   function withAttachment(
     text: string,
-    attached: ChatDraft["files"][number],
+    ...files: ChatDraft["files"]
   ): JsonContent {
     return {
       type: "doc",
@@ -223,7 +288,7 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
           type: "paragraph",
           content: [
             { type: "text", text },
-            {
+            ...files.map((attached) => ({
               type: "fileAttachment",
               attrs: {
                 id: `node-${attached.fileName}`,
@@ -233,7 +298,7 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
                 size: attached.file.size,
                 uploadState: null,
               },
-            },
+            })),
           ],
         },
       ],
@@ -393,6 +458,105 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
     expect(readComposerDraftSnapshot(address).content).toEqual(edited);
     expect((await stored(r, draft)).issue).toBeNull();
   });
+
+  it.each([
+    ["one restored file completes the transfer", false],
+    ["another restore leaves the transfer pending for a restart", true],
+  ] as const)(
+    "when an upload is held, %s",
+    async (_name, restartAfterAnotherRestore) => {
+      const r = await rig();
+      const database = globalThis.indexedDB;
+      const x = await file("x.txt", DOCUMENT_BYTES);
+      const y = await file("y.txt", new Uint8Array([5, 5, 5]));
+      const z = await file("z.txt", new Uint8Array([6, 6, 6]));
+      const initial = withAttachment("words to move", x);
+      const draft = await sentThenEdited(r, { files: [x, y, z] }, initial);
+      const custody = await stored(r, draft);
+      await rowArrives(USER);
+
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      const firstStarted = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const uploader = vi
+        .fn<(files: ChatDraft["files"]) => Promise<void>>()
+        .mockImplementationOnce(() => {
+          firstStarted.resolve();
+          return first.promise;
+        })
+        .mockImplementationOnce(() => {
+          secondStarted.resolve();
+          return second.promise;
+        });
+      const restoreSource = (content: JsonContent): void => {
+        expect(
+          r.composer.restoreComposerDraft(
+            bodyAddress(draft),
+            () => {
+              r.composer.useComposerDraftStore
+                .getState()
+                .replaceDraft(bodyAddress(draft), content, null);
+            },
+            null,
+          ),
+        ).toBe("restored");
+      };
+
+      const recovering = r.send.recoverChatDraft(custody, {
+        uploadFiles: uploader,
+      });
+      await firstStarted.promise;
+      const withY = withAttachment("words with Y restored", x, y);
+      restoreSource(withY);
+      first.resolve();
+      await Promise.race([secondStarted.promise, recovering]);
+      expect(
+        uploader.mock.calls.map(([files]) =>
+          files.map((file) => file.fileName),
+        ),
+      ).toEqual([["x.txt"], ["y.txt"]]);
+      expect((await stored(r, draft)).revision).toBe(custody.revision);
+
+      const latest = withAttachment("words with Z restored", x, y, z);
+      if (restartAfterAnotherRestore) restoreSource(latest);
+      second.resolve();
+      await recovering;
+
+      const destination = { epicId: EPIC, chatId: TARGET_CHAT };
+      if (!restartAfterAnotherRestore) {
+        expect(
+          r.composer.readComposerDraftSnapshot(destination).content,
+        ).toEqual(withY);
+        expect((await stored(r, draft)).transfer).toBeNull();
+        return;
+      }
+
+      expect(uploader).toHaveBeenCalledTimes(2);
+      expect((await stored(r, draft)).transfer).toEqual(destination);
+      globalThis.indexedDB = database;
+      const reopened = await restart();
+      expect(globalThis.indexedDB).toBe(database);
+      const pending = await stored(reopened, draft);
+      await rowArrives(USER);
+      expect(bodyText(reopened, draft)).toEqual(latest);
+      const retry = vi.fn(() => Promise.resolve());
+      await reopened.send.recoverChatDraft(pending, {
+        uploadFiles: retry,
+      });
+      expect(retry).toHaveBeenCalledExactlyOnceWith(
+        expect.arrayContaining([
+          expect.objectContaining({ fileName: "x.txt" }),
+          expect.objectContaining({ fileName: "y.txt" }),
+          expect.objectContaining({ fileName: "z.txt" }),
+        ]),
+      );
+      expect(
+        reopened.composer.readComposerDraftSnapshot(destination).content,
+      ).toEqual(latest);
+      expect((await stored(reopened, draft)).transfer).toBeNull();
+    },
+  );
 
   it("resolves, moves nothing and leaves the edit unsent when the upload fails", async () => {
     const r = await rig();

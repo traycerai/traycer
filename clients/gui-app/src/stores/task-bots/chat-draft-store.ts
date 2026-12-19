@@ -24,7 +24,7 @@ import {
   readComposerDraftSnapshot,
   seedOpeningComposerDraft,
   useComposerDraftStore,
-  waitForComposerDraftRecord,
+  pendingComposerDraftRecord,
   type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -111,7 +111,8 @@ function publish(
 ): void {
   if (lifetime !== custodyAccountLifetime) return;
   const active = currentComposerAccountId();
-  if (active !== null && active !== userId) return;
+  if (active === null ? custodyAccountLifetime !== 0 : active !== userId)
+    return;
   useChatDrafts.setState((state) => {
     const previous = state.get(id);
     if (draft === undefined && previous && previous.userId !== userId) {
@@ -305,9 +306,26 @@ export async function pendingChatDraftSettlements(
 }
 
 /** Compare and write inside one transaction, including between windows. */
-export async function changeChatDraft(
+export function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
   change: (current: ChatDraft) => ChatDraft | null,
+): Promise<ChatDraft | undefined> {
+  return writeChatDraft(address, change, null);
+}
+
+/** Receipt custody may outlive the account admission that dispatched the Send. */
+export function recordChatDraftReceipt(
+  address: Pick<ChatDraft, "userId" | "id">,
+  change: (current: ChatDraft) => ChatDraft,
+  canPublish: () => boolean,
+): Promise<ChatDraft | undefined> {
+  return writeChatDraft(address, change, canPublish);
+}
+
+async function writeChatDraft(
+  address: Pick<ChatDraft, "userId" | "id">,
+  change: (current: ChatDraft) => ChatDraft | null,
+  canPublish: (() => boolean) | null,
 ): Promise<ChatDraft | undefined> {
   const lifetime = custodyAccountLifetime;
   const key = [address.userId, address.id];
@@ -323,7 +341,8 @@ export async function changeChatDraft(
     await promisifyRequest(store.transaction);
     return next ?? undefined;
   });
-  publish(address.userId, address.id, result, lifetime);
+  if (canPublish === null || canPublish())
+    publish(address.userId, address.id, result, lifetime);
   return result;
 }
 
@@ -353,7 +372,8 @@ export async function closeChatDraft(
   id: string,
 ): Promise<void> {
   const lifetime = custodyAccountLifetime;
-  await waitForComposerDraftRecord();
+  const pending = pendingComposerDraftRecord();
+  if (pending !== undefined) await pending;
   const closed: { address: ChatDraftAddress | null } = { address: null };
   const remaining = await changeChatDraft({ userId, id }, (current) => {
     if (lifetime !== custodyAccountLifetime || keepClosedDraftCustody(current))
@@ -381,12 +401,15 @@ export function keepClosedDraft(draft: ChatDraft): boolean {
   return draft.submission !== null && draft.issue?.retryable !== false;
 }
 
-/** A closed tab's local picks are still needed when Drafts reopens its row. */
+/** Local picks and attachments still belong to an opening that Drafts can reopen. */
 function keepClosedDraftCustody(draft: ChatDraft): boolean {
   if (keepClosedDraft(draft)) return true;
   if (draft.destination !== null || draft.submission !== null) return false;
   if (
     draft.settings === null &&
+    draft.files.length === 0 &&
+    draft.browserAnnotations.length === 0 &&
+    draft.crops.length === 0 &&
     !CHAT_SETTINGS_OVERRIDE_MASK_KEYS.some((key) => draft.overrideMask[key])
   )
     return false;
@@ -419,7 +442,7 @@ export async function sweepClosedChatDrafts(
         .filter((entry) => entry.windowId !== windowId)
         .map((entry) => entry.epicId),
     );
-    await waitForComposerDraftRecord();
+    await pendingComposerDraftRecord();
     if (lifetime !== custodyAccountLifetime) return;
     const removed: string[] = [];
     const droppedSeeds: ChatDraftAddress[] = [];

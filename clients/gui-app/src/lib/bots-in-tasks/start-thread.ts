@@ -127,31 +127,30 @@ function openDraft(
       canvas.openTabOrder.includes(tabId)
     );
   };
-  scheduleDraftOpening(target, quote, currentLifetime, stillOpen);
+  scheduleDraftOpening(target, quote, stillOpen);
 }
 
 function scheduleDraftOpening(
   target: OpeningTarget,
   quote: JsonContent | null,
-  currentLifetime: () => boolean,
   stillOpen: () => boolean,
 ): void {
-  const { userId, hostId, epicId, thread, fork } = target;
+  const { userId, hostId, epicId, tabId, thread, fork } = target;
   const reuse =
     fork === null &&
     quote === null &&
     (thread === null || thread.anchorMessageId === null);
   const key = reuse
-    ? JSON.stringify([userId, hostId, epicId, thread?.botChatId ?? null])
+    ? JSON.stringify([userId, hostId, epicId, tabId, thread?.botChatId ?? null])
     : null;
   if (key !== null && openingDrafts.get(key)?.()) return;
-  if (key !== null) openingDrafts.set(key, currentLifetime);
+  if (key !== null) openingDrafts.set(key, stillOpen);
   void openOrCreateDraft(target, quote, reuse, stillOpen)
     .catch(() =>
       toast.error("Couldn't save the draft on this device. Try again."),
     )
     .finally(() => {
-      if (key !== null && openingDrafts.get(key) === currentLifetime) {
+      if (key !== null && openingDrafts.get(key) === stillOpen) {
         openingDrafts.delete(key);
       }
     });

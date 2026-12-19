@@ -14,6 +14,7 @@ import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   changeChatDraft,
   pendingChatDraftSettlements,
+  recordChatDraftReceipt,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -29,7 +30,7 @@ import {
   retainUnsentOpening,
   retireOpeningComposerDraft,
   useComposerDraftStore,
-  waitForComposerDraftRecord,
+  pendingComposerDraftRecord,
   type DraftState,
   type OpeningSendTombstone,
 } from "@/stores/composer/composer-draft-store";
@@ -547,17 +548,21 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
-  const saved = await changeChatDraft(pending, (current) => {
-    if (current.token !== pending.token) return current;
-    const inComposer = bodyInComposer(current);
-    let body: SentBodyState | null = null;
-    if (inComposer)
-      body = signedIn() ? sentBodyState(current) : { edited: false };
-    const result = recordOutcome(current, outcome, mismatch, body);
-    return inComposer && (outcome.destination !== null || mismatch !== null)
-      ? { ...result, pendingBodySettlement: { mismatch } }
-      : result;
-  });
+  const saved = await recordChatDraftReceipt(
+    pending,
+    (current) => {
+      if (current.token !== pending.token) return current;
+      const inComposer = bodyInComposer(current);
+      let body: SentBodyState | null = null;
+      if (inComposer)
+        body = signedIn() ? sentBodyState(current) : { edited: false };
+      const result = recordOutcome(current, outcome, mismatch, body);
+      return inComposer && (outcome.destination !== null || mismatch !== null)
+        ? { ...result, pendingBodySettlement: { mismatch } }
+        : result;
+    },
+    signedIn,
+  );
   if (saved?.token === pending.token) await finishRecordedReceipt(saved);
 }
 
@@ -623,7 +628,7 @@ export async function finishRecordedReceipt(saved: ChatDraft): Promise<void> {
 
 async function resumeRecordedReceipts(userId: string): Promise<void> {
   const currentLifetime = captureDraftMirrorApplyLifetime();
-  await waitForComposerDraftRecord();
+  await pendingComposerDraftRecord();
   if (!currentLifetime() || !isDraftOwnerSignedIn(userId)) return;
   for (const draft of await pendingChatDraftSettlements(userId)) {
     if (!currentLifetime() || !isDraftOwnerSignedIn(userId)) return;
@@ -818,23 +823,25 @@ function commitRecoveredDraft(
   current: ChatDraft,
   context: RecoverCommitContext,
   source: DraftState,
-): ChatDraft {
+): ChatDraft | "files-changed" {
   const { snapshotRevision, address, uploadedFiles } = context;
   const target = pendingTransferAddress(current);
   if (target?.epicId !== address.epicId || target.chatId !== address.chatId) {
     return current;
   }
-  // Take the latest text once the attachments are ready. If this edit added
-  // a file during upload, leave the transfer pending for a new upload.
-  const content = draftText(current, source);
   if (
     current.revision !== snapshotRevision ||
-    !canRecoverChatDraft(current, address) ||
+    !canRecoverChatDraft(current, address)
+  )
+    return current;
+  const content = draftText(current, source);
+  if (
     attachedFiles(current, content).some(
       (file) => !uploadedFiles.has(fileAttachmentIdentity(file)),
-    ) ||
-    !retainUnsentOpening(address, content, current.browserAnnotations)
+    )
   )
+    return "files-changed";
+  if (!retainUnsentOpening(address, content, current.browserAnnotations))
     return current;
   return address.epicId === current.epicId
     ? {
@@ -844,6 +851,40 @@ function commitRecoveredDraft(
         issue: null,
       }
     : { ...current, transfer: null };
+}
+
+async function settleRecoveredDraft(
+  draft: ChatDraft,
+  context: RecoverCommitContext,
+  currentLifetime: () => boolean,
+): Promise<boolean> {
+  const sourceAddress = bodyAddress(draft);
+  const completion: { source: DraftState | null; filesChanged: boolean } = {
+    source: null,
+    filesChanged: false,
+  };
+  const moved = await changeChatDraft(draft, (current) => {
+    if (!currentLifetime()) return current;
+    const source = readComposerDraftSnapshot(sourceAddress);
+    const next = commitRecoveredDraft(current, context, source);
+    if (next === "files-changed") {
+      completion.filesChanged = true;
+      return current;
+    }
+    if (next !== current) completion.source = source;
+    return next;
+  });
+  if (completion.filesChanged) return true;
+  if (
+    currentLifetime() &&
+    moved !== undefined &&
+    completion.source !== null &&
+    bodyInComposer(moved)
+  ) {
+    retireSentBody(moved, completion.source, null);
+    finishComposerOpeningSend(sourceAddress, moved.submission?.bodyDraftId);
+  }
+  return false;
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
@@ -858,14 +899,6 @@ export async function recoverChatDraft(
   const sourceAddress = bodyAddress(draft);
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
-    const files = attachedFiles(
-      draft,
-      draftText(draft, readComposerDraftSnapshot(sourceAddress)),
-    );
-    if (files.length) {
-      if (!options?.uploadFiles) return;
-      await options.uploadFiles(files);
-    }
     if (restore)
       await Promise.all(
         draft.crops.map(async (crop) => {
@@ -874,27 +907,30 @@ export async function recoverChatDraft(
             throw new Error("Missing capture");
         }),
       );
-    const context: RecoverCommitContext = {
+    const uploadedFiles = new Set<string>();
+    const context = {
       snapshotRevision: draft.revision,
       address,
-      uploadedFiles: new Set(files.map(fileAttachmentIdentity)),
+      uploadedFiles,
     };
-    const completion: { source: DraftState | null } = { source: null };
-    const moved = await changeChatDraft(draft, (current) => {
-      if (!currentLifetime()) return current;
-      const source = readComposerDraftSnapshot(sourceAddress);
-      const next = commitRecoveredDraft(current, context, source);
-      if (next !== current) completion.source = source;
-      return next;
-    });
-    if (
-      currentLifetime() &&
-      moved !== undefined &&
-      completion.source !== null &&
-      bodyInComposer(moved)
-    ) {
-      retireSentBody(moved, completion.source, null);
-      finishComposerOpeningSend(sourceAddress, moved.submission?.bodyDraftId);
+    // Re-check the source after uploading. A file restored by Undo can join
+    // the body without changing custody. Give that change one extra upload.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!currentLifetime()) return;
+      const files = attachedFiles(
+        draft,
+        draftText(draft, readComposerDraftSnapshot(sourceAddress)),
+      ).filter((file) => !uploadedFiles.has(fileAttachmentIdentity(file)));
+      if (files.length) {
+        if (!options?.uploadFiles) return;
+        // oxlint-disable-next-line react-doctor/async-await-in-loop -- The commit checks which files the source still references after this upload.
+        await options.uploadFiles(files);
+        for (const file of files)
+          uploadedFiles.add(fileAttachmentIdentity(file));
+      }
+      // oxlint-disable-next-line react-doctor/async-await-in-loop -- Only changed source references can trigger the bounded second attempt.
+      if (!(await settleRecoveredDraft(draft, context, currentLifetime)))
+        return;
     }
   } catch {
     // The durable unsent state offers another transfer, including after restart.

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
+import { scopedComposerDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -867,6 +868,103 @@ it("keeps the owed host delete of a settled epic delivery saved by an older buil
   } finally {
     store.dispose();
   }
+});
+
+it("persists an unowned legacy composer row with the scoped take across a store reload", async () => {
+  let store = await loadSavedLandingSends({
+    formatVersion: 2,
+    body: {
+      stamps: {},
+      chatSends: [],
+      deliveries: [],
+      deliveryRevision: 0,
+      retirements: { sequence: 0, hardCapActive: true, entries: {} },
+    },
+  });
+  const legacyComposerRow = JSON.stringify({
+    draftId: "legacy-draft",
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+  });
+  const address = {
+    kind: "chat-composer" as const,
+    key: scopedComposerDraftKey("account-a", "epic:chat"),
+  };
+  await service?.setItem({
+    requestId: "seed-legacy-composer",
+    id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+    value: {
+      version: 0,
+      state: { drafts: { "epic:chat": legacyComposerRow } },
+    },
+  });
+  const tracked = store.call(
+    {
+      kind: "track-chat-draft-send",
+      send: {
+        hostId: "host",
+        accountId: "account-a",
+        epicId: "epic",
+        chatId: "chat",
+        messageId: "message-legacy",
+        drafts: [
+          {
+            draftId: "legacy-draft",
+            target: { hostId: "host", accountId: "account-a" },
+            source: {
+              address,
+              draftId: "legacy-draft",
+              row: JSON.stringify({ draftId: "legacy-draft", content: "sent" }),
+              clearRevision: 0,
+              legacyComposerRow,
+              observedEditId: null,
+            },
+          },
+        ],
+      },
+    },
+    "w1",
+    NO_COPIES,
+  ).response;
+  expect(tracked.kind).toBe("chat-draft-send-tracked");
+  store.dispose();
+
+  if (service === null) throw new Error("service missing");
+  store = new LandingSendStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    ledger: service,
+    clock: new FakeClock(10_000),
+    logger: new LinesLogger(),
+  });
+  store.load();
+  const read = store.call(
+    { kind: "read-chat-draft-takes", accountId: "account-a" },
+    "w2",
+    NO_COPIES,
+  ).response;
+  const saved = JSON.parse(
+    await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+  ) as {
+    body: {
+      chatSends: { drafts: { take: { freshId: string } }[] }[];
+      legacyComposerRows: Record<string, string>;
+    };
+  };
+  const [savedTake] = saved.body.chatSends[0]?.drafts ?? [];
+
+  expect(read).toMatchObject({
+    kind: "chat-draft-takes",
+    takes: [
+      {
+        messageId: "message-legacy",
+      },
+    ],
+  });
+  expect(savedTake?.take.freshId).toEqual(expect.any(String));
+  expect(saved.body.legacyComposerRows[`take:${savedTake?.take.freshId}`]).toBe(
+    legacyComposerRow,
+  );
+  store.dispose();
 });
 
 it("holds a valid ledger that omits a kept receipt and mints no retirement", async () => {

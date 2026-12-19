@@ -389,6 +389,59 @@ describe("a plus press leaves a tile with something in it alone", () => {
 });
 
 describe("rapid presses make one tile per account, computer, task and bot", () => {
+  it("opens a new tab of the same task while the closed tab's create is still held", async () => {
+    const app = await boot();
+    const world = await loadWorld();
+    const firstCreateStarted = Promise.withResolvers<void>();
+    const releaseFirstCreate = Promise.withResolvers<void>();
+    const create = vi.mocked(world.createChatDraft);
+    const createActual = create.getMockImplementation();
+    if (createActual === undefined)
+      throw new Error("expected createChatDraft to wrap the real store");
+    create.mockImplementationOnce(async (target) => {
+      firstCreateStarted.resolve();
+      await releaseFirstCreate.promise;
+      return createActual(target);
+    });
+
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    await firstCreateStarted.promise;
+
+    world.canvasStore.getState().closeTab(app.tabId);
+    const newTabId = world.canvasStore
+      .getState()
+      .openEpicTab(TASK_ID, "Reopened task");
+    expect(newTabId).not.toBe(app.tabId);
+    try {
+      app.startFreshThread();
+      const tile = await untilCanvas(
+        world,
+        () =>
+          draftTilesOf(world, newTabId).find(
+            (ref) => ref.name === "New thread",
+          ) ?? null,
+      );
+      expect(draftTilesOf(world, newTabId)).toEqual([tile]);
+      expect((await app.storedDraft(tile.id))?.thread?.botChatId).toBe(BOT_ID);
+
+      const cleaned = new Promise<void>((resolve) => {
+        let oldId: string | undefined;
+        const unsubscribe = world.chatDrafts.subscribe((drafts) => {
+          oldId ??= [...drafts.keys()].find((id) => id !== tile.id);
+          if (oldId === undefined || drafts.has(oldId)) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+      releaseFirstCreate.resolve();
+      await cleaned;
+      expect(draftTilesOf(world, app.tabId)).toEqual([]);
+    } finally {
+      releaseFirstCreate.resolve();
+    }
+  });
+
   it("opens one New thread tile for three presses before the first has saved", async () => {
     const app = await boot();
     const world = await loadWorld();

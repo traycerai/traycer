@@ -68,6 +68,7 @@ export function createMirroredDraftDeliveryHarness() {
     retirements: null as LandingSendsTestMain | null,
     cleanup,
     openRenderer,
+    openRendererForAccount,
     openRendererBeforeSnapshot,
     alignRendererLaunchTime,
     start,
@@ -91,16 +92,30 @@ export function createMirroredDraftDeliveryHarness() {
     ledger: LandingSendsTestMain,
     windowId: string,
   ): Promise<Renderer> {
-    const opened = await openRendererBeforeSnapshot(
+    return openRendererForAccount(main, ledger, windowId, target.accountId);
+  }
+
+  async function openRendererForAccount(
+    main: DesktopStateTestMain,
+    ledger: LandingSendsTestMain,
+    windowId: string,
+    accountId: string,
+  ): Promise<Renderer> {
+    const opened = await openRendererBeforeSnapshotForAccount({
       main,
       ledger,
       windowId,
-      null,
-    );
-    opened.chat.emitLegacySnapshot(opened.session.callbacks(), identity, {
-      pendingFallback: undefined,
-      pendingReturn: undefined,
+      sends: null,
+      accountId,
     });
+    opened.chat.emitLegacySnapshot(
+      opened.session.callbacks(),
+      { ...identity, userId: accountId },
+      {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      },
+    );
     return opened;
   }
 
@@ -110,6 +125,28 @@ export function createMirroredDraftDeliveryHarness() {
     windowId: string,
     sends: UndeliveredSendsTestMain | null,
   ): Promise<Renderer> {
+    return openRendererBeforeSnapshotForAccount({
+      main,
+      ledger,
+      windowId,
+      sends,
+      accountId: target.accountId,
+    });
+  }
+
+  async function openRendererBeforeSnapshotForAccount(input: {
+    readonly main: DesktopStateTestMain;
+    readonly ledger: LandingSendsTestMain;
+    readonly windowId: string;
+    readonly sends: UndeliveredSendsTestMain | null;
+    readonly accountId: string;
+  }): Promise<Renderer> {
+    const { main, ledger, windowId, sends, accountId } = input;
+    const userName = accountId === target.accountId ? "tester" : accountId;
+    const email =
+      accountId === target.accountId
+        ? "tester@example.test"
+        : `${accountId}@example.test`;
     await launchDesktopDraftWindow(main, windowId, null);
     if (sends !== null) {
       const { installDesktopUndeliveredSends } =
@@ -122,16 +159,19 @@ export function createMirroredDraftDeliveryHarness() {
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     useAuthStore.setState({
       status: "signed-in",
-      contextMetadata: { userId: target.accountId, username: "tester" },
+      contextMetadata: { userId: accountId, username: userName },
       profile: {
-        userId: target.accountId,
-        userName: "tester",
-        email: "tester@example.test",
+        userId: accountId,
+        userName,
+        email,
       },
     });
     const chat =
       await import("@/stores/chats/__tests__/chat-session-test-support");
-    const session = chat.createLegacyChatSessionHarness(identity);
+    const session = chat.createLegacyChatSessionHarness({
+      ...identity,
+      userId: accountId,
+    });
     cleanup.push(() => session.handle.dispose());
     return {
       landingSends,

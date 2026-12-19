@@ -44,7 +44,7 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
-import type { DraftRestoreConflict, DraftTakeSlot } from "./draft-takes";
+import type { DraftRestoreConflict, PreparedDraftRestore } from "./draft-takes";
 import {
   authoredDraftEditId,
   draftTakeAddressSchema,
@@ -200,7 +200,9 @@ const restoreReceiptSchema = z.strictObject({
   clearGeneration: z.number().int().nonnegative(),
   acknowledged: z.boolean(),
 });
-type RestoreReceipt = z.infer<typeof restoreReceiptSchema>;
+type RestoreReceipt = z.infer<typeof restoreReceiptSchema> & {
+  readonly legacyComposerRow?: string | undefined;
+};
 const RESTORE_RECEIPT_CAP = 256;
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
@@ -232,11 +234,11 @@ export interface LandingSendsLedger {
   prepareDraftRestore?(
     edit: AuthoredDraftEdit,
     expected: DraftRestoreExpectation,
-  ):
-    | { readonly kind: "admit"; readonly slot: DraftTakeSlot }
-    | DraftRestoreConflict
-    | null;
-  installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
+  ): PreparedDraftRestore | DraftRestoreConflict | null;
+  installDraftRestore?(
+    edit: AuthoredDraftEdit,
+    prepared: PreparedDraftRestore,
+  ): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
   reinstallDraftRestore?(
     restored: {
@@ -244,6 +246,7 @@ export interface LandingSendsLedger {
       readonly draftId: string;
       readonly editId: string;
       readonly row: string;
+      readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
   ): "present" | "reinstalled" | "superseded";
@@ -1360,6 +1363,14 @@ export class LandingSendStore {
                 draftId: slot.draftId,
                 editId,
                 row: slot.row,
+                legacyComposerRow:
+                  prepared.legacyComposerRow ??
+                  state.restoreReceipts.findLast(
+                    (receipt) =>
+                      receipt.draftId === slot.draftId &&
+                      receipt.legacyComposerRow !== undefined &&
+                      sameDraftTakeAddress(receipt.address, edit.address),
+                  )?.legacyComposerRow,
                 clearGeneration,
                 acknowledged: claim.kind === "setup-interruption",
               },
@@ -1369,7 +1380,7 @@ export class LandingSendStore {
         ))
     )
       return refused;
-    this.options.ledger.installDraftRestore?.(edit, slot);
+    this.options.ledger.installDraftRestore?.(edit, prepared);
     this.admittedComposerIds.add(slot.draftId);
     return unchanged({
       kind: "draft-restored",
@@ -1410,8 +1421,8 @@ export class LandingSendStore {
    * Puts back each saved restore whose row a lost preference write left out,
    * and forgets acknowledged ones the preference file already holds or a
    * later write replaced. Restores of one row are saved in order, each merged
-   * over the one before, so only the latest is put back, over nothing or over
-   * an earlier one of them; every claim stays saved. A row whose latest
+   * over the one before, so only the latest is put back. The desktop can also
+   * replay over the receipt's exact legacy predecessor. A row whose latest
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
@@ -3683,8 +3694,9 @@ function chatDraftReturnedTo(
 }
 
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
+  const { legacyComposerRow: _legacy, ...submitted } = take;
   return {
-    ...take,
+    ...submitted,
     address: {
       kind: "chat-composer",
       key: scopedComposerDraftKey(send.accountId, chatDraftKey(send)),
@@ -3756,12 +3768,34 @@ function withoutConfirmedDeleteTargets(
 }
 
 function fileText(state: LandingSendsState, generation: number): string {
+  // Store replay guards beside the existing receipt and take records so a
+  // released reader's strict record schemas can still read the ledger.
+  const legacyComposerRows: Record<string, string> = {};
+  const restoreReceipts = state.restoreReceipts.map(
+    ({ legacyComposerRow, ...receipt }) => {
+      if (legacyComposerRow !== undefined)
+        legacyComposerRows[`restore:${receipt.editId}`] = legacyComposerRow;
+      return receipt;
+    },
+  );
+  const chatSends = state.chatSends.map((send) => ({
+    ...send,
+    drafts: send.drafts.map((draft) => {
+      if (draft.take?.legacyComposerRow === undefined) return draft;
+      const { legacyComposerRow, ...take } = draft.take;
+      legacyComposerRows[`take:${take.freshId}`] = legacyComposerRow;
+      return { ...draft, take };
+    }),
+  }));
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
     body: {
-      chatSends: state.chatSends,
-      restoreReceipts: state.restoreReceipts,
+      chatSends,
+      restoreReceipts,
+      ...(Object.keys(legacyComposerRows).length === 0
+        ? {}
+        : { legacyComposerRows }),
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
       retirements: {
@@ -3836,12 +3870,18 @@ function parseFile(text: string | null, now: number): ParsedFile {
     deliveries.some(({ draftId }) => !retirements.entries.has(draftId))
   )
     return { kind: "unreadable", reason: "bad draft retirements" };
+  const legacyComposerRows = isRecord(body.legacyComposerRows)
+    ? body.legacyComposerRows
+    : {};
   return {
     kind: "ok",
     generation,
     state: {
-      chatSends: readChatDraftSends(body.chatSends),
-      restoreReceipts: readRestoreReceipts(body.restoreReceipts),
+      chatSends: readChatDraftSends(body.chatSends, legacyComposerRows),
+      restoreReceipts: readRestoreReceipts(
+        body.restoreReceipts,
+        legacyComposerRows,
+      ),
       deliveries,
       deliveryRevision,
       retirements,
@@ -3919,11 +3959,20 @@ function sameChatSendAction(
   );
 }
 
-function readRestoreReceipts(value: unknown): readonly RestoreReceipt[] {
+function readRestoreReceipts(
+  value: unknown,
+  legacyComposerRows: Readonly<Record<string, unknown>>,
+): readonly RestoreReceipt[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = restoreReceiptSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const legacy = legacyComposerRows[`restore:${parsed.data.editId}`];
+    return [
+      typeof legacy === "string"
+        ? { ...parsed.data, legacyComposerRow: legacy }
+        : parsed.data,
+    ];
   });
 }
 
@@ -3946,11 +3995,28 @@ function boundRestoreReceipts(
   return boundRestoreReceipts(receipts.filter((_, index) => index !== drop));
 }
 
-function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {
+function readChatDraftSends(
+  value: unknown,
+  legacyComposerRows: Readonly<Record<string, unknown>>,
+): readonly TrackedChatSend[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown) => {
     const parsed = trackedChatSendSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const send = parsed.data;
+    return [
+      {
+        ...send,
+        drafts: send.drafts.map((draft) => {
+          const { take } = draft;
+          if (take === undefined) return draft;
+          const legacy = legacyComposerRows[`take:${take.freshId}`];
+          return typeof legacy === "string"
+            ? { ...draft, take: { ...take, legacyComposerRow: legacy } }
+            : draft;
+        }),
+      },
+    ];
   });
 }
 

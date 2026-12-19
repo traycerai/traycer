@@ -29,6 +29,7 @@ import {
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import {
+  draftRecordKnown,
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
   mirrorNewlyProjectedDrafts,
@@ -1316,10 +1317,12 @@ function sameFences(
 export function composerDraftTakeSource(address: ChatDraftAddress) {
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const key = composerStorageKey(chatDraftKey(address));
   return desktopDraftTakeSource(
-    { kind: "chat-composer", key: composerStorageKey(chatDraftKey(address)) },
+    { kind: "chat-composer", key },
     draft.draftId,
     row,
+    observedLegacyComposerRow(key),
   );
 }
 
@@ -1391,6 +1394,7 @@ function admitComposerDraftRestore(
   if (!desktopLandingSends()) {
     return write() === false ? "refused" : "restored";
   }
+  const storageKey = composerStorageKey(key);
   let expected = observedDraftSlot(key);
   for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
     const before = useComposerDraftStore.getState().drafts[key];
@@ -1406,9 +1410,12 @@ function admitComposerDraftRestore(
       written.draftId === null
         ? null
         : restoredDesktopDraft(
-            { kind: "chat-composer", key: composerStorageKey(key) },
+            { kind: "chat-composer", key: storageKey },
             { ...row, draftId: written.draftId },
-            expected,
+            {
+              expected,
+              legacyComposerRow: observedLegacyComposerRow(storageKey),
+            },
             claim,
           );
     // The editor took the written document; a new reset epoch hands it back
@@ -1889,9 +1896,11 @@ export function finishComposerOpeningSend(
   useComposerDraftStore.setState({ drafts: withRowAt(drafts, key, body) });
 }
 
-export async function waitForComposerDraftRecord(): Promise<void> {
-  if (draftHome.kind === "desktop")
-    await whenDraftRecordServed(COMPOSER_DRAFTS_KEY);
+/** Only an unserved desktop record needs to delay custody work. */
+export function pendingComposerDraftRecord(): Promise<void> | undefined {
+  return draftHome.kind === "desktop" && !draftRecordKnown(COMPOSER_DRAFTS_KEY)
+    ? whenDraftRecordServed(COMPOSER_DRAFTS_KEY)
+    : undefined;
 }
 
 /** Undo replaces only the empty slot left by this delete, with a fresh line. */

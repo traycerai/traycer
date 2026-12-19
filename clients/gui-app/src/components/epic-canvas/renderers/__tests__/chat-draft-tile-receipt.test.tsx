@@ -1,8 +1,16 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as firstSend from "@/lib/bots-in-tasks/first-send";
 import { ChatDraftTile } from "@/components/epic-canvas/renderers/chat-draft-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -122,6 +130,42 @@ function tilesOf(tabId: string) {
 }
 
 describe("a confirmed chat draft tab", () => {
+  it("offers Retry when receipt settlement fails and finishes the recorded receipt without sending again", async () => {
+    const { draft } = await mountConfirmed(null, [
+      row(BOT, { chatKind: "bot", title: "Builder" }),
+    ]);
+    await screen.findByText("Opening conversation…");
+    const settle = vi
+      .spyOn(firstSend, "finishRecordedReceipt")
+      .mockRejectedValueOnce(
+        new Error("receipt settlement could not be saved"),
+      );
+    const send = vi.spyOn(firstSend, "sendChatDraft");
+    try {
+      await act(async () => {
+        await changeChatDraft(draft, (current) => ({
+          ...current,
+          pendingBodySettlement: { mismatch: null },
+        }));
+      });
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(
+        useChatDrafts.getState().get(draft.id)?.pendingBodySettlement,
+      ).toBeDefined();
+      fireEvent.click(retry);
+
+      await screen.findByText("Opening conversation…");
+      expect(
+        (await readChatDraft(USER, draft.id))?.pendingBodySettlement,
+      ).toBeUndefined();
+      expect(settle).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      settle.mockRestore();
+      send.mockRestore();
+    }
+  });
+
   it("keeps follow-up typing ordinary while the confirmed chat is still arriving", async () => {
     const { draft, handle, tabId } = await mountConfirmed(null, [
       row(BOT, { chatKind: "bot", title: "Builder" }),

@@ -65,6 +65,7 @@ const harness = createMirroredDraftDeliveryHarness();
 const {
   alignRendererLaunchTime,
   openRenderer,
+  openRendererForAccount,
   openRendererBeforeSnapshot,
   start,
   cleanup,
@@ -1776,6 +1777,7 @@ export {
   harness,
   alignRendererLaunchTime,
   openRenderer,
+  openRendererForAccount,
   start,
   editedContent,
   cleanup,
