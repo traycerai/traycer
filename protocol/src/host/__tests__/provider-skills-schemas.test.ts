@@ -6,6 +6,17 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  downgradeResponseAcrossMajors,
+  upgradeRequestToVersion,
+  upgradeResponseToVersion,
+} from "@traycer/protocol/framework/versioned-rpc";
+import {
+  hostRpcRegistry,
+  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
   nativeListResultSchema,
   nativeListResultSchemaV70Preimage,
   nativeMutationResultSchema,
@@ -626,6 +637,137 @@ describe("providerSkillSchema origin and conflict", () => {
         },
       ],
     });
+  });
+});
+
+describe("folder skill removal identity", () => {
+  const list = hostRpcRegistry["providers.list"];
+  const mutate = hostRpcRegistry["providers.nativeMutate"];
+  const currentList = list[10].versions[22].contract;
+  const currentWrite = mutate[1].versions[7].contract;
+  const removalId = "0123456789abcdef".repeat(4);
+  const native = { ok: true, kind: "skills", skills: [BASE_SKILL_ROW] };
+  const listed = {
+    ...native,
+    skills: [{ ...BASE_SKILL_ROW, removalId }],
+    readOnly: false,
+  };
+  const { name, path } = BASE_SKILL_ROW;
+  const legacy = {
+    providerId: "antigravity",
+    account: { kind: "managed", profileId: "work" },
+    expectedEnvironmentId: "team",
+    executableWriteGrant: null,
+    mutation: skillsMutation({ action: "remove", name, path }, "global"),
+  };
+  const guarded = { ...legacy, expectedSkillRemovalId: removalId };
+
+  it("carries the ID only on list 10.22 and preserves readOnly through 10.21", () => {
+    const answer = { providers: [], native: listed };
+    const live = currentList.responseSchema.parse(answer);
+    expect(live).toEqual(answer);
+    const previous = list[10].versions[21].contract;
+    const frozen = previous.responseSchema.parse(live);
+    expect(frozen.native).toEqual({ ...native, readOnly: false });
+    const upgraded = upgradeResponseToVersion(
+      list,
+      previous.schemaVersion,
+      currentList.schemaVersion,
+      frozen,
+    );
+    expect(currentList.responseSchema.parse(upgraded)).toEqual(frozen);
+    expect(list[10].versions[20].contract.responseSchema.parse(live)).toEqual(
+      frozen,
+    );
+    expect(downgradeResponseAcrossMajors(list, 10, 9, live)).toEqual({
+      ok: true,
+      value: { providers: [], native },
+    });
+    expect(currentWrite.responseSchema.parse({ result: listed })).toEqual({
+      result: native,
+    });
+  });
+
+  it("keeps account and environment targeting on guarded and legacy removals", () => {
+    const previous = mutate[1].versions[6].contract;
+    expect(currentWrite.requestSchema.parse(guarded)).toEqual(guarded);
+    const upgraded = upgradeRequestToVersion(
+      mutate,
+      previous.schemaVersion,
+      currentWrite.schemaVersion,
+      previous.requestSchema.parse(legacy),
+    );
+    expect(currentWrite.requestSchema.parse(upgraded)).toEqual(legacy);
+  });
+
+  it("rejects malformed IDs on the list row and the removal request", () => {
+    for (const invalid of [
+      removalId.toUpperCase(),
+      removalId.slice(1),
+      removalId + "0",
+      "g".repeat(64),
+      null,
+    ]) {
+      expect(
+        currentList.responseSchema.safeParse({
+          providers: [],
+          native: {
+            ...native,
+            skills: [{ ...BASE_SKILL_ROW, removalId: invalid }],
+          },
+        }).success,
+      ).toBe(false);
+      expect(
+        currentWrite.requestSchema.safeParse({
+          ...legacy,
+          expectedSkillRemovalId: invalid,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("rejects a guard on skill updates and other removal kinds", () => {
+    for (const mutation of [
+      skillsMutation({ action: "update", name, path }, "global"),
+      {
+        kind: "mcp",
+        scope: "global",
+        workspaceRoot: null,
+        mutation: { action: "remove", name },
+      },
+    ]) {
+      const unguarded = { ...legacy, mutation };
+      expect(currentWrite.requestSchema.parse(unguarded)).toEqual(unguarded);
+      expect(
+        currentWrite.requestSchema.safeParse({ ...guarded, mutation }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires each negotiated floor before a guarded write can be projected", () => {
+    expect(mutate[1].latestMinor).toBe(7);
+    expect(SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.method).toBe(
+      "providers.list",
+    );
+    expect(SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.method).toBe(
+      "providers.nativeMutate",
+    );
+    for (const { contract } of Object.values(list[10].versions)) {
+      expect(
+        negotiatedVersionMeetsRequirement(
+          contract.schemaVersion,
+          SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+        ),
+      ).toBe(contract.schemaVersion.minor >= 22);
+    }
+    for (const { contract } of Object.values(mutate[1].versions)) {
+      expect(
+        negotiatedVersionMeetsRequirement(
+          contract.schemaVersion,
+          SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
+        ),
+      ).toBe(contract.schemaVersion.minor >= 7);
+    }
   });
 });
 

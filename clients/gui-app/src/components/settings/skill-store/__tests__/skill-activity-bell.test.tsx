@@ -17,7 +17,7 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 import {
   ENVIRONMENT_ROW,
@@ -45,7 +45,6 @@ import {
 import {
   EVERYWHERE,
   PERSONAL_OWNER,
-  PERSONAL_PICK,
   TEAM_OWNER,
   skillOn,
   withWaiting,
@@ -1135,7 +1134,9 @@ describe("the bell's row for several skills waiting in one environment", () => {
   it("moves the page from Personal to the team's Needs approval list, with the team's skills in it", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    act(() => useSkillsPickStore.getState().setPick(PERSONAL_PICK));
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
     const personalList = await screen.findByRole("region", {
       name: "Needs approval",
     });
@@ -1196,13 +1197,16 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     // The team's row is read already, so journal's is the one giving the dot.
     world.openingSeen.set(ENVIRONMENT_ID, world.at(10));
     mountWaitingWorld(world);
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
     const user = userEvent.setup();
     const row = await waitingRowIn("unread", REQUEST_ROW);
     expect(
       screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
-    // alpha, gamma and journal: every request, whatever the bell has read.
-    expect(settingsWaitingCount()).toBe("3 waiting");
+    // Personal still has one request waiting even after its notification is read.
+    expect(settingsWaitingCount()).toBe("1 waiting");
 
     await user.click(within(rowAround(row)).getByTestId(REQUEST_TICK));
 
@@ -1215,7 +1219,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     expect(
       await screen.findByRole("button", { name: "Notifications" }),
     ).toBeTruthy();
-    expect(settingsWaitingCount()).toBe("3 waiting");
+    expect(settingsWaitingCount()).toBe("1 waiting");
   });
 
   it("reads an environment's row with its tick up to its newest request, and Recent activity's row still says how many skills wait", async () => {

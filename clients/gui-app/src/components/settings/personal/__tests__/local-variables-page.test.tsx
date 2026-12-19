@@ -52,7 +52,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   CONFIG_SHELL_METHODS,
@@ -92,7 +92,7 @@ interface LocalPage {
 
 function mountLocalVariablesPage(options: {
   readonly variables: { readonly key: string; readonly value: string }[];
-  readonly status: () => EnvironmentStatusResponseV13;
+  readonly status: () => EnvironmentStatusResponseV14;
   readonly stop: () => void;
   readonly children: (fixture: ConfigHostFixture) => ReactNode;
 }): LocalPage {

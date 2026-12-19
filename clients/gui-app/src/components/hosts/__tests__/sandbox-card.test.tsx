@@ -48,6 +48,11 @@ import {
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const WINDOWS_SANDBOX_LIMITATION =
@@ -1872,6 +1877,65 @@ describe("Automations row", () => {
     expect(actionTestIds()).toEqual([]);
   });
 });
+
+it.each(["suspend", "destroy"] as const)(
+  "keeps the failed %s details visible but allows Retry only with edit access",
+  async (action) => {
+    const request =
+      action === "destroy"
+        ? mocks.binding?.auth.destroySandbox
+        : mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
+    const sandbox = sandboxOf("awake", false, {});
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          <SandboxHeaderActions
+            hostName="Host name"
+            sandbox={sandbox}
+            onDestroyed={null}
+            renderActions={renderSandboxHeaderActions}
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("editor"));
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") {
+      fireEvent.change(
+        await screen.findByTestId("sandbox-confirm-destroy-typed"),
+        {
+          target: { value: NAME },
+        },
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    }
+    await screen.findByRole("alert");
+
+    view.rerender(tree("viewer"));
+    const failure = within(screen.getByRole("alert"));
+    expect(
+      failure.getByRole<HTMLButtonElement>("button", { name: "Details" })
+        .disabled,
+    ).toBe(false);
+    const retry = failure.getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree("editor"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  },
+);
 
 describe("destroy", () => {
   function openDestroy(): void {

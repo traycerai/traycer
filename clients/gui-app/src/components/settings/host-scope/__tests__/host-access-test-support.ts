@@ -12,7 +12,7 @@ import type {
 import type {
   EnvironmentNotice,
   EnvironmentReviewEntry,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   EnvironmentWriteOutcome,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigEnvEntry } from "@traycer/protocol/host/config/schemas";
@@ -55,7 +55,7 @@ export const ACCESS_METHODS: readonly string[] = [
 ];
 
 export interface AccessHostState {
-  status: EnvironmentStatusResponseV13;
+  status: EnvironmentStatusResponseV14;
   /** The host cannot answer `environment.status` (it is down). */
   failStatus: boolean;
   notices: EnvironmentNotice[];

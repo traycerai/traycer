@@ -7,6 +7,7 @@ import {
   certificationBadgeLabel,
   certificationMetaLine,
   comparePackVersionsDescending,
+  environmentPinUseEligibility,
   findRecommendedVersion,
   formatSharedWithProvidersLine,
   installErrorReasonLabel,
@@ -145,6 +146,38 @@ describe("versionUseEligibility", () => {
     expect(result.allowed).toBe(false);
     if (!result.allowed) {
       expect(result.reason.toLowerCase()).toContain("install");
+    }
+  });
+});
+
+describe("environmentPinUseEligibility", () => {
+  it("offers only an eligible version, on this computer or not, and withholds every other certification with its own line", () => {
+    for (const installState of [
+      { status: "installed" },
+      { status: "absent" },
+    ] as const) {
+      expect(
+        environmentPinUseEligibility(
+          version({ version: "1.3.0", installState }),
+          false,
+        ),
+      ).toEqual({ allowed: true });
+      for (const certification of [
+        "yanked",
+        "uncertified",
+        "below-security-floor",
+        "host-ineligible",
+      ] as const) {
+        expect(
+          environmentPinUseEligibility(
+            version({ version: "1.3.0", certification, installState }),
+            false,
+          ),
+        ).toEqual({
+          allowed: false,
+          reason: certificationMetaLine(certification),
+        });
+      }
     }
   });
 });

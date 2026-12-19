@@ -31,6 +31,7 @@ import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mut
 import { trackSettingChanged } from "@/lib/analytics";
 import { configMutationKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 const AGENT_WORKTREES_GET = "config.worktrees.get";
 const AGENT_WORKTREES_SET = "config.worktrees.set";
@@ -169,6 +170,7 @@ function AgentWorktreesPolicyChip(props: {
   readonly scope: HostScope;
 }): ReactNode {
   const { client } = props;
+  const canEdit = useCanEditConfiguration();
   const query = useHostQuery<HostRpcRegistry, "config.worktrees.get">({
     cacheKeyIdentity: undefined,
     client,
@@ -239,6 +241,7 @@ function AgentWorktreesPolicyChip(props: {
           <DropdownMenuRadioGroup
             value={policy ?? ""}
             onValueChange={(next) => {
+              if (!canEdit) return;
               const match = POLICY_OPTIONS.find(
                 (option) => option.value === next,
               );
@@ -254,7 +257,7 @@ function AgentWorktreesPolicyChip(props: {
               <DropdownMenuRadioItem
                 key={option.value}
                 value={option.value}
-                disabled={policy === null || setPolicy.isPending}
+                disabled={!canEdit || policy === null || setPolicy.isPending}
               >
                 <span className="flex min-w-0 flex-col">
                   <span className="text-foreground">{option.label}</span>

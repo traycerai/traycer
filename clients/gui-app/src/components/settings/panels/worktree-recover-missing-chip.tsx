@@ -23,6 +23,7 @@ import { hostNegotiatedAtLeast } from "@/hooks/workspace/use-host-recovers-missi
 import { trackSettingChanged } from "@/lib/analytics";
 import { configMutationKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 const WORKTREES_GET = "config.worktrees.get";
 const WORKTREES_SET = "config.worktrees.set";
@@ -98,6 +99,7 @@ function RecoverMissingChip(props: {
   readonly hostLabel: string;
 }): ReactNode {
   const { client } = props;
+  const canEdit = useCanEditConfiguration();
   const query = useHostQuery<HostRpcRegistry, "config.worktrees.get">({
     cacheKeyIdentity: undefined,
     client,
@@ -162,6 +164,7 @@ function RecoverMissingChip(props: {
           <DropdownMenuRadioGroup
             value={value}
             onValueChange={(next) => {
+              if (!canEdit) return;
               const match = RECOVER_OPTIONS.find(
                 (option) => option.value === next,
               );
@@ -177,7 +180,7 @@ function RecoverMissingChip(props: {
               <DropdownMenuRadioItem
                 key={option.value}
                 value={option.value}
-                disabled={recover === null || setRecover.isPending}
+                disabled={!canEdit || recover === null || setRecover.isPending}
               >
                 <span className="flex min-w-0 flex-col">
                   <span className="text-foreground">{option.label}</span>

@@ -30,7 +30,7 @@ import {
   type EnvironmentRead,
 } from "@/hooks/environment/use-environment-reads";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 interface RetrospectiveSessionProps {
   readonly client: HostClient<HostRpcRegistry>;
@@ -94,7 +94,6 @@ function UnaskedUploadSession(
   );
   const record = useEnvironmentReviewRecordMutation(props.client);
   const recordMutate = record.mutate;
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
 
   const onShown = useCallback((): void => {
     recordMutate({ event: "shown" });
@@ -134,9 +133,10 @@ function UnaskedUploadSession(
           ? null
           : () => {
               props.onOpenChange(false);
-              openMoveSheet({
+              openMoveDialog({
                 hostId: props.hostId,
-                hostName: props.hostName,
+                from: "local",
+                to: { kind: "personal" },
               });
             }
       }

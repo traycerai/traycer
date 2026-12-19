@@ -33,6 +33,8 @@ import {
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 const mocks = vi.hoisted(() => ({
   report: { kind: "unknown" } as SandboxSessionReport,
@@ -53,6 +55,12 @@ const mocks = vi.hoisted(() => ({
         },
       ) => void
     >(),
+    mutateAsync:
+      vi.fn<
+        (
+          request: SandboxDestroyBatchRequest,
+        ) => Promise<readonly SandboxBatchResult[]>
+      >(),
     reset: vi.fn(),
   },
 }));
@@ -174,6 +182,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
     mocks.batch.mutate.mockReset();
+    mocks.batch.mutateAsync.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -1078,7 +1087,30 @@ describe("sandbox confirm dialogs", () => {
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
   });
 
-  it("keeps the confirmed set in Destroy all idle once the list drops the destroyed rows", () => {
+  it("withdraws an unsubmitted idle destroy on demotion", () => {
+    const onOpenChange = vi.fn();
+    const targets = [sandboxSummaryFixture({ state: "suspended" })];
+    const dialog = (role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <SandboxDestroyAllIdleDialog
+          targets={targets}
+          open
+          onOpenChange={onOpenChange}
+        />
+      </ConfigurationSourceContext.Provider>
+    );
+    const view = render(dialog("editor"));
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(false);
+    view.rerender(dialog("viewer"));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(mocks.batch.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps the confirmed idle batch on demotion and gates Retry on edit access", async () => {
+    mocks.report = { kind: "stale", count: 1, at: 1_000 };
     const targets = [
       sandboxSummaryFixture({
         id: "sbx-a",
@@ -1098,36 +1130,115 @@ describe("sandbox confirm dialogs", () => {
       hostId: target.hostId,
       name: target.displayName,
     }));
-    const dialog = (live: typeof targets) => (
-      <SandboxDestroyAllIdleDialog targets={live} open onOpenChange={vi.fn()} />
+    const onOpenChange = vi.fn();
+    const dialog = (live: typeof targets, role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <SandboxDestroyAllIdleDialog
+          targets={live}
+          open
+          onOpenChange={onOpenChange}
+        />
+      </ConfigurationSourceContext.Provider>
     );
-    const { rerender } = render(dialog(targets));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(mocks.batch.mutate).toHaveBeenCalledWith(
+    const batch = Promise.withResolvers<readonly SandboxBatchResult[]>();
+    mocks.batch.mutateAsync
+      .mockReturnValueOnce(batch.promise)
+      .mockResolvedValueOnce([
+        {
+          sandboxId: requestTargets[1].sandboxId,
+          name: requestTargets[1].name,
+          outcome: { kind: "destroyed" },
+        },
+      ]);
+    const { rerender } = render(dialog(targets, "editor"));
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(true);
+    for (const { name } of requestTargets) {
+      fireEvent.change(screen.getByPlaceholderText(name), {
+        target: { value: name },
+      });
+    }
+    fireEvent.click(confirm);
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({ targets: requestTargets }),
-      expect.any(Object),
     );
 
-    rerender(dialog([targets[1]]));
+    rerender(dialog([targets[1]], "viewer"));
     expect(screen.getByRole("heading").textContent).toBe(
       "Destroy 2 idle sandboxes?",
     );
-    const callback = mocks.batch.mutate.mock.calls[0][1];
-    act(() =>
-      callback.onSuccess([
-        { ...requestTargets[0], outcome: { kind: "destroyed" } },
-        { ...requestTargets[1], outcome: { kind: "failed", message: "busy" } },
-      ]),
-    );
-    rerender(dialog([]));
-    expect(screen.getByRole("heading").textContent).toBe(
-      "Destroy 2 idle sandboxes?",
-    );
+    await act(async () => {
+      batch.resolve([
+        {
+          sandboxId: requestTargets[0].sandboxId,
+          name: requestTargets[0].name,
+          outcome: { kind: "destroyed" },
+        },
+        {
+          sandboxId: requestTargets[1].sandboxId,
+          name: requestTargets[1].name,
+          outcome: { kind: "failed", message: "busy" },
+        },
+      ]);
+      await batch.promise;
+    });
+    rerender(dialog([], "viewer"));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    screen.getByText("box-a · destroyed");
+    screen.getByText("box-b · couldn't be destroyed: busy");
+    const retry = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
+
+    rerender(dialog([], "editor"));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(mocks.batch.mutate).toHaveBeenLastCalledWith(
+    await screen.findByText("box-b · destroyed");
+    expect(mocks.batch.mutateAsync).toHaveBeenLastCalledWith(
       expect.objectContaining({ targets: [requestTargets[1]] }),
-      expect.any(Object),
     );
+  });
+  it("sends one destroy when confirm is pressed twice before the first settles", async () => {
+    const target = sandboxSummaryFixture({
+      id: "sbx-a",
+      hostId: "host-a",
+      displayName: "box-a",
+      state: "suspended",
+    });
+    let settle: (results: readonly SandboxBatchResult[]) => void = () =>
+      undefined;
+    mocks.batch.mutateAsync.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+    );
+    render(
+      <SandboxDestroyAllIdleDialog
+        targets={[target]}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const confirm = screen.getByTestId("confirm-action");
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      settle([
+        {
+          sandboxId: target.id,
+          name: target.displayName,
+          outcome: { kind: "destroyed" },
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
   });
 
   describe("a team pod", () => {

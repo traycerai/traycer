@@ -170,8 +170,6 @@ type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
 import { ProvidersGlobalStatus } from "./providers-global-status";
 
@@ -240,6 +238,11 @@ const VIEW_COPY: Readonly<
       "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
     empty: "No provider on this host supports MCP servers.",
   },
+  skills: {
+    title: "Skills",
+    description: "The skills each coding agent can use.",
+    empty: "No provider on this host supports skills.",
+  },
 };
 
 /**
@@ -257,6 +260,18 @@ function localProvidersDescription(hostName: string): string {
 export function McpServersSettingsPanel(): ReactNode {
   return (
     <ProvidersPanelViewContext.Provider value="mcp-servers">
+      <ProvidersSettingsPanel />
+    </ProvidersPanelViewContext.Provider>
+  );
+}
+
+/**
+ * Settings > Environment > Skills on a Local computer: the computer's own
+ * provider rail narrowed to local folder skills.
+ */
+export function SkillsLocalSettingsPanel(): ReactNode {
+  return (
+    <ProvidersPanelViewContext.Provider value="skills">
       <ProvidersSettingsPanel />
     </ProvidersPanelViewContext.Provider>
   );
@@ -1598,6 +1613,7 @@ function ProviderDetail({
         inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
         offHintNamesKey
         canEnable
+        environmentName={null}
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
@@ -1824,7 +1840,6 @@ function ProviderMcpTabBody(props: {
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const { state, accountContext } = props;
-  const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
     return (
@@ -1834,12 +1849,6 @@ function ProviderMcpTabBody(props: {
       />
     );
   }
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderMcpTab providerId={state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
   return (
     <ProviderMcpTab
       providerId={state.providerId}

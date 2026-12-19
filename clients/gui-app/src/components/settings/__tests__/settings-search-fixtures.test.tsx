@@ -18,7 +18,7 @@ import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -184,7 +184,7 @@ const MOUNTS: {
   alerts: <AlertsSettingsPanel />,
   "app-notifications": <AppNotificationsSettingsPanel />,
   "app-diagnostics": <AppDiagnosticsSettingsPanel />,
-  host: <HostSettingsPanel />,
+  host: <HostsPage />,
 };
 
 const executed = new Set<string>();

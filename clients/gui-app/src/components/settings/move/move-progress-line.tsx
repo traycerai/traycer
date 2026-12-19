@@ -13,6 +13,7 @@ import { useMoveRetryMutation } from "@/components/settings/move/use-move-rerun"
 import {
   moveProgressText,
   moveStoppedText,
+  statusDestination,
 } from "@/components/settings/panels/host-overview-settings-card-model";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -39,8 +40,9 @@ export type MoveProgress =
 /**
  * The move while it runs, where a person is looking: the Overview's settings
  * card and the Local row's note. `Moving this computer's settings to
- * Personal · <n> of <m> items applied · Details` (no count while it has
- * registered no item); once it stalls or fails,
+ * <where it runs> · <n> of <m> items applied · Details` (no count while it has
+ * registered no item, and no destination unless the status names it).
+ * Once it stalls or fails,
  * `Moving stopped: <reason>. <n> items left. · Retry · Export diagnostics`.
  * Retry starts the move again (`environment.setup.retry`), which applies
  * nothing twice.
@@ -49,12 +51,22 @@ export function MoveProgressLine(
   props: OverviewCardLineProps & { readonly progress: MoveProgress },
 ): ReactNode {
   const { progress, ...lineProps } = props;
+  const destination = statusDestination(lineProps.status);
   if (progress.kind === "moving") {
     return (
       <div className="flex flex-wrap items-center gap-1">
-        <p data-testid="host-settings-card-progress">
-          {moveProgressText(progress.applied, progress.total)}
-        </p>
+        {destination === null ? null : (
+          <p data-testid="host-settings-card-progress">
+            {moveProgressText(progress.applied, progress.total, destination)}
+          </p>
+        )}
+        {destination === null &&
+        lineProps.status.moveDestination?.kind !== "local" &&
+        progress.total > 0 ? (
+          <span>
+            {`Moving settings · ${String(progress.applied)} of ${String(progress.total)} items applied`}
+          </span>
+        ) : null}
         <OverviewCardDetailsLine {...lineProps} />
       </div>
     );

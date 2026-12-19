@@ -27,6 +27,24 @@ import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
+export function HostOverviewComputerInventory(props: {
+  readonly binding: EnvironmentHostBinding;
+}): ReactNode {
+  return (
+    <EnvironmentInventory
+      key={JSON.stringify([
+        props.binding.hostId,
+        props.binding.environment.environmentId,
+        props.binding.environment.ownerId,
+        "sharingGeneration" in props.binding
+          ? props.binding.sharingGeneration
+          : null,
+      ])}
+      binding={props.binding}
+    />
+  );
+}
+
 export function HostOverviewSecretsTab(
   props:
     | {
@@ -43,17 +61,7 @@ export function HostOverviewSecretsTab(
           sandbox={props.sandbox}
         />
       ) : (
-        <EnvironmentInventory
-          key={JSON.stringify([
-            props.binding.hostId,
-            props.binding.environment.environmentId,
-            props.binding.environment.ownerId,
-            "sharingGeneration" in props.binding
-              ? props.binding.sharingGeneration
-              : null,
-          ])}
-          binding={props.binding}
-        />
+        <HostOverviewComputerInventory binding={props.binding} />
       )}
     </HostOverviewTabSections>
   );

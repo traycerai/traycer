@@ -165,6 +165,16 @@ function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
     "startedBy" in value &&
     (typeof value.startedBy === "string" || value.startedBy === null)
   ) {
+    if (
+      "guard" in value &&
+      (value.guard === "offline" || value.guard === "idle")
+    ) {
+      return {
+        idleOnly: true,
+        startedBy: value.startedBy,
+        guard: value.guard,
+      };
+    }
     return { idleOnly: true, startedBy: value.startedBy };
   }
   return undefined;

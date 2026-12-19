@@ -1,3 +1,4 @@
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
   PERSONAL_PICK,
@@ -26,20 +27,55 @@ export function environmentPickFor(
 }
 
 /**
- * The person picks what Settings ▸ Skills shows: the page remembers it, and
- * the sidebar's Environment picker moves to its environment, so the sections
- * under it are that environment's.
+ * The cloud environment a sidebar pick shows on the Skills page, or `null` when
+ * the pick is unresolved, a Local computer (which shows local provider-folder
+ * skills instead of Personal's cloud store), or not yet resolved in the list.
+ */
+export function environmentShownBy(
+  sidebarPick: EnvironmentPick,
+  personalId: string | null,
+  environments: EnvironmentListResponseV11["environments"] | undefined,
+): SkillsPickEnvironment | null {
+  if (sidebarPick.kind === "unresolved" || sidebarPick.kind === "local") {
+    return null;
+  }
+  if (sidebarPick.kind === "team") {
+    const team = environments?.find(
+      (environment) =>
+        environment.ownerKind === "organization" &&
+        environment.environmentId === sidebarPick.environmentId,
+    );
+    return team === undefined
+      ? null
+      : {
+          environmentId: team.environmentId,
+          name: team.label,
+          personal: false,
+        };
+  }
+  return personalId === null
+    ? null
+    : { environmentId: personalId, name: "Personal", personal: true };
+}
+
+/**
+ * The person picks what Settings ▸ Skills shows within the active environment
+ * (the environment itself, or one of its tasks or bots). Picking inside Skills
+ * never switches the sidebar's active environment.
  */
 export function chooseSkillsPick(pick: SkillsPick): void {
+  useSkillsPickStore.getState().setPick(pick);
+}
+
+/**
+ * Opens Settings ▸ Skills on `pick`, from anywhere (a bot's settings, a chat
+ * card, the bell), switching the sidebar's active environment to match `pick`.
+ */
+export function openSkillsPage(pick: SkillsPick): void {
   useSkillsPickStore.getState().setPick(pick);
   useSettingsEnvironmentPickStore
     .getState()
     .setPick(environmentPickFor(pick.environment));
-}
-
-/** Opens Settings ▸ Skills on `pick`, from anywhere: a bot's settings, the bell. */
-export function openSkillsPage(pick: SkillsPick): void {
-  chooseSkillsPick(pick);
   navigateToSettingsSection("skills");
 }
 

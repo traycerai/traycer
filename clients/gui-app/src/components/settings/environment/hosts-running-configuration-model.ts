@@ -22,12 +22,6 @@ export interface RunningHost {
   readonly isThisComputer: boolean;
 }
 
-/** A name two or more running hosts share. */
-export interface HostNameCollision {
-  readonly hostName: string;
-  readonly hostIds: readonly string[];
-}
-
 export interface HostsRunningConfiguration {
   readonly hosts: readonly RunningHost[];
   /**
@@ -51,7 +45,6 @@ export interface HostsRunningConfiguration {
    * can understate the real total.
    */
   readonly thisComputerUnread: boolean;
-  readonly collisions: readonly HostNameCollision[];
   readonly retry: () => void;
 }
 
@@ -71,9 +64,10 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  * - every row of the configuration's host list, except, for Personal
  *   (`personal`), one with a Local row: its own settings are not in Personal
  *   yet, so it does not run Personal. That is known from the computer's own
- *   status (`localHostIds`), from the list (`hasLocalRow`, what the host last
- *   reported), or from a computer that has never reported to Personal: a
- *   computer reports only once its settings have moved. A Team's computer
+ *   status (`localHostIds`), or from the list (`hasLocalRow`). True keeps
+ *   the Local row and false does not. Only null falls back to a Personal
+ *   computer that has never reported: a computer reports only once its
+ *   settings have moved, and an older list does not say. A Team's computer
  *   that has not reported yet is still applying it;
  * - plus every computer this window reads that runs Personal by its own
  *   status (`runningByStatus`) and the list does not name, which is what
@@ -94,7 +88,6 @@ export function hostsRunningConfiguration(input: {
   readonly firsthand: readonly FirsthandHost[];
 }): {
   readonly hosts: readonly RunningHost[];
-  readonly collisions: readonly HostNameCollision[];
 } {
   const firsthandById = new Map(
     input.firsthand.map((host) => [host.hostId, host]),
@@ -128,8 +121,7 @@ export function hostsRunningConfiguration(input: {
       isThisComputer: host.isLocalMachine,
     }));
   const all = [...listed, ...unlisted];
-  const collisions = nameCollisions(all);
-  const colliding = new Set(collisions.map((entry) => entry.hostName));
+  const colliding = collidingHostNames(all);
   return {
     hosts: all.map((host) => ({
       ...host,
@@ -138,45 +130,24 @@ export function hostsRunningConfiguration(input: {
           ? `${host.hostName}${THIS_COMPUTER_SUFFIX}`
           : host.hostName,
     })),
-    collisions,
   };
 }
 
 export function keepsPersonalLocalRow(row: EnvironmentHostRecordV12): boolean {
-  return (
-    row.hasLocalRow === true ||
-    (row.kind === "personal" && row.lastReportedAt === null)
-  );
+  // An explicit answer wins. Null is a list that does not say, and only
+  // then is a Personal computer that never reported still on its Local row.
+  if (row.hasLocalRow !== null) return row.hasLocalRow;
+  return row.kind === "personal" && row.lastReportedAt === null;
 }
 
-function nameCollisions(
-  hosts: readonly Pick<RunningHost, "hostId" | "hostName">[],
-): HostNameCollision[] {
-  const byName = new Map<string, string[]>();
+function collidingHostNames(
+  hosts: readonly Pick<RunningHost, "hostName">[],
+): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const colliding = new Set<string>();
   for (const host of hosts) {
-    const ids = byName.get(host.hostName) ?? [];
-    ids.push(host.hostId);
-    byName.set(host.hostName, ids);
+    if (seen.has(host.hostName)) colliding.add(host.hostName);
+    else seen.add(host.hostName);
   }
-  return [...byName.entries()]
-    .filter(([, ids]) => ids.length > 1)
-    .map(([hostName, hostIds]) => ({ hostName, hostIds }));
-}
-
-const COUNT_WORDS = [
-  "Two",
-  "Three",
-  "Four",
-  "Five",
-  "Six",
-  "Seven",
-  "Eight",
-  "Nine",
-];
-
-/** `Two computers are named windows-test-machine`. */
-export function collisionLine(collision: HostNameCollision): string {
-  const count = collision.hostIds.length;
-  const word = COUNT_WORDS[count - 2] ?? String(count);
-  return `${word} computers are named ${collision.hostName}`;
+  return colliding;
 }
