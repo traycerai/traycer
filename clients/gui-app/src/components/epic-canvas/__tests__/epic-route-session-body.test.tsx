@@ -21,6 +21,7 @@ import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-sessio
 const useInitialChatHandoffMock = vi.hoisted(() => vi.fn());
 const useEpicRouteSynchronizationMock = vi.hoisted(() => vi.fn());
 const useEpicSyncChatRecordsMock = vi.hoisted(() => vi.fn());
+const useTaskSurfaceLookupsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/epic-canvas/hooks/use-initial-chat-handoff", () => ({
   useInitialChatHandoff: useInitialChatHandoffMock,
@@ -39,6 +40,11 @@ vi.mock(
 vi.mock("@/hooks/chats/use-epic-chat-records", () => ({
   useEpicSyncChatRecords: useEpicSyncChatRecordsMock,
   invalidateEpicChatRecords: () => undefined,
+}));
+
+vi.mock("@/hooks/chats/use-task-chat-lookups", () => ({
+  useTaskSurfaceLookups: useTaskSurfaceLookupsMock,
+  useTaskLookups: () => undefined,
 }));
 
 vi.mock("@/providers/epic-session-gate", () => ({
@@ -115,6 +121,7 @@ describe("<EpicRouteSessionBody />", () => {
     useInitialChatHandoffMock.mockReset();
     useEpicRouteSynchronizationMock.mockReset();
     useEpicSyncChatRecordsMock.mockReset();
+    useTaskSurfaceLookupsMock.mockReset();
     useEpicSyncChatRecordsMock.mockReturnValue(null);
   });
 
@@ -128,6 +135,8 @@ describe("<EpicRouteSessionBody />", () => {
     // the sidebar tree and every open tile of a background epic, which would
     // lose their swept chats again if it stopped while another tab is in front.
     expect(useEpicSyncChatRecordsMock).toHaveBeenCalledWith("epic-a");
+    // Beside the list: the tab's tiles are read whatever the active pane.
+    expect(useTaskSurfaceLookupsMock).toHaveBeenCalledWith("tab-a");
     expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
     // A staged sandbox's send started in this tab finishes in the background;
     // the modal is shown only for the active pane.

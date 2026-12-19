@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useChatViewPending } from "@/components/courier/use-courier-chat";
-import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
+import {
+  useTaskLookups,
+  useTaskSurfaceLookups,
+} from "@/hooks/chats/use-task-chat-lookups";
 import {
   classifiableChat,
   unresolvedTaskChatParent,
@@ -119,7 +122,7 @@ describe("the chats a tab of the task shows", () => {
 
     const view = renderHook(
       () => {
-        useTaskChatLookups(TAB_ID);
+        useTaskSurfaceLookups(TAB_ID);
         return {
           title: useEpicTabDisplayTitle(
             {
@@ -148,7 +151,7 @@ describe("the chats a tab of the task shows", () => {
 
   it("reads a chat opened mid-session once, and sends nothing more when the tab re-renders", async () => {
     serve(new Map([["opened-later", lookupRow("opened-later", {})]]));
-    const view = renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    const view = renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
 
     openTile(chatTile("opened-later", "host-1"));
     await waitFor(() => {
@@ -175,7 +178,7 @@ describe("the chats a tab of the task shows", () => {
         ],
       ]),
     );
-    const view = renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    const view = renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
     let paneId: string | null = null;
     act(() => {
       useEpicCanvasStore.getState().ensureEmptyPaneInTab(TAB_ID);
@@ -221,7 +224,7 @@ describe("the chats a tab of the task shows", () => {
       .getState()
       .openTileInTab(TAB_ID, chatTile("shared-id", "host-b"));
 
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
 
     await waitFor(() => {
       expect(host.requests).toEqual([["shared-id"]]);
@@ -238,7 +241,7 @@ describe("the chats a tab of the task shows", () => {
       .openTileInTab(TAB_ID, chatTile("pending-chat", "host-1"));
     const view = renderHook(
       () => {
-        useTaskChatLookups(TAB_ID);
+        useTaskSurfaceLookups(TAB_ID);
         return useChatViewPending("pending-chat", false);
       },
       { wrapper },
@@ -267,7 +270,7 @@ describe("the chats a tab of the task shows", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB_ID, chatTile("refused-chat", "host-1"));
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
     await waitFor(() => {
       expect(host.requests).toEqual([["refused-chat"]]);
     });
@@ -296,7 +299,7 @@ describe("the chats a tab of the task shows", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB_ID, chatTile("deleted-chat", "host-1"));
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
     await waitFor(() => {
       expect(releases).toHaveLength(1);
     });
@@ -353,7 +356,7 @@ describe("the chats a tab of the task shows", () => {
       .getState()
       .openTileInTab(TAB_ID, chatTile("a\nb", "host-1"));
 
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
 
     await waitFor(() => {
       expect(session.store.getState().chats.byId["a\nb"]).toBeDefined();
@@ -390,7 +393,7 @@ describe("the parents a held chat's role waits on", () => {
     });
     expect(unresolved()).toBe("archived-parent");
 
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(() => useTaskSurfaceLookups(TAB_ID), { wrapper });
 
     await waitFor(() => {
       expect(unresolved()).toBeNull();
@@ -417,7 +420,13 @@ describe("the parents a held chat's role waits on", () => {
     useEpicCanvasStore
       .getState()
       .openTileInTab(TAB_ID, chatTile("link-00", "host-1"));
-    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    renderHook(
+      () => {
+        useTaskSurfaceLookups(TAB_ID);
+        useTaskLookups(session.store);
+      },
+      { wrapper },
+    );
     await waitFor(() => {
       expect(host.requests).toHaveLength(9);
     });

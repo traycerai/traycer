@@ -712,6 +712,7 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: NO_RESET_LANES,
     }),
   },
+  "host.notifications.taskIndicatorChats": { ...LATEST_SCHEDULING, poll: null },
   "comments.listThreads": { ...LATEST_SCHEDULING, poll: null },
   // Updating a thread's status persists collaboration state.
   "comments.setThreadStatus": {

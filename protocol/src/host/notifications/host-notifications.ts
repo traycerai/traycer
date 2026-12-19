@@ -14,12 +14,20 @@ import {
 } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
 } as const;
 
 export const HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP = 500;
+
+/** At most this many chat ids in a `taskIndicatorChats` answer. */
+export const TASK_INDICATOR_CHATS_MAX_IDS = 50;
+/** At most this many UTF-8 bytes in one id: the task id asked about, or one chat id answered. */
+export const TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES = 1_024;
+/** At most this many UTF-8 bytes across every chat id in one answer. */
+export const TASK_INDICATOR_CHATS_MAX_TOTAL_UTF8_BYTES = 16_384;
 
 export const hostNotificationFilterSchemaV10 = lazySchema(() =>
   z.enum(["all", "unread"]),
@@ -2733,6 +2741,140 @@ export type HostNotificationsIndicatorStateResponse = z.infer<
   typeof hostNotificationsIndicatorStateResponseSchema
 >;
 
+/**
+ * Whether `value` can be a `taskIndicatorChats` id: nonempty, well-formed,
+ * and at most `TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES` UTF-8 bytes. A UTF-8
+ * encoding is never shorter than its string's UTF-16 length, so a longer
+ * string is refused before any byte is counted.
+ */
+function isTaskIndicatorId(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES &&
+    value.isWellFormed() &&
+    utf8ByteLength(value) <= TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES
+  );
+}
+
+const taskIndicatorIdSchema = lazySchema(() =>
+  z
+    .string()
+    .refine(
+      isTaskIndicatorId,
+      `an id is nonempty, well-formed and at most ${TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES} UTF-8 bytes`,
+    ),
+);
+
+/**
+ * The order of `taskIndicatorChats` ids: by code point, which is the order of
+ * their UTF-8 bytes and of SQLite's `BINARY` collation.
+ */
+function compareTaskIndicatorChatIds(left: string, right: string): number {
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const leftPoint = left.codePointAt(index) ?? 0;
+    const rightPoint = right.codePointAt(index) ?? 0;
+    if (leftPoint !== rightPoint) return leftPoint < rightPoint ? -1 : 1;
+    index += leftPoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+
+/**
+ * Valid ids, distinct and in order, whose UTF-8 bytes together fit the
+ * answer. Each id is checked again before its bytes are counted: a failed
+ * per-id refinement does not stop this list check from running, and an
+ * oversized id must not be encoded.
+ */
+function isTaskIndicatorChatIdList(chatIds: readonly string[]): boolean {
+  let total = 0;
+  let previous: string | null = null;
+  for (const chatId of chatIds) {
+    if (!isTaskIndicatorId(chatId)) return false;
+    if (previous !== null && compareTaskIndicatorChatIds(previous, chatId) >= 0)
+      return false;
+    total += utf8ByteLength(chatId);
+    previous = chatId;
+  }
+  return total <= TASK_INDICATOR_CHATS_MAX_TOTAL_UTF8_BYTES;
+}
+
+/**
+ * `taskIndicatorChats@1.0` asks about one task. The answer concerns only that
+ * task, the authenticated caller and the answering host's own notifications.
+ */
+export const hostNotificationsTaskIndicatorChatsRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: taskIndicatorIdSchema,
+  }),
+);
+export type HostNotificationsTaskIndicatorChatsRequest = z.infer<
+  typeof hostNotificationsTaskIndicatorChatsRequestSchema
+>;
+
+/**
+ * The task's chats whose notifications would light the caller's Activity: an
+ * unresolved approval or interview, read or not; an unread failure that still
+ * counts after supersession; or a fork notice the caller holds. A completion
+ * alone lights none. The ids are hints for a reader that checks each chat's
+ * visibility and current state itself.
+ *
+ * - `chats`: every such id on this host, distinct and in code point order;
+ *   `[]` says there is none.
+ * - `overflow`: the whole set cannot be sent within `TASK_INDICATOR_CHATS_MAX_IDS`
+ *   ids, `TASK_INDICATOR_CHATS_MAX_ID_UTF8_BYTES` per well-formed id and
+ *   `TASK_INDICATOR_CHATS_MAX_TOTAL_UTF8_BYTES` in total. No id comes with it.
+ *
+ * The id count is checked before any id is read, and an id's length before
+ * its bytes are counted, so a long list or a long id costs nothing to refuse.
+ */
+export const hostNotificationsTaskIndicatorChatsResponseSchema = lazySchema(
+  () =>
+    z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("chats"),
+        chatIds: z
+          .custom<readonly unknown[]>(
+            (value) =>
+              Array.isArray(value) &&
+              value.length <= TASK_INDICATOR_CHATS_MAX_IDS,
+            `at most ${TASK_INDICATOR_CHATS_MAX_IDS} chat ids`,
+          )
+          .pipe(z.array(taskIndicatorIdSchema))
+          .refine(
+            isTaskIndicatorChatIdList,
+            `chat ids are distinct, in code point order and at most ${TASK_INDICATOR_CHATS_MAX_TOTAL_UTF8_BYTES} UTF-8 bytes together`,
+          ),
+      }),
+      z.strictObject({ kind: z.literal("overflow") }),
+    ]),
+);
+export type HostNotificationsTaskIndicatorChatsResponse = z.infer<
+  typeof hostNotificationsTaskIndicatorChatsResponseSchema
+>;
+
+/**
+ * The answer for `chatIds`, every id the host found for the task: the distinct
+ * ids in order, or `overflow` when they cannot all be sent.
+ */
+export function taskIndicatorChatsAnswer(
+  chatIds: Iterable<string>,
+): HostNotificationsTaskIndicatorChatsResponse {
+  const distinct = new Set<string>();
+  for (const chatId of chatIds) {
+    // Refused as it is read, so the sort below never compares a long id.
+    if (!isTaskIndicatorId(chatId)) return { kind: "overflow" };
+    distinct.add(chatId);
+    if (distinct.size > TASK_INDICATOR_CHATS_MAX_IDS) {
+      return { kind: "overflow" };
+    }
+  }
+  const ordered = [...distinct].sort(compareTaskIndicatorChatIds);
+  return isTaskIndicatorChatIdList(ordered)
+    ? { kind: "chats", chatIds: ordered }
+    : { kind: "overflow" };
+}
+
 export const hostNotificationsListV10 = defineRpcContract({
   method: "host.notifications.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -4219,6 +4361,13 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
  */
 export const hostNotificationsIndicatorState =
   hostNotificationsIndicatorStateV12;
+
+export const hostNotificationsTaskIndicatorChatsV10 = defineRpcContract({
+  method: "host.notifications.taskIndicatorChats",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostNotificationsTaskIndicatorChatsRequestSchema,
+  responseSchema: hostNotificationsTaskIndicatorChatsResponseSchema,
+});
 
 /**
  * A v1.0 peer predates fork indicators. Default the new pending-class flag to

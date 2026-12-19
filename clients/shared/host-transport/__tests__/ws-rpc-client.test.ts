@@ -4951,7 +4951,11 @@ describe("WsRpcClient", () => {
     expect(sockets[0].socket.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
-  it("rejects sandbox setup against the released floor without dispatching", async () => {
+  async function expectUnsupportedAgainstReleasedFloor(
+    call: (
+      client: BoundWsRpcClient<typeof hostRpcRegistry>,
+    ) => Promise<unknown>,
+  ): Promise<void> {
     const { manifest: releasedFloorManifest } = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
@@ -4974,11 +4978,7 @@ describe("WsRpcClient", () => {
       authorityForBearer(ctx.credentials),
     );
 
-    const pending = client.request("sandboxSetup.recordTaskStarted", {
-      epicId: "epic-1",
-      setupEpicId: "setup-epic-1",
-      repository: { owner: "traycerai", repo: "traycer" },
-    });
+    const pending = call(client);
     await flush();
     sockets[0].socket.fireOpen();
     await flush();
@@ -4995,6 +4995,24 @@ describe("WsRpcClient", () => {
       );
     });
     expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain("request");
+  }
+
+  it("rejects sandbox setup against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request("sandboxSetup.recordTaskStarted", {
+        epicId: "epic-1",
+        setupEpicId: "setup-epic-1",
+        repository: { owner: "traycerai", repo: "traycer" },
+      }),
+    );
+  });
+
+  it("rejects task indicator chats against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request("host.notifications.taskIndicatorChats", {
+        epicId: "epic-1",
+      }),
+    );
   });
 
   describe("fallback degrade version anchoring", () => {
