@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { KnownHostSessionsList } from "@/components/host/host-restart-sessions";
 import {
@@ -63,6 +64,7 @@ import {
   sandboxRetentionIsWithdrawn,
   sandboxSessionPills,
   sandboxSessionsLine,
+  sandboxVisibleName,
   type SandboxPageConfiguration,
   type SandboxPeriodDraft,
   type SandboxPeriodUnit,
@@ -96,6 +98,11 @@ interface SandboxDialogProps {
   readonly sandbox: SandboxSummary;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+}
+
+interface SandboxNamedDialogProps extends SandboxDialogProps {
+  /** The name the surface shows the sandbox by; the confirmation names it. */
+  readonly name: string;
 }
 
 /**
@@ -189,11 +196,15 @@ export function SandboxSessionsBlock(props: {
 
 // ── Suspend and Stop ────────────────────────────────────────────────────────
 
+const VERB_SESSIONS_CAPTION =
+  "Known running agents and Task terminals. Other sessions may also keep this sandbox awake.";
+
 function VerbConfirmDialog(
-  props: SandboxDialogProps & {
+  props: SandboxNamedDialogProps & {
     readonly verb: "suspend" | "stop";
     readonly title: string;
     readonly outcome: string;
+    readonly caption: string;
     readonly actionLabel: string;
   },
 ): ReactNode {
@@ -221,7 +232,7 @@ function VerbConfirmDialog(
         </DialogHeader>
         <SandboxSessionsBlock
           report={report}
-          caption="Known running agents and Task terminals. Other sessions may also keep this sandbox awake."
+          caption={props.caption}
           countLine
           hostId={props.sandbox.hostId}
           onNavigate={() => props.onOpenChange(false)}
@@ -245,11 +256,7 @@ function VerbConfirmDialog(
               props.onOpenChange(false);
               verb.mutate(props.verb, {
                 onSuccess: (outcome) => {
-                  toastSandboxVerbOutcome(
-                    props.verb,
-                    outcome,
-                    props.sandbox.displayName,
-                  );
+                  toastSandboxVerbOutcome(props.verb, outcome, props.name);
                 },
               });
             }}
@@ -283,15 +290,33 @@ export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   return (
     <VerbConfirmDialog
       {...props}
+      name={props.sandbox.displayName}
       verb="suspend"
       title={`Suspend ${props.sandbox.displayName}?`}
       outcome={outcome}
+      caption={VERB_SESSIONS_CAPTION}
       actionLabel="Suspend"
     />
   );
 }
 
-export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
+export function SandboxStopDialog(props: SandboxNamedDialogProps): ReactNode {
+  if (props.sandbox.kind === "automation") {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        verb="stop"
+        title={`Stop ${props.name}?`}
+        outcome="Running shells stop. Files are kept. The next shell starts it again."
+        caption="Other shells may also be running."
+        actionLabel="Stop"
+      />
+    );
+  }
+  return <SandboxVmStopDialog {...props} />;
+}
+
+function SandboxVmStopDialog(props: SandboxNamedDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const now = useSampledNow();
   const storage = storageCredits(configuration);
@@ -306,7 +331,7 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
     <VerbConfirmDialog
       {...props}
       verb="stop"
-      title={`Stop ${props.sandbox.displayName}?`}
+      title={`Stop ${props.name}?`}
       outcome={[
         "Finish or stop running agent turns and shells before stopping. Start boots the sandbox again.",
         storage === null
@@ -316,6 +341,7 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
       ]
         .filter((part): part is string => part !== null)
         .join(" ")}
+      caption={VERB_SESSIONS_CAPTION}
       actionLabel="Stop"
     />
   );
@@ -323,8 +349,65 @@ export function SandboxStopDialog(props: SandboxDialogProps): ReactNode {
 
 // ── Destroy ─────────────────────────────────────────────────────────────────
 
+/**
+ * The sessions sentence, and on a pod that may be running the shells it
+ * ends: the host's session list counts terminals, not a pod's shells.
+ */
+function destroyWarning(
+  sandbox: SandboxSummary,
+  report: SandboxSessionReport,
+  runsNothing: boolean,
+): string {
+  const sessions = sandboxDestroySessionsSentence(report, runsNothing);
+  if (sandbox.kind !== "automation" || runsNothing) return sessions;
+  const shells = "Destroying this pod ends any running shells.";
+  return report.kind === "live" && report.count > 0
+    ? `${sessions} ${shells}`
+    : shells;
+}
+
+/** A state with no process left to end. */
+function restsWithNothing(state: HostSandboxState): boolean {
+  return state === "stopped" || state === "released" || state === "failed";
+}
+
+/**
+ * What the Destroy dialog may say runs on the sandbox. A pod runs when its
+ * row or the host registry says awake, and runs nothing only when both say
+ * it rests: a registry that is starting or resuming it, or has no answer,
+ * makes no claim that nothing runs. A sandbox mid-destroy keeps the sentence
+ * it opened with.
+ */
+function destroyRunState(
+  sandbox: SandboxSummary,
+  hostState: HostSandboxState | null | undefined,
+): { readonly awake: boolean; readonly runsNothing: boolean } {
+  if (sandbox.kind !== "automation" || hostState === undefined) {
+    return {
+      awake: sandbox.state === "awake",
+      runsNothing: restsWithNothing(sandbox.state),
+    };
+  }
+  const awake = sandbox.state === "awake" || hostState === "awake";
+  return {
+    awake,
+    runsNothing:
+      !awake &&
+      restsWithNothing(sandbox.state) &&
+      hostState !== null &&
+      restsWithNothing(hostState),
+  };
+}
+
 export function SandboxDestroyDialog(
-  props: SandboxDialogProps & {
+  props: SandboxNamedDialogProps & {
+    /**
+     * The host registry's state, which can see a pod wake before its summary
+     * does; `null` while the registry has no answer. Every surface that
+     * offers a pod's Destroy passes it; `undefined` only where no pod's
+     * Destroy is offered.
+     */
+    readonly hostState: HostSandboxState | null | undefined;
     /** Called once the sandbox is gone, for a surface the row leaves. */
     readonly onDestroyed: (() => void) | null;
   },
@@ -339,20 +422,29 @@ export function SandboxDestroyDialog(
   }
   const destroy = useSandboxDestroy(props.sandbox);
   const operation = useSandboxOperation(props.sandbox.id);
-  const report = useDialogSessions(props.sandbox, props.open);
-  const name = props.sandbox.displayName;
-  const reason = sandboxTypedNameReason(typed, name);
-  // A stopped or failed sandbox has no process left to end; one mid-destroy
-  // keeps the sentence it opened with.
-  const runsNothing =
-    props.sandbox.state === "stopped" || props.sandbox.state === "failed";
+  const pod = props.sandbox.kind === "automation";
+  const { awake, runsNothing } = destroyRunState(
+    props.sandbox,
+    props.hostState,
+  );
+  const report = useSandboxSessionReport(
+    props.sandbox.hostId,
+    props.open && awake,
+  ).report;
+  // A pod's typed confirmation reads as the label renders, and a blank label
+  // never confirms.
+  const name = pod ? sandboxVisibleName(props.name) : props.name;
+  const reason =
+    pod && name.length === 0
+      ? ""
+      : sandboxTypedNameReason(pod ? sandboxVisibleName(typed) : typed, name);
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}
-      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
+      description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}

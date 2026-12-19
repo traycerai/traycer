@@ -25,6 +25,7 @@ import type {
   SandboxPod,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
@@ -32,6 +33,7 @@ import {
   type SandboxCreateSubmit,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   readStagedSandbox,
@@ -66,6 +68,7 @@ const createMutateAsync = vi.hoisted(() =>
   vi.fn<(variables: SandboxCreateSubmit) => Promise<SandboxCreateAccepted>>(),
 );
 const destroyMutate = vi.hoisted(() => vi.fn());
+const verbMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
 const automation = vi.hoisted(() => ({
@@ -126,11 +129,17 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: () => mutation(),
+  useSandboxVerb: () => ({ mutate: verbMutate, isPending: false }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
-  useSandboxDestroy: () => ({ mutate: destroyMutate, isPending: false }),
-}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-destroy-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-destroy-mutation")
+    >()),
+    useSandboxDestroy: () => ({ mutate: destroyMutate, isPending: false }),
+  }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
   useSandboxPatch: () => mutation(),
 }));
@@ -193,14 +202,33 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 // Keep the confirmation boundary observable without invoking its mutation.
 vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
-  SandboxDestroyDialog: ({ open }: { readonly open: boolean }) =>
+  SandboxDestroyDialog: ({
+    open,
+    name,
+  }: {
+    readonly open: boolean;
+    readonly name: string;
+  }) =>
     open ? (
-      <div role="alertdialog" aria-label="Destroy sandbox confirmation" />
+      <div role="alertdialog" aria-label="Destroy sandbox confirmation">
+        Destroy {name}?
+      </div>
     ) : null,
   SandboxIdleSettingsDialog: () => null,
   SandboxKeepDialog: () => null,
   SandboxRenameDialog: () => null,
-  SandboxStopDialog: () => null,
+  SandboxStopDialog: ({
+    open,
+    name,
+  }: {
+    readonly open: boolean;
+    readonly name: string;
+  }) =>
+    open ? (
+      <div role="alertdialog" aria-label="Stop sandbox confirmation">
+        Stop {name}?
+      </div>
+    ) : null,
   SandboxSuspendDialog: () => null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -273,6 +301,7 @@ beforeEach(() => {
   createMutateAsync.mockReset();
   createMutateAsync.mockImplementation(() => new Promise(() => undefined));
   destroyMutate.mockClear();
+  verbMutate.mockClear();
   settings.retry.mockReset();
   settings.legacy.mockReset();
   settings.retrySupported.value = false;
@@ -345,6 +374,7 @@ describe("<SandboxRowActions />", () => {
       state: "suspending",
     });
     const props = {
+      pod: null,
       configuration: { kind: "personal" } as const,
       credits: { kind: "personal" } as const,
       unreachable: false,
@@ -386,6 +416,7 @@ describe("<SandboxRowActions />", () => {
     });
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
           hostId: "host-build",
@@ -466,6 +497,7 @@ describe("<SandboxRowActions />", () => {
       });
       renderRow(
         <SandboxRowActions
+          pod={null}
           summary={sandboxSummaryFixture({
             id: selectedSandboxId,
             hostId: selectedHostId,
@@ -517,6 +549,7 @@ describe("<SandboxRowActions />", () => {
   it("stages a suspended sandbox to resume when a row opens it there, so the first send wakes it", async () => {
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
           hostId: "host-build",
@@ -563,6 +596,7 @@ describe("<SandboxRowActions />", () => {
       useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
       renderRow(
         <SandboxRowActions
+          pod={null}
           summary={sandboxSummaryFixture({
             id: "sbx-build",
             hostId: "host-build",
@@ -595,6 +629,7 @@ describe("<SandboxRowActions />", () => {
     useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
           hostId: "host-build",
@@ -646,6 +681,7 @@ describe("<SandboxRowActions />", () => {
     store.report(SURFACE, { ownerId: "draft-1", sendTaken: true });
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
           hostId: "host-build",
@@ -685,6 +721,7 @@ describe("<SandboxRowActions />", () => {
     async ({ period, sent }) => {
       renderRow(
         <SandboxRowActions
+          pod={null}
           summary={sandboxSummaryFixture({
             state: "failed",
             destroyAfterRestingMinutes: period,
@@ -732,6 +769,7 @@ describe("<SandboxRowActions />", () => {
     const summary = sandboxSummaryFixture({ state: "failed" });
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={summary}
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
@@ -885,6 +923,7 @@ describe("<SandboxRowActions />", () => {
       renderRowIn(
         client,
         <SandboxRowActions
+          pod={null}
           summary={summary}
           configuration={configuration}
           credits={configuration}
@@ -1362,6 +1401,7 @@ describe("<SandboxRowActions />", () => {
       .setSelection(SURFACE, "host-composer");
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
           hostId: "host-build",
@@ -1401,6 +1441,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
   ): void {
     renderRow(
       <SandboxRowActions
+        pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-failed",
           hostId: "host-failed",
@@ -1666,6 +1707,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     it("keeps Stop as the primary of an unreachable awake sandbox", () => {
       renderRow(
         <SandboxRowActions
+          pod={null}
           summary={sandboxSummaryFixture({
             id: "sbx-unreachable",
             hostId: "host-failed",
@@ -1683,5 +1725,129 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
 
       expect(screen.getByTestId("sandbox-row-stop")).toBeTruthy();
     });
+  });
+});
+
+describe("<SandboxRowActions /> a team pod's row", () => {
+  const TEAM = {
+    kind: "team",
+    teamId: "team-acme",
+    teamName: "Acme",
+    environmentId: "env-acme",
+  } as const;
+  const LABEL = "Auto (Pod 2)";
+
+  function pod(state: SandboxSummary["state"]): SandboxSummary {
+    return sandboxSummaryFixture({
+      id: "sbx-pod",
+      displayName: "Auto",
+      kind: "automation",
+      state,
+      environmentId: "env-acme",
+    });
+  }
+
+  function renderPod(
+    client: QueryClient,
+    summary: SandboxSummary,
+    rowPod: SandboxRowPod,
+  ): void {
+    renderRowIn(
+      client,
+      <SandboxRowActions
+        summary={summary}
+        pod={rowPod}
+        configuration={TEAM}
+        credits={TEAM}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        settingsFailed={false}
+      />,
+    );
+  }
+
+  async function menuItems(name: string): Promise<readonly string[]> {
+    await userEvent.click(
+      screen.getByRole("button", { name: `More actions for ${name}` }),
+    );
+    return (await screen.findAllByRole("menuitem")).map(
+      (item) => item.textContent,
+    );
+  }
+
+  it("offers Rename, Stop and Destroy on an awake pod, headed by its label, with no Resume or Suspend", async () => {
+    renderPod(new QueryClient(), pod("awake"), {
+      name: LABEL,
+      lifecycle: true,
+    });
+    expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
+    expect(
+      within(screen.getByTestId("sandbox-row-menu-content")).getByText(LABEL),
+    ).toBeTruthy();
+  });
+
+  it("offers Rename, Start and Destroy on a released pod", async () => {
+    renderPod(new QueryClient(), pod("released"), {
+      name: LABEL,
+      lifecycle: true,
+    });
+    expect(await menuItems(LABEL)).toEqual(["Rename", "Start", "Destroy"]);
+  });
+
+  it("offers a pod only Rename without lifecycle access", () => {
+    renderPod(new QueryClient(), pod("awake"), {
+      name: LABEL,
+      lifecycle: false,
+    });
+    expect(
+      screen.getByRole("button", { name: `Rename ${LABEL}` }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^More actions for/ }),
+    ).toBeNull();
+  });
+
+  it("shows no notice and no Retry for a Destroy that failed elsewhere while this row does not offer Destroy", async () => {
+    const client = new QueryClient();
+    await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
+    renderPod(client, pod("awake"), { name: LABEL, lifecycle: false });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("reopens the Destroy confirmation, naming the label, on Retry of a failed Destroy, and sends nothing", async () => {
+    const client = new QueryClient();
+    await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
+    renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("alertdialog").textContent).toBe(
+      "Destroy Auto (Pod 2)?",
+    );
+    expect(destroyMutate).not.toHaveBeenCalled();
+    expect(verbMutate).not.toHaveBeenCalled();
+  });
+
+  it("reopens the Stop confirmation, naming the label, on Retry of a failed Stop, and sends nothing", async () => {
+    const client = new QueryClient();
+    await leaveFailedSandboxOperation(client, "sbx-pod", "stop", "u1");
+    renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("alertdialog").textContent).toBe(
+      "Stop Auto (Pod 2)?",
+    );
+    expect(verbMutate).not.toHaveBeenCalled();
+    expect(destroyMutate).not.toHaveBeenCalled();
+  });
+
+  it("names the label in the More button, the menu and the Destroy confirmation", async () => {
+    renderPod(new QueryClient(), pod("awake"), {
+      name: LABEL,
+      lifecycle: true,
+    });
+    await menuItems(LABEL);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    expect(screen.getByRole("alertdialog").textContent).toBe(
+      "Destroy Auto (Pod 2)?",
+    );
   });
 });

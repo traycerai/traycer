@@ -15,7 +15,10 @@ import type {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
-import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  SandboxDestroyDialog,
+  SandboxStopDialog,
+} from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
@@ -56,6 +59,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
+  sandboxRetryConfirmation,
   type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -1131,6 +1135,7 @@ export function SandboxHeaderActions(props: {
   }
   return (
     <SandboxHeaderActionSet
+      key={summary.id}
       summary={summary}
       sandbox={props.sandbox}
       onDestroyed={props.onDestroyed}
@@ -1147,6 +1152,21 @@ function headerPendingVerb(
   return pendingVerb === "resume" && !actions.includes("resume")
     ? null
     : pendingVerb;
+}
+
+type HeaderDialog = "stop" | "destroy";
+
+/**
+ * The header's open confirmation. It closes once the header stops offering
+ * what it confirms, as the Settings row's does. Cleared during render, not
+ * masked, so an action that comes back never reopens it.
+ */
+function useHeaderDialog(
+  actions: readonly SandboxCardAction[],
+): readonly [HeaderDialog | null, (dialog: HeaderDialog | null) => void] {
+  const [dialog, setDialog] = useState<HeaderDialog | null>(null);
+  if (dialog !== null && !actions.includes(dialog)) setDialog(null);
+  return [dialog, setDialog];
 }
 
 function SandboxHeaderActionSet(props: {
@@ -1166,6 +1186,7 @@ function SandboxHeaderActionSet(props: {
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(
+    summary.kind,
     useSandboxOperation(summary.id),
     (action) => actions.includes(action),
   );
@@ -1173,7 +1194,7 @@ function SandboxHeaderActionSet(props: {
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [dialog, setDialog] = useHeaderDialog(actions);
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1186,8 +1207,12 @@ function SandboxHeaderActionSet(props: {
   );
   const primary = repair ? null : sandboxHeaderPrimaryAction(actions);
   const run = (action: SandboxCardAction): void => {
-    if (action === "destroy") {
-      setConfirmOpen(true);
+    // A pod's Stop ends its running shells, so it asks first.
+    if (
+      action === "destroy" ||
+      (action === "stop" && summary.kind === "automation")
+    ) {
+      setDialog(action);
       return;
     }
     verb.mutate(action, {
@@ -1284,7 +1309,9 @@ function SandboxHeaderActionSet(props: {
         operation={operation}
         busy={pendingVerb !== null}
         onRetry={(pressed) => {
-          if (pressed === "destroy")
+          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
+          if (confirmation !== null) setDialog(confirmation);
+          else if (pressed === "destroy")
             destroy.mutate(
               operation?.kind === "failed"
                 ? operation.destroyRequest
@@ -1302,10 +1329,20 @@ function SandboxHeaderActionSet(props: {
             });
         }}
       />
+      {dialog === "stop" ? (
+        <SandboxStopDialog
+          sandbox={summary}
+          name={summary.displayName}
+          open
+          onOpenChange={(open) => setDialog(open ? "stop" : null)}
+        />
+      ) : null}
       <SandboxDestroyDialog
         sandbox={summary}
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
+        name={summary.displayName}
+        hostState={sandbox.registryState}
+        open={dialog === "destroy"}
+        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={props.onDestroyed}
       />
     </>

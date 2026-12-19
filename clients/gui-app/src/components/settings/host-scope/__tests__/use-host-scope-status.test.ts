@@ -253,6 +253,7 @@ describe("sandboxSummariesUnread", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: hasSummary
           ? sandboxSummaryFixture({ hostId: "sbx-host" })
@@ -316,6 +317,7 @@ describe("sandboxSummariesPending", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: hasSummary
           ? sandboxSummaryFixture({ hostId: "sbx-host" })

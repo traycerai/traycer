@@ -42,6 +42,7 @@ function sandboxOption(input: {
     item: input.owner === undefined ? item : { ...item, owner: input.owner },
     sandbox: {
       state,
+      registryState: state,
       frozen: input.frozen ?? false,
       summary,
       teamOwned: input.owner?.kind === "team",

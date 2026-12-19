@@ -1670,6 +1670,7 @@ describe("the chat chip is the composer's picker", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         ownerKind: "user",
         teamOwned: false,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   SandboxCost,
   SandboxOperation,
+  SandboxPod,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -33,6 +34,8 @@ import {
   sandboxRowActions,
   sandboxRowShapeAndCostLine,
   sandboxRowMatches,
+  sandboxPodLabels,
+  sandboxVisibleName,
   sandboxSessionsLine,
   sandboxSupportReferenceLine,
   type SandboxRowAction,
@@ -1635,5 +1638,98 @@ describe("a row's credits are not the page's", () => {
     expect(sandboxRowShapeAndCostLine(priced, null)).toBe(
       "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake",
     );
+  });
+});
+
+describe("team pod names", () => {
+  const ENV = "env_team";
+  function pod(id: string, displayName: string): SandboxSummary {
+    return sandboxSummaryFixture({
+      id,
+      displayName,
+      kind: "automation",
+      environmentId: ENV,
+    });
+  }
+  function slot(sandbox: SandboxSummary, ordinal: number): SandboxPod {
+    return { sandbox, ordinal, liveShells: 0, headroom: 4 };
+  }
+
+  it("collapses whitespace the way a label renders", () => {
+    expect(sandboxVisibleName("  Night \t  shift  ")).toBe("Night shift");
+  });
+
+  it("numbers pods by their slot in the environment's list, keeping gaps", () => {
+    const first = pod("pod-a-aaaaaa", "Automations");
+    const third = pod("pod-b-bbbbbb", "Automations");
+    const labels = sandboxPodLabels(
+      [first, third],
+      [slot(first, 0), slot(third, 2)],
+    );
+    expect(labels.get(first.id)).toBe("Automations (Pod 1)");
+    expect(labels.get(third.id)).toBe("Automations (Pod 3)");
+  });
+
+  it("gives a pod its name alone while the pod list does not name it, and no ordinary row a label", () => {
+    const only = pod("pod-a-aaaaaa", "Automations");
+    const ordinary = sandboxSummaryFixture({ id: "sbx_o", displayName: "box" });
+    const labels = sandboxPodLabels([only, ordinary], null);
+    expect(labels.get(only.id)).toBe("Automations");
+    expect(labels.has(ordinary.id)).toBe(false);
+  });
+
+  it("ends a pod's label by its id when an ordinary row already reads as it", () => {
+    const only = pod("pod-a-111111", "Auto");
+    const ordinary = sandboxSummaryFixture({
+      id: "sbx_o",
+      displayName: "Auto (Pod 1)",
+    });
+    const labels = sandboxPodLabels([only, ordinary], [slot(only, 0)]);
+    expect(labels.get(only.id)).toBe("Auto (Pod ending in 111111)");
+    expect(labels.has(ordinary.id)).toBe(false);
+  });
+
+  it("lengthens the id endings of two unnumbered pods of one name until they differ", () => {
+    const one = pod("pod_1_zzzzzz", "Auto");
+    const two = pod("pod_2_zzzzzz", "Auto");
+    const labels = sandboxPodLabels([one, two], null);
+    expect(labels.get(one.id)).toBe("Auto (Pod ending in 1_zzzzzz)");
+    expect(labels.get(two.id)).toBe("Auto (Pod ending in 2_zzzzzz)");
+  });
+
+  it("copies a pod's ending label with (2) when another row already reads as it", () => {
+    const only = pod("pod-a-111111", "Auto");
+    const sameName = sandboxSummaryFixture({
+      id: "sbx_o1",
+      displayName: "Auto",
+    });
+    const reserved = sandboxSummaryFixture({
+      id: "sbx_o2",
+      displayName: "Auto (Pod ending in 111111)",
+    });
+    const labels = sandboxPodLabels([only, sameName, reserved], null);
+    expect(labels.get(only.id)).toBe("Auto (Pod ending in 111111) (2)");
+  });
+
+  it("keeps a numbered label against an unnumbered pod named the same", () => {
+    const numbered = pod("pod-a-aaaaaa", "Auto");
+    const plain = pod("pod-b-bbbbbb", "Auto (Pod 2)");
+    const labels = sandboxPodLabels([numbered, plain], [slot(numbered, 1)]);
+    expect(labels.get(numbered.id)).toBe("Auto (Pod 2)");
+    expect(labels.get(plain.id)).toBe("Auto (Pod 2) (Pod ending in bbbbbb)");
+  });
+
+  it("searches a pod by its name as it renders, and an ordinary row by what was typed", () => {
+    const search = { ...SANDBOX_ROW_FILTER_NONE, search: " night   shift " };
+    expect(sandboxRowMatches(pod("pod-a", "Night shift"), search, null)).toBe(
+      true,
+    );
+    expect(
+      sandboxRowMatches(
+        sandboxSummaryFixture({ displayName: "Night shift" }),
+        search,
+        null,
+      ),
+    ).toBe(false);
   });
 });

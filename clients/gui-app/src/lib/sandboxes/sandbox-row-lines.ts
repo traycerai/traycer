@@ -12,6 +12,7 @@ import {
   sandboxSupportReference,
   type SandboxCost,
   type SandboxMember,
+  type SandboxPod,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -217,6 +218,111 @@ function rowStarter(
     : "others";
 }
 
+/** A plain-text label as it renders: whitespace collapses. */
+export function sandboxVisibleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+/** A team pod's row in its team's list. */
+export interface SandboxRowPod {
+  /** The pod's label in the list, which every confirmation names. */
+  readonly name: string;
+  /** The viewer may stop, start and destroy it; the server still decides. */
+  readonly lifecycle: boolean;
+}
+
+/** The name a Settings row shows: a team pod's label, else its own name. */
+export function sandboxRowName(
+  summary: SandboxSummary,
+  pod: SandboxRowPod | null,
+): string {
+  return pod === null ? summary.displayName : pod.name;
+}
+
+interface PodLabelEntry {
+  readonly row: SandboxSummary;
+  /** The row's own name as it renders. */
+  readonly name: string;
+  readonly label: string;
+  /** A pod whose slot the pod list names. */
+  readonly numbered: boolean;
+}
+
+/**
+ * Each team pod's label in its team's list, by sandbox id: `{name} (Pod n)`
+ * from its slot in the environment's pod list, gaps kept, or its name alone
+ * while the list does not name it. A label another row also reads as becomes
+ * `{name} (Pod ending in {id ending})`, the ending lengthened until the
+ * colliding ids differ, then ` (2)`… until no label in the whole list reads
+ * as it. A numbered label keeps its number against an unnumbered pod, which
+ * changes instead. Every other row keeps its own name.
+ */
+export function sandboxPodLabels(
+  rows: readonly SandboxSummary[],
+  pods: readonly SandboxPod[] | null,
+): ReadonlyMap<string, string> {
+  const entries = rows.map((row): PodLabelEntry => {
+    const name = sandboxVisibleName(row.displayName);
+    const slot =
+      row.kind === "automation"
+        ? pods?.find(
+            ({ sandbox }) =>
+              sandbox.id === row.id &&
+              sandbox.environmentId === row.environmentId,
+          )
+        : undefined;
+    return slot === undefined
+      ? { row, name, label: name, numbered: false }
+      : {
+          row,
+          name,
+          label: `${name} (Pod ${slot.ordinal + 1})`,
+          numbered: true,
+        };
+  });
+  const reserved = new Set(entries.map(({ label }) => label));
+  const labels = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.row.kind !== "automation") continue;
+    const peers = entries.filter(
+      (other) =>
+        other.row.id !== entry.row.id &&
+        (entry.numbered
+          ? other.label === entry.label &&
+            (other.row.kind !== "automation" || other.numbered)
+          : other.label === entry.label ||
+            (other.row.kind === "automation" && other.name === entry.label)),
+    );
+    if (peers.length === 0) {
+      labels.set(entry.row.id, entry.label);
+      continue;
+    }
+    const label = podEndingLabel(entry, peers, reserved);
+    reserved.add(label);
+    labels.set(entry.row.id, label);
+  }
+  return labels;
+}
+
+function podEndingLabel(
+  entry: PodLabelEntry,
+  peers: readonly PodLabelEntry[],
+  reserved: ReadonlySet<string>,
+): string {
+  const { id } = entry.row;
+  let length = 6;
+  while (
+    length < id.length &&
+    peers.some((other) => other.row.id.endsWith(id.slice(-length)))
+  )
+    length += 1;
+  const base = `${entry.name} (Pod ending in ${id.slice(-length)})`;
+  let label = base;
+  for (let copy = 2; reserved.has(label); copy += 1)
+    label = `${base} (${copy})`;
+  return label;
+}
+
 export function sandboxRowMatches(
   summary: SandboxSummary,
   filter: SandboxRowFilter,
@@ -234,7 +340,12 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  const term = filter.search.trim().toLowerCase();
+  // A pod's displayed label collapses whitespace, and search reads it so.
+  const search =
+    summary.kind === "automation"
+      ? sandboxVisibleName(filter.search)
+      : filter.search.trim();
+  const term = search.toLowerCase();
   if (term.length === 0) return true;
   return (
     summary.displayName.toLowerCase().includes(term) ||
