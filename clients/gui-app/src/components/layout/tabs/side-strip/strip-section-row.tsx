@@ -2,7 +2,10 @@ import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { SideTabLiveAgents } from "./agent-meter";
 import type { SideRowSection, SideTabRowStatus } from "./side-tab-row";
+import { withoutPillStates } from "./pill-owned-states";
 import { sideTabStatusOf } from "./side-tab-status";
+import type { TaskFailures } from "./task-failures";
+import type { NeedsYouReading } from "./task-needs-you-counts";
 import { SideTabStatusGlyph } from "./side-tab-status-glyph";
 import {
   NeedsYouDetail,
@@ -114,6 +117,10 @@ export function taskStatusOf(input: {
   readonly tabId: string;
   readonly indicator: NotificationIndicatorState;
   readonly agents: SideTabLiveAgents;
+  /** The row's amber reading; `null` for none. */
+  readonly needsYou: NeedsYouReading | null;
+  /** The row's one failure reading; `null` for none. */
+  readonly failed: TaskFailures | null;
   readonly activityStatus: EpicActivityStatus;
   readonly titleGenerating: boolean;
   /** The agents drawn under the row, which say their own states and waits. */
@@ -121,9 +128,13 @@ export function taskStatusOf(input: {
   readonly half: boolean;
 }): SideTabRowStatus | null {
   const { row, tabId } = input;
-  const indicator = input.indicator.unreadDone
+  const seen = input.indicator.unreadDone
     ? { ...input.indicator, unreadDone: false }
     : input.indicator;
+  // A plain row's pills own its requests and its unread failure, so its
+  // glyph and meter leave them out, and a late bit cannot outlive the pill.
+  const indicator =
+    row === null && !input.half ? withoutPillStates(seen) : seen;
   const glyph = (
     <SideTabStatusGlyph
       tabId={tabId}
@@ -150,6 +161,8 @@ export function taskStatusOf(input: {
   return sideTabStatusOf({
     indicator,
     agents: input.agents,
+    needsYou: input.needsYou,
+    failed: input.failed,
     meterYields: row !== null,
     glyph,
   });
