@@ -88,6 +88,7 @@ import {
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
+  type SandboxCancelWakeFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isVoiceName,
@@ -1098,14 +1099,23 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearerToken: unknown,
       sandboxId: unknown,
       operationId: unknown,
-    ) => {
+    ): Promise<SandboxCancelWakeFetchResult> => {
       assertString(bearerToken, "cancelSandboxWake.bearerToken");
-      assertString(sandboxId, "cancelSandboxWake.sandboxId");
-      if (!SANDBOX_ID_PATTERN.test(sandboxId))
-        throw new Error("cancelSandboxWake requires a sandbox id");
+      // The runner host's calls answer a failure as a result, as the HTTP
+      // helper does for the same ids; a throw would reject the renderer's call.
+      if (
+        typeof sandboxId !== "string" ||
+        !SANDBOX_ID_PATTERN.test(sandboxId)
+      ) {
+        return {
+          kind: "network-error",
+          detail: "the sandbox id is not one the control plane mints",
+        };
+      }
       const request = sandboxCancelWakeRequestSchema.safeParse({ operationId });
-      if (!request.success)
-        throw new Error("cancelSandboxWake requires a wake operation id");
+      if (!request.success) {
+        return { kind: "network-error", detail: "invalid wake operation id" };
+      }
       return cancelSandboxWakeViaHttp(
         config.serverBaseUrl,
         bearerToken,

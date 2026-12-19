@@ -6,6 +6,7 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -65,6 +66,7 @@ import {
   chatSubscribeV163,
   chatSubscribeV164,
   chatSubscribeV165,
+  chatSubscribeV166,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -741,11 +743,15 @@ import {
   browserReplStopCellV10,
 } from "@traycer/protocol/host/host-agent-capabilities";
 import {
+  hostPortForwardAcquireLeaseUpgradeV10ToV11,
   hostPortForwardAcquireLeaseV10,
+  hostPortForwardAcquireLeaseV11,
   hostPortForwardLeaseEndedV10,
   hostPortForwardReleaseLeaseV10,
   portForwardCutLeaseV10,
+  portForwardListForHostUpgradeV10ToV11,
   portForwardListForHostV10,
+  portForwardListForHostV11,
   portForwardStopV10,
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
@@ -12110,11 +12116,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "host.portForward.acquireLease": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostPortForwardAcquireLeaseV10,
           upgradeFromPreviousVersion: null,
+        },
+        // @1.1 carries ports from 1. The answer's port widens: a 1.0 caller is
+        // never answered one below 1024 (the host's acquireLease resolver
+        // releases that lease and refuses it). A 1.1 owner asking a 1.0 peer
+        // for such a port is refused on its own machine, before sending.
+        1: {
+          contract: hostPortForwardAcquireLeaseV11,
+          upgradeFromPreviousVersion:
+            hostPortForwardAcquireLeaseUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12149,11 +12165,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "portForward.listForHost": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: portForwardListForHostV10,
           upgradeFromPreviousVersion: null,
+        },
+        // @1.1 lists rows on ports from 1. Emission-gated: host dispatch
+        // serves a 1.0 caller `projectPortForwardListForHostResponseToV10`,
+        // which leaves those rows out.
+        1: {
+          contract: portForwardListForHostV11,
+          upgradeFromPreviousVersion: portForwardListForHostUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -17281,7 +17305,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17566,6 +17590,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.65: a person's steer with other settings ends the running turn at its next step gap, or folds in where the turn switches them (`activeTurn.midTurnSettings`).
         [CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR]: {
           contract: chatSubscribeV165,
+        },
+        // @1.66: forwards on any port from 1 (below, a forward with a port under 1024 is left out).
+        [CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR]: {
+          contract: chatSubscribeV166,
         },
       },
     },

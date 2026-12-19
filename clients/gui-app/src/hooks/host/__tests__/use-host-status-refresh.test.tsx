@@ -1,5 +1,17 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  type QueryKeyHashFunction,
+} from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -16,9 +28,13 @@ import {
   type StatusRefresh,
 } from "@/hooks/host/use-host-status-refresh";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxListAnswerWhile,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const VIEWER = "viewer";
 const sources = vi.hoisted<{ binding: unknown }>(() => ({ binding: null }));
@@ -60,7 +76,7 @@ function heldDirectory() {
   };
 }
 
-function setup() {
+function setup(queryKeyHashFn: QueryKeyHashFunction<QueryKey> | undefined) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER, username: "Viewer" },
@@ -85,7 +101,9 @@ function setup() {
   };
   sources.binding = binding;
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+    defaultOptions: {
+      queries: { staleTime: Infinity, retry: false, queryKeyHashFn },
+    },
   });
   return { binding, directory, fetchRegisteredHosts, queryClient };
 }
@@ -123,7 +141,8 @@ afterEach(() => {
 
 describe("the host status refresh button", () => {
   it("re-reads the directory, the registered hosts and the sandbox list once, and spins until all three finish", async () => {
-    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, directory, fetchRegisteredHosts, queryClient } =
+      setup(undefined);
     render(
       <QueryClientProvider client={queryClient}>
         <Picker />
@@ -164,7 +183,8 @@ describe("the host status refresh button", () => {
   });
 
   it("sends each read once for two clicks in the same frame", async () => {
-    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, directory, fetchRegisteredHosts, queryClient } =
+      setup(undefined);
     render(
       <QueryClientProvider client={queryClient}>
         <Picker />
@@ -196,7 +216,8 @@ describe("the host status refresh button", () => {
   });
 
   it("does not cancel a read already in flight when it refreshes", async () => {
-    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, directory, fetchRegisteredHosts, queryClient } =
+      setup(undefined);
     const inFlight = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockReturnValueOnce(inFlight.promise);
     let handle: StatusRefresh | undefined;
@@ -251,7 +272,8 @@ describe("the host status refresh button", () => {
   });
 
   it("re-reads only the sandbox list on the Sandboxes page", async () => {
-    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, directory, fetchRegisteredHosts, queryClient } =
+      setup(undefined);
     render(
       <QueryClientProvider client={queryClient}>
         <Page />
@@ -281,7 +303,7 @@ describe("the host status refresh button", () => {
 
 describe("the directory's liveness tick", () => {
   it("still invalidates both lists through the registered-hosts family", async () => {
-    const { binding, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, fetchRegisteredHosts, queryClient } = setup(undefined);
     render(
       <QueryClientProvider client={queryClient}>
         <Picker />
@@ -320,5 +342,171 @@ describe("the directory's liveness tick", () => {
       queryClient.getQueryState(sandboxQueryKeys.list(binding.auth, VIEWER))
         ?.dataUpdateCount,
     ).toBe(2);
+  });
+});
+
+it("queues no work for an unavailable row on an unrelated cache update", async () => {
+  const { binding, queryClient } = setup(undefined);
+  const other = ["unrelated", "poll"];
+  queryClient.setQueryData(other, 1);
+  const { result } = renderHook(() => useSandboxListAnswerWhile(true), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    act(() => {
+      queryClient.setQueryData(other, 2);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  await act(async () => {
+    queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER), {
+      sandboxes: [],
+    });
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+  expect(result.current).toEqual({ sandboxes: [] });
+});
+
+describe("the Sandboxes refresh spinner", () => {
+  it("costs one lookup per cache event, however many queries are cached", async () => {
+    let listKeyHashes = 0;
+    const { binding, queryClient } = setup((queryKey) => {
+      if (queryKey[0] === sandboxQueryKeys.list(binding.auth, VIEWER)[0]) {
+        listKeyHashes += 1;
+      }
+      return hashAppQueryKey(queryKey);
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Page />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("button", { name: "Refresh sandboxes" });
+    await vi.waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    const QUERIES = 200;
+    const EVENTS = 50;
+    act(() => {
+      for (let index = 0; index < QUERIES; index += 1) {
+        queryClient.setQueryData(["unrelated", index], index);
+      }
+    });
+    listKeyHashes = 0;
+    // Let each write reach subscribers before measuring the next one.
+    for (let index = 0; index < EVENTS; index += 1) {
+      await act(async () => {
+        queryClient.setQueryData(["unrelated", index], -index);
+        await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+      });
+    }
+    expect(listKeyHashes).toBeLessThan(EVENTS * 10);
+  });
+
+  it("spins while the list read is in flight and not for another query that shares its prefix", async () => {
+    const { binding, queryClient } = setup(undefined);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Page />
+      </QueryClientProvider>,
+    );
+    const button = (await screen.findByRole("button", {
+      name: "Refresh sandboxes",
+    })) as HTMLButtonElement;
+    await vi.waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+
+    const other = Promise.withResolvers<number>();
+    act(() => {
+      void queryClient.fetchQuery({
+        queryKey: sandboxQueryKeys.list(binding.auth, "other"),
+        queryFn: () => other.promise,
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          queryKey: sandboxQueryKeys.list(binding.auth, "other"),
+          exact: true,
+        }),
+      ).toBe(1),
+    );
+    expect(button.disabled).toBe(false);
+    await act(async () => {
+      other.resolve(1);
+      await other.promise;
+    });
+
+    const list = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(list.promise);
+    act(() => {
+      void queryClient.refetchQueries({
+        queryKey: sandboxQueryKeys.list(binding.auth, VIEWER),
+        exact: true,
+      });
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      list.resolve(EMPTY_LIST);
+      await list.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it("is busy during the first read, enabled after a failed read, and reads again on a press after the failure", async () => {
+    const { binding, queryClient } = setup(undefined);
+    const first = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(first.promise);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Page />
+      </QueryClientProvider>,
+    );
+    const button = (await screen.findByRole("button", {
+      name: "Refresh sandboxes",
+    })) as HTMLButtonElement;
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      first.resolve(EMPTY_LIST);
+      await first.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+
+    const failing = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(failing.promise);
+    act(() => button.click());
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      failing.resolve({ kind: "network-error", detail: "no route" });
+      await failing.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(
+      queryClient.getQueryState(sandboxQueryKeys.list(binding.auth, VIEWER))
+        ?.status,
+    ).toBe("error");
+
+    const again = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(again.promise);
+    const calls = binding.auth.listSandboxes.mock.calls.length;
+    act(() => button.click());
+    await vi.waitFor(() =>
+      expect(binding.auth.listSandboxes.mock.calls.length).toBe(calls + 1),
+    );
+    expect(button.disabled).toBe(true);
+    await act(async () => {
+      again.resolve(EMPTY_LIST);
+      await again.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
   });
 });

@@ -7,6 +7,7 @@ import {
   it,
   onTestFinished,
   vi,
+  type Mock,
 } from "vitest";
 import type {
   NavigateOptions,
@@ -16,6 +17,7 @@ import type {
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
   __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
   activateTabIntent,
   historyTabIntent,
   settingsTabIntent,
@@ -24,7 +26,20 @@ import {
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyEpicCanvasDesktopProjection,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
+import type {
+  DesktopJsonValue,
+  DesktopPerWindowSnapshot,
+} from "@/lib/windows/types";
+import {
+  applyLandingDraftDesktopProjection,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -50,6 +65,47 @@ interface ReplaceCall {
   readonly ignoreBlocker: boolean;
 }
 
+type TestEntryState =
+  | { readonly __TSR_index: number }
+  | { readonly __TSR_index: number; readonly __TSR_key: string }
+  | {
+      readonly __TSR_index: number;
+      readonly __TSR_key: string;
+      readonly [STARTUP_NAVIGATION_INTENT_KEY]: true;
+    };
+
+interface TestRouterLocation {
+  readonly pathname: string;
+  readonly search: Record<string, unknown>;
+  readonly searchStr: string;
+  readonly state:
+    | TestEntryState
+    | Record<string, never>
+    | { readonly [STARTUP_NAVIGATION_INTENT_KEY]: true }
+    | {
+        readonly [STARTUP_NAVIGATION_INTENT_KEY]: true;
+        readonly __traycerStartupMenuSettingsIntent: true;
+      };
+}
+
+interface TestState {
+  hydrated: boolean;
+  routerStatus: "pending" | "idle";
+  routerSubscribers: Array<() => void>;
+  subscriber: ((input: HistoryObserverInput) => void) | null;
+  replaceCalls: Array<ReplaceCall>;
+  replaceKeySequence: number;
+  onReplace: (() => void) | null;
+  blockerRegistered: boolean;
+  historyLocation: {
+    readonly href: string;
+    readonly state: TestEntryState;
+  };
+  readonly navigate: Mock<(options: NavigateOptions) => Promise<void>>;
+  readonly parseSearch: Mock<(rawSearch: string) => Record<string, unknown>>;
+  routerLocation: TestRouterLocation;
+}
+
 function parseCanonicalSearch(rawSearch: string): Record<string, unknown> {
   const parsed = Object.fromEntries(new URLSearchParams(rawSearch));
   return Object.fromEntries(
@@ -68,16 +124,20 @@ function parseCanonicalSearch(rawSearch: string): Record<string, unknown> {
 // reaches the notifying task without executing an `await` only when blockers
 // are skipped or none are registered. The controller and the persistence
 // module are the real ones.
-const testState = vi.hoisted(() => ({
+const testState = vi.hoisted<TestState>(() => ({
   hydrated: true,
-  routerStatus: "idle" as "pending" | "idle",
-  routerSubscribers: [] as Array<() => void>,
-  subscriber: null as ((input: HistoryObserverInput) => void) | null,
-  replaceCalls: [] as Array<ReplaceCall>,
-  onReplace: null as (() => void) | null,
+  routerStatus: "idle",
+  routerSubscribers: [],
+  subscriber: null,
+  replaceCalls: [],
+  replaceKeySequence: 0,
+  onReplace: null,
   blockerRegistered: false,
   /** The entry the fake history stands on, which `replace` moves. */
-  historyLocation: { href: "/live", state: { __TSR_index: 0 } },
+  historyLocation: {
+    href: "/live",
+    state: { __TSR_index: 0 },
+  },
   navigate: vi.fn<(options: NavigateOptions) => Promise<void>>(() =>
     Promise.resolve(),
   ),
@@ -133,18 +193,33 @@ vi.mock("@tanstack/react-router", () => ({
         const ignoreBlocker = navigateOpts?.ignoreBlocker ?? false;
         testState.replaceCalls.push({ path, ignoreBlocker });
         testState.onReplace?.();
-        testState.historyLocation = { href: path, state: { __TSR_index: 0 } };
-        const notify = (): void => {
+        const url = new URL(path, "http://restored.invalid");
+        const nextState: TestEntryState = {
+          __TSR_key: `replace-key-${++testState.replaceKeySequence}`,
+          __TSR_index: testState.historyLocation.state.__TSR_index,
+        };
+        const commit = (): void => {
+          testState.historyLocation = { href: path, state: nextState };
+          testState.routerLocation = {
+            pathname: url.pathname,
+            search: testState.parseSearch(url.search),
+            searchStr: url.search,
+            state: nextState,
+          };
           testState.subscriber?.({
-            location: { pathname: path, state: {}, search: "" },
+            location: {
+              pathname: url.pathname,
+              state: nextState,
+              search: url.search,
+            },
             action: { type: "REPLACE" },
           });
         };
         if (ignoreBlocker || !testState.blockerRegistered) {
-          notify();
+          commit();
           return;
         }
-        void Promise.resolve().then(notify);
+        void Promise.resolve().then(commit);
       },
     },
   }),
@@ -160,6 +235,7 @@ beforeEach(() => {
   testState.routerSubscribers = [];
   testState.subscriber = null;
   testState.replaceCalls = [];
+  testState.replaceKeySequence = 0;
   testState.onReplace = null;
   testState.blockerRegistered = false;
   testState.historyLocation = { href: "/live", state: { __TSR_index: 0 } };
@@ -988,5 +1064,391 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       historyRepos: ["traycerai/traycer", "traycerai/traycer-internal"],
       historyOwnership: ["mine", "shared"],
     });
+  });
+});
+
+describe("TabNavigationRouteBridge restart with a startup REPLACE before the account snapshot", () => {
+  /** A ref as plain data, so a strip built from it is a snapshot value. */
+  type SnapshotRef = { readonly kind: TabRef["kind"]; readonly id: string };
+  const historyRef: SnapshotRef = { kind: "history", id: "history" };
+  const settingsRef: SnapshotRef = { kind: "settings", id: "settings" };
+  const taskARef: SnapshotRef = { kind: "epic", id: "tab-a" };
+  const taskBRef: SnapshotRef = { kind: "epic", id: "tab-b" };
+  const historyTab = {
+    id: "history",
+    kind: "history",
+    name: "History",
+    lastPath: "/epics",
+    openedAsTab: true,
+  } as const;
+  const settingsTab = {
+    id: "settings",
+    kind: "settings",
+    name: "Settings",
+    lastPath: "/settings/general",
+    openedAsTab: true,
+  } as const;
+
+  const draftId = "draft-saved";
+  const draftRef: SnapshotRef = { kind: "draft", id: draftId };
+  const savedDraft = {
+    id: draftId,
+    content: { type: "doc" as const },
+    selection: null,
+    lastTouchedAt: 1,
+    settings: null,
+    workspace: null,
+    closed: null,
+  };
+  const emptyNeutralSnapshot: DesktopPerWindowSnapshot = {
+    epicTabs: [],
+    activeTabId: null,
+    canvasByTabId: {},
+    landingDrafts: [],
+    activeLandingDraftId: null,
+    tabStripLayout: null,
+    activeRoute: null,
+    landingAccountChanged: true,
+    landingRoutePending: true,
+  };
+
+  function tabItem(ref: SnapshotRef) {
+    return { kind: "tab" as const, id: tabItemId(ref), ref };
+  }
+
+  function strip(
+    refs: readonly SnapshotRef[],
+    selected: SnapshotRef,
+    withHistory: boolean,
+    withSettings: boolean,
+  ) {
+    return {
+      version: 2,
+      items: refs.map(tabItem),
+      activeItemId: tabItemId(selected),
+      systemTabs: {
+        history: withHistory ? historyTab : null,
+        settings: withSettings ? settingsTab : null,
+      },
+    };
+  }
+
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    applyLandingDraftDesktopProjection(emptyNeutralSnapshot);
+  });
+
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    applyLandingDraftDesktopProjection(emptyNeutralSnapshot);
+  });
+
+  type StartupNavigationEvent =
+    | { readonly kind: "bind-replace"; readonly pathname: string }
+    | { readonly kind: "declared-intent"; readonly pathname: string }
+    | { readonly kind: "unmarked-fresh-key"; readonly pathname: string };
+
+  function startupEventState(
+    navigation: StartupNavigationEvent,
+    restoredState: TestEntryState,
+  ): TestEntryState {
+    if (navigation.kind === "bind-replace") return restoredState;
+    if (navigation.kind === "declared-intent") {
+      return {
+        __TSR_key: "entry-2",
+        __TSR_index: 1,
+        [STARTUP_NAVIGATION_INTENT_KEY]: true,
+      };
+    }
+    return {
+      __TSR_key: "entry-2",
+      __TSR_index: 1,
+    };
+  }
+
+  /**
+   * One restart: the controller starts unready (as in production), the neutral
+   * account-change reset clears canvas, drafts and strip, the bridge observes
+   * `navigation` before hydration, and then main's admitted snapshot projects
+   * canvas, drafts and tabs before the bridge replays and synchronizes.
+   */
+  function restart(input: {
+    readonly savedStrip: DesktopJsonValue;
+    readonly activeRoute: string;
+    readonly navigation: StartupNavigationEvent;
+  }): void {
+    testState.hydrated = false;
+    __resetTabNavigationHydrationForTesting();
+    applyEpicCanvasDesktopProjection(emptyNeutralSnapshot);
+    applyLandingDraftDesktopProjection(emptyNeutralSnapshot);
+    DesktopTabsPersistence.hydrateDesktopTabs(emptyNeutralSnapshot, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(emptyNeutralSnapshot);
+
+    // The restored entry already exists when the window's bridge mounts.
+    const restoredState: TestEntryState = {
+      __TSR_key: "entry-1",
+      __TSR_index: 0,
+    };
+    const restoredPath =
+      input.navigation.kind === "bind-replace"
+        ? input.navigation.pathname
+        : input.activeRoute;
+    testState.historyLocation = { href: restoredPath, state: restoredState };
+    testState.routerLocation = {
+      pathname: restoredPath,
+      search: {},
+      searchStr: "",
+      state: restoredState,
+    };
+    const { rerender } = render(<TabNavigationRouteBridge />);
+    // A real navigation or deep link lands on a fresh entry key; the bind's
+    // in-place REPLACE keeps the window's existing key.
+    const state = startupEventState(input.navigation, restoredState);
+    testState.historyLocation = {
+      href: input.navigation.pathname,
+      state,
+    };
+    testState.routerLocation = {
+      pathname: input.navigation.pathname,
+      search: {},
+      searchStr: "",
+      state,
+    };
+    act(() => {
+      testState.subscriber?.({
+        location: { pathname: input.navigation.pathname, state, search: "" },
+        action: { type: "REPLACE" },
+      });
+    });
+
+    const admitted: DesktopPerWindowSnapshot = {
+      epicTabs: [
+        { id: "tab-a", epicId: "epic-a", name: "Alpha" },
+        { id: "tab-b", epicId: "epic-b", name: "Beta" },
+      ],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [savedDraft],
+      activeLandingDraftId: null,
+      tabStripLayout: input.savedStrip,
+      activeRoute: input.activeRoute,
+      landingAccountChanged: true,
+      landingRoutePending: false,
+      landingAdmissionId: 41,
+      landingPlacements: [{ ref: draftRef, index: 0 }],
+    };
+    act(() => {
+      applyEpicCanvasDesktopProjection(admitted);
+      applyLandingDraftDesktopProjection(admitted);
+      DesktopTabsPersistence.hydrateDesktopTabs(admitted, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(admitted);
+      testState.hydrated = true;
+      rerender(<TabNavigationRouteBridge />);
+    });
+  }
+
+  function expectAdmittedDraftAndCanvas(): void {
+    expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual([
+      draftId,
+    ]);
+    expect(Object.keys(useEpicCanvasStore.getState().tabsById).sort()).toEqual([
+      "tab-a",
+      "tab-b",
+    ]);
+  }
+
+  it("keeps History opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
+    restart({
+      savedStrip: strip([taskARef, historyRef], historyRef, true, false),
+      activeRoute: "/epics",
+      navigation: { kind: "bind-replace", pathname: "/epics" },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    expect(tabs.items).toEqual([
+      tabItem(draftRef),
+      tabItem(taskARef),
+      tabItem(historyRef),
+    ]);
+    expect(tabs.activeItemId).toBe(tabItemId(historyRef));
+    expectAdmittedDraftAndCanvas();
+    // The in-place REPLACE is not a startup navigation, so the bridge replays
+    // the saved route and advances the router to the fresh replay key.
+    expect(testState.replaceCalls).toEqual([
+      { path: "/epics", ignoreBlocker: true },
+    ]);
+    expect(testState.routerLocation.pathname).toBe("/epics");
+    expect(testState.routerLocation.state).toMatchObject({
+      __TSR_key: "replace-key-1",
+    });
+  });
+
+  it("keeps Settings opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
+    restart({
+      savedStrip: strip([taskARef, settingsRef], settingsRef, false, true),
+      activeRoute: "/settings/general",
+      navigation: { kind: "bind-replace", pathname: "/settings/general" },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+    expect(tabs.items).toEqual([
+      tabItem(draftRef),
+      tabItem(taskARef),
+      tabItem(settingsRef),
+    ]);
+    expect(tabs.activeItemId).toBe(tabItemId(settingsRef));
+    expectAdmittedDraftAndCanvas();
+  });
+
+  it("keeps the saved task tab selected, and the History and Settings tabs, after the in-place REPLACE", () => {
+    restart({
+      savedStrip: strip(
+        [historyRef, taskARef, settingsRef],
+        taskARef,
+        true,
+        true,
+      ),
+      activeRoute: "/epics/epic-a/tab-a",
+      navigation: { kind: "bind-replace", pathname: "/epics/epic-a/tab-a" },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.activeItemId).toBe(tabItemId(taskARef));
+    expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+    expect(tabs.items).toEqual([
+      tabItem(draftRef),
+      tabItem(historyRef),
+      tabItem(taskARef),
+      tabItem(settingsRef),
+    ]);
+    expectAdmittedDraftAndCanvas();
+  });
+
+  it.each([
+    {
+      kind: "declared-intent" as const,
+      label: "declared startup navigation",
+    },
+    {
+      kind: "unmarked-fresh-key" as const,
+      label: "unmarked fresh-key task link",
+    },
+  ])(
+    "selects a task from a $label and keeps the saved strip's ordered tabs",
+    ({ kind }) => {
+      restart({
+        savedStrip: strip([taskARef, historyRef], historyRef, true, false),
+        activeRoute: "/epics",
+        navigation: { kind, pathname: "/epics/epic-b/tab-b" },
+      });
+
+      const tabs = useTabsStore.getState();
+      expect(testState.replaceCalls).toEqual([]);
+      expect(testState.routerLocation.pathname).toBe("/epics/epic-b/tab-b");
+      expect(tabs.activeItemId).toBe(tabItemId(taskBRef));
+      expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+      expect(tabs.items).toEqual([
+        tabItem(draftRef),
+        tabItem(taskARef),
+        tabItem(historyRef),
+        tabItem(taskBRef),
+      ]);
+      expectAdmittedDraftAndCanvas();
+    },
+  );
+
+  function savedTaskSplitWithEmptyPane() {
+    const emptyRightSplit = {
+      kind: "split" as const,
+      id: "split-task-empty",
+      left: { kind: "tab" as const, ref: taskARef },
+      right: { kind: "empty" as const },
+      focusedSide: "right" as const,
+      routeBackingSide: "left" as const,
+      leftRatio: 0.5,
+    };
+    const savedSplitStrip = {
+      version: 2,
+      items: [emptyRightSplit, tabItem(historyRef)],
+      activeItemId: emptyRightSplit.id,
+      systemTabs: { history: historyTab, settings: null },
+    };
+    return { emptyRightSplit, savedSplitStrip };
+  }
+
+  it("keeps focus on a saved empty split pane across a pre-replay bind REPLACE and fresh-key replay, while focusing the task on an actual navigation", () => {
+    const { emptyRightSplit, savedSplitStrip } = savedTaskSplitWithEmptyPane();
+    restart({
+      savedStrip: savedSplitStrip,
+      activeRoute: "/epics/epic-a/tab-a",
+      navigation: { kind: "bind-replace", pathname: "/epics/epic-a/tab-a" },
+    });
+
+    expect(testState.replaceCalls).toEqual([
+      { path: "/epics/epic-a/tab-a", ignoreBlocker: true },
+    ]);
+    expect(testState.routerLocation.state).toMatchObject({
+      __TSR_key: "replace-key-1",
+    });
+    expect(useTabsStore.getState().activeItemId).toBe(emptyRightSplit.id);
+    expect(useTabsStore.getState().items).toEqual([
+      tabItem(draftRef),
+      emptyRightSplit,
+      tabItem(historyRef),
+    ]);
+    expectAdmittedDraftAndCanvas();
+
+    // An actual navigation to the task after synchronization focuses the task side.
+    const actualNavState = { __TSR_key: "entry-actual-nav", __TSR_index: 1 };
+    testState.historyLocation = {
+      href: "/epics/epic-a/tab-a",
+      state: actualNavState,
+    };
+    testState.routerLocation = {
+      pathname: "/epics/epic-a/tab-a",
+      search: {},
+      searchStr: "",
+      state: actualNavState,
+    };
+    act(() => {
+      testState.subscriber?.({
+        location: {
+          pathname: "/epics/epic-a/tab-a",
+          state: actualNavState,
+          search: "",
+        },
+        action: { type: "PUSH" },
+      });
+    });
+
+    expect(useTabsStore.getState().items).toEqual([
+      tabItem(draftRef),
+      { ...emptyRightSplit, focusedSide: "left" },
+      tabItem(historyRef),
+    ]);
+  });
+
+  it("focuses the task side of a saved empty-focused split when an unmarked fresh-key task link arrives before hydration", () => {
+    const { emptyRightSplit, savedSplitStrip } = savedTaskSplitWithEmptyPane();
+    restart({
+      savedStrip: savedSplitStrip,
+      activeRoute: "/epics/epic-a/tab-a",
+      navigation: {
+        kind: "unmarked-fresh-key",
+        pathname: "/epics/epic-a/tab-a",
+      },
+    });
+
+    expect(testState.replaceCalls).toEqual([]);
+    expect(useTabsStore.getState().activeItemId).toBe(emptyRightSplit.id);
+    expect(useTabsStore.getState().items).toEqual([
+      tabItem(draftRef),
+      { ...emptyRightSplit, focusedSide: "left" },
+      tabItem(historyRef),
+    ]);
+    expectAdmittedDraftAndCanvas();
   });
 });

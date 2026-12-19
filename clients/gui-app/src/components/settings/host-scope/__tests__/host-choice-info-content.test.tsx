@@ -66,6 +66,7 @@ function sandboxHost(input: {
     item: input.owner === undefined ? item : { ...item, owner: input.owner },
     sandbox: {
       state: input.state,
+      registryState: input.state,
       frozen: false,
       summary,
       ownerKind: input.ownerKind,

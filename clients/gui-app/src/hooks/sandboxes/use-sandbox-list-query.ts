@@ -1,7 +1,10 @@
+import { useCallback, useSyncExternalStore } from "react";
 import * as setup from "./use-sandbox-setup-held";
 import {
+  notifyManager,
   queryOptions,
   useQuery,
+  useQueryClient,
   type QueryClient,
   type UseQueryOptions,
   type UseQueryResult,
@@ -154,6 +157,35 @@ export function useSandboxList(
   active: boolean | void,
 ): UseQueryResult<SandboxListResponse | null> {
   return useQuery(useSignedInSandboxList(active !== false));
+}
+
+/**
+ * The list's current answer while `watching`, read from the cache with no
+ * observer of its own: a caller re-renders on each answer only while it
+ * watches, and the list never re-renders a caller that does not.
+ */
+export function useSandboxListAnswerWhile(
+  watching: boolean,
+): SandboxListResponse | null | undefined {
+  const queryClient = useQueryClient();
+  const cache = queryClient.getQueryCache();
+  const { queryKey } = useSignedInSandboxList(true);
+  const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!watching) return () => undefined;
+      const schedule = notifyManager.batchCalls(notify);
+      return cache.subscribe((event) => {
+        if (event.query.queryHash === queryHash) schedule();
+      });
+    },
+    [cache, queryHash, watching],
+  );
+  return useSyncExternalStore(subscribe, () =>
+    watching
+      ? cache.get<SandboxListResponse | null>(queryHash)?.state.data
+      : undefined,
+  );
 }
 
 /** The list query of the window's signed-in person. */
