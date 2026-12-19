@@ -334,7 +334,9 @@ export interface ScreencastOverlayHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
   readonly onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Hover pre-arms, so the click that follows costs no arm round trip. */
-  readonly onPointerEnter: () => void;
+  readonly onPointerEnter: (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
   /**
    * Releases a hover pre-arm's host-side claim. A deliberate gesture arm is
    * left alone: the pointer leaving the tile is not a release of control.
@@ -1241,6 +1243,21 @@ export function createScreencastController(options: {
   /** Whether the arm request in flight is a speculative (hover) one. */
   let pendingArmIsPreArm = false;
   /**
+   * The epoch of the deliberate arm this tile put on the open mux and the host
+   * has not answered yet, or `null`. A native contact made meanwhile goes
+   * straight behind the request, on the mux, naming this epoch: the host
+   * handles the mux in order, so it decides the arm first, and dispatches the
+   * contact only if it granted that arm. A refused arm refuses its input
+   * before the page.
+   */
+  let armRequestOnWire: number | null = null;
+  /**
+   * The contacts whose start went behind `armRequestOnWire`. If that arm is
+   * lost unanswered, one that is still a press (`nativeContactIsPress`) is a
+   * lost press, as a start held for the arm would be.
+   */
+  const contactsBehindArmRequest = new Set<NativeContact>();
+  /**
    * Deliberate control, as opposed to the bare host-side claim a hover
    * pre-arm holds. A pre-armed tile owns the epoch (so the click that follows
    * costs no round trip) but drives nothing: no ring, no badge, no pointer
@@ -1610,11 +1627,40 @@ export function createScreencastController(options: {
     isTabDown(input) ||
     isNavigationFrame(input);
 
+  /**
+   * The epoch input leaves under: the grant, or, for a native contact made
+   * before it, the arm request it goes behind (`goesBehindArmRequest`), whose
+   * presses then count its start.
+   */
+  const leavingEpoch = (input: ControllerInput): number | null => {
+    if (activeArmEpoch !== null || input.kind !== "touch")
+      return activeArmEpoch;
+    if (armRequestOnWire !== null && input.frame.type === "touchStart")
+      contactsBehindArmRequest.add(input.contact);
+    return armRequestOnWire;
+  };
+
+  /**
+   * The channel a frame may take now, or `null` for the mux alone. Input sent
+   * behind its arm request stays behind it, on the mux: a channel could carry
+   * it past the arm.
+   */
+  const usableChannel = (
+    channel: BrowserInputChannelLabel | null,
+  ): BrowserInputChannelLabel | null =>
+    inputTransport === null ||
+    captureMode !== "video" ||
+    activeArmEpoch === null
+      ? null
+      : channel;
+
   const sendAllowedWireInput = (
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (!inputEnabled || activeArmEpoch === null) return;
+    if (!inputEnabled) return;
+    const armEpoch = leavingEpoch(input);
+    if (armEpoch === null) return;
     trackSentKey(input);
     const frame = wireFrame(input);
     notePressLeaving(input);
@@ -1624,13 +1670,12 @@ export function createScreencastController(options: {
     const wire: BrowserScreencastClientFrame = {
       ...frame,
       hasBinaryPayload: false,
-      armEpoch: activeArmEpoch,
+      armEpoch,
       seq: inputSequence,
     };
     inputSequence += 1;
     const transport = inputTransport;
-    const preferred =
-      transport === null || captureMode !== "video" ? null : channel;
+    const preferred = usableChannel(channel);
     // A move sent on the lossy channel while a reliable frame is still
     // unconsumed can overtake it, and the host's one sequence would then
     // reject the tap, key or wheel as stale. Behind it, on the ordered
@@ -3432,6 +3477,13 @@ export function createScreencastController(options: {
   };
 
   const resetLocalArmRefs = (reason: ArmReset): number | null => {
+    // First, so the cancel `abandonTouches` makes is held and dropped with
+    // the rest: nothing more goes under an arm that was never answered.
+    const lostBehindArmRequest =
+      armRequestOnWire !== null &&
+      [...contactsBehindArmRequest].some(nativeContactIsPress);
+    armRequestOnWire = null;
+    contactsBehindArmRequest.clear();
     const preserveKeyboard = reason === "reconnect";
     const typingRetired = settleTyping({
       kind: "retire",
@@ -3442,6 +3494,7 @@ export function createScreencastController(options: {
       },
     });
     abandonTouches(performance.now());
+    if (lostBehindArmRequest) noteLostPress();
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
@@ -3491,7 +3544,11 @@ export function createScreencastController(options: {
   const newArmRequest = (kind: "arm" | "preArm"): ScreencastArmRequest => {
     armEpochCounter += 1;
     desiredArmEpoch = armEpochCounter;
+    // The host starts each claimed epoch's sequence afresh, before any of its
+    // input, so this epoch starts with an empty mux.
     inputSequence = 0;
+    lastMuxInputSeq = null;
+    unconsumedReliableSeq = null;
     pendingArmIsPreArm = kind === "preArm";
     gestureArmed = kind === "arm";
     return { kind, hasBinaryPayload: false, armEpoch: armEpochCounter };
@@ -3552,7 +3609,9 @@ export function createScreencastController(options: {
   };
 
   const sendArmRequest = (kind: "arm" | "preArm"): void => {
-    sendFrame(newArmRequest(kind));
+    const request = newArmRequest(kind);
+    sendFrame(request);
+    armRequestOnWire = kind === "arm" && streamOpen ? request.armEpoch : null;
   };
 
   /**
@@ -3861,10 +3920,10 @@ export function createScreencastController(options: {
   };
 
   const noteArmed = (armEpoch: number): void => {
-    // The host resets its `lastSeq` on every arm, so this epoch starts with an
-    // empty mux by definition.
-    lastMuxInputSeq = null;
-    unconsumedReliableSeq = null;
+    // The mux holds this epoch's input sent behind its request, if any, and a
+    // channel waits until the host acknowledges it (`noteInputAck`).
+    armRequestOnWire = null;
+    contactsBehindArmRequest.clear();
     preArmDenied = false;
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
@@ -5612,6 +5671,23 @@ export function createScreencastController(options: {
     return { focusTapId };
   };
 
+  /**
+   * Whether a native contact's frame made before the grant goes now, behind
+   * its arm request (`armRequestOnWire`), instead of waiting for the grant to
+   * replay it. A start goes only when nothing made before it is held and the
+   * grant would send it at once; the rest of a contact whose start went
+   * follows it, as it would under the grant.
+   */
+  const goesBehindArmRequest = (
+    contact: NativeContact,
+    frame: ScreencastPointerInput,
+  ): boolean => {
+    if (armRequestOnWire === null) return false;
+    if (frame.type !== "touchStart")
+      return contactsBehindArmRequest.has(contact);
+    return pendingInput.length === 0 && !(isMirroring() && !mirrorReadyToSend);
+  };
+
   const sendNativeTouch = (
     contact: NativeContact,
     frame: ScreencastPointerInput,
@@ -5620,7 +5696,7 @@ export function createScreencastController(options: {
     // The arm grant can precede the field snapshot. Both fingers must
     // follow the first start, including every sample of a buffered flick.
     if (
-      activeArmEpoch === null ||
+      (activeArmEpoch === null && !goesBehindArmRequest(contact, frame)) ||
       (frame.type === "touchStart" && inputIsHeld()) ||
       pendingInput.some(
         (entry) => entry.kind === "touch" && entry.contact === contact,
@@ -7115,7 +7191,11 @@ export function createScreencastController(options: {
       onMouseDown: (event) => {
         event.preventDefault();
       },
-      onPointerEnter: preArm,
+      // A finger enters only as it presses, and its press arms at once: a
+      // pre-arm then would be one more claim, replaced a moment later.
+      onPointerEnter: (event) => {
+        if (event.pointerType !== "touch") preArm();
+      },
       // A speculative claim the pointer merely raised is released the moment
       // it leaves; a deliberate gesture arm is not, so control survives the
       // pointer wandering off the tile.
