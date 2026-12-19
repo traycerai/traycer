@@ -346,6 +346,43 @@ function hydrateTail(harness: ViewportHarness): void {
   );
 }
 
+function hydrateBot(harness: ViewportHarness): void {
+  const frame = snapshot({
+    rowCount: 80,
+    tailFromOrdinal: 75,
+    tailMessages: [userMessage("tail", 75)],
+  });
+  harness.callbacks().onWindowedSnapshot({
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    },
+  });
+}
+
+function deliverRequestedRange(
+  harness: ViewportHarness,
+  request: ChatLoadRangeRequest,
+): void {
+  harness.deliverRange(
+    rangeAnswering(
+      request.requestId,
+      request.fromOrdinal,
+      request.toOrdinal + 1,
+    ),
+  );
+}
+
+const VIEWPORT_DEMAND_QUIET_MS = 100;
+function scrollOverlappingRows(harness: ViewportHarness): void {
+  const report = harness.handle.store.getState().reportVisibleTranscriptRange;
+  for (let fromOrdinal = 1; fromOrdinal <= 11; fromOrdinal += 1)
+    report({ fromOrdinal, toOrdinal: fromOrdinal + 8 });
+}
+
 describe("chat session viewport hydration", () => {
   it("requests an unhydrated tail when a snapshot has no tail bodies", () => {
     const harness = createViewportHarness();
@@ -481,6 +518,228 @@ describe("chat session viewport hydration", () => {
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 18 });
       expect(harness.rangeRequests).toHaveLength(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+});
+
+describe("chat session viewport hydration: viewport demand under pressure", () => {
+  it("coalesces rapid scrolling and lets a required jump take priority", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      scrollOverlappingRows(harness);
+      expect(harness.rangeRequests).toMatchObject([
+        { fromOrdinal: 1, toOrdinal: 8 },
+        { fromOrdinal: 2, toOrdinal: 9 },
+      ]);
+      harness.handle.store.getState().requestTranscriptOrdinal(0);
+      const jump = harness.rangeRequests[2];
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(jump).toMatchObject({ fromOrdinal: 0, toOrdinal: 0 });
+
+      const first = harness.rangeRequests[0];
+      deliverRequestedRange(harness, first);
+      expect(harness.rangeRequests).toHaveLength(3);
+
+      deliverRequestedRange(harness, jump);
+      const latest = harness.rangeRequests[3];
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(latest).toMatchObject({ fromOrdinal: 11, toOrdinal: 18 });
+      deliverRequestedRange(harness, latest);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-11") && span.rowIds.includes("row-18"),
+          ),
+      ).toBe(true);
+
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+      expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back after lost replies, resetting only for a changed viewport", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      scrollOverlappingRows(harness);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2);
+      const changed = { fromOrdinal: 12, toOrdinal: 20 };
+      report(changed);
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2 - 1);
+      report(changed);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS / 2 - 1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 12,
+        toOrdinal: 19,
+      });
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops deferred demand when the viewport clears or the store is disposed", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const cleared = createViewportHarness();
+    const disposed = createViewportHarness();
+    try {
+      for (const harness of [cleared, disposed]) {
+        hydrateTail(harness);
+        scrollOverlappingRows(harness);
+      }
+
+      cleared.handle.store.getState().reportVisibleTranscriptRange(null);
+      disposed.handle.dispose();
+      vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+
+      expect(cleared.rangeRequests).toHaveLength(2);
+      expect(disposed.rangeRequests).toHaveLength(2);
+    } finally {
+      cleared.handle.dispose();
+      disposed.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("chat session viewport hydration: bot viewport read-ahead", () => {
+  it("loads the next bot rows while protecting only the visible range", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+
+      const visible = { fromOrdinal: 10, toOrdinal: 12 };
+      harness.handle.store.getState().reportVisibleTranscriptRange(visible);
+      const request = harness.rangeRequests[0];
+      expect(request).toMatchObject({ fromOrdinal: 10, toOrdinal: 29 });
+      deliverRequestedRange(harness, request);
+
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(
+        harness.handle.store.getState().transcriptWindow.visibleOrdinals,
+      ).toEqual(visible);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-10") && span.rowIds.includes("row-29"),
+          ),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("stops read-ahead at a hydrated span and keeps required jumps single-row", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store.getState().requestTranscriptOrdinal(16);
+      const seed = harness.rangeRequests[0];
+      expect(seed).toMatchObject({ fromOrdinal: 16, toOrdinal: 16 });
+      deliverRequestedRange(harness, seed);
+
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 12 });
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 10,
+        toOrdinal: 15,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps read-ahead out of the live tail", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 55, toOrdinal: 58 });
+
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 55,
+        toOrdinal: 59,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("retries only the visible gap after an extended answer goes stale", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBot(harness);
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 3 });
+      const extended = harness.rangeRequests[0];
+      expect(extended).toMatchObject({ fromOrdinal: 1, toOrdinal: 20 });
+      const changeOffscreenRow = (indexRevision: number): void => {
+        harness.deliverIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount: 80,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [
+                  {
+                    ordinal: 10,
+                    entry: {
+                      ...skeletonEntry(10),
+                      bodyDigest: `change-${indexRevision}`,
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      };
+      changeOffscreenRow(1);
+      deliverRequestedRange(harness, extended);
+      const visibleRead = harness.rangeRequests[1];
+      expect(visibleRead).toMatchObject({ fromOrdinal: 1, toOrdinal: 2 });
+      changeOffscreenRow(2);
+      deliverRequestedRange(harness, visibleRead);
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some(
+            (span) =>
+              span.rowIds.includes("row-1") && span.rowIds.includes("row-2"),
+          ),
+      ).toBe(true);
     } finally {
       harness.handle.dispose();
     }
@@ -2019,6 +2278,9 @@ describe("chat session viewport hydration: the rebuild boundary subsumes in-flig
  */
 describe("chat session viewport hydration: the outstanding-request cap supersedes and replans", () => {
   it("replaces evicted entries with one wider request, discards their late answers, and seats the wider one", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const harness = createViewportHarness();
     try {
       hydrateTail(harness);
@@ -2039,6 +2301,7 @@ describe("chat session viewport hydration: the outstanding-request cap supersede
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
+        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS + 1);
       }
 
       // One ordinary request per report, plus the ONE wider replacement
@@ -2078,6 +2341,7 @@ describe("chat session viewport hydration: the outstanding-request cap supersede
       ).toBe(true);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 });
@@ -2733,6 +2997,9 @@ describe("chat session viewport hydration: a read made while the client holds an
   });
 
   it("stops charging a copy only an evicted request declared, at the eviction, on an idle store", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const before = hostTranscript("none", OVER_ONE_FRAME);
     const after = hostTranscript("slice", OVER_ONE_FRAME);
     const harness = createViewportHarnessOn(HELD_LINE);
@@ -2787,11 +3054,13 @@ describe("chat session viewport hydration: a read made while the client holds an
         let ordinal = 0;
         ordinal < MAX_OUTSTANDING_HYDRATION_REQUESTS;
         ordinal += 1
-      )
+      ) {
         harness.handle.store.getState().reportVisibleTranscriptRange({
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
+        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS + 1);
+      }
       const wider = harness.requests().at(-1);
       expect(wider?.fromOrdinal).toBeLessThanOrEqual(SAVED_ROW);
       expect(wider?.held).toContainEqual({
@@ -2802,6 +3071,7 @@ describe("chat session viewport hydration: a read made while the client holds an
       expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
