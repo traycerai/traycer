@@ -1,4 +1,4 @@
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -1085,8 +1085,8 @@ describe("lost Stop answers", () => {
   });
 
   it("ignores a status read in flight before the lost Stop answer", async () => {
-    const stale = Promise.withResolvers<EnvironmentStatusResponseV13>();
-    const fresh = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const stale = Promise.withResolvers<EnvironmentStatusResponseV14>();
+    const fresh = Promise.withResolvers<EnvironmentStatusResponseV14>();
     const started = Promise.withResolvers<void>();
     let statusReads = 0;
     const { client } = buildEnvironmentClient({

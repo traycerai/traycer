@@ -200,16 +200,17 @@ export const PROVIDERS_COPY = {
 
 /**
  * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab the provider has. A host-read MCP servers page (an older pick that
- * still reaches one) is the same rail narrowed to that one tab. The
- * `supportedTabs` wire is unchanged; the narrowing is here.
+ * tab the provider has. A Local computer's Connectors or Skills page is the
+ * same rail narrowed to that one tab (`mcp` or `skills`). The `supportedTabs`
+ * wire is unchanged; the narrowing is here.
  */
-export type ProvidersPanelView = "providers" | "mcp-servers";
+export type ProvidersPanelView = "providers" | "mcp-servers" | "skills";
 
 const VIEW_TAB: Readonly<
   Record<Exclude<ProvidersPanelView, "providers">, ProviderTabKey>
 > = {
   "mcp-servers": "mcp",
+  skills: "skills",
 };
 
 /** `tabs` as `view` shows them. */

@@ -71,7 +71,7 @@ vi.mock("@/components/settings/settings-sidebar", () => ({
 
 // As in `settings-modal-content.test.tsx`: the pick's upkeep, the Local-move
 // gate and the Personal frame have their own suites.
-vi.mock("@/components/settings/environment-picker", () => ({
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 vi.mock("@/components/settings/environment/local-move-page", () => ({

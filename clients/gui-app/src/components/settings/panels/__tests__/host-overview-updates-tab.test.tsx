@@ -28,7 +28,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -786,7 +792,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     });
     expect(
       screen
-        .getByTestId("host-overview-tab-panel-updates")
+        .getByTestId("host-overview-tab-panel-overview")
         .getAttribute("data-state"),
     ).toBe("active");
   });
@@ -1040,7 +1046,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     // version list used to add the same sentence as its own fallback directly
     // under it, which read as the same notice twice.
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-updates"),
+      screen.getByTestId("host-overview-tab-panel-overview"),
     );
     await waitFor(() => {
       expect(
@@ -1091,7 +1097,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await selectHostOverviewTab("updates");
 
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-updates"),
+      screen.getByTestId("host-overview-tab-panel-overview"),
     );
     await updatesPane.findByTestId("host-scope-connecting");
     // The unreachable fallback ("replaces the version list with the
@@ -1144,7 +1150,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await selectHostOverviewTab("updates");
 
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-updates"),
+      screen.getByTestId("host-overview-tab-panel-overview"),
     );
     await updatesPane.findByTestId("host-scope-connecting");
     expect(

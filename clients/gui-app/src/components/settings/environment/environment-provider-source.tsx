@@ -16,16 +16,15 @@ import {
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
 import {
   PROVIDER_DISPLAY_NAMES,
-  stripAntigravityNativeCapabilitiesForPreV1016,
-  type ProviderCliState,
   type ProviderId,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
-  useAntigravityAccountTabsAllowed,
-  type AntigravityAccountTabContext,
-} from "../panels/antigravity-account-selection";
+  harnessIdsForPack,
+  packIdForProviderInEnvironment,
+} from "@traycer/protocol/host/provider-pack-map";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
@@ -40,18 +39,8 @@ import {
   ProvidersLayout,
   ProviderSections,
 } from "../panels/providers-layout";
-import { EnvironmentProvidersGlobalStatus } from "../panels/providers-global-status";
-import {
-  ProviderEnabledAction,
-  ComputerProviderSection,
-} from "../panels/computer-provider-section";
-import { TeamViewingHostBinding } from "./team-viewing-host-binding";
-import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   PROVIDERS_COPY,
-  providerTabInputs,
-  supportedTabsFor,
   PROVIDER_TAB_ORDER,
   type ProviderTabKey,
   providerSupportsManagedProfiles,
@@ -66,6 +55,8 @@ import {
   type PersonalProfileLoginRequest,
 } from "./personal-provider-profile-login";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Switch } from "@/components/ui/switch";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   ORDERED_PROVIDERS,
@@ -77,8 +68,15 @@ import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store"
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import {
+  findProviderEnvironmentItem,
+  resolveCloudProviderEnabled,
+  usePutProviderEnvironmentItemMutation,
+} from "@/hooks/environment/use-provider-environment-items";
 import { useHostClient } from "@/lib/host";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { ConfigurationOsPicker } from "./configuration-os-picker";
 import { TeamProviderWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -86,16 +84,21 @@ import {
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
 import { ConfigurationVariableEditor } from "./configuration-variable-editor";
-import { useConfigurationItemWrites } from "./configuration-item-writes";
-import { EnvironmentProviderMcpTab } from "./environment-provider-mcp-tab";
+import {
+  textWriteScope,
+  useConfigurationItemWrites,
+  type ConfigurationItemWrites,
+} from "./configuration-item-writes";
+import {
+  TeamPackItem,
+  type EnvironmentPackHostMenu,
+} from "./team-provider-items";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import {
   EnvironmentNoProfileRateLimits,
   EnvironmentSelectedProfileLimits,
 } from "./environment-selected-profile-limits";
-import { TeamViewingHostPicker } from "./team-viewing-host-picker";
-import { useConfigurationName } from "./team-pick-label";
-import { FallbackCrossLinkRow } from "../panels/fallback/fallback-cross-link-row";
-import { TraycerSubscriptionSection } from "../panels/traycer-subscription-section";
 import { ConfigurationProfiles } from "./team-configuration-profiles";
 import {
   TeamProviderRecordsContext,
@@ -117,17 +120,41 @@ import {
 } from "./team-provider-state-word";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
+import { EnvironmentProvidersGlobalStatus } from "@/components/settings/panels/providers-global-status";
+import { FallbackCrossLinkRow } from "@/components/settings/panels/fallback/fallback-cross-link-row";
+import { TraycerSubscriptionSection } from "@/components/settings/panels/traycer-subscription-section";
 import {
   canManageTeamProviderAccounts,
   mayChangeConfiguration,
   useCanEditConfiguration,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
   useConfigurationSource,
   type ConfigurationSource,
 } from "./configuration-source";
+import { useConfigurationName } from "./team-pick-label";
+import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
+import type { CloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
+import { useEnvironmentReachLine } from "./environment-reach-line";
+import {
+  DiffersOnLink,
+  SetForOneHostButton,
+} from "./environment-host-controls";
+import {
+  EnvironmentScopedMatchContext,
+  diffingHostIdsFor,
+  providerHasNativeAutoJudge,
+  useEnvironmentOverrideHosts,
+  type EnvironmentOverrideHost,
+  type OverrideScopeMatch,
+} from "./environment-host-controls-model";
+import { CloudProviderOptionsGroups } from "./cloud-provider-options-groups";
+import { CloudProviderPermissionsSection } from "./cloud-provider-permissions-section";
+import { CloudModelProvidersSection } from "./cloud-model-providers-section";
 import {
   EnvironmentLocalSignInDialog,
   EnvironmentLocalSignIns,
+  type EnvironmentAccountDropdown,
 } from "./environment-local-sign-ins";
 import {
   computerProviderState,
@@ -154,6 +181,10 @@ interface TeamSignInRequest {
   readonly profileId: string;
   readonly hostId: string;
 }
+
+const MODEL_PROVIDERS_CLOUD_PROVIDERS: ReadonlySet<ProviderId> = new Set([
+  "opencode",
+]);
 
 function useTeamSignInIntent(
   scope: TeamViewingHost,
@@ -200,6 +231,9 @@ function useTeamSignInIntent(
 
 export function EnvironmentProviderSource(): ReactNode {
   const source = useConfigurationSource();
+  const environmentId = useConfigurationEnvironmentId();
+  const environmentName = useConfigurationName();
+  const reachLine = useEnvironmentReachLine(null);
   const personal = useConfigurationIsPersonal();
   const canSignIn = canManageTeamProviderAccounts(source);
   const keyScope = useCloudProviderKeyScope();
@@ -210,11 +244,18 @@ export function EnvironmentProviderSource(): ReactNode {
     OFFLINE_REPORT_CACHE_MS,
   );
   const records = useTeamProviderRecordsRead();
+  // Restricted in `useEnvironmentProviderComputers` to already-borrowed local/
+  // remote non-sandbox computer sessions (zero fan-out dials, zero sandbox wakes).
   const computers = useEnvironmentProviderComputers(
     scope.hosts,
     keyScope,
     personal,
   );
+  const overrideHosts = useEnvironmentOverrideHosts();
+  const overrideSummary = useHostOverridesSummaryReadQuery({
+    environmentId,
+    enabled: source.kind === "pool" && environmentId !== null,
+  });
   const canEdit = useCanEditConfiguration();
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
@@ -229,7 +270,6 @@ export function EnvironmentProviderSource(): ReactNode {
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
-  const configurationName = useConfigurationName();
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
     setIssue(configurationWriteIssue(result)),
@@ -261,12 +301,12 @@ export function EnvironmentProviderSource(): ReactNode {
     personal,
   });
   const rows = useProviderRailRows(listing.railItems, keyQuery, computers);
+  const { cloudRailRows, enabledCount, selectedEnabled } =
+    buildCloudProviderRailRows(rows, items, providerId);
+
   const railKey = rows
     .map((row) => `${row.providerId}:${row.railClass}`)
     .join("|");
-  // Latch the first configured provider once the reads settle, during render
-  // rather than an effect: the selection is derived from those reads, and a
-  // later explicit pick stays put.
   const adjustment = providerRailAdjustment({
     picked: userPicked,
     ready: query.data !== undefined,
@@ -303,6 +343,8 @@ export function EnvironmentProviderSource(): ReactNode {
     personal,
   });
   const harness = providerIdToGuiHarnessId(providerId);
+  const canonicalHarnessId = harnessIdOfProvider(providerId);
+  const providerName = PROVIDER_DISPLAY_NAMES[providerId];
   const profileRows = listing.rows.filter(
     ({ item }) =>
       configurationProfileValueSchema.parse(item.value).harnessId === harness,
@@ -318,10 +360,11 @@ export function EnvironmentProviderSource(): ReactNode {
     providerId,
     profileRowsById,
   );
-  const personalFocusKey =
-    personalFocus === null
-      ? null
-      : (profileRowsById.get(personalFocus) ?? `${harness}:${personalFocus}`);
+  const personalFocusKey = resolvePersonalFocusKey(
+    personalFocus,
+    profileRowsById,
+    harness,
+  );
   const requestLocalSignIn = (hostId: string): void =>
     setSignInRequest({
       providerId,
@@ -346,17 +389,6 @@ export function EnvironmentProviderSource(): ReactNode {
     ) ?? null;
   const onOutcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
     setIssue(configurationWriteIssue(result));
-  const { tabs, activeTab, action, footer, renderComputerSection } =
-    useComputerSections({
-      viewingComputer,
-      providerId,
-      preferredTab,
-      canEdit,
-      keyAvailable: keyQuery.data?.profileSyncEnabled !== false,
-      hostPickerOpen,
-      onHostPickerOpenChange: setHostPickerOpen,
-      configurationName,
-    });
   const viewingProviderState = liveViewingProviderState(
     viewingComputer,
     providerId,
@@ -389,92 +421,7 @@ export function EnvironmentProviderSource(): ReactNode {
     records,
     providerId,
   });
-  const canPersonalSignIn =
-    personal && canEditSignIns && providerSupportsManagedProfiles(providerId);
-  const profiles = (
-    <ConfigurationProfiles
-      key={personalFocusKey ?? undefined}
-      providerLabel={PROVIDER_DISPLAY_NAMES[providerId]}
-      profiles={profileRows.map(({ item }) => item)}
-      accounts={accountDropdown}
-      focusProfileKey={personalFocusKey}
-      onProfileSignIn={
-        canPersonalSignIn
-          ? (profileId) =>
-              setPersonalLogin({
-                providerId,
-                profileId,
-                hostId: scope.viewingHost?.hostId ?? null,
-              })
-          : undefined
-      }
-      matchedHostProfile={matchedHostProfile}
-      renderProfileLimits={renderSelectedProfileLimits}
-      onOutcome={onOutcome}
-    />
-  );
-  const renderSection = (tab: ProviderTabKey): ReactNode => {
-    switch (tab) {
-      case "usage":
-        return (
-          <EnvironmentUsageSection
-            personal={personal}
-            providerId={providerId}
-            profiles={profiles}
-            accounts={accountDropdown}
-            signInRequest={activeTeamProfileSignInRequest(
-              signInRequest,
-              providerId,
-            )}
-            onSignInHandled={() => setSignInRequest(null)}
-            matchedHostProfile={matchedHostProfile}
-            renderProfileLimits={renderSelectedProfileLimits}
-            onOutcome={onOutcome}
-            noProfiles={noProfiles}
-            viewingComputer={viewingComputer}
-            onOpenHostPicker={() => setHostPickerOpen(true)}
-          />
-        );
-      case "account":
-        return (
-          <CloudProviderApiKeySection
-            scope={keyScope}
-            providerId={providerId}
-            query={keyQuery}
-          />
-        );
-      case "env":
-        return (
-          <div className="flex flex-col gap-3">
-            <p
-              className="text-ui-xs text-muted-foreground"
-              data-testid="team-provider-env-subtitle"
-            >
-              {PROVIDER_ENV_TAB_SUBTITLE}
-            </p>
-            <ConfigurationOsPicker value={os} onChange={setOs} />
-            <ConfigurationVariableEditor
-              items={items}
-              kind="env_override"
-              os={os}
-              providerId={harness}
-              writes={writes}
-              renderDetails={(item) => (
-                <ProviderRowDetails
-                  kind={item.kind}
-                  itemKey={item.key}
-                  title={item.key}
-                />
-              )}
-            />
-          </div>
-        );
-      case "mcp":
-        return <EnvironmentProviderMcpTab providerId={providerId} />;
-      default:
-        return renderComputerSection(tab);
-    }
-  };
+  const hostMenu = viewingHostMenu(viewingComputer, providerId);
   const headerAction = (
     <EnvironmentHeaderGlobalStatus
       viewingComputer={viewingComputer}
@@ -482,13 +429,97 @@ export function EnvironmentProviderSource(): ReactNode {
       refetchKeys={keyQuery.refetch}
     />
   );
+
+  const { packId, pack, packHarnessIds, cliPathDiffingIds } =
+    resolveEnvironmentPackInfo({
+      providerId,
+      personal,
+      canonicalHarnessId,
+      items,
+      summary: overrideSummary.data,
+    });
+
+  const { tabs, activeTab, inertTabs } = resolveEnvironmentProviderTabState({
+    providerId,
+    keyData: keyQuery.data,
+    preferredTab,
+    selectedEnabled,
+  });
+
+  const returnTo: HostPageReturn = {
+    section: "providers",
+    label: `Providers · ${providerName}`,
+    providerId,
+  };
+
+  const profiles = (
+    <ConfigurationProfiles
+      key={personalFocusKey ?? undefined}
+      providerLabel={providerName}
+      profiles={profileRows.map(({ item }) => item)}
+      accounts={accountDropdown}
+      focusProfileKey={personalFocusKey}
+      onProfileSignIn={resolvePersonalProfileSignIn({
+        personal,
+        canEditSignIns,
+        providerId,
+        hostId: scope.viewingHost?.hostId ?? null,
+        setPersonalLogin,
+      })}
+      matchedHostProfile={matchedHostProfile}
+      renderProfileLimits={renderSelectedProfileLimits}
+      onOutcome={onOutcome}
+    />
+  );
+
+  const renderSection = (tab: ProviderTabKey): ReactNode => (
+    <EnvironmentProviderTabSection
+      tab={tab}
+      environmentId={environmentId}
+      personal={personal}
+      canEdit={canEdit}
+      providerId={providerId}
+      providerName={providerName}
+      harness={harness}
+      canonicalHarnessId={canonicalHarnessId}
+      selectedEnabled={selectedEnabled}
+      items={items}
+      packId={packId}
+      pack={pack}
+      packHarnessIds={packHarnessIds}
+      cliPathDiffingIds={cliPathDiffingIds}
+      overrideHosts={overrideHosts}
+      overrideSummary={overrideSummary.data}
+      returnTo={returnTo}
+      os={os}
+      onOsChange={setOs}
+      writes={writes}
+      keyScope={keyScope}
+      keyQuery={keyQuery}
+      profiles={profiles}
+      accountDropdown={accountDropdown}
+      signInRequest={signInRequest}
+      onSignInHandled={() => setSignInRequest(null)}
+      viewingComputer={viewingComputer}
+      onOutcome={onOutcome}
+      matchedHostProfile={matchedHostProfile}
+      renderProfileLimits={renderSelectedProfileLimits}
+      noProfiles={noProfiles}
+      onOpenHostPicker={() => setHostPickerOpen(true)}
+      hostMenu={hostMenu}
+    />
+  );
+
+  const isLastEnabled = selectedEnabled && enabledCount <= 1;
+
   return (
     <TeamProviderRecordsContext.Provider value={records}>
-      {/* Keep the viewing-host transport-error watcher mounted across initial
-          providers.list loads, non-rate-limit providers, and non-usage tabs so
-          a gone viewing host always triggers an immediate host-list refetch. */}
       <TeamViewingHostBinding unavailable={null}>{null}</TeamViewingHostBinding>
-      <ProvidersShell {...PROVIDERS_COPY} headerAction={headerAction}>
+      <ProvidersShell
+        title={PROVIDERS_COPY.title}
+        description={reachLine ?? PROVIDERS_COPY.description}
+        headerAction={headerAction}
+      >
         <div className="flex flex-col md:h-full md:min-h-0">
           <TeamProviderWriteFeedback issue={issue} />
           {read.pending || listing.waiting ? <MutedAgentSpinner /> : null}
@@ -499,7 +530,7 @@ export function EnvironmentProviderSource(): ReactNode {
             <div className="flex-1 md:min-h-0">
               <ProvidersLayout
                 providerId={providerId}
-                rows={computerRailRows(rows, viewingComputer)}
+                rows={cloudRailRows}
                 onSelect={(next) => {
                   const focus = useProvidersFocusStore.getState();
                   focus.clearFocusHarnessId();
@@ -511,15 +542,34 @@ export function EnvironmentProviderSource(): ReactNode {
                   key={providerId}
                   providerId={providerId}
                   badge={null}
-                  action={action}
-                  footer={footer}
+                  action={
+                    environmentId === null ? null : (
+                      <CloudProviderEnabledAction
+                        environmentId={environmentId}
+                        providerId={providerId}
+                        items={items}
+                        enabled={selectedEnabled}
+                        isLastEnabled={isLastEnabled}
+                        canEdit={canEdit}
+                        onOutcome={onOutcome}
+                      />
+                    )
+                  }
+                  footer={
+                    <TeamViewingHostPicker
+                      open={hostPickerOpen}
+                      onOpenChange={setHostPickerOpen}
+                      configurationName={environmentName}
+                    />
+                  }
                   beforeTabs={null}
                   tabs={tabs}
                   activeTab={activeTab}
                   onActiveTabChange={setPreferredTab}
-                  inertTabs={offComputerTabs(viewingComputer, providerId, tabs)}
-                  offHintNamesKey={false}
+                  inertTabs={inertTabs}
+                  offHintNamesKey={isProviderKeyProviderId(providerId)}
                   canEnable={canEdit}
+                  environmentName={environmentName}
                   renderSection={renderSection}
                 />
               </ProvidersLayout>
@@ -549,6 +599,591 @@ export function EnvironmentProviderSource(): ReactNode {
       />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+function CloudProviderEnabledAction(props: {
+  readonly environmentId: string;
+  readonly providerId: ProviderId;
+  readonly items: readonly ConfigurationItem[];
+  readonly enabled: boolean;
+  readonly isLastEnabled: boolean;
+  readonly canEdit: boolean;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ReactNode {
+  const { environmentId, providerId, items, enabled, isLastEnabled, canEdit } =
+    props;
+  const harnessId = harnessIdOfProvider(providerId);
+  const providerName = PROVIDER_DISPLAY_NAMES[providerId];
+  const existing = findProviderEnvironmentItem(
+    items,
+    "provider_enabled",
+    harnessId,
+  );
+  const putItem = usePutProviderEnvironmentItemMutation();
+  const disabled = !canEdit || isLastEnabled || putItem.isPending;
+
+  const controls = (
+    <div className="flex items-center gap-2">
+      {putItem.isPending ? <MutedAgentSpinner /> : null}
+      <span className="text-ui-xs text-muted-foreground">
+        {enabled ? "Enabled" : "Disabled"}
+      </span>
+      <Switch
+        checked={enabled}
+        disabled={disabled}
+        aria-label={`${providerName} enabled`}
+        data-testid="cloud-provider-enabled-switch"
+        onCheckedChange={(next) => {
+          if (disabled) return;
+          putItem.mutate(
+            {
+              environmentId,
+              kind: "provider_enabled",
+              key: harnessId,
+              value: { enabled: next },
+              revision: existing?.revision ?? null,
+            },
+            { onSuccess: props.onOutcome },
+          );
+        }}
+      />
+    </div>
+  );
+
+  if (isLastEnabled) {
+    return (
+      <TooltipWrapper
+        label="At least one provider must stay enabled."
+        side="bottom"
+        sideOffset={undefined}
+        align="end"
+      >
+        {controls}
+      </TooltipWrapper>
+    );
+  }
+  return controls;
+}
+
+function buildCloudProviderRailRows(
+  rows: readonly ProviderRailRow[],
+  items: readonly ConfigurationItem[],
+  selectedProviderId: ProviderId,
+) {
+  const cloudRailRows = rows.map((row) => {
+    const enabled = resolveCloudProviderEnabled({
+      providerId: row.providerId,
+      items,
+      hasExistingAuth: row.railClass === "configured",
+    });
+    return {
+      ...row,
+      enabled,
+      subtitle: enabled ? row.subtitle : "off",
+    };
+  });
+  const enabledCount = cloudRailRows.filter((row) => row.enabled).length;
+  const selectedRow = cloudRailRows.find(
+    (row) => row.providerId === selectedProviderId,
+  );
+  return {
+    cloudRailRows,
+    enabledCount,
+    selectedEnabled: selectedRow?.enabled ?? true,
+  };
+}
+
+function resolvePersonalFocusKey(
+  personalFocus: string | null,
+  profileRowsById: ReadonlyMap<string, string>,
+  harness: GuiHarnessId,
+): string | null {
+  if (personalFocus === null) return null;
+  return profileRowsById.get(personalFocus) ?? `${harness}:${personalFocus}`;
+}
+
+function resolveEnvironmentPackInfo(args: {
+  readonly providerId: ProviderId;
+  readonly personal: boolean;
+  readonly canonicalHarnessId: string;
+  readonly items: readonly ConfigurationItem[];
+  readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
+}) {
+  const packId = packIdForProviderInEnvironment(
+    args.providerId,
+    args.personal ? "personal" : "team",
+  );
+  const pack =
+    packId === null
+      ? null
+      : (args.items.find(
+          (item) => item.kind === "pack_policy" && item.key === packId,
+        ) ?? null);
+  const packHarnessIds =
+    packId === null
+      ? new Set([args.canonicalHarnessId])
+      : new Set(harnessIdsForPack(packId));
+  const cliPathDiffingIds = diffingHostIdsFor(args.summary, {
+    kinds: ["cli_path"],
+    exactKey: null,
+    keyPrefix: null,
+    keys: packHarnessIds,
+    envOs: null,
+  });
+  return { packId, pack, packHarnessIds, cliPathDiffingIds };
+}
+
+function resolveEnvironmentProviderTabState(args: {
+  readonly providerId: ProviderId;
+  readonly keyData: EnvironmentProfileRecords | undefined;
+  readonly preferredTab: ProviderTabKey | null;
+  readonly selectedEnabled: boolean;
+}) {
+  const tabs = environmentTabs({
+    providerId: args.providerId,
+    keyAvailable: args.keyData?.profileSyncEnabled !== false,
+  });
+  const defaultTab = providerSupportsManagedProfiles(args.providerId)
+    ? "usage"
+    : (tabs[0] ?? "general");
+  const activeTab =
+    args.preferredTab !== null && tabs.includes(args.preferredTab)
+      ? args.preferredTab
+      : defaultTab;
+  const inertTabs = args.selectedEnabled
+    ? []
+    : tabs.filter((tab) => tab !== "usage");
+  return { tabs, activeTab, inertTabs };
+}
+
+function resolvePersonalProfileSignIn(args: {
+  readonly personal: boolean;
+  readonly canEditSignIns: boolean;
+  readonly providerId: ProviderId;
+  readonly hostId: string | null;
+  readonly setPersonalLogin: (
+    request: PersonalProfileLoginRequest | null,
+  ) => void;
+}): ((profileId: string | null) => void) | undefined {
+  if (
+    !args.personal ||
+    !args.canEditSignIns ||
+    !providerSupportsManagedProfiles(args.providerId)
+  ) {
+    return undefined;
+  }
+  return (profileId) =>
+    args.setPersonalLogin({
+      providerId: args.providerId,
+      profileId,
+      hostId: args.hostId,
+    });
+}
+
+function EnvironmentProviderGeneralSection(props: {
+  readonly environmentId: string | null;
+  readonly providerId: ProviderId;
+  readonly providerName: string;
+  readonly selectedEnabled: boolean;
+  readonly canEdit: boolean;
+  readonly items: readonly ConfigurationItem[];
+  readonly packId: string | null;
+  readonly pack: ConfigurationItem | null;
+  readonly packHarnessIds: ReadonlySet<string>;
+  readonly cliPathDiffingIds: readonly string[];
+  readonly overrideHosts: readonly EnvironmentOverrideHost[];
+  readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
+  readonly returnTo: HostPageReturn;
+  readonly hostMenu: EnvironmentPackHostMenu | null;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ReactNode {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex justify-end">
+        <SetForOneHostButton
+          tab="providers"
+          providerId={props.providerId}
+          segment="cli"
+          focusKey="cli_path"
+          returnTo={props.returnTo}
+          scope={{
+            kinds: ["cli_path", "provider_options"],
+            exactKey: null,
+            keyPrefix: null,
+            keys: props.packHarnessIds,
+            envOs: null,
+          }}
+          hostFilterLabel={`${props.providerName} · CLI path`}
+          providerOff={!props.selectedEnabled}
+          providerDisplayName={props.providerName}
+          selectedOs="any"
+        />
+      </div>
+      {props.packId !== null ? (
+        <div className="flex flex-col gap-2">
+          <TeamPackItem
+            key={props.packId}
+            providerName={props.providerName}
+            packId={props.packId}
+            item={props.pack}
+            host={props.hostMenu}
+            onOutcome={props.onOutcome}
+          />
+          {props.cliPathDiffingIds.length > 0 ? (
+            <div>
+              <DiffersOnLink
+                hosts={props.overrideHosts}
+                diffingHostIds={props.cliPathDiffingIds}
+                tab="providers"
+                providerId={props.providerId}
+                segment="cli"
+                focusKey="cli_path"
+                returnTo={props.returnTo}
+                hostFilterLabel={`${props.providerName} · CLI path`}
+                className={undefined}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {props.environmentId !== null ? (
+        <CloudProviderOptionsGroups
+          environmentId={props.environmentId}
+          providerId={props.providerId}
+          items={props.items}
+          canEdit={props.canEdit}
+          mode={{
+            kind: "environment",
+            hosts: props.overrideHosts,
+            summary: props.overrideSummary,
+            returnTo: props.returnTo,
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function EnvironmentProviderEnvSection(props: {
+  readonly providerId: ProviderId;
+  readonly providerName: string;
+  readonly harness: GuiHarnessId;
+  readonly canonicalHarnessId: string;
+  readonly selectedEnabled: boolean;
+  readonly items: readonly ConfigurationItem[];
+  readonly os: EnvironmentOs;
+  readonly onOsChange: (os: EnvironmentOs) => void;
+  readonly writes: ConfigurationItemWrites;
+  readonly overrideHosts: readonly EnvironmentOverrideHost[];
+  readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
+  readonly returnTo: HostPageReturn;
+}): ReactNode {
+  const visibleEnvItems = props.items.filter(
+    textWriteScope("env_override", props.os, props.harness),
+  );
+  const pickerScopes: readonly OverrideScopeMatch[] = [
+    ...visibleEnvItems.map((item): OverrideScopeMatch => {
+      const varName = item.key.startsWith(`${props.harness}:`)
+        ? item.key.slice(props.harness.length + 1)
+        : item.key;
+      return {
+        kinds: ["env_override"],
+        exactKey: `${props.canonicalHarnessId}:${varName}`,
+        keyPrefix: null,
+        keys: null,
+        envOs: item.os,
+      };
+    }),
+    {
+      kinds: ["host_env_override"],
+      exactKey: null,
+      keyPrefix: `${props.canonicalHarnessId}:`,
+      keys: null,
+      envOs: null,
+    },
+  ];
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p
+          className="text-ui-xs text-muted-foreground"
+          data-testid="team-provider-env-subtitle"
+        >
+          {PROVIDER_ENV_TAB_SUBTITLE}
+        </p>
+        <EnvironmentScopedMatchContext.Provider value={pickerScopes}>
+          <SetForOneHostButton
+            tab="providers"
+            providerId={props.providerId}
+            segment="env"
+            focusKey={null}
+            returnTo={props.returnTo}
+            scope={{
+              kinds: ["env_override", "host_env_override"],
+              exactKey: null,
+              keyPrefix: `${props.canonicalHarnessId}:`,
+              keys: null,
+              envOs: props.os,
+            }}
+            hostFilterLabel={`${props.providerName} · Env`}
+            providerOff={!props.selectedEnabled}
+            providerDisplayName={props.providerName}
+            selectedOs={props.os}
+          />
+        </EnvironmentScopedMatchContext.Provider>
+      </div>
+      <ConfigurationOsPicker value={props.os} onChange={props.onOsChange} />
+      <ConfigurationVariableEditor
+        items={props.items}
+        kind="env_override"
+        os={props.os}
+        providerId={props.harness}
+        writes={props.writes}
+        renderDetails={(item) => {
+          const varName = item.key.startsWith(`${props.harness}:`)
+            ? item.key.slice(props.harness.length + 1)
+            : item.key;
+          const rowDiffingIds = diffingHostIdsFor(props.overrideSummary, {
+            kinds: ["env_override"],
+            exactKey: `${props.canonicalHarnessId}:${varName}`,
+            keyPrefix: null,
+            keys: null,
+            envOs: item.os,
+          });
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <ProviderRowDetails
+                kind={item.kind}
+                itemKey={item.key}
+                title={item.key}
+              />
+              {rowDiffingIds.length > 0 ? (
+                <DiffersOnLink
+                  hosts={props.overrideHosts}
+                  diffingHostIds={rowDiffingIds}
+                  tab="providers"
+                  providerId={props.providerId}
+                  segment="env"
+                  focusKey={varName}
+                  returnTo={props.returnTo}
+                  hostFilterLabel={`${props.providerName} · ${varName}`}
+                  className={undefined}
+                />
+              ) : null}
+            </div>
+          );
+        }}
+      />
+    </div>
+  );
+}
+
+function EnvironmentProviderTabSection(props: {
+  readonly tab: ProviderTabKey;
+  readonly environmentId: string | null;
+  readonly personal: boolean;
+  readonly canEdit: boolean;
+  readonly providerId: ProviderId;
+  readonly providerName: string;
+  readonly harness: GuiHarnessId;
+  readonly canonicalHarnessId: string;
+  readonly selectedEnabled: boolean;
+  readonly items: readonly ConfigurationItem[];
+  readonly packId: string | null;
+  readonly pack: ConfigurationItem | null;
+  readonly packHarnessIds: ReadonlySet<string>;
+  readonly cliPathDiffingIds: readonly string[];
+  readonly overrideHosts: readonly EnvironmentOverrideHost[];
+  readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
+  readonly returnTo: HostPageReturn;
+  readonly os: EnvironmentOs;
+  readonly onOsChange: (os: EnvironmentOs) => void;
+  readonly writes: ConfigurationItemWrites;
+  readonly keyScope: CloudProviderKeyScope;
+  readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
+  readonly profiles: ReactNode;
+  readonly accountDropdown: EnvironmentAccountDropdown;
+  readonly signInRequest: TeamSignInRequest | null;
+  readonly onSignInHandled: () => void;
+  readonly viewingComputer: EnvironmentProviderComputer | null;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+  readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
+  readonly renderProfileLimits: (rowKey: string) => ReactNode;
+  readonly noProfiles: boolean;
+  readonly onOpenHostPicker: () => void;
+  readonly hostMenu: EnvironmentPackHostMenu | null;
+}): ReactNode {
+  switch (props.tab) {
+    case "usage":
+      return (
+        <div className="flex flex-col gap-4">
+          {props.personal ? (
+            props.profiles
+          ) : (
+            <TeamSyncedProviderProfiles
+              providerId={props.providerId}
+              accounts={props.accountDropdown}
+              signInRequest={
+                props.signInRequest?.providerId === props.providerId &&
+                props.signInRequest.profileId !== AMBIENT_PROFILE_ID_SENTINEL
+                  ? props.signInRequest
+                  : null
+              }
+              onSignInHandled={props.onSignInHandled}
+              matchedHostProfile={props.matchedHostProfile}
+              renderProfileLimits={props.renderProfileLimits}
+              onOutcome={props.onOutcome}
+              fallback={props.profiles}
+            />
+          )}
+          {props.noProfiles ? (
+            <EnvironmentNoProfileRateLimits
+              providerId={props.providerId}
+              personal={props.personal}
+              computer={props.viewingComputer}
+              onOpenHostPicker={props.onOpenHostPicker}
+            />
+          ) : null}
+          {props.providerId === "traycer" ? (
+            <TraycerSubscriptionSection />
+          ) : null}
+          <FallbackCrossLinkRow />
+        </div>
+      );
+    case "account":
+      return (
+        <CloudProviderApiKeySection
+          scope={props.keyScope}
+          providerId={props.providerId}
+          query={props.keyQuery}
+        />
+      );
+    case "general":
+      return (
+        <EnvironmentProviderGeneralSection
+          environmentId={props.environmentId}
+          providerId={props.providerId}
+          providerName={props.providerName}
+          selectedEnabled={props.selectedEnabled}
+          canEdit={props.canEdit}
+          items={props.items}
+          packId={props.packId}
+          pack={props.pack}
+          packHarnessIds={props.packHarnessIds}
+          cliPathDiffingIds={props.cliPathDiffingIds}
+          overrideHosts={props.overrideHosts}
+          overrideSummary={props.overrideSummary}
+          returnTo={props.returnTo}
+          hostMenu={props.hostMenu}
+          onOutcome={props.onOutcome}
+        />
+      );
+    case "env":
+      return (
+        <EnvironmentProviderEnvSection
+          providerId={props.providerId}
+          providerName={props.providerName}
+          harness={props.harness}
+          canonicalHarnessId={props.canonicalHarnessId}
+          selectedEnabled={props.selectedEnabled}
+          items={props.items}
+          os={props.os}
+          onOsChange={props.onOsChange}
+          writes={props.writes}
+          overrideHosts={props.overrideHosts}
+          overrideSummary={props.overrideSummary}
+          returnTo={props.returnTo}
+        />
+      );
+    case "permissions":
+      return (
+        <div className="flex flex-col gap-3">
+          {providerHasNativeAutoJudge(props.providerId) ? (
+            <div className="flex justify-end">
+              <SetForOneHostButton
+                tab="providers"
+                providerId={props.providerId}
+                segment="permissions"
+                focusKey="provider_auto_judge"
+                returnTo={props.returnTo}
+                scope={{
+                  kinds: ["provider_auto_judge"],
+                  exactKey: props.canonicalHarnessId,
+                  keyPrefix: null,
+                  keys: null,
+                  envOs: null,
+                }}
+                hostFilterLabel={`${props.providerName} · Permissions`}
+                providerOff={!props.selectedEnabled}
+                providerDisplayName={props.providerName}
+                selectedOs="any"
+              />
+            </div>
+          ) : null}
+          {props.environmentId !== null ? (
+            <CloudProviderPermissionsSection
+              environmentId={props.environmentId}
+              providerId={props.providerId}
+              items={props.items}
+              canEdit={props.canEdit}
+              mode={{
+                kind: "environment",
+                hosts: props.overrideHosts,
+                summary: props.overrideSummary,
+                returnTo: props.returnTo,
+              }}
+            />
+          ) : null}
+        </div>
+      );
+    case "modelProviders":
+      return (
+        <div className="flex flex-col gap-3">
+          <div className="flex justify-end">
+            <SetForOneHostButton
+              tab="providers"
+              providerId={props.providerId}
+              segment="model-providers"
+              focusKey={null}
+              returnTo={props.returnTo}
+              scope={{
+                kinds: ["model_provider_config"],
+                exactKey: null,
+                keyPrefix: `${props.canonicalHarnessId}:`,
+                keys: null,
+                envOs: null,
+              }}
+              hostFilterLabel={`${props.providerName} · Model Providers`}
+              providerOff={!props.selectedEnabled}
+              providerDisplayName={props.providerName}
+              selectedOs="any"
+            />
+          </div>
+          {props.environmentId !== null ? (
+            <CloudModelProvidersSection
+              environmentId={props.environmentId}
+              providerId={props.providerId}
+              items={props.items}
+              canEdit={props.canEdit}
+              mode={{
+                kind: "environment",
+                hosts: props.overrideHosts,
+                summary: props.overrideSummary,
+                returnTo: props.returnTo,
+              }}
+            />
+          ) : null}
+        </div>
+      );
+    default:
+      return null;
+  }
 }
 
 function EnvironmentHeaderGlobalStatus(props: {
@@ -583,6 +1218,46 @@ function EnvironmentHeaderGlobalStatus(props: {
   );
 }
 
+function liveViewingProviderState(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+) {
+  if (computer?.offline !== false || computer.query.isError) return undefined;
+  return computerProviderState(computer, providerId);
+}
+
+function viewingHostMenu(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+): EnvironmentPackHostMenu | null {
+  const state = liveViewingProviderState(computer, providerId);
+  if (computer === null || state === undefined) return null;
+  return {
+    hostId: computer.hostId,
+    packId: state.packId,
+    managedVersions: state.managedVersions,
+    managedVersionsUnavailable: state.managedVersionsUnavailable,
+    macosRequirement: state.macosRequirement,
+  };
+}
+
+function hasNoEnvironmentProfiles(input: {
+  readonly personal: boolean;
+  readonly profileRowsCount: number;
+  readonly records: TeamProviderRecords | null;
+  readonly providerId: ProviderId;
+}): boolean {
+  if (input.personal || input.records === null) {
+    return input.profileRowsCount === 0;
+  }
+  if (input.records.readPending || input.records.readFailed) return true;
+  const profiles =
+    input.records.providers.find(
+      (provider) => provider.providerId === input.providerId,
+    )?.profiles ?? [];
+  return profiles.length === 0;
+}
+
 interface SignInRequests {
   readonly canEditSignIns: boolean;
   readonly signInRequest: TeamSignInRequest | null;
@@ -594,8 +1269,6 @@ interface SignInRequests {
 }
 
 function useSignInRequests(source: ConfigurationSource): SignInRequests {
-  // A sign-in runs on the person's own session, so a computer that serves this
-  // window read-only (Personal on a team computer) does not withhold it.
   const canEditSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
@@ -603,8 +1276,6 @@ function useSignInRequests(source: ConfigurationSource): SignInRequests {
   );
   const [personalLogin, setPersonalLogin] =
     useState<PersonalProfileLoginRequest | null>(null);
-  // A sign-in dialog starts its login on mount, so a request kept across a
-  // lost permission would start again unpressed when the permission returns.
   if (!canEditSignIns && (personalLogin !== null || signInRequest !== null)) {
     setPersonalLogin(null);
     setSignInRequest(null);
@@ -616,37 +1287,6 @@ function useSignInRequests(source: ConfigurationSource): SignInRequests {
     personalLogin,
     setPersonalLogin,
   };
-}
-
-/** The rail as the viewed computer reports it: a provider it has off reads "off". */
-function computerRailRows<
-  Row extends {
-    readonly providerId: ProviderId;
-    readonly subtitle: string | null;
-  },
->(
-  rows: readonly Row[],
-  computer: EnvironmentProviderComputer | null,
-): readonly (Row & { readonly enabled: boolean | undefined })[] {
-  return rows.map((row) => {
-    const enabled = computerProviderState(computer, row.providerId)?.enabled;
-    return {
-      ...row,
-      enabled,
-      subtitle: enabled === false ? "off" : row.subtitle,
-    };
-  });
-}
-
-/** The viewed computer's own sections, inert while the provider is off there. */
-function offComputerTabs(
-  computer: EnvironmentProviderComputer | null,
-  providerId: ProviderId,
-  tabs: readonly ProviderTabKey[],
-): readonly ProviderTabKey[] {
-  return computerProviderState(computer, providerId)?.enabled === false
-    ? tabs.filter(isComputerTab)
-    : [];
 }
 
 function ProviderSignInDialogs(props: {
@@ -691,325 +1331,32 @@ function ProviderSignInDialogs(props: {
   );
 }
 
-interface ComputerSections {
-  readonly tabs: readonly ProviderTabKey[];
-  readonly activeTab: ProviderTabKey;
-  readonly action: ReactNode;
-  readonly footer: ReactNode;
-  readonly renderComputerSection: (
-    tab: Exclude<ProviderTabKey, "usage" | "account" | "env" | "mcp">,
-  ) => ReactNode;
-}
-
-/** Offline reports still identify local accounts, but cannot supply live controls. */
-function useComputerSections(input: {
-  readonly viewingComputer: EnvironmentProviderComputer | null;
-  readonly providerId: ProviderId;
-  readonly preferredTab: ProviderTabKey | null;
-  readonly canEdit: boolean;
-  readonly keyAvailable: boolean;
-  readonly hostPickerOpen: boolean;
-  readonly onHostPickerOpenChange: (open: boolean) => void;
-  readonly configurationName: string;
-}): ComputerSections {
-  const { viewingComputer, providerId, preferredTab, canEdit } = input;
-  const report = computerProviderState(viewingComputer, providerId);
-  const live = useNormalizedLiveProviderState(viewingComputer, report);
-  const antigravityAccountContext = useAntigravityAccountContext(
-    viewingComputer,
-    providerId,
-    live,
-  );
-  const permissionsLine = useHostMethodSchemaVersion(
-    viewingComputer?.hostId ?? null,
-    "agent.gui.listHarnesses",
-  );
-  const advertised =
-    live === undefined
-      ? []
-      : supportedTabsFor(
-          providerTabInputs(live, catalogLineKnowsAutoMode(permissionsLine)),
-        );
-  const tabs = environmentTabs({
-    providerId,
-    advertised,
-    keyAvailable: input.keyAvailable,
-  });
-  const defaultTab = providerSupportsManagedProfiles(providerId)
-    ? "usage"
-    : tabs[0];
-  const activeTab =
-    preferredTab !== null && tabs.includes(preferredTab)
-      ? preferredTab
-      : defaultTab;
-  const renderComputerSection: ComputerSections["renderComputerSection"] = (
-    tab,
-  ) => {
-    if (
-      live === undefined ||
-      viewingComputer?.list === undefined ||
-      (tab === "general" &&
-        !live.nativeCapabilities.supportedTabs.includes("general"))
-    ) {
-      return null;
-    }
-    return (
-      <TeamViewingHostBinding unavailable={null}>
-        <ComputerProviderSection
-          key={viewingComputer.hostId}
-          tab={tab}
-          state={live}
-          providers={viewingComputer.list.providers}
-          hostId={viewingComputer.hostId}
-          accountContext={antigravityAccountContext}
-        />
-      </TeamViewingHostBinding>
-    );
-  };
-  return {
-    tabs,
-    activeTab,
-    renderComputerSection,
-    action: (
-      <EnvironmentEnablement
-        computer={viewingComputer}
-        providerId={providerId}
-        canEdit={canEdit}
-      />
-    ),
-    footer: (
-      <TeamViewingHostPicker
-        open={input.hostPickerOpen}
-        onOpenChange={input.onHostPickerOpenChange}
-        configurationName={input.configurationName}
-      />
-    ),
-  };
-}
-
-function activeTeamProfileSignInRequest(
-  request: TeamSignInRequest | null,
-  providerId: ProviderId,
-): TeamSignInRequest | null {
-  if (
-    request === null ||
-    request.providerId !== providerId ||
-    request.profileId === AMBIENT_PROFILE_ID_SENTINEL
-  ) {
-    return null;
-  }
-  return request;
-}
-
-function EnvironmentUsageSection(props: {
-  readonly personal: boolean;
-  readonly providerId: ProviderId;
-  readonly profiles: ReactNode;
-  readonly accounts: {
-    readonly accountDetails: ReadonlyMap<string, string>;
-    readonly localSignIns: ReactNode;
-    readonly standaloneLocalSignIns: ReactNode;
-  };
-  readonly signInRequest: TeamSignInRequest | null;
-  readonly onSignInHandled: () => void;
-  readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
-  readonly renderProfileLimits: (rowKey: string) => ReactNode;
-  readonly onOutcome: (
-    result: EnvironmentConfigurationItemWriteResponse,
-  ) => void;
-  readonly noProfiles: boolean;
-  readonly viewingComputer: EnvironmentProviderComputer | null;
-  readonly onOpenHostPicker: () => void;
-}): ReactNode {
-  return (
-    <div className="flex flex-col gap-3">
-      {props.personal ? (
-        props.profiles
-      ) : (
-        <TeamSyncedProviderProfiles
-          providerId={props.providerId}
-          accounts={props.accounts}
-          signInRequest={props.signInRequest}
-          onSignInHandled={props.onSignInHandled}
-          matchedHostProfile={props.matchedHostProfile}
-          renderProfileLimits={props.renderProfileLimits}
-          onOutcome={props.onOutcome}
-          fallback={props.profiles}
-        />
-      )}
-      {props.noProfiles ? (
-        <EnvironmentNoProfileRateLimits
-          providerId={props.providerId}
-          personal={props.personal}
-          computer={props.viewingComputer}
-          onOpenHostPicker={props.onOpenHostPicker}
-        />
-      ) : null}
-      {props.providerId === "traycer" ? <TraycerSubscriptionSection /> : null}
-      <FallbackCrossLinkRow />
-    </div>
-  );
-}
-
-function liveViewingProviderState(
-  computer: EnvironmentProviderComputer | null,
-  providerId: ProviderId,
-): ProviderCliState | undefined {
-  if (computer?.offline !== false || computer.query.isError) return undefined;
-  return computerProviderState(computer, providerId);
-}
-
-function hasNoEnvironmentProfiles(input: {
-  readonly personal: boolean;
-  readonly profileRowsCount: number;
-  readonly records: TeamProviderRecords | null;
-  readonly providerId: ProviderId;
-}): boolean {
-  if (input.personal || input.records === null) {
-    return input.profileRowsCount === 0;
-  }
-  if (input.records.readPending || input.records.readFailed) return true;
-  const profiles =
-    input.records.providers.find(
-      (provider) => provider.providerId === input.providerId,
-    )?.profiles ?? [];
-  return profiles.length === 0;
-}
-
-function EnvironmentEnablement(props: {
-  readonly computer: EnvironmentProviderComputer | null;
-  readonly providerId: ProviderId;
-  readonly canEdit: boolean;
-}): ReactNode {
-  const { computer, providerId, canEdit } = props;
-  const state = computerProviderState(computer, providerId);
-  if (
-    computer?.list === undefined ||
-    computer.offline ||
-    computer.query.isError ||
-    state === undefined
-  )
-    return null;
-  return (
-    <TeamViewingHostBinding unavailable={null}>
-      <ProviderEnabledAction
-        key={computer.hostId}
-        state={state}
-        providers={computer.list.providers}
-        hostId={computer.hostId}
-        canEdit={canEdit}
-        disabledLocalProfile={state.localSignIn?.disabledProfile !== undefined}
-      />
-    </TeamViewingHostBinding>
-  );
-}
-
-const ENVIRONMENT_TABS: ReadonlySet<ProviderTabKey> = new Set([
-  "usage",
-  "account",
-  "env",
-  "mcp",
-]);
-
-/** A tab that shows the viewed computer's own settings, not the environment's. */
-function isComputerTab(tab: ProviderTabKey): boolean {
-  return !ENVIRONMENT_TABS.has(tab);
-}
-
-/** Match the host panel's Antigravity capability gate and terminal-profile de-duping. */
-function useNormalizedLiveProviderState(
-  viewingComputer: EnvironmentProviderComputer | null,
-  report: ProviderCliState | undefined,
-): ProviderCliState | undefined {
-  const antigravityAccountTabsAllowed = useAntigravityAccountTabsAllowed(
-    viewingComputer?.hostId ?? null,
-  );
-  if (
-    viewingComputer?.offline !== false ||
-    viewingComputer.query.isError ||
-    report === undefined
-  ) {
-    return undefined;
-  }
-  const gated = antigravityAccountTabsAllowed
-    ? report
-    : stripAntigravityNativeCapabilitiesForPreV1016(report);
-  if (
-    !gated.profiles.some(
-      (profile) =>
-        profile.kind === "managed" &&
-        "terminalOnThisComputer" in profile &&
-        profile.terminalOnThisComputer === true,
-    )
-  ) {
-    return gated;
-  }
-  return {
-    ...gated,
-    profiles: gated.profiles.filter((profile) => profile.kind !== "ambient"),
-  };
-}
-
-function useAntigravityAccountContext(
-  viewingComputer: EnvironmentProviderComputer | null,
-  providerId: ProviderId,
-  live: ProviderCliState | undefined,
-): AntigravityAccountTabContext | null {
-  const [selection, setSelection] = useState<{
-    readonly hostId: string;
-    readonly profileId: string | null;
-  } | null>(null);
-  if (
-    live === undefined ||
-    providerId !== "antigravity" ||
-    viewingComputer?.list === undefined
-  ) {
-    return null;
-  }
-  const hostId = viewingComputer.hostId;
-  return {
-    state: live,
-    removedProfiles: removedProfilesForProvider(
-      viewingComputer.list,
-      providerId,
-    ),
-    selectedProfileId:
-      selection !== null && selection.hostId === hostId
-        ? selection.profileId
-        : null,
-    onSelectedProfileIdChange: (profileId) =>
-      setSelection({ hostId, profileId }),
-    onAddProfile: null,
-    canAddProfile: false,
-    addProfileDisabledReason: null,
-    profileEnablementAvailable: false,
-    profileEnablementPending: () => false,
-    onSetProfileEnabled: () => undefined,
-    computerName: viewingComputer.name,
-  };
-}
-
-/** Environment-backed sections remain available while every computer is offline. */
+/**
+ * Cloud environment provider tabs: drops `mcp`, `plugins`, and `skills`
+ * (those live on the environment's Connectors/Skills pages or on individual
+ * hosts) and keeps `account`, `usage`, `general`, `env`, `permissions`, and
+ * `modelProviders` in product order with zero host RPC dependency.
+ */
 function environmentTabs(input: {
   readonly providerId: ProviderId;
-  readonly advertised: readonly ProviderTabKey[];
   readonly keyAvailable: boolean;
 }): readonly ProviderTabKey[] {
-  const { providerId, advertised, keyAvailable } = input;
-  const supported = new Set(advertised);
-  supported.add("usage");
-  supported.add("env");
-  supported.add("mcp");
-  if (keyAvailable && isProviderKeyProviderId(providerId))
+  const { providerId, keyAvailable } = input;
+  const supported = new Set<ProviderTabKey>([
+    "usage",
+    "general",
+    "env",
+    "permissions",
+  ]);
+  if (keyAvailable && isProviderKeyProviderId(providerId)) {
     supported.add("account");
-  else supported.delete("account");
+  }
+  if (MODEL_PROVIDERS_CLOUD_PROVIDERS.has(providerId)) {
+    supported.add("modelProviders");
+  }
   return PROVIDER_TAB_ORDER.filter((tab) => supported.has(tab));
 }
 
-/**
- * Select the provider for a link that lands here. An eligible Team sign-in
- * is consumed by useTeamSignInIntent; other links are spent on this page.
- */
 function useProvidersDeepLinkSelection(input: {
   readonly providerId: ProviderId;
   readonly preferredTab: ProviderTabKey | null;
@@ -1058,10 +1405,6 @@ function useProvidersDeepLinkSelection(input: {
   }, [focusHarnessId, focusTab, input.scope, input.personal]);
 }
 
-/**
- * While the user has not picked a provider, follow the first configured one
- * once each classification is known. Returns null when nothing should move.
- */
 function providerRailAdjustment(input: {
   readonly picked: boolean;
   readonly ready: boolean;
@@ -1087,17 +1430,12 @@ function providerRailAdjustment(input: {
   return { railKey: input.railKey, providerId: input.providerId };
 }
 
-/**
- * The page's `managed_profile` rows, one per account. Personal draws its rows
- * from items, so it waits for the first record list on the page's spinner.
- */
 function accountProfileListing(input: {
   readonly items: readonly ConfigurationItem[] | undefined;
   readonly records: AnsweredProfileRecords;
   readonly personal: boolean;
 }): {
   readonly rows: readonly AccountProfileRow<ConfigurationItem>[];
-  /** Undefined until the items read answers, as the rail reads it. */
   readonly railItems: readonly ConfigurationItem[] | undefined;
   readonly waiting: boolean;
   readonly ready: boolean;
@@ -1203,7 +1541,6 @@ function providerRailRows(input: {
     let standing: CloudProviderStanding;
     let word: string | null;
     if (usesKeyRecords) {
-      // Enabled record mode owns absence too: a removed key cannot be revived by a stale legacy secret.
       standing = recordProviderStanding({
         profileCount: count,
         linkedPlan,
@@ -1244,7 +1581,6 @@ function providerRailRows(input: {
   });
 }
 
-/** A broker key read owns both presence and absence, after known profiles/plans. */
 function recordProviderStanding(input: {
   readonly profileCount: number | null;
   readonly linkedPlan: boolean;

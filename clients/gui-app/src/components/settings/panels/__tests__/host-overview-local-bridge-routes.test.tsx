@@ -13,7 +13,15 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -21,6 +29,7 @@ interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
     // `HostBusyForceDeferDialog`) calls `useFocusModel()` ->
     // `useConnectableHostIds()` -> `useHostDirectoryList()`, which reads
@@ -224,6 +233,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
         localHostIdMock.current === null
           ? null
           : { hostId: localHostIdMock.current },
+      getLocalHostId: () => localHostIdMock.current,
     },
   };
 }
@@ -423,7 +433,10 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
     if (!(confirm instanceof HTMLButtonElement)) {
       throw new Error("expected confirm button");
     }
-    expect(confirm.disabled).toBe(true);
+    // Pending: the button stays focusable but says it is disabled, and a
+    // press dispatches nothing.
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
     expect(fixture.restartCalls()).toBe(0);
 
     await act(async () => {

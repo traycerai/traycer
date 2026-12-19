@@ -15,6 +15,7 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { hostQueryKeys, snapshotsMutationKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 const SNAPSHOTS_LOCAL_STORAGE_PARAMS = {};
 
@@ -58,6 +59,7 @@ function ClearFileEditSnapshotsRow(props: {
   // The keyed row remounts on a host switch. A confirmation armed against one
   // machine cannot survive to be retargeted at another.
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const canEdit = useCanEditConfiguration();
   const queryClient = useQueryClient();
   const currentUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
@@ -141,6 +143,7 @@ function ClearFileEditSnapshotsRow(props: {
               variant="destructive"
               size="sm"
               disabled={
+                !canEdit ||
                 !props.enabled ||
                 client === null ||
                 clearSnapshotsMutation.isPending

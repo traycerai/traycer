@@ -110,6 +110,7 @@ import {
 import { openEnvironmentPage } from "@/components/settings/environment/open-environment-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 /**
  * Size, region, idle policy, last active, and the room line. Grants and the
@@ -1066,6 +1067,7 @@ function SandboxRepairAction(props: {
   readonly hostId: string;
   readonly guestConfigured: boolean | null | undefined;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const supported = useHostSupportsMethod(
     props.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1079,7 +1081,7 @@ function SandboxRepairAction(props: {
         type="button"
         variant="default"
         size="sm"
-        disabled={repair.isPending}
+        disabled={!canEdit || repair.isPending}
         data-testid="sandbox-card-repair"
         onClick={() => {
           repair.mutate(
@@ -1149,6 +1151,78 @@ function headerPendingVerb(
     : pendingVerb;
 }
 
+function buildSandboxPrimaryControl(input: {
+  readonly repair: boolean;
+  readonly summary: SandboxSummary;
+  readonly primary: SandboxRowVerb | null;
+  readonly canEdit: boolean;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly visiblePendingVerb: SandboxRowVerb | null;
+  readonly onRun: (action: SandboxCardAction) => void;
+}): ReactNode {
+  if (input.repair) {
+    return (
+      <SandboxRepairAction
+        hostId={input.summary.hostId}
+        guestConfigured={input.summary.guestConfigured}
+      />
+    );
+  }
+  const { primary } = input;
+  if (primary === null) return null;
+  const isPending = input.visiblePendingVerb === primary;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={!input.canEdit || input.pendingVerb !== null}
+      data-testid={`sandbox-card-${primary}`}
+      onClick={() => input.onRun(primary)}
+    >
+      {isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {isPending ? (
+        <span role="status">{sandboxVerbPendingLine(primary)}</span>
+      ) : (
+        SANDBOX_CARD_ACTION_LABEL[primary]
+      )}
+    </Button>
+  );
+}
+
+function buildSandboxMenuItems(input: {
+  readonly actions: readonly SandboxCardAction[];
+  readonly primary: SandboxRowVerb | null;
+  readonly canEdit: boolean;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly onRun: (action: SandboxCardAction) => void;
+}): ReactNode {
+  return input.actions
+    .filter((action) => action !== input.primary)
+    .map((action) => {
+      const busy =
+        action === "destroy"
+          ? input.pendingVerb === "destroy"
+          : input.pendingVerb !== null;
+      return (
+        <DropdownMenuItem
+          key={action}
+          variant={action === "destroy" ? "destructive" : "default"}
+          disabled={!input.canEdit || busy}
+          data-testid={`sandbox-card-${action}`}
+          onSelect={() => input.onRun(action)}
+        >
+          {SANDBOX_CARD_ACTION_LABEL[action]}
+        </DropdownMenuItem>
+      );
+    });
+}
+
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1159,6 +1233,7 @@ function SandboxHeaderActionSet(props: {
     | null;
 }): ReactNode {
   const { summary, sandbox } = props;
+  const canEdit = useCanEditConfiguration();
   const actions = sandboxCardActions(
     sandbox.state,
     sandbox.frozen,
@@ -1174,6 +1249,7 @@ function SandboxHeaderActionSet(props: {
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  if (confirmOpen && !canEdit) setConfirmOpen(false);
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1195,37 +1271,6 @@ function SandboxHeaderActionSet(props: {
         toastSandboxVerbOutcome(action, outcome, summary.displayName),
     });
   };
-  let primaryControl: ReactNode = null;
-  if (repair)
-    primaryControl = (
-      <SandboxRepairAction
-        hostId={summary.hostId}
-        guestConfigured={summary.guestConfigured}
-      />
-    );
-  else if (primary !== null)
-    primaryControl = (
-      <Button
-        type="button"
-        size="sm"
-        disabled={pendingVerb !== null}
-        data-testid={`sandbox-card-${primary}`}
-        onClick={() => run(primary)}
-      >
-        {visiblePendingVerb === primary ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-        {visiblePendingVerb === primary ? (
-          <span role="status">{sandboxVerbPendingLine(primary)}</span>
-        ) : (
-          SANDBOX_CARD_ACTION_LABEL[primary]
-        )}
-      </Button>
-    );
   if (
     actions.length === 0 &&
     operation === null &&
@@ -1233,23 +1278,22 @@ function SandboxHeaderActionSet(props: {
     props.renderActions === null
   )
     return null;
-  const menuItems = actions
-    .filter((action) => action !== primary)
-    .map((action) => (
-      <DropdownMenuItem
-        key={action}
-        variant={action === "destroy" ? "destructive" : "default"}
-        disabled={
-          action === "destroy"
-            ? pendingVerb === "destroy"
-            : pendingVerb !== null
-        }
-        data-testid={`sandbox-card-${action}`}
-        onSelect={() => run(action)}
-      >
-        {SANDBOX_CARD_ACTION_LABEL[action]}
-      </DropdownMenuItem>
-    ));
+  const primaryControl = buildSandboxPrimaryControl({
+    repair,
+    summary,
+    primary,
+    canEdit,
+    pendingVerb,
+    visiblePendingVerb,
+    onRun: run,
+  });
+  const menuItems = buildSandboxMenuItems({
+    actions,
+    primary,
+    canEdit,
+    pendingVerb,
+    onRun: run,
+  });
   return (
     <>
       {props.renderActions === null ? (

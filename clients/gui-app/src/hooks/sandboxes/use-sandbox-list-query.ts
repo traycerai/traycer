@@ -14,6 +14,10 @@ import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  noteSandboxListReadStarted,
+  releaseAnsweredDestroysCoveredByList,
+} from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
@@ -111,9 +115,14 @@ export function sandboxListQueryOptions(
     queryFn: async () => {
       const sentAt = Date.now();
       const sequence = ++listReadSequence;
+      const readOrder = noteSandboxListReadStarted();
       const result = await auth.listSandboxes();
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
+        releaseAnsweredDestroysCoveredByList(
+          result.response.sandboxes,
+          readOrder,
+        );
         recordListedDestroys(result.response.sandboxes);
         return result.response;
       }

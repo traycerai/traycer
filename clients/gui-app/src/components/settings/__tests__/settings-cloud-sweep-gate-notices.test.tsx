@@ -59,6 +59,7 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
       await settle();
 
       expect(refusalReport()).toEqual([]);
+      expect(screen.getByTestId("hosts-add-host-button")).toBeTruthy();
       expect(visibleSurfaces(view.container)).toEqual(
         expectedSurfaces(section, "an account with no computer"),
       );

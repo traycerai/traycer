@@ -26,6 +26,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 type ConfirmAction = "disable" | "retention" | "clear" | null;
 
@@ -110,6 +111,8 @@ export function ArtifactVersionSettingsSection(props: {
   readonly hostId: string | null;
   readonly enabled: boolean;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
+  const writable = props.enabled && canEdit;
   const supportsGet = useHostSupportsMethod(
     props.hostId,
     "epic.artifactVersionSettings.get",
@@ -284,7 +287,7 @@ export function ArtifactVersionSettingsSection(props: {
           control={
             <Switch
               checked={settings.enabled}
-              disabled={!props.enabled || pending}
+              disabled={!writable || pending}
               aria-label="Capture artifact versions"
               onCheckedChange={(checked) => {
                 if (checked) setEnabled.mutate({ enabled: true });
@@ -307,7 +310,7 @@ export function ArtifactVersionSettingsSection(props: {
                   type="number"
                   min={1}
                   max={MAX_ARTIFACT_VERSION_RETENTION_DAYS}
-                  disabled={!props.enabled}
+                  disabled={!writable}
                   value={retentionDays ?? String(settings.retentionDays)}
                   onChange={(event) =>
                     updateRetentionDraft("retentionDays", event.target.value)
@@ -324,7 +327,7 @@ export function ArtifactVersionSettingsSection(props: {
                   type="number"
                   min={1}
                   max={MAX_ARTIFACT_VERSIONS_PER_ARTIFACT}
-                  disabled={!props.enabled}
+                  disabled={!writable}
                   value={maxVersions ?? String(settings.maxVersionsPerArtifact)}
                   onChange={(event) =>
                     updateRetentionDraft("maxVersions", event.target.value)
@@ -341,7 +344,7 @@ export function ArtifactVersionSettingsSection(props: {
                   type="number"
                   min={1}
                   max={MAX_ARTIFACT_VERSION_MEGABYTES_PER_ARTIFACT}
-                  disabled={!props.enabled}
+                  disabled={!writable}
                   value={
                     maxMegabytes ??
                     String(
@@ -357,7 +360,7 @@ export function ArtifactVersionSettingsSection(props: {
                 className="col-span-3 justify-self-end"
                 size="sm"
                 variant="outline"
-                disabled={!props.enabled || !retentionChanged || pending}
+                disabled={!writable || !retentionChanged || pending}
                 onClick={() => {
                   if (tightensRetention) {
                     setConfirm({
@@ -378,7 +381,7 @@ export function ArtifactVersionSettingsSection(props: {
             <Button
               size="sm"
               variant="outline"
-              disabled={!props.enabled || pending}
+              disabled={!writable || pending}
               onClick={() =>
                 setConfirm({ hostId: props.hostId, action: "clear" })
               }
@@ -399,7 +402,7 @@ export function ArtifactVersionSettingsSection(props: {
       </SettingsGroup>
 
       <Dialog
-        open={props.enabled ? confirmForHost !== null : false}
+        open={writable ? confirmForHost !== null : false}
         onOpenChange={(open) => !open && setConfirm(null)}
       >
         <DialogContent className="sm:max-w-lg">

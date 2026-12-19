@@ -29,6 +29,7 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordHttpBoundary,
   teamProfileRecordReadCount,
+  registerBorrowableRemoteSession,
   setTeamPageHostDirectoryAvailability,
   teamLoginStartedAnswer,
   type TeamStartLoginWireAnswer,
@@ -401,6 +402,7 @@ describe("EnvironmentProviderSource profiles", () => {
         },
       }),
     );
+    registerBorrowableRemoteSession(hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">
@@ -449,6 +451,8 @@ describe("EnvironmentProviderSource profiles", () => {
         "providers.startLogin": () => teamLoginStartedAnswer(),
       }),
     );
+    registerBorrowableRemoteSession(DESKTOP_HOST.hostId);
+    registerBorrowableRemoteSession(STUDIO_HOST.hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">

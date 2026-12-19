@@ -617,19 +617,18 @@ describe("useSandboxDestroyBatch", () => {
   it("skips a row another member resumed while the batch destroyed the one before it", async () => {
     const idle = (id: string) =>
       sandboxSummaryFixture({ id, burst: true, state: "suspended" });
-    state.binding?.auth.listSandboxes
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [idle("sbx_1"), idle("sbx_2")] },
-      })
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: {
-          sandboxes: [
-            sandboxSummaryFixture({ id: "sbx_2", burst: true, state: "awake" }),
-          ],
-        },
-      });
+    // The batch reads the list once. A row that wakes after that snapshot is
+    // refused by the server, and that refusal is the skip.
+    state.binding?.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [idle("sbx_1"), idle("sbx_2")] },
+    });
+    state.binding?.auth.destroySandbox.mockImplementation((sandboxId) => {
+      if (sandboxId === "sbx_2") {
+        return Promise.resolve(refusal(409, "sandbox_transition_conflict"));
+      }
+      return Promise.resolve({ kind: "ok", settled: true });
+    });
     const { wrapper, invalidate } = setup();
     const { result } = renderHook(() => useSandboxDestroyBatch(), { wrapper });
 
@@ -645,9 +644,14 @@ describe("useSandboxDestroyBatch", () => {
       outcomes = results.map((entry) => entry.outcome.kind);
     });
 
-    expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+    expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(2);
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
+      true,
+      true,
+    );
+    expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
+      "sbx_2",
       true,
       true,
     );

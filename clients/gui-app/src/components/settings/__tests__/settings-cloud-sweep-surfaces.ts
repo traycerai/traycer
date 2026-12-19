@@ -35,10 +35,6 @@ const HOST_PAGE_OFFLINE = [
   "cant-reach in host-overview-offline-notice: Can't reach Laptop. Everything here needs a connection.",
   ...computerNeededButtons("host-overview-notices"),
 ];
-const NO_HOSTS = [
-  "host-scope-empty:  [Start a sandbox | Connect a computer]",
-  ...computerNeededButtons("host-scope-empty"),
-];
 
 const LAPTOP_DROPDOWN = "the Environment dropdown on Laptop";
 const LAPTOP_HOST_GROUP = "the Host group on Laptop";
@@ -63,7 +59,9 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
   [`worktrees / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
   [`diagnostics / ${LAPTOP_HOST_GROUP}`]: UNREACHABLE_LAPTOP,
   [`diagnostics / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
-  [`host / ${LAPTOP_HOST_GROUP}`]: HOST_PAGE_OFFLINE,
+  // A Personal pick with more than one computer shows the Hosts list, not
+  // that computer's offline overview. The Local pick still opens the host.
+  [`host / ${LAPTOP_HOST_GROUP}`]: [],
   [`host / ${LAPTOP_DROPDOWN}`]: HOST_PAGE_OFFLINE,
   // A team whose configuration runs on no computer, or only on Laptop.
   "providers / the team with no computer": [
@@ -73,7 +71,9 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "needs-host-line: No host running Acme can be reached. [Retry]",
   ],
   // An account with no computer at all.
-  [`host / ${NO_COMPUTER}`]: NO_HOSTS,
-  [`worktrees / ${NO_COMPUTER}`]: NO_HOSTS,
-  [`diagnostics / ${NO_COMPUTER}`]: NO_HOSTS,
+  // Hosts, and the retired Worktrees and Diagnostics pages that open it, draw
+  // the page head with Add a host rather than a gate notice.
+  [`host / ${NO_COMPUTER}`]: [],
+  [`worktrees / ${NO_COMPUTER}`]: [],
+  [`diagnostics / ${NO_COMPUTER}`]: [],
 };

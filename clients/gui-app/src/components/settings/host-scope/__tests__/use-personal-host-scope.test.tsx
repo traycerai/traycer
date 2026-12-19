@@ -22,8 +22,13 @@ vi.mock(
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: vi.fn() }),
   useNavigate: () => vi.fn(),
-  Link: ({ children }: { readonly children: ReactNode }) => (
-    <a href="/settings/host">{children}</a>
+  Link: (props: {
+    readonly children: ReactNode;
+    readonly "data-testid"?: string;
+  }) => (
+    <a href="/settings/host" data-testid={props["data-testid"]}>
+      {props.children}
+    </a>
   ),
   useRouterState: () => "/settings/host",
 }));

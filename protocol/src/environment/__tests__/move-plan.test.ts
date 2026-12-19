@@ -1,0 +1,2272 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import {
+  canonicalJsonSha256,
+  canonicalJsonStringify,
+  sha256Utf8Hex,
+} from "@traycer/protocol/environment/canonical-sha256";
+import {
+  computeMovePlan,
+  isLaunchSensitiveEnvName,
+  movePlanSchema,
+  type MoveCloudEnvironmentSnapshot,
+  type MovePlan,
+  type MovePlanContext,
+} from "@traycer/protocol/environment/move-plan";
+import {
+  computeEffectiveSettingsSnapshotHash,
+  type HostEffectiveDeclarativeSettings,
+  type HostEffectiveSettingsSnapshot,
+  type HostEffectiveTelemetry,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
+
+function makeDeclarative(
+  overrides: Partial<HostEffectiveDeclarativeSettings>,
+): HostEffectiveDeclarativeSettings {
+  return {
+    providerAccounts: [],
+    providerEnabled: {},
+    cliSelections: {},
+    providerOptions: {},
+    autoJudge: {},
+    variables: {},
+    providerEnvOverrides: {},
+    shell: null,
+    mcpServers: [],
+    skills: [],
+    modelProviders: [],
+    ...overrides,
+  };
+}
+
+function makeTelemetry(
+  overrides: Partial<HostEffectiveTelemetry>,
+): HostEffectiveTelemetry {
+  return {
+    detectedVersions: {},
+    detectedPathVersions: {},
+    accountLabels: {},
+    probedAt: null,
+    probeTimestamps: {},
+    ...overrides,
+  };
+}
+
+function makeHostSnapshot(
+  declarativeOverrides: Partial<HostEffectiveDeclarativeSettings>,
+  telemetryOverrides: Partial<HostEffectiveTelemetry>,
+  meta: {
+    readonly hostId: string;
+    readonly hostOs: HostEffectiveSettingsSnapshot["hostOs"];
+    readonly bindingKind: HostEffectiveSettingsSnapshot["bindingKind"];
+    readonly environmentId: string | null;
+    readonly teamId: string | null;
+    readonly sharingGeneration: number;
+  },
+): HostEffectiveSettingsSnapshot {
+  const declarative = makeDeclarative(declarativeOverrides);
+  return {
+    hostId: meta.hostId,
+    hostOs: meta.hostOs,
+    bindingKind: meta.bindingKind,
+    environmentId: meta.environmentId,
+    teamId: meta.teamId,
+    sharingGeneration: meta.sharingGeneration,
+    environmentRevision: meta.environmentId !== null ? "env-rev-1" : null,
+    overrideRevision: meta.environmentId !== null ? "ovr-rev-1" : null,
+    snapshotHash: computeEffectiveSettingsSnapshotHash(declarative),
+    declarative,
+    telemetry: makeTelemetry(telemetryOverrides),
+  };
+}
+
+function makeCloudSnapshot(
+  overrides: Partial<MoveCloudEnvironmentSnapshot>,
+): MoveCloudEnvironmentSnapshot {
+  return {
+    kind: "personal",
+    environmentId: "env-personal",
+    label: "Personal",
+    teamId: null,
+    revision: "rev-1",
+    hostCount: 0,
+    items: [],
+    ...overrides,
+  };
+}
+
+function makeContext(overrides: Partial<MovePlanContext>): MovePlanContext {
+  return {
+    direction: "local_to_personal",
+    hostId: "host-1",
+    hostName: "Workstation",
+    sourceHostOs: "linux",
+    sourceEnvironmentId: null,
+    sourceEnvironmentLabel: null,
+    sourceTeamId: null,
+    ...overrides,
+  };
+}
+
+function parsePlan(plan: MovePlan): MovePlan {
+  return movePlanSchema.parse(plan);
+}
+
+describe("canonical-sha256 & browser safety", () => {
+  it("matches node:crypto sha256 across empty, ASCII, padding-boundary, and multi-byte UTF-8 inputs", () => {
+    const inputs = [
+      "",
+      "abc",
+      "a".repeat(55),
+      "a".repeat(56),
+      "a".repeat(64),
+      "a".repeat(120),
+      "café ☕ 🚀 日本語 — surrogate pairs: 𐍈 𝄞",
+    ];
+    for (const input of inputs) {
+      const expected = createHash("sha256").update(input, "utf8").digest("hex");
+      expect(sha256Utf8Hex(input)).toBe(expected);
+    }
+    expect(sha256Utf8Hex("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+
+  it("canonicalizes nested JSON keys deterministically and matches node:crypto sha256", () => {
+    const objA = {
+      z: 1,
+      a: {
+        d: "café ☕",
+        b: [3, undefined, { y: true, x: -0 }],
+        omitted: undefined,
+      },
+      m: null,
+    };
+    const objB = {
+      m: null,
+      a: {
+        omitted: undefined,
+        b: [3, undefined, { x: 0, y: true }],
+        d: "café ☕",
+      },
+      z: 1,
+    };
+
+    const canonicalA = canonicalJsonStringify(objA);
+    const canonicalB = canonicalJsonStringify(objB);
+    expect(canonicalA).toBe(canonicalB);
+    expect(canonicalA).toBe(
+      '{"a":{"b":[3,null,{"x":0,"y":true}],"d":"café ☕"},"m":null,"z":1}',
+    );
+
+    const expectedDigest = createHash("sha256")
+      .update(canonicalA, "utf8")
+      .digest("hex");
+    expect(canonicalJsonSha256(objA)).toBe(expectedDigest);
+    expect(canonicalJsonSha256(objB)).toBe(expectedDigest);
+    expect(() => canonicalJsonStringify(Number.NaN)).toThrow(TypeError);
+    expect(() => canonicalJsonStringify(Number.POSITIVE_INFINITY)).toThrow(
+      TypeError,
+    );
+  });
+
+  it("has zero node:crypto or node: imports in browser-shared environment modules", () => {
+    const moduleUrls = [
+      new URL("../canonical-sha256.ts", import.meta.url),
+      new URL("../move-plan.ts", import.meta.url),
+      new URL(
+        "../../host/environment/effective-settings-contracts.ts",
+        import.meta.url,
+      ),
+    ];
+
+    const collectModuleSpecifiers = (
+      fileName: string,
+      source: string,
+    ): string[] => {
+      const sourceFile = ts.createSourceFile(
+        fileName,
+        source,
+        ts.ScriptTarget.Latest,
+        true,
+      );
+      const specifiers: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (
+          ts.isImportDeclaration(node) &&
+          ts.isStringLiteral(node.moduleSpecifier)
+        ) {
+          specifiers.push(node.moduleSpecifier.text);
+        } else if (
+          ts.isExportDeclaration(node) &&
+          node.moduleSpecifier !== undefined &&
+          ts.isStringLiteral(node.moduleSpecifier)
+        ) {
+          specifiers.push(node.moduleSpecifier.text);
+        } else if (ts.isCallExpression(node)) {
+          const firstArg = node.arguments[0];
+          if (
+            node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+            firstArg !== undefined &&
+            ts.isStringLiteral(firstArg)
+          ) {
+            specifiers.push(firstArg.text);
+          } else if (
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === "require"
+          ) {
+            specifiers.push(
+              firstArg !== undefined && ts.isStringLiteral(firstArg)
+                ? `require:${firstArg.text}`
+                : "require:<dynamic>",
+            );
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+      return specifiers;
+    };
+
+    for (const url of moduleUrls) {
+      const source = readFileSync(url, "utf8");
+      const specifiers = collectModuleSpecifiers(url.pathname, source);
+      expect(specifiers.some((s) => s.startsWith("node:"))).toBe(false);
+      expect(specifiers.some((s) => s.startsWith("require:"))).toBe(false);
+    }
+  });
+});
+
+describe("computeMovePlan — local_to_personal", () => {
+  it("handles first move (hostCount: 0): moves local settings, projects shell to sourceHostOs, omits unset shell, replaces CLI paths, and keeps machine-only items", () => {
+    const source = makeHostSnapshot(
+      {
+        providerAccounts: [
+          {
+            harnessId: "claude",
+            label: "alice@example.com",
+            profileId: "prof-1",
+          },
+        ],
+        providerEnabled: {
+          claude: true,
+          codex: true,
+          antigravity: true,
+          opencode: true,
+          traycer: false,
+        },
+        cliSelections: {
+          claude: {
+            selection: "bundled",
+            path: null,
+            pinnedVersion: "1.2.3",
+          },
+          codex: {
+            selection: "custom",
+            path: "/usr/local/bin/codex",
+            pinnedVersion: null,
+          },
+          opencode: {
+            selection: "path",
+            path: "/usr/bin/opencode",
+            pinnedVersion: null,
+          },
+        },
+        autoJudge: {
+          claude: "provider",
+        },
+        providerOptions: {
+          claude: {
+            nativeSubagents: false,
+            nativeMemory: false,
+            claudeArtifacts: true,
+            claudeAgentLaunchNativeMemory: true,
+            claudeAgentLaunchLeanSkills: true,
+            claudeSessionNameTemplate: "{{epic}}",
+            catalogProbeTimeoutSeconds: 45,
+          },
+        },
+        variables: {
+          FOO: "bar",
+          NODE_OPTIONS: "--max-old-space-size=4096",
+        },
+        providerEnvOverrides: {
+          claude: {
+            CUSTOM_FLAG: "1",
+          },
+        },
+        shell: {
+          path: "/bin/zsh",
+          args: ["-l"],
+        },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "linear",
+            mcpServerId: "mcp-1",
+            transport: "http",
+            url: "https://mcp.linear.app",
+            enabledByHarness: { claude: true, codex: false, opencode: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "local-fs",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "fs-mcp"],
+            enabled: true,
+          },
+        ],
+        skills: [
+          {
+            scope: "environment",
+            skillKey: "review",
+            name: "Code Review",
+            enabledByHarness: { claude: true, codex: false, opencode: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "opencode",
+            name: "local-helper",
+            enabled: false,
+            origin: "folder",
+          },
+        ],
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "anthropic",
+            origin: "traycer_cloud",
+            hidden: true,
+          },
+          {
+            harnessId: "opencode",
+            modelProviderId: "ollama",
+            origin: "local_native",
+            hidden: false,
+          },
+        ],
+      },
+      {
+        detectedPathVersions: {
+          "/usr/local/bin/codex": "0.9.1",
+        },
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        sharingGeneration: 0,
+      },
+    );
+
+    const dest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      label: "Personal",
+      hostCount: 0,
+      items: [],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        dest,
+        makeContext({
+          direction: "local_to_personal",
+          sourceHostOs: "linux",
+        }),
+      ),
+    );
+
+    expect(plan.firstMoveToPersonal).toBe(true);
+    expect(plan.summary.hasRemoteAccessChange).toBe(false);
+    expect(plan.rows.some((r) => r.category === "remote_access")).toBe(false);
+
+    // Accounts move
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "move",
+        settingKind: "provider_account",
+        key: "acct:claude",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "stage_provider_account",
+      environmentId: "env-personal",
+      harnessId: "claude",
+      label: "alice@example.com",
+      profileId: "prof-1",
+    });
+
+    // Variables move with launch-sensitive classification
+    expect(isLaunchSensitiveEnvName("NODE_OPTIONS")).toBe(true);
+    expect(isLaunchSensitiveEnvName("FOO")).toBe(false);
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "variable",
+      key: "FOO",
+      os: "any",
+      value: { value: "bar" },
+      requiresExecutableWrite: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "variable",
+      key: "NODE_OPTIONS",
+      os: "any",
+      value: { value: "--max-old-space-size=4096" },
+      requiresExecutableWrite: true,
+    });
+
+    // Shell written to os: sourceHostOs (NOT "any")
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "move",
+        settingKind: "shell",
+        key: "shell",
+        os: "linux",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "shell",
+      key: "shell",
+      os: "linux",
+      value: { path: "/bin/zsh", args: ["-l"] },
+      requiresExecutableWrite: true,
+    });
+
+    // Local/custom CLI paths are replaced by Managed and never move; pinned Managed version moves as pack_policy
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "cli",
+        key: "cli:codex",
+        before: "/usr/local/bin/codex",
+        after: "Managed",
+        beforeDetail: "0.9.1",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "cli",
+        key: "cli:opencode",
+        before: "/usr/bin/opencode",
+        after: "Managed",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "move",
+        settingKind: "cli",
+        key: "cli:claude",
+        before: "Managed · 1.2.3",
+        after: "Managed · 1.2.3",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "pack_policy",
+      key: "claude",
+      os: "any",
+      value: { pinnedVersion: "1.2.3", autoDownload: true },
+      requiresExecutableWrite: false,
+    });
+    expect(
+      plan.operations.filter(
+        (op) => op.op === "put_environment_item" && op.kind === "pack_policy",
+      ),
+    ).toHaveLength(1);
+
+    // provider_enabled (`pon`), provider_auto_judge (`perm`), provider_options (`poptions`), provider_env (`penv`)
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "move",
+        settingKind: "provider_enabled",
+        key: "pon:opencode",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "provider_enabled",
+      key: "opencode",
+      os: "any",
+      value: { enabled: true },
+      requiresExecutableWrite: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "provider_auto_judge",
+      key: "claude",
+      os: "any",
+      value: { autoJudge: "provider" },
+      requiresExecutableWrite: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "provider_options",
+      key: "claude",
+      os: "any",
+      value: {
+        nativeSubagents: false,
+        nativeMemory: false,
+        claudeArtifacts: true,
+        claudeAgentLaunchNativeMemory: true,
+        claudeAgentLaunchLeanSkills: true,
+        claudeSessionNameTemplate: "{{epic}}",
+        catalogProbeTimeoutSeconds: 45,
+      },
+      requiresExecutableWrite: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "env_override",
+      key: "claude:CUSTOM_FLAG",
+      os: "any",
+      value: { value: "1" },
+      requiresExecutableWrite: false,
+    });
+
+    // Shared MCP (`mcp_server` + `offFor`) and shared skills (`stage_environment_skill` + `skill_provider_toggle`)
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "mcp_server",
+      key: "linear",
+      os: "any",
+      value: {
+        mcpServerId: "mcp-1",
+        transport: "http",
+        url: "https://mcp.linear.app",
+        toolToggles: {},
+        offFor: ["codex"],
+      },
+      requiresExecutableWrite: true,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "stage_environment_skill",
+      environmentId: "env-personal",
+      skillKey: "review",
+      name: "Code Review",
+      requiresExecutableWrite: true,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "skill_provider_toggle",
+      key: "codex:builtin:review",
+      os: "any",
+      value: { enabled: false },
+      requiresExecutableWrite: false,
+    });
+
+    // traycer_cloud model provider moves + hidden config
+    expect(plan.operations).toContainEqual({
+      op: "stage_model_provider_key",
+      environmentId: "env-personal",
+      harnessId: "opencode",
+      modelProviderId: "anthropic",
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "model_provider_config",
+      key: "opencode:anthropic",
+      os: "any",
+      value: { hidden: true },
+      requiresExecutableWrite: false,
+    });
+
+    // Machine-only xconn / xskill / xmprov stay
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        settingKind: "machine_connector",
+        key: "xconn:claude::local-fs",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        settingKind: "machine_skill",
+        key: "xskill:opencode::local-helper",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        settingKind: "machine_model_provider",
+        key: "xmprov:opencode::ollama",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "put_host_override",
+      environmentId: "env-personal",
+      hostId: "host-1",
+      kind: "host_mcp_server",
+      key: "claude:local-fs",
+      value: {
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "fs-mcp"],
+        enabled: true,
+      },
+      requiresExecutableWrite: true,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "put_host_override",
+      environmentId: "env-personal",
+      hostId: "host-1",
+      kind: "host_skill",
+      key: "opencode:local-helper",
+      value: {
+        enabled: false,
+        origin: "folder",
+      },
+      requiresExecutableWrite: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "personal",
+      targetEnvironmentId: "env-personal",
+      targetTeamId: null,
+      credentialHandoff: "existing_personal",
+    });
+  });
+
+  it("omits unset shell completely on first move and treats pre-existing 0-host Personal pin as replaced", () => {
+    const source = makeDeclarative({
+      providerEnabled: { claude: true },
+      cliSelections: {
+        claude: { selection: "bundled", path: null, pinnedVersion: "1.2.3" },
+      },
+      shell: null,
+    });
+    const destWithPin = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 0,
+      items: [
+        {
+          kind: "pack_policy",
+          key: "claude",
+          os: "any",
+          value: { pinnedVersion: "2.0.0", autoDownload: true },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        destWithPin,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+
+    expect(plan.firstMoveToPersonal).toBe(true);
+    expect(plan.rows.some((r) => r.settingKind === "shell")).toBe(false);
+    expect(
+      plan.rows.some(
+        (r) =>
+          r.before === "null" || r.after === "null" || r.label.includes("null"),
+      ),
+    ).toBe(false);
+    expect(
+      plan.operations.some(
+        (op) => op.op === "put_environment_item" && op.kind === "shell",
+      ),
+    ).toBe(false);
+
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        settingKind: "cli",
+        key: "cli:claude",
+        before: "Managed · 1.2.3",
+        after: "Managed · 2.0.0",
+      }),
+    );
+    expect(
+      plan.operations.some(
+        (op) => op.op === "put_environment_item" && op.kind === "pack_policy",
+      ),
+    ).toBe(false);
+  });
+
+  it("handles later move (hostCount >= 1): Personal values win, missing items still move, pin/autoJudge/provider_enabled do not overwrite Personal, gains and same appear", () => {
+    const source = makeDeclarative({
+      providerEnabled: {
+        claude: false,
+        codex: true,
+        traycer: true,
+      },
+      cliSelections: {
+        claude: { selection: "bundled", path: null, pinnedVersion: "1.1.0" },
+        codex: { selection: "bundled", path: null, pinnedVersion: "1.5.0" },
+      },
+      autoJudge: {
+        codex: "provider",
+      },
+      providerOptions: {
+        codex: {
+          nativeSubagents: false,
+          catalogProbeTimeoutSeconds: 60,
+        },
+      },
+      variables: {
+        SHARED_SAME: "1",
+        SHARED_DIFF: "local",
+        LOCAL_ONLY: "extra",
+      },
+    });
+    const dest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 2,
+      items: [
+        {
+          kind: "pack_policy",
+          key: "codex",
+          os: "any",
+          value: { pinnedVersion: "2.0.0", autoDownload: true },
+        },
+        {
+          kind: "variable",
+          key: "SHARED_SAME",
+          os: "any",
+          value: { value: "1" },
+        },
+        {
+          kind: "variable",
+          key: "SHARED_DIFF",
+          os: "any",
+          value: { value: "personal" },
+        },
+        {
+          kind: "variable",
+          key: "PERSONAL_ONLY",
+          os: "any",
+          value: { value: "from-personal" },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        dest,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+
+    expect(plan.firstMoveToPersonal).toBe(false);
+
+    // Personal's values win (replaced)
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "var:SHARED_DIFF",
+        before: "local",
+        after: "personal",
+      }),
+    );
+    // Identical items appear as same
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        key: "var:SHARED_SAME",
+        before: "1",
+        after: "1",
+      }),
+    );
+    // Items only in Personal appear as gain
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "var:PERSONAL_ONLY",
+        before: null,
+        after: "from-personal",
+      }),
+    );
+    // Missing items still move
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "move",
+        key: "var:LOCAL_ONLY",
+        before: "extra",
+        after: "extra",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "put_environment_item",
+      environmentId: "env-personal",
+      kind: "variable",
+      key: "LOCAL_ONLY",
+      os: "any",
+      value: { value: "extra" },
+      requiresExecutableWrite: false,
+    });
+
+    // Pinned Managed version, autoJudge, and provider_enabled do NOT overwrite Personal
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "cli:codex",
+        before: "Managed · 1.5.0",
+        after: "Managed · 2.0.0",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "perm:codex",
+        before: "Codex's classifier",
+        after: "Traycer's judge",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "pon:traycer",
+        before: "On",
+        after: "Off",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "pon:claude",
+        before: "Off",
+        after: "On",
+      }),
+    );
+
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "poptions:codex",
+        before: "Subagents Off · Catalog timeout 60s",
+        after: "Default",
+      }),
+    );
+
+    const movedKinds = plan.operations
+      .filter((op) => op.op === "put_environment_item")
+      .map((op) => op.kind);
+    expect(movedKinds).not.toContain("pack_policy");
+    expect(movedKinds).not.toContain("provider_auto_judge");
+    expect(movedKinds).not.toContain("provider_options");
+    expect(movedKinds).not.toContain("provider_enabled");
+  });
+});
+
+describe("computeMovePlan — remaining 6 directed routes", () => {
+  it("personal_to_local: emits keep rows, delete_all_host_overrides, materialize_local_settings (cleaning stale bundled paths, keeping custom path), and unbind_host_to_local", () => {
+    const source = makeDeclarative({
+      providerAccounts: [{ harnessId: "claude", label: "a@example.com" }],
+      providerEnabled: { claude: true, codex: true },
+      cliSelections: {
+        claude: {
+          selection: "bundled",
+          path: "/stale/local/claude",
+          pinnedVersion: "1.2.3",
+          line: 1,
+          customPaths: ["/stale/custom/claude"],
+        },
+        codex: {
+          selection: "custom",
+          path: "/opt/bin/codex",
+          pinnedVersion: "0.9.0",
+          customPaths: ["/opt/bin/other"],
+        },
+      },
+      autoJudge: { claude: "provider" },
+      providerOptions: { claude: { nativeSubagents: false } },
+      variables: { VAR_A: "val-a" },
+      providerEnvOverrides: { claude: { API_BASE: "https://api.example" } },
+      shell: { path: "/bin/bash", args: [] },
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "github",
+          mcpServerId: "mcp-gh",
+          transport: "http",
+          url: "https://mcp.github.com",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "local-mcp",
+          transport: "stdio",
+          command: "node",
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "review",
+          name: "Review",
+          enabledByHarness: { claude: true, codex: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "local-skill",
+          enabled: true,
+          origin: "added",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openai",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        null,
+        makeContext({
+          direction: "personal_to_local",
+          sourceEnvironmentId: "env-personal",
+          sourceEnvironmentLabel: "Personal",
+          isThisHost: true,
+        }),
+      ),
+    );
+
+    expect(plan.rows.map((r) => `${r.category}:${r.key}`)).toEqual([
+      "keep:acct:claude",
+      "keep:var:VAR_A",
+      "keep:shell",
+      "keep:conn:github",
+      "keep:xconn:claude::local-mcp",
+      "keep:xskill:codex::local-skill",
+      "keep:skill:review",
+      "keep:cli:claude",
+      "keep:perm:claude",
+      "keep:poptions:claude",
+      "keep:penv:claude::API_BASE",
+      "keep:cli:codex",
+      "keep:mprov:opencode::openai",
+    ]);
+    expect(plan.operations).toContainEqual({
+      op: "delete_all_host_overrides",
+      environmentId: "env-personal",
+      hostId: "host-1",
+    });
+
+    const materializeOp = plan.operations.find(
+      (op) => op.op === "materialize_local_settings",
+    );
+    expect(materializeOp).toBeDefined();
+    if (materializeOp?.op === "materialize_local_settings") {
+      expect(materializeOp.clearStaleCliPaths).toBe(true);
+      expect(materializeOp.declarative.cliSelections.claude).toEqual({
+        selection: "bundled",
+        path: null,
+        pinnedVersion: "1.2.3",
+        line: 1,
+        customPaths: [],
+      });
+      expect(materializeOp.declarative.cliSelections.codex).toEqual({
+        selection: "custom",
+        path: "/opt/bin/codex",
+        pinnedVersion: null,
+        customPaths: ["/opt/bin/other", "/opt/bin/codex"],
+      });
+    }
+
+    expect(plan.operations).toContainEqual({
+      op: "unbind_host_to_local",
+      hostId: "host-1",
+      fromKind: "personal",
+      fromEnvironmentId: "env-personal",
+      fromTeamId: null,
+      keepLocal: true,
+    });
+
+    const otherHostPlan = parsePlan(
+      computeMovePlan(
+        source,
+        null,
+        makeContext({
+          direction: "personal_to_local",
+          sourceEnvironmentId: "env-personal",
+          isThisHost: false,
+        }),
+      ),
+    );
+    expect(otherHostPlan.operations).toContainEqual(
+      expect.objectContaining({
+        op: "unbind_host_to_local",
+        keepLocal: false,
+      }),
+    );
+  });
+
+  it("local_to_team: emits remote_access, never moves local items into team, keeps machine-only overrides, binds with team_enrolled_key", () => {
+    const source = makeDeclarative({
+      providerEnabled: { claude: true, opencode: true },
+      variables: { LOCAL_VAR: "local-only" },
+      shell: { path: "/bin/zsh", args: [] },
+      mcpServers: [
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "local-mcp",
+          transport: "http",
+          url: "http://127.0.0.1:9999",
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "local-skill",
+          enabled: true,
+          origin: "folder",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "ollama",
+          origin: "local_native",
+          hidden: false,
+        },
+      ],
+    });
+    const team = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team",
+      label: "Acme Team",
+      teamId: "team-1",
+      hostCount: 3,
+      items: [
+        {
+          kind: "variable",
+          key: "TEAM_VAR",
+          os: "any",
+          value: { value: "team-val" },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        team,
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+
+    expect(plan.summary.hasRemoteAccessChange).toBe(true);
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "remote_access",
+        before: "Your devices",
+        after: "Members of Acme Team",
+      }),
+    );
+    expect(plan.rows.some((r) => r.category === "move")).toBe(false);
+    expect(
+      plan.operations.some(
+        (op) =>
+          op.op === "put_environment_item" ||
+          op.op === "stage_environment_skill" ||
+          op.op === "stage_model_provider_key" ||
+          op.op === "stage_provider_account",
+      ),
+    ).toBe(false);
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "var:LOCAL_VAR",
+        after: "Not in Acme Team",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "var:TEAM_VAR",
+        after: "team-val",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xconn:claude::local-mcp",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xskill:claude::local-skill",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xmprov:opencode::ollama",
+      }),
+    );
+    expect(plan.operations).toContainEqual(
+      expect.objectContaining({
+        op: "put_host_override",
+        environmentId: "env-team",
+        kind: "host_mcp_server",
+        key: "claude:local-mcp",
+      }),
+    );
+    expect(plan.operations).toContainEqual(
+      expect.objectContaining({
+        op: "put_host_override",
+        environmentId: "env-team",
+        kind: "host_skill",
+        key: "claude:local-skill",
+      }),
+    );
+    expect(plan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "team",
+      targetEnvironmentId: "env-team",
+      targetTeamId: "team-1",
+      credentialHandoff: "team_enrolled_key",
+    });
+  });
+
+  it("personal_to_team: compares against populated and 0-host teams and projects dest[sourceHostOs] over any while ignoring other OS items", () => {
+    const source = makeDeclarative({
+      providerEnabled: { claude: true },
+      variables: {
+        PERSONAL_ONLY: "p1",
+        SHARED_VAR: "from-linux",
+      },
+      shell: { path: "/bin/bash", args: [] },
+    });
+
+    const zeroHostTeam = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team-0",
+      label: "New Team",
+      teamId: "team-0",
+      hostCount: 0,
+      items: [
+        {
+          kind: "variable",
+          key: "SHARED_VAR",
+          os: "any",
+          value: { value: "any-val" },
+        },
+        {
+          kind: "variable",
+          key: "SHARED_VAR",
+          os: "linux",
+          value: { value: "from-linux" },
+        },
+        {
+          kind: "variable",
+          key: "MAC_ONLY_VAR",
+          os: "macos",
+          value: { value: "mac-val" },
+        },
+        {
+          kind: "shell",
+          key: "shell",
+          os: "any",
+          value: { path: "/bin/sh", args: [] },
+        },
+        {
+          kind: "shell",
+          key: "shell",
+          os: "linux",
+          value: { path: "/bin/zsh", args: ["-l"] },
+        },
+        {
+          kind: "shell",
+          key: "shell",
+          os: "macos",
+          value: { path: "/opt/homebrew/bin/fish", args: [] },
+        },
+        {
+          kind: "variable",
+          key: "TEAM_GAIN",
+          os: "any",
+          value: { value: "gain-val" },
+        },
+      ],
+    });
+
+    const zeroTeamPlan = parsePlan(
+      computeMovePlan(
+        source,
+        zeroHostTeam,
+        makeContext({
+          direction: "personal_to_team",
+          sourceHostOs: "linux",
+          sourceEnvironmentId: "env-personal",
+          sourceEnvironmentLabel: "Personal",
+        }),
+      ),
+    );
+
+    expect(zeroTeamPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        key: "var:SHARED_VAR",
+        before: "from-linux",
+        after: "from-linux",
+      }),
+    );
+    expect(zeroTeamPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "shell",
+        before: "/bin/bash",
+        after: "/bin/zsh -l",
+      }),
+    );
+    expect(zeroTeamPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "var:PERSONAL_ONLY",
+        after: "Not in New Team",
+      }),
+    );
+    expect(zeroTeamPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "var:TEAM_GAIN",
+        after: "gain-val",
+      }),
+    );
+    // Ignores os: "macos" completely on linux host
+    expect(zeroTeamPlan.rows.some((r) => r.key === "var:MAC_ONLY_VAR")).toBe(
+      false,
+    );
+    expect(zeroTeamPlan.operations).toContainEqual({
+      op: "delete_all_host_overrides",
+      environmentId: "env-personal",
+      hostId: "host-1",
+    });
+    expect(zeroTeamPlan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "team",
+      targetEnvironmentId: "env-team-0",
+      targetTeamId: "team-0",
+      credentialHandoff: "team_enrolled_key",
+    });
+
+    // Populated team comparison
+    const populatedTeam = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team-pop",
+      label: "Pop Team",
+      teamId: "team-pop",
+      hostCount: 4,
+      items: [
+        {
+          kind: "variable",
+          key: "SHARED_VAR",
+          os: "any",
+          value: { value: "team-override" },
+        },
+        {
+          kind: "variable",
+          key: "EXTRA_TEAM_VAR",
+          os: "any",
+          value: { value: "yes" },
+        },
+      ],
+    });
+    const popPlan = parsePlan(
+      computeMovePlan(
+        source,
+        populatedTeam,
+        makeContext({
+          direction: "personal_to_team",
+          sourceHostOs: "linux",
+          sourceEnvironmentId: "env-personal",
+        }),
+      ),
+    );
+    expect(popPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "var:SHARED_VAR",
+        before: "from-linux",
+        after: "team-override",
+      }),
+    );
+    expect(popPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "var:EXTRA_TEAM_VAR",
+        after: "yes",
+      }),
+    );
+  });
+
+  it("team_to_local: supports online departure and offline departure with and without storedSourceTeamSnapshot", () => {
+    const onlineSource = makeDeclarative({
+      providerAccounts: [{ harnessId: "claude", label: "team-bot@acme.dev" }],
+      providerEnabled: { claude: true },
+      variables: { TEAM_TOKEN_URL: "https://team.internal" },
+      shell: { path: "/bin/zsh", args: ["-l"] },
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "sentry",
+          transport: "http",
+          url: "https://mcp.sentry.io",
+          enabledByHarness: { claude: true },
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "triage",
+          name: "Triage",
+          enabledByHarness: { claude: true },
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "anthropic",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+      ],
+    });
+
+    const onlinePlan = parsePlan(
+      computeMovePlan(
+        onlineSource,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: "team-1",
+          isThisHost: true,
+        }),
+      ),
+    );
+    expect(onlinePlan.summary.offlineWipePending).toBe(false);
+    expect(onlinePlan.sourceSnapshotHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(onlinePlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "remote_access",
+        before: "Members of Acme",
+        after: "Your devices",
+      }),
+    );
+    expect(onlinePlan.rows.filter((r) => r.category === "depart").length).toBe(
+      6,
+    );
+    expect(onlinePlan.operations).toEqual([
+      {
+        op: "delete_all_host_overrides",
+        environmentId: "env-team",
+        hostId: "host-1",
+      },
+      {
+        op: "clear_team_environment",
+        teamId: "team-1",
+        environmentId: "env-team",
+        hostId: "host-1",
+        offline: false,
+      },
+      {
+        op: "unbind_host_to_local",
+        hostId: "host-1",
+        fromKind: "team",
+        fromEnvironmentId: "env-team",
+        fromTeamId: "team-1",
+        keepLocal: true,
+      },
+    ]);
+
+    // Offline clean departure WITH storedSourceTeamSnapshot
+    const offlineWithStored = parsePlan(
+      computeMovePlan(
+        null,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: null,
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: null,
+          sourceOnline: false,
+          storedSourceTeamSnapshot: {
+            environment: makeCloudSnapshot({
+              kind: "team",
+              environmentId: "env-team-stored",
+              label: "Acme",
+              teamId: "team-stored",
+              hostCount: 2,
+              items: [
+                {
+                  kind: "variable",
+                  key: "ORG_ENV",
+                  os: "linux",
+                  value: { value: "prod" },
+                },
+                {
+                  kind: "shell",
+                  key: "shell",
+                  os: "any",
+                  value: { path: "/bin/sh", args: [] },
+                },
+              ],
+            }),
+            hostOverrides: [
+              {
+                kind: "host_mcp_server",
+                key: "claude:host-only",
+                value: {
+                  transport: "http",
+                  url: "http://127.0.0.1:4000",
+                  enabled: true,
+                },
+              },
+              {
+                kind: "host_skill",
+                key: "codex:team-host-skill",
+                value: {
+                  enabled: true,
+                  origin: "folder",
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(offlineWithStored.summary.offlineWipePending).toBe(true);
+    expect(offlineWithStored.sourceSnapshotHash).toBeNull();
+    expect(offlineWithStored.sourceEnvironmentId).toBe("env-team-stored");
+    expect(offlineWithStored.rows).toContainEqual(
+      expect.objectContaining({
+        category: "depart",
+        key: "var:ORG_ENV",
+        before: "prod",
+      }),
+    );
+    expect(offlineWithStored.rows).toContainEqual(
+      expect.objectContaining({
+        category: "depart",
+        key: "xconn:claude::host-only",
+        before: "On",
+      }),
+    );
+    expect(offlineWithStored.rows).toContainEqual(
+      expect.objectContaining({
+        category: "depart",
+        key: "xskill:codex::team-host-skill",
+        before: "On",
+      }),
+    );
+    expect(offlineWithStored.operations).toContainEqual({
+      op: "clear_team_environment",
+      teamId: "team-stored",
+      environmentId: "env-team-stored",
+      hostId: "host-1",
+      offline: true,
+    });
+
+    // Offline clean departure WITHOUT storedSourceTeamSnapshot
+    const offlineBare = parsePlan(
+      computeMovePlan(
+        null,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: "team-1",
+          storedSourceTeamSnapshot: null,
+        }),
+      ),
+    );
+    expect(offlineBare.summary.offlineWipePending).toBe(true);
+    expect(
+      offlineBare.rows.filter((r) => r.category === "depart"),
+    ).toHaveLength(0);
+    expect(offlineBare.operations).toContainEqual({
+      op: "clear_team_environment",
+      teamId: "team-1",
+      environmentId: "env-team",
+      hostId: "host-1",
+      offline: true,
+    });
+
+    // Online team_to_local respects DEFAULT_ENABLED_HARNESS_IDS when providerEnabled is empty
+    const defaultEnabledTeamPlan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          providerEnabled: {},
+          cliSelections: {
+            claude: {
+              selection: "bundled",
+              path: null,
+              pinnedVersion: "1.9.0",
+            },
+          },
+          autoJudge: { claude: "provider" },
+        }),
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceTeamId: "team-1",
+        }),
+      ),
+    );
+    expect(defaultEnabledTeamPlan.rows.map((r) => r.key)).toContain(
+      "cli:claude",
+    );
+    expect(defaultEnabledTeamPlan.rows.map((r) => r.key)).toContain(
+      "perm:claude",
+    );
+
+    // Missing sourceTeamId / sourceEnvironmentId on team_* routes throws instead of hashing sentinels
+    const dummyDest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 1,
+    });
+    expect(() =>
+      computeMovePlan(
+        null,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: null,
+          sourceTeamId: "team-1",
+        }),
+      ),
+    ).toThrow(/sourceEnvironmentId and sourceTeamId/u);
+    expect(() =>
+      computeMovePlan(
+        makeDeclarative({}),
+        dummyDest,
+        makeContext({
+          direction: "team_to_personal",
+          sourceEnvironmentId: "env-team",
+          sourceTeamId: null,
+        }),
+      ),
+    ).toThrow(/sourceEnvironmentId and sourceTeamId/u);
+    expect(() =>
+      computeMovePlan(
+        makeDeclarative({}),
+        makeCloudSnapshot({
+          kind: "team",
+          environmentId: "env-team-b",
+          teamId: "team-b",
+        }),
+        makeContext({
+          direction: "team_to_team",
+          sourceEnvironmentId: null,
+          sourceTeamId: null,
+        }),
+      ),
+    ).toThrow(/sourceEnvironmentId and sourceTeamId/u);
+  });
+
+  it("team_to_team: transitions remote access without stay leakage from Team A and clears source team", () => {
+    const source = makeDeclarative({
+      providerEnabled: { claude: true },
+      mcpServers: [
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "team-a-host-override",
+          transport: "stdio",
+          command: "echo",
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "team-a-host-skill",
+          enabled: true,
+          origin: "added",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "ollama",
+          origin: "local_native",
+          hidden: false,
+        },
+      ],
+    });
+    const teamB = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team-b",
+      label: "Team B",
+      teamId: "team-b",
+      hostCount: 1,
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        teamB,
+        makeContext({
+          direction: "team_to_team",
+          sourceEnvironmentId: "env-team-a",
+          sourceEnvironmentLabel: "Team A",
+          sourceTeamId: "team-a",
+        }),
+      ),
+    );
+
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "remote_access",
+        before: "Members of Team A",
+        after: "Members of Team B",
+      }),
+    );
+    expect(plan.rows.some((r) => r.category === "stay")).toBe(false);
+    expect(plan.operations.some((op) => op.op === "put_host_override")).toBe(
+      false,
+    );
+    expect(plan.operations).toContainEqual({
+      op: "clear_team_environment",
+      teamId: "team-a",
+      environmentId: "env-team-a",
+      hostId: "host-1",
+      offline: false,
+    });
+    expect(plan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "team",
+      targetEnvironmentId: "env-team-b",
+      targetTeamId: "team-b",
+      credentialHandoff: "team_enrolled_key",
+    });
+  });
+
+  it("team_to_personal: sets delegated_personal when isThisHost is true and await_local_sign_in when false", () => {
+    const source = makeDeclarative({
+      providerEnabled: { claude: true },
+    });
+    const personal = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      label: "Personal",
+      hostCount: 1,
+    });
+
+    const thisHostPlan = parsePlan(
+      computeMovePlan(
+        source,
+        personal,
+        makeContext({
+          direction: "team_to_personal",
+          sourceEnvironmentId: "env-team",
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: "team-1",
+          isThisHost: true,
+        }),
+      ),
+    );
+    expect(thisHostPlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "remote_access",
+        before: "Members of Acme",
+        after: "Your devices",
+      }),
+    );
+    expect(thisHostPlan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "personal",
+      targetEnvironmentId: "env-personal",
+      targetTeamId: null,
+      credentialHandoff: "delegated_personal",
+    });
+
+    const remoteHostPlan = parsePlan(
+      computeMovePlan(
+        source,
+        personal,
+        makeContext({
+          direction: "team_to_personal",
+          sourceEnvironmentId: "env-team",
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: "team-1",
+          isThisHost: false,
+        }),
+      ),
+    );
+    expect(remoteHostPlan.operations).toContainEqual({
+      op: "bind_host_to_environment",
+      hostId: "host-1",
+      targetKind: "personal",
+      targetEnvironmentId: "env-personal",
+      targetTeamId: null,
+      credentialHandoff: "await_local_sign_in",
+    });
+  });
+});
+
+describe("computeMovePlan — suppression, xmprov reconciliation, and determinism", () => {
+  it("suppresses all child rows and operations for a destination-disabled provider, including xconn, xskill, xmprov, and shared conn/skill harness keys", () => {
+    const source = makeDeclarative({
+      providerAccounts: [
+        { harnessId: "opencode", label: "oc@example.com" },
+        { harnessId: "claude", label: "cl@example.com" },
+      ],
+      providerEnabled: {
+        claude: true,
+        opencode: true,
+      },
+      cliSelections: {
+        opencode: { selection: "bundled", path: null, pinnedVersion: "0.4.0" },
+      },
+      autoJudge: {
+        opencode: "provider",
+      },
+      providerOptions: {
+        opencode: { nativeSubagents: false },
+      },
+      providerEnvOverrides: {
+        opencode: { OPENCODE_VAR: "abc" },
+      },
+      mcpServers: [
+        {
+          scope: "environment",
+          name: "shared-mcp",
+          transport: "http",
+          url: "https://mcp.example",
+          enabledByHarness: { claude: true, opencode: false },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "opencode",
+          name: "oc-local-mcp",
+          transport: "http",
+          url: "http://127.0.0.1:8080",
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "environment",
+          skillKey: "shared-skill",
+          name: "Shared Skill",
+          enabledByHarness: { claude: true, opencode: false },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "opencode",
+          name: "oc-local-skill",
+          enabled: true,
+          origin: "folder",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "anthropic",
+          origin: "traycer_cloud",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "ollama",
+          origin: "local_native",
+          hidden: false,
+        },
+      ],
+    });
+
+    const dest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 1,
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          os: "any",
+          value: { enabled: false },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        dest,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+
+    const opencodeRows = plan.rows.filter((r) => r.harnessId === "opencode");
+    expect(opencodeRows.map((r) => r.key)).toEqual(["pon:opencode"]);
+    expect(opencodeRows[0]?.category).toBe("replaced");
+
+    for (const prefix of [
+      "acct:opencode",
+      "cli:opencode",
+      "perm:opencode",
+      "poptions:opencode",
+      "penv:opencode::",
+      "mprov:opencode::",
+      "xmprov:opencode::",
+      "xconn:opencode::",
+      "xskill:opencode::",
+    ]) {
+      expect(plan.rows.some((r) => r.key.startsWith(prefix))).toBe(false);
+    }
+
+    const connRow = plan.rows.find((r) => r.key === "conn:shared-mcp");
+    expect(connRow).toBeDefined();
+    expect(connRow?.keys).not.toContain("conn:opencode::shared-mcp");
+    expect(connRow?.keys).toContain("conn:claude::shared-mcp");
+
+    const skillRow = plan.rows.find((r) => r.key === "skill:shared-skill");
+    expect(skillRow).toBeDefined();
+    expect(skillRow?.keys).not.toContain("skill:opencode::shared-skill");
+    expect(skillRow?.keys).toContain("skill:claude::shared-skill");
+
+    // Zero contradictory move or stay ops targeting opencode
+    expect(
+      plan.operations.some(
+        (op) =>
+          ("harnessId" in op && op.harnessId === "opencode") ||
+          ("key" in op &&
+            typeof op.key === "string" &&
+            op.key.startsWith("opencode:")),
+      ),
+    ).toBe(false);
+    const mcpOp = plan.operations.find(
+      (op) => op.op === "put_environment_item" && op.kind === "mcp_server",
+    );
+    if (
+      mcpOp?.op === "put_environment_item" &&
+      typeof mcpOp.value === "object" &&
+      mcpOp.value !== null &&
+      !Array.isArray(mcpOp.value)
+    ) {
+      expect("offFor" in mcpOp.value).toBe(false);
+    }
+  });
+
+  it("reconciles xmprov round-trip collision into a single mprov row without duplicate xmprov", () => {
+    const sourceMatching = makeDeclarative({
+      providerEnabled: { opencode: true },
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openrouter",
+          origin: "local_native",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "local-only",
+          origin: "local_native",
+          hidden: true,
+        },
+      ],
+    });
+    const destMatching = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 1,
+      modelProviderKeys: [
+        { harnessId: "opencode", modelProviderId: "openrouter" },
+      ],
+    });
+
+    const samePlan = parsePlan(
+      computeMovePlan(
+        sourceMatching,
+        destMatching,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+    const openrouterSameRows = samePlan.rows.filter((r) =>
+      r.key.includes("openrouter"),
+    );
+    expect(openrouterSameRows).toHaveLength(1);
+    expect(openrouterSameRows[0]).toMatchObject({
+      category: "same",
+      settingKind: "model_provider",
+      key: "mprov:opencode::openrouter",
+      before: "Shown",
+      after: "Shown",
+    });
+    expect(
+      samePlan.rows.some((r) => r.key === "xmprov:opencode::openrouter"),
+    ).toBe(false);
+    expect(samePlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        settingKind: "machine_model_provider",
+        key: "xmprov:opencode::local-only",
+      }),
+    );
+
+    // Differing visibility produces a single replaced mprov row
+    const destHidden = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 1,
+      items: [
+        {
+          kind: "model_provider_config",
+          key: "opencode:openrouter",
+          os: "any",
+          value: { hidden: true },
+        },
+      ],
+    });
+    const diffPlan = parsePlan(
+      computeMovePlan(
+        sourceMatching,
+        destHidden,
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+    const openrouterDiffRows = diffPlan.rows.filter((r) =>
+      r.key.includes("openrouter"),
+    );
+    expect(openrouterDiffRows).toHaveLength(1);
+    expect(openrouterDiffRows[0]).toMatchObject({
+      category: "replaced",
+      settingKind: "model_provider",
+      key: "mprov:opencode::openrouter",
+      before: "Shown",
+      after: "Hidden",
+    });
+  });
+
+  it("keeps planHash and sourceSnapshotHash invariant across telemetry mutations and changes planHash when declarative settings mutate", () => {
+    const declarative = {
+      providerEnabled: { claude: true },
+      cliSelections: {
+        claude: {
+          selection: "custom" as const,
+          path: "/usr/local/bin/claude",
+          pinnedVersion: null,
+        },
+      },
+      variables: { A: "1" },
+    };
+    const meta = {
+      hostId: "host-1",
+      hostOs: "macos" as const,
+      bindingKind: "local" as const,
+      environmentId: null,
+      teamId: null,
+      sharingGeneration: 0,
+    };
+
+    const snapA = makeHostSnapshot(
+      declarative,
+      {
+        detectedVersions: { claude: "2.0.0" },
+        detectedPathVersions: { "/usr/local/bin/claude": "2.0.0" },
+        accountLabels: { claude: "old@example.com" },
+        probedAt: 1_000,
+        probeTimestamps: { claude: 1_000 },
+      },
+      meta,
+    );
+    const snapB = makeHostSnapshot(
+      declarative,
+      {
+        detectedVersions: { claude: "2.1.0" },
+        detectedPathVersions: { "/usr/local/bin/claude": "2.1.0" },
+        accountLabels: { claude: "new@example.com" },
+        probedAt: 9_999,
+        probeTimestamps: { claude: 9_999 },
+      },
+      meta,
+    );
+    const snapChanged = makeHostSnapshot(
+      { ...declarative, variables: { A: "2" } },
+      snapA.telemetry,
+      meta,
+    );
+
+    const dest = makeCloudSnapshot({
+      kind: "personal",
+      environmentId: "env-personal",
+      hostCount: 0,
+    });
+    const ctx = makeContext({
+      direction: "local_to_personal",
+      sourceHostOs: "macos",
+    });
+
+    const planA = parsePlan(computeMovePlan(snapA, dest, ctx));
+    const planB = parsePlan(computeMovePlan(snapB, dest, ctx));
+    const planChanged = parsePlan(computeMovePlan(snapChanged, dest, ctx));
+
+    expect(planA.rows.find((r) => r.key === "cli:claude")?.beforeDetail).toBe(
+      "2.0.0",
+    );
+    expect(planB.rows.find((r) => r.key === "cli:claude")?.beforeDetail).toBe(
+      "2.1.0",
+    );
+    expect(planA.sourceSnapshotHash).toBe(planB.sourceSnapshotHash);
+    expect(planA.planHash).toBe(planB.planHash);
+
+    expect(planChanged.sourceSnapshotHash).not.toBe(planA.sourceSnapshotHash);
+    expect(planChanged.planHash).not.toBe(planA.planHash);
+  });
+
+  it("preserves gained accounts, gained shared connectors/skills, stay overrides (xconn/xskill/xmprov), and xmprov collision reconciliation when all destination harnesses flip Off -> On", () => {
+    const source = makeDeclarative({
+      providerEnabled: {
+        claude: false,
+        codex: false,
+        antigravity: false,
+        opencode: false,
+      },
+      cliSelections: {
+        opencode: {
+          selection: "custom",
+          path: "/opt/bin/opencode",
+          pinnedVersion: null,
+        },
+      },
+      providerEnvOverrides: {
+        opencode: { OC_VAR: "1" },
+      },
+      mcpServers: [
+        {
+          scope: "machine_only",
+          harnessId: "opencode",
+          name: "oc-mcp",
+          transport: "http",
+          url: "http://127.0.0.1:9000",
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          scope: "machine_only",
+          harnessId: "opencode",
+          name: "oc-skill",
+          enabled: true,
+          origin: "folder",
+        },
+      ],
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "ollama",
+          origin: "local_native",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "openrouter",
+          origin: "local_native",
+          hidden: false,
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "groq",
+          origin: "local_native",
+          hidden: true,
+        },
+      ],
+    });
+
+    const destTeam = makeCloudSnapshot({
+      kind: "team",
+      environmentId: "env-team",
+      label: "Acme",
+      teamId: "team-1",
+      hostCount: 3,
+      providerKeys: [{ harnessId: "opencode", label: "team-oc-key" }],
+      modelProviderKeys: [
+        { harnessId: "opencode", modelProviderId: "openrouter" },
+        { harnessId: "opencode", modelProviderId: "groq" },
+      ],
+      skills: [{ skillKey: "triage", name: "Triage" }],
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "claude",
+          os: "any",
+          value: { enabled: true },
+        },
+        {
+          kind: "provider_enabled",
+          key: "codex",
+          os: "any",
+          value: { enabled: false },
+        },
+        {
+          kind: "provider_enabled",
+          key: "antigravity",
+          os: "any",
+          value: { enabled: false },
+        },
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          os: "any",
+          value: { enabled: true },
+        },
+        {
+          kind: "mcp_server",
+          key: "linear",
+          os: "any",
+          value: { transport: "http", url: "https://mcp.linear.app" },
+        },
+      ],
+    });
+
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        destTeam,
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+
+    // Both active destination harnesses flipped Off -> On
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "pon:claude",
+        before: "Off",
+        after: "On",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "pon:opencode",
+        before: "Off",
+        after: "On",
+      }),
+    );
+
+    // Gained account on Off -> On harness is NOT suppressed
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "acct:opencode",
+        after: "team-oc-key",
+      }),
+    );
+
+    // Gained shared connectors & skills are NOT dropped when 100% of active dest harnesses flipped Off -> On
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "conn:linear",
+        keys: ["conn:claude::linear", "conn:opencode::linear"],
+        after: "On",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "skill:triage",
+        keys: ["skill:claude::triage", "skill:opencode::triage"],
+        after: "On",
+      }),
+    );
+
+    // Machine-only stay rows + put_host_override operations are preserved on Off -> On
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xconn:opencode::oc-mcp",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xskill:opencode::oc-skill",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "stay",
+        key: "xmprov:opencode::ollama",
+      }),
+    );
+    expect(
+      plan.operations.filter((op) => op.op === "put_host_override"),
+    ).toHaveLength(2);
+
+    // Colliding xmprov entries reconcile into mprov same/replaced without duplicate xmprov
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "same",
+        key: "mprov:opencode::openrouter",
+        before: "Shown",
+        after: "Shown",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "replaced",
+        key: "mprov:opencode::groq",
+        before: "Hidden",
+        after: "Shown",
+      }),
+    );
+    expect(
+      plan.rows.some(
+        (r) =>
+          r.key === "xmprov:opencode::openrouter" ||
+          r.key === "xmprov:opencode::groq",
+      ),
+    ).toBe(false);
+
+    // Per-provider replaced child rows remain suppressed under pon:opencode (Off -> On)
+    expect(plan.rows.some((r) => r.key === "cli:opencode")).toBe(false);
+    expect(plan.rows.some((r) => r.key === "penv:opencode::OC_VAR")).toBe(
+      false,
+    );
+  });
+});

@@ -1,8 +1,14 @@
 /**
- * Docs: see ../SETTINGS.md (Host ▸ Overview).
+ * Docs: see ../SETTINGS.md (Hosts).
  * Update that file whenever this settings surface changes.
  */
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
@@ -11,6 +17,7 @@ import {
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
@@ -18,32 +25,33 @@ import {
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
-/*
- * The Overview's tab state: which tab is selected and how it moves. The
- * components that draw the bar and the bodies are in `host-overview-tabs.tsx`;
- * this module holds no component, so both files keep Fast Refresh.
+/**
+ * Carries the Hosts tab a retired section id (`worktrees` or `diagnostics`)
+ * mapped onto when `SettingsPanelForSection` rendered it directly.
  */
+export const SettingsRetiredHostTabContext =
+  createContext<HostOverviewTab | null>(null);
 
-/** Selects one of the Overview's tabs. */
+/** Selects one of the host's tabs. */
 export type HostOverviewSelectTab = (tab: HostOverviewTab) => void;
 
 /**
  * What each tab's trigger (and its phone Select item) carries after its label,
- * or `null` for nothing. The Ports count and the Installation warning dot hang
- * here; every other tab passes `null`.
+ * or `null` for nothing.
  */
 export type HostOverviewTabBadges = Readonly<
   Record<HostOverviewTab, ReactNode>
 >;
 
 export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
-  installation: null,
-  updates: null,
-  data: null,
+  overview: null,
+  providers: null,
+  variables: null,
+  worktrees: null,
   ports: null,
-  secrets: null,
-  costs: null,
   simulators: null,
+  data: null,
+  diagnostics: null,
 };
 
 /** The tab bodies, one per tab, rendered by `HostOverviewTabs`. */
@@ -62,38 +70,37 @@ export interface HostOverviewTabSelection {
   readonly scopePending: boolean;
 }
 
-/**
- * The Overview's selected tab, and every way it moves.
- *
- * Owned ABOVE the per-host remount (`HostSettingsPanel`'s `key={scopeKey}`),
- * which is what lets a switch of host in the sidebar picker keep the tab while
- * the remount still closes whatever was open for the previous host - a
- * confirmation, the rename field, the Doctor panel. The page opens on
- * Installation. HostOverviewTabs falls back to Installation while a host
- * cannot show the chosen tab. An explicit selection carries across hosts
- * until the reader selects another tab, an open intent names one, or a
- * settings search lands on a tab's anchor.
- *
- * The intent and the landing are applied during render, the Permissions
- * panel's shape, so the tab they name is the first one drawn and a search
- * reveal finds the anchor it asked for on its first poll. Each is keyed by its
- * own id (the intent's `id`, the request's `requestedAt`), so asking for the
- * same tab twice opens it twice.
- */
-export function useHostOverviewTabSelection(
+function useSyncHostTabSelection(
   scope: HostScope,
+  tab: HostOverviewTab,
+  selectTab: HostOverviewSelectTab,
 ): HostOverviewTabSelection {
   const intent = useSettingsOpenIntent("host");
+  const retiredTab = useContext(SettingsRetiredHostTabContext);
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
-  const [tab, setTab] = useState<HostOverviewTab>(DEFAULT_HOST_OVERVIEW_TAB);
   const [appliedIntentId, setAppliedIntentId] = useState<number | null>(null);
   const [appliedRevealAt, setAppliedRevealAt] = useState<number | null>(null);
+  const [appliedRetiredTab, setAppliedRetiredTab] =
+    useState<HostOverviewTab | null>(null);
+
+  let effectiveTab = tab;
+
+  if (retiredTab !== appliedRetiredTab) {
+    setAppliedRetiredTab(retiredTab);
+    if (retiredTab !== null && effectiveTab !== retiredTab) {
+      effectiveTab = retiredTab;
+      selectTab(retiredTab);
+    }
+  }
 
   // A tab this page does not have is ignored; the intent is still spent.
   if (intent !== null && intent.id !== appliedIntentId) {
     setAppliedIntentId(intent.id);
     const intentTab = hostOverviewTabForIntent(intent.tab);
-    if (intentTab !== null) setTab(intentTab);
+    if (intentTab !== null && effectiveTab !== intentTab) {
+      effectiveTab = intentTab;
+      selectTab(intentTab);
+    }
   }
   // A page result (`anchor: null`) names no tab and moves nothing.
   if (
@@ -103,7 +110,10 @@ export function useHostOverviewTabSelection(
   ) {
     setAppliedRevealAt(pendingReveal.requestedAt);
     const revealTab = hostOverviewTabForAnchor(pendingReveal.anchor);
-    if (revealTab !== null) setTab(revealTab);
+    if (revealTab !== null && effectiveTab !== revealTab) {
+      effectiveTab = revealTab;
+      selectTab(revealTab);
+    }
   }
   // The intent's machine becomes the Settings scope before paint, and the
   // intent is spent. LAYOUT, so the page never paints a frame of the previous
@@ -119,5 +129,31 @@ export function useHostOverviewTabSelection(
   // would unmount the page for a frame.
   const scopePending =
     intent !== null && intent.hostId !== null && intent.hostId !== scope.hostId;
-  return { tab, selectTab: setTab, scopePending };
+  return {
+    tab: effectiveTab,
+    selectTab,
+    scopePending,
+  };
+}
+
+/**
+ * Component-local host tab state for standalone `HostSettingsPanel` mounts.
+ */
+export function useHostOverviewTabSelection(
+  scope: HostScope,
+): HostOverviewTabSelection {
+  const [tab, setTab] = useState<HostOverviewTab>(DEFAULT_HOST_OVERVIEW_TAB);
+  return useSyncHostTabSelection(scope, tab, setTab);
+}
+
+/**
+ * Zustand-backed host tab state for `HostsPage`, surviving modal→tab promotion
+ * (`#6570`) and host switches.
+ */
+export function useHostsPageTabSelection(
+  scope: HostScope,
+): HostOverviewTabSelection {
+  const tab = useHostsPageStore((state) => state.tab);
+  const selectTab = useHostsPageStore((state) => state.selectTab);
+  return useSyncHostTabSelection(scope, tab, selectTab);
 }

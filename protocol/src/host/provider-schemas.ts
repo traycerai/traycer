@@ -38,6 +38,7 @@ import {
   modelProviderAuthPollContextSchema,
   modelProviderAuthResultSchema,
   modelProvidersListResultSchema,
+  modelProvidersListResultSchemaV10,
   nativeAuthActionSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
@@ -2084,6 +2085,49 @@ export type ProviderManagedLine = z.infer<typeof providerManagedLineSchema>;
  * to re-derive `enabled`.
  */
 
+export const providerSettingProvenanceSchema = lazySchema(() =>
+  z.enum(["host_override", "environment", "local", "default"]),
+);
+export type ProviderSettingProvenance = z.infer<
+  typeof providerSettingProvenanceSchema
+>;
+
+export const providerOptionsProvenanceSchema = lazySchema(() =>
+  z.union([
+    providerSettingProvenanceSchema,
+    z.object({
+      nativeSubagents: providerSettingProvenanceSchema.optional(),
+      nativeMemory: providerSettingProvenanceSchema.optional(),
+      claudeArtifacts: providerSettingProvenanceSchema.optional(),
+      claudeAgentLaunchNativeMemory: providerSettingProvenanceSchema.optional(),
+      claudeAgentLaunchLeanSkills: providerSettingProvenanceSchema.optional(),
+      claudeSessionNameTemplate: providerSettingProvenanceSchema.optional(),
+      catalogProbeTimeoutSeconds: providerSettingProvenanceSchema.optional(),
+    }),
+  ]),
+);
+export type ProviderOptionsProvenance = z.infer<
+  typeof providerOptionsProvenanceSchema
+>;
+
+export const providerCliStateProvenanceSchema = lazySchema(() =>
+  z.object({
+    enabled: providerSettingProvenanceSchema.optional(),
+    selected: providerSettingProvenanceSchema.optional(),
+    autoJudge: providerSettingProvenanceSchema.optional(),
+    options: providerOptionsProvenanceSchema.optional(),
+    envOverrides: z
+      .record(z.string().min(1), providerSettingProvenanceSchema)
+      .optional(),
+    hiddenModelProviders: z
+      .record(z.string().min(1), providerSettingProvenanceSchema)
+      .optional(),
+  }),
+);
+export type ProviderCliStateProvenance = z.infer<
+  typeof providerCliStateProvenanceSchema
+>;
+
 const providerCliStateBaseShape = {
   // List-only, first published by providers.list@10.2. Older hosts omit it;
   // malformed future values degrade quietly without dropping the provider.
@@ -2294,6 +2338,11 @@ const providerCliStateBaseShape = {
   // and "not applicable" everywhere else, and readers spell the `[]` default
   // themselves.
   hiddenModelProviders: lazySchema(() => z.array(z.string().min(1)).optional()),
+  // Per-field source provenance (`host_override` | `environment` | `local` |
+  // `default`), first published by `providers.list@10.21` as a single optional
+  // sibling object so `enabled`, `autoJudge` and `hiddenModelProviders` keep
+  // their released wire types unchanged.
+  provenance: lazySchema(() => providerCliStateProvenanceSchema.optional()),
 };
 
 const providerCliStateBaseShapeV10 = {
@@ -2342,14 +2391,16 @@ const providerCliStateBaseShapeV20 = {
  * Provider list row through 10.12. Mutation echoes use their own frozen shape.
  */
 const providerCliStateSchemaV1012Preimage = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    ...providerCliStateBaseShape,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-    nativeCapabilities: providerNativeCapabilitiesSchema.catch(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-    ),
-  }),
+  z
+    .object({
+      providerId: providerIdSchema,
+      ...providerCliStateBaseShape,
+      auth: PROVIDER_AUTH_SCHEMA_V20,
+      nativeCapabilities: providerNativeCapabilitiesSchema.catch(
+        DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+      ),
+    })
+    .omit({ provenance: true }),
 );
 /** List-only record routing; absent means the computer reports legacy key custody. */
 export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
@@ -2371,8 +2422,8 @@ const providerCliStateSchemaV1017Preimage = lazySchema(() =>
   }),
 );
 
-/** List-only record routing, the CLI picker flag and the observed Antigravity CLI. */
-export const providerCliStateSchema = lazySchema(() =>
+/** Frozen 10.18..10.20 provider row, before 10.21 added `provenance`. */
+const providerCliStateSchemaV1018Preimage = lazySchema(() =>
   providerCliStateSchemaV1017Preimage.extend({
     antigravityCli: z
       .object({
@@ -2382,6 +2433,13 @@ export const providerCliStateSchema = lazySchema(() =>
       .nullable()
       .optional()
       .catch(undefined),
+  }),
+);
+
+/** List-only record routing, the CLI picker flag, the observed Antigravity CLI, and sibling provenance. */
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1018Preimage.extend({
+    provenance: providerCliStateBaseShape.provenance,
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -3035,7 +3093,7 @@ export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
   providersListResponseSchemaV1017Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1018Preimage.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
@@ -3083,10 +3141,23 @@ export type ProvidersListRequestV1020 = z.infer<
   typeof providersListRequestSchemaV1020
 >;
 
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.20 response before 10.21 added `provenance` on the provider row. */
+export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   providersListResponseSchemaV1019Preimage.extend({
     providers: z.array(
       providersListResponseSchemaV1019Preimage.shape.providers.element.extend({
+        localSignIn: providerLocalSignInSchema.optional(),
+      }),
+    ),
+  }),
+);
+
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1020Preimage.extend({
+    providers: z.array(
+      providerCliStateSchema.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchema).catch([]),
         localSignIn: providerLocalSignInSchema.optional(),
       }),
     ),
@@ -5293,7 +5364,17 @@ export type ProvidersListModelProvidersRequest = z.infer<
   typeof providersListModelProvidersRequestSchema
 >;
 
-/** `providers.listModelProviders@1.0` response. */
+/** `providers.listModelProviders@1.0` frozen response (before `origin`). */
+export const providersListModelProvidersResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    result: modelProvidersListResultSchemaV10,
+  }),
+);
+export type ProvidersListModelProvidersResponseV10 = z.infer<
+  typeof providersListModelProvidersResponseSchemaV10
+>;
+
+/** `providers.listModelProviders@1.1` live response. */
 export const providersListModelProvidersResponseSchema = lazySchema(() =>
   z.object({
     result: modelProvidersListResultSchema,
@@ -6357,6 +6438,8 @@ export type DowngradableToV10ProviderState = (
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
   // (v10.18) the observed Antigravity CLI, absent from earlier rows.
   antigravityCli?: ProviderCliState["antigravityCli"];
+  // (v10.21) per-field source provenance, absent from earlier rows.
+  provenance?: ProviderCliState["provenance"];
   // List-only fields with no representation on v1.0.
   usageReporting?: boolean;
   localSignIn?: ProviderLocalSignIn;
@@ -6453,6 +6536,8 @@ export function downgradeProviderCliStateToV10(
     antigravityCliPicker: _antigravityCliPicker,
     // (v10.18) the observed Antigravity CLI.
     antigravityCli: _antigravityCli,
+    // (v10.21) per-field source provenance.
+    provenance: _provenance,
     usageReporting: _usageReporting,
     localSignIn: _localSignIn,
     ...rest

@@ -7,8 +7,8 @@ import {
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentHostRecordV11,
+  EnvironmentHostListResponseV13,
+  EnvironmentHostRecordV13,
 } from "@traycer/protocol/host/environment/contracts";
 import {
   beginEnvironmentCloudAnswers,
@@ -30,7 +30,7 @@ export interface EnvironmentHostLists {
    */
   readonly hostsByEnvironmentId: ReadonlyMap<
     string,
-    ReadonlyArray<EnvironmentHostRecordV11>
+    ReadonlyArray<EnvironmentHostRecordV13>
   >;
   /** Environments whose last read FAILED (refused, timed out), including a
    * refetch of a list that had answered before; never in the map. */
@@ -70,12 +70,12 @@ export function useEnvironmentHostLists(
   const combine = useCallback(
     (
       results: Array<
-        UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>
+        UseQueryResult<EnvironmentHostListResponseV13, HostRpcError>
       >,
     ): EnvironmentHostLists => {
       const hostsByEnvironmentId = new Map<
         string,
-        ReadonlyArray<EnvironmentHostRecordV11>
+        ReadonlyArray<EnvironmentHostRecordV13>
       >();
       const failedEnvironmentIds = new Set<string>();
       const failedRefetches: Array<() => Promise<unknown>> = [];
@@ -104,7 +104,7 @@ export function useEnvironmentHostLists(
   return useQueries({
     queries: ids.map((environmentId) =>
       queryOptions<
-        EnvironmentHostListResponseV12,
+        EnvironmentHostListResponseV13,
         HostRpcError
         // `cloud` is the sign-in of the viewer the key already names; adding
         // it would refetch on its identity alone.

@@ -31,7 +31,10 @@
  */
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
-import { resolveDesktopZoomBridge } from "@/lib/windows/desktop-capabilities";
+import {
+  resolveDesktopAppUpdatesBridge,
+  resolveDesktopZoomBridge,
+} from "@/lib/windows/desktop-capabilities";
 
 export interface SettingsAvailabilityContext {
   /** `null` in host-less shells, where every bridge-gated row is absent. */
@@ -273,4 +276,19 @@ export function isMobileSwipeRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return context.mobileApp;
+}
+
+/**
+ * General › Traycer Desktop — the desktop app's own version and update check /
+ * download / restart controls (`DesktopAppUpdatesBridge`). Absent on mobile and
+ * web shells; `traycer-host` versions remain on Host Overview.
+ */
+export function isDesktopAppUpdatesRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return (
+    !context.mobileApp &&
+    context.runnerHost !== null &&
+    resolveDesktopAppUpdatesBridge(context.runnerHost) !== null
+  );
 }

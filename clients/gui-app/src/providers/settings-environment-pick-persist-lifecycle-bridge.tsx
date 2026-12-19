@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { moveDirectionSchema } from "@traycer/protocol/environment/move-plan";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import {
   computerPick,
+  type SavedMove,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -39,6 +41,8 @@ interface SavedHost {
 interface SavedRecord {
   readonly pick: EnvironmentPick | null;
   readonly host: SavedHost | null;
+  readonly waitingForMove?: SavedMove;
+  readonly localReconciliations?: readonly SavedMove[];
 }
 
 function text(value: unknown): string | null {
@@ -75,6 +79,44 @@ function savedHost(host: unknown): SavedHost | null {
     : { environment, hostId, name };
 }
 
+function savedMove(value: unknown): SavedMove | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const hostId = text(field(value, "hostId"));
+  const hostName = field(value, "hostName");
+  const acceptanceId = text(field(value, "acceptanceId"));
+  const direction = moveDirectionSchema.safeParse(field(value, "direction"));
+  const commitGeneration = field(value, "commitGeneration");
+  const destinationKind = field(value, "destinationKind");
+  const sourceEnvironmentId = text(field(value, "sourceEnvironmentId"));
+  const targetEnvironmentId = text(field(value, "targetEnvironmentId"));
+  if (
+    hostId === null ||
+    typeof hostName !== "string" ||
+    acceptanceId === null ||
+    !direction.success ||
+    typeof commitGeneration !== "number" ||
+    !Number.isSafeInteger(commitGeneration) ||
+    commitGeneration < 1 ||
+    (destinationKind !== "local" &&
+      destinationKind !== "team" &&
+      destinationKind !== "personal") ||
+    direction.data.startsWith("local_to_") !== (sourceEnvironmentId === null) ||
+    !direction.data.endsWith("_to_" + destinationKind) ||
+    (destinationKind === "team" && targetEnvironmentId === null)
+  )
+    return undefined;
+  return {
+    hostId,
+    hostName,
+    acceptanceId,
+    sourceEnvironmentId,
+    direction: direction.data,
+    commitGeneration,
+    destinationKind,
+    targetEnvironmentId,
+  };
+}
+
 function readRecord(name: string): SavedRecord | null {
   try {
     const raw = window.localStorage.getItem(name);
@@ -82,9 +124,18 @@ function readRecord(name: string): SavedRecord | null {
     if (typeof parsed !== "object" || parsed === null) return null;
     const state = field(parsed, "state");
     if (typeof state !== "object" || state === null) return null;
+    const local = field(state, "localReconciliations");
     return {
+      localReconciliations: Array.isArray(local)
+        ? local
+            .map(savedMove)
+            .filter(
+              (move): move is SavedMove => move?.destinationKind === "local",
+            )
+        : [],
       pick: savedPick(field(state, "pick")),
       host: savedHost(field(state, "host")),
+      waitingForMove: savedMove(field(state, "waitingForMove")),
     };
   } catch {
     return null;
@@ -157,9 +208,25 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
     ) {
       return;
     }
+    const { pick, acts, pendingMoves } =
+      useSettingsEnvironmentPickStore.getState();
+    const waiting = pendingMoves.find(
+      (pending) => pending.act === acts && pending.userId === signedIn.userId,
+    );
+    // A newer choice cancels navigation, not a confirmed return to Local.
+    const local = pendingMoves
+      .filter(
+        (pending) =>
+          pending.userId === signedIn.userId &&
+          pending.act !== acts &&
+          pending.move.destinationKind === "local",
+      )
+      .map(({ move }) => move);
     writeRecord(settingsEnvironmentPickKey(signedIn.userId, readWindowId()), {
-      pick: useSettingsEnvironmentPickStore.getState().pick,
+      ...(local.length === 0 ? {} : { localReconciliations: local }),
+      pick,
       host: shownHost(),
+      waitingForMove: waiting?.move,
     });
   }, [readWindowId]);
 
@@ -182,10 +249,26 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
         const anotherAccount =
           held !== null && nextUserId !== null && nextUserId !== held.userId;
         if (!retired && !anotherAccount) return;
-        useSettingsEnvironmentPickStore.setState({ pick: null });
+        if (anotherAccount) {
+          const name = settingsEnvironmentPickKey(held.userId, readWindowId());
+          const previousRecord = readRecord(name);
+          if (
+            previousRecord !== null &&
+            (previousRecord.waitingForMove !== undefined ||
+              previousRecord.localReconciliations?.length)
+          )
+            writeRecord(name, {
+              pick: previousRecord.pick,
+              host: previousRecord.host,
+            });
+        }
+        useSettingsEnvironmentPickStore.setState({
+          pick: null,
+          pendingMoves: [],
+        });
         useSettingsHostScopeStore.getState().reset();
       }),
-    [],
+    [readWindowId],
   );
 
   const onTransition = useCallback(
@@ -200,6 +283,7 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
         account.current = null;
         useSettingsEnvironmentPickStore.setState((state) => ({
           pick: null,
+          pendingMoves: [],
           acts: state.acts + 1,
         }));
         return;
@@ -207,10 +291,33 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
       const record = readRecord(
         settingsEnvironmentPickKey(transition.userId, readWindowId()),
       );
-      useSettingsEnvironmentPickStore.setState((state) => ({
+      // Only a reload of this account's window can resume the follow.
+      // Rebase on a fresh act. A later choice, even the same row, wins.
+      const move =
+        transition.kind === "signedIn" ? record?.waitingForMove : undefined;
+      const owner = transition.userId;
+      const acts = useSettingsEnvironmentPickStore.getState().startFollow();
+      const pendingMoves =
+        owner === null || transition.kind !== "signedIn"
+          ? []
+          : [
+              ...(move === undefined
+                ? []
+                : [{ move, act: acts, userId: owner }]),
+              ...(record?.localReconciliations ?? []).map((local) => ({
+                move: local,
+                act: -1,
+                userId: owner,
+              })),
+            ];
+      useSettingsEnvironmentPickStore.setState({
         pick: computerPick(record?.pick ?? null),
-        acts: state.acts + 1,
-      }));
+        acts,
+        pendingMoves,
+        moveActs: new Map(
+          pendingMoves.map((pending) => [pending.move.hostId, pending.act]),
+        ),
+      });
       const host = record?.host ?? null;
       if (host !== null) {
         useSettingsHostScopeStore.setState((state) => ({

@@ -121,6 +121,7 @@ export type AnalyticsSettingsSection =
   | "dev-canvas-proof"
   | "devices"
   | "diagnostics"
+  | "environments"
   | "fallback"
   | "general"
   | "getting-started"
@@ -1495,6 +1496,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "dev-canvas-proof": true,
     devices: true,
     diagnostics: true,
+    environments: true,
     fallback: true,
     general: true,
     "getting-started": true,

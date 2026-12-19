@@ -1,20 +1,13 @@
-import {
-  configurationRoleOf,
-  mayChangeConfiguration,
-} from "@/components/settings/environment/configuration-source";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import type { QueryKey } from "@tanstack/react-query";
+import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
   claimFailureText,
   useTeamComputerClaim,
 } from "@/hooks/auth/use-team-computers";
 import {
-  TeamGiveDialog,
-  type GiveAnswer,
-} from "@/components/settings/panels/team-give-dialog";
-import {
   giveNotFinishedLine,
   givingComputerLine,
-  TEAM_CAN_CLAIM,
 } from "@/components/settings/panels/team-give-copy";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
@@ -30,7 +23,6 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
   createContext,
   useContext,
@@ -41,29 +33,27 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { Cloud, Laptop, Users } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type {
-  EnvironmentStatusResponseV11,
-  EnvironmentStatusResponseV13,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import {
   isStaleLocalPick,
   localPickerRow,
+  unresolvedSetupText,
 } from "@/components/settings/environment/environment-picker-model";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import {
   MoveProgressLine,
   type MoveProgress,
 } from "@/components/settings/move/move-progress-line";
+import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/local-upgrade-card";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
-import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
 import {
   hostSettingsRowModel,
   type HostSettingsRowModel,
-  type HostSettingsRowOption,
 } from "@/components/settings/panels/host-overview-settings-card-model";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -76,76 +66,46 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
-import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  type EnvironmentHostRead,
+  useEnvironmentHostReadQuery,
+} from "@/hooks/environment/use-environment-host-read-query";
+import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
+import {
+  hostEnvironmentBindingQueryKey,
+  readsHostBindingsFromPool,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
   type NegotiatedMethodVersion,
 } from "@/hooks/host/use-host-negotiated-method-version";
-import {
-  useHostMethodSupport,
-  useHostMethodSchemaVersion,
-} from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   environmentPickValue,
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
+import {
+  type ConfirmedMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
-/** A give whose start answered: the team it names and the line its receipt shows. */
-export interface StartedGive {
-  readonly environmentId: string;
-  readonly teamId: string;
-  readonly teamLabel: string;
-  readonly line: string;
-}
-
-/** A give as the card shows it, whichever window started it. */
+/** A give as the card shows it, from the computer's own status. */
 export interface CardGive {
   readonly kind: "giving" | "not_finished";
   readonly teamLabel: string;
 }
 
 /**
- * The give and claim receipt line. It is held above the card, because the owner
- * change restarts the computer and the card unmounts while the host is away.
+ * The claim receipt line. It is held above the card, because the owner change
+ * restarts the computer and the card unmounts while the host is away.
  */
 export interface OwnershipReceipt {
   readonly line: string | null;
   readonly show: (line: string) => void;
-  /**
-   * Takes a give's start as it is sent, and its answer whenever it comes: a
-   * started give waits here for its team to own the computer. Returns the
-   * release its dialog calls once it is gone; a failure answered after that
-   * is shown here, once.
-   */
-  readonly giveSent: (
-    give: StartedGive,
-    answer: Promise<GiveAnswer>,
-  ) => () => void;
-  /**
-   * The followed give where the status does not say it: still open, or ended
-   * unfinished by an owner read.
-   */
-  readonly give: CardGive | null;
-  /**
-   * The status shows this attempt, so a give ended before it is no longer the
-   * card's to say. `give` is the attempt when it is a give under way: it is
-   * followed here, unless one already is.
-   */
-  readonly attemptSeen: (attemptId: string, give: StartedGive | null) => void;
-  /** A give dialog met its own team's give, started elsewhere: shows that give in its place. */
-  readonly giveMet: (give: StartedGive, attemptId: string) => void;
-  /**
-   * The team environment whose give ended unfinished while `giveMet`'s dialog
-   * showed it: its give dialog opens again, saying so, until `askedAgain`.
-   */
-  readonly askAgain: string | null;
-  readonly askedAgain: () => void;
 }
 
 /**
@@ -161,20 +121,39 @@ export interface RailFollowOwner {
   readonly act: number;
 }
 
-/** The named host's settings place, above the Overview's tabs. */
+function EnvironmentKindIcon(props: {
+  readonly kind: "local" | "personal" | "team";
+}): ReactNode {
+  if (props.kind === "local") {
+    return (
+      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    );
+  }
+  if (props.kind === "team") {
+    return (
+      <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    );
+  }
+  return (
+    <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+  );
+}
+
+/** The named host's Environment row on its Overview tab. */
 export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV13 | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
   readonly railFollowRef: RefObject<RailFollowOwner | null>;
+  readonly bindingCurrent?: () => boolean;
 }): ReactNode {
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
-  const [stopOpen, setStopOpen] = useState(false);
+  const canEdit = useCanEditConfiguration();
+  const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
   const hostIds = useMemo(() => [props.hostId], [props.hostId]);
   const statusVersion =
     useHostNegotiatedMethodVersions(hostIds, "environment.status").get(
@@ -197,12 +176,14 @@ export function HostOverviewSettingsCard(props: {
           status: props.status,
           version: statusVersion,
         });
-  useMatchEnvironmentRail(
-    props.hostId,
-    props.isLocalMachine,
-    railPick,
-    props.railFollowRef,
-  );
+  useMatchEnvironmentRail({
+    hostId: props.hostId,
+    isLocalMachine: props.isLocalMachine,
+    pick: railPick,
+    status: props.status,
+    bindingCurrent: props.bindingCurrent,
+    railFollowRef: props.railFollowRef,
+  });
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
@@ -235,6 +216,7 @@ export function HostOverviewSettingsCard(props: {
           binding={props.binding}
           fallback={model.kind === "team" ? model : null}
           isLocalMachine={props.isLocalMachine}
+          canEdit={canEdit}
           onClaimed={props.receipt.show}
         />
         <TransferReceipt value={props.receipt.line} />
@@ -249,55 +231,97 @@ export function HostOverviewSettingsCard(props: {
       </>
     );
   }
+
   return (
     <>
-      <div className="shrink-0" data-testid="host-settings-source">
-        <SettingsRow
-          row={HOST_OVERVIEW.definitions.settingsRow}
-          status={
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>{give.givingLine ?? model.description}</span>
-              <OverviewCardDetailsLine {...lineProps} />
-            </div>
-          }
-          control={
-            <EnvironmentSourceControl
-              client={props.client}
-              hostId={props.hostId}
-              hostName={props.hostName}
-              status={props.status}
-              owner={props.owner}
-              currentEnvironmentId={
-                props.binding?.environment.environmentId ?? null
-              }
-              receipt={props.receipt}
-              value={model.value}
-              options={model.options}
-              held={give.held}
-              onChoose={(option) => {
-                if (option.action === "move") {
-                  openMoveSheet({
-                    hostId: props.hostId,
-                    hostName: props.hostName,
-                  });
-                } else if (option.action === "stop_sharing") {
-                  setStopOpen(true);
-                }
-              }}
-            />
-          }
-        />
-      </div>
-      <StopSharingSession
-        client={props.client}
-        hostId={props.hostId}
-        hostName={props.hostName}
-        open={stopOpen}
-        onOpenChange={setStopOpen}
+      <PersonalOrLocalHostSettingsRow
+        lineProps={lineProps}
+        setupText={unresolvedSetupText(props.status)}
+        isLocal={model.value === "local"}
+        upgradeCardShown={upgradeCardShown}
+        canEdit={canEdit}
+        give={give}
       />
       <GiveNotFinished line={give.notFinishedLine} />
       <TransferReceipt value={props.receipt.line} />
     </>
+  );
+}
+
+function PersonalOrLocalHostSettingsRow(props: {
+  readonly lineProps: OverviewCardLineProps;
+  /** Where an unfinished setup stands, when it cannot yet say what the computer runs. */
+  readonly setupText: string | null;
+  readonly isLocal: boolean;
+  readonly upgradeCardShown: boolean;
+  readonly canEdit: boolean;
+  readonly give: {
+    readonly givingLine: string | null;
+    readonly held: boolean;
+  };
+}): ReactNode {
+  const { lineProps, setupText, isLocal, upgradeCardShown, canEdit, give } =
+    props;
+  const statusText =
+    setupText ??
+    (isLocal
+      ? `Local · settings stay on ${lineProps.hostName}`
+      : (give.givingLine ?? "Personal"));
+  const showMoveButton = !(isLocal && upgradeCardShown);
+  let control: ReactNode = null;
+  if (showMoveButton && isLocal) {
+    control = (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={give.held || !canEdit}
+        data-testid="host-environment-move-personal"
+        onClick={() =>
+          openMoveDialog({
+            hostId: lineProps.hostId,
+            from: "local",
+            to: { kind: "personal" },
+          })
+        }
+      >
+        Move to Personal…
+      </Button>
+    );
+  } else if (showMoveButton) {
+    control = (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={give.held || !canEdit}
+        data-testid="host-environment-move-to"
+        onClick={() =>
+          openMoveDialog({
+            hostId: lineProps.hostId,
+            from: "personal",
+            to: null,
+          })
+        }
+      >
+        Move to…
+      </Button>
+    );
+  }
+  return (
+    <div className="shrink-0" data-testid="host-settings-source">
+      <SettingsRow
+        row={HOST_OVERVIEW.definitions.settingsRow}
+        status={
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />
+            <span>{statusText}</span>
+            <OverviewCardDetailsLine {...lineProps} />
+          </div>
+        }
+        control={control}
+      />
+    </div>
   );
 }
 
@@ -330,7 +354,7 @@ function MoveProgressRow(
 }
 
 /** The give the status itself shows under way or stopped. */
-function statusGive(status: EnvironmentStatusResponseV13 | null): {
+function statusGive(status: EnvironmentStatusResponseV14 | null): {
   readonly kind: CardGive["kind"];
   readonly attemptId: string;
   readonly environmentId: string;
@@ -345,32 +369,21 @@ function statusGive(status: EnvironmentStatusResponseV13 | null): {
     : null;
 }
 
-/**
- * The give the card shows, and follows when no window here started it, in the
- * card's lines.
- */
 function useCardGive(card: {
-  readonly status: EnvironmentStatusResponseV13 | null;
-  readonly hostName: string;
+  readonly status: EnvironmentStatusResponseV14 | null;
   readonly owner: HostOwnerPrincipal | null;
-  readonly receipt: OwnershipReceipt;
 }): {
   readonly givingLine: string | null;
   readonly notFinishedLine: string | null;
-  /** An attempt is under way, whatever it is: the choice waits for its end. */
   readonly held: boolean;
 } {
-  // A team's computer shows its owner, whatever its last attempt says.
   const status = card.owner?.kind === "team" ? null : card.status;
   const shown = statusGive(status);
-  const named = useListedGive(shown?.environmentId ?? null, card.hostName);
-  const attemptId = status?.move?.attemptId ?? null;
-  const underWay = shown?.kind === "giving" ? named : null;
-  const { attemptSeen, give: followed } = card.receipt;
-  useEffect(() => {
-    if (attemptId !== null) attemptSeen(attemptId, underWay);
-  }, [attemptId, underWay, attemptSeen]);
-  const give = cardGive(status, named, followed);
+  const teamLabel = useListedTeamLabel(shown?.environmentId ?? null);
+  const give =
+    shown !== null && teamLabel !== null
+      ? { kind: shown.kind, teamLabel }
+      : null;
   const giving = give?.kind === "giving";
   return {
     givingLine: giving ? givingComputerLine(give.teamLabel) : null,
@@ -380,35 +393,12 @@ function useCardGive(card: {
   };
 }
 
-/**
- * The status says the give while it names one under way or stopped, by the
- * name the environment list has for its team. Otherwise the followed give
- * does, so a record cleared before its ending is known still reads as under
- * way. A status that names a Move shows no give.
- */
-function cardGive(
-  status: EnvironmentStatusResponseV13 | null,
-  named: StartedGive | null,
-  followed: CardGive | null,
-): CardGive | null {
-  const shown = statusGive(status);
-  if (shown !== null && named !== null)
-    return { kind: shown.kind, teamLabel: named.teamLabel };
-  return status?.move?.target?.kind === "personal" ? null : followed;
-}
-
-/** The give to a team's environment, as the environment list names it; null until it does. */
-function useListedGive(
-  environmentId: string | null,
-  hostName: string,
-): StartedGive | null {
+function useListedTeamLabel(environmentId: string | null): string | null {
   const environments = useEnvironmentListQuery(environmentId !== null);
-  const team = environments.data?.environments.find(
-    (environment) => environment.environmentId === environmentId,
-  );
-  return useMemo(
-    () => (team === undefined ? null : startedGive(hostName, team)),
-    [hostName, team],
+  return (
+    environments.data?.environments.find(
+      (environment) => environment.environmentId === environmentId,
+    )?.label ?? null
   );
 }
 
@@ -416,7 +406,7 @@ function TeamOwnedHostSettingsRow(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11;
+  readonly status: EnvironmentStatusResponseV14;
   readonly owner: Extract<HostOwnerPrincipal, { readonly kind: "team" }> | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly fallback: Extract<
@@ -424,44 +414,58 @@ function TeamOwnedHostSettingsRow(props: {
     { readonly kind: "team" }
   > | null;
   readonly isLocalMachine: boolean;
+  readonly canEdit: boolean;
   readonly onClaimed: (receipt: string) => void;
 }): ReactNode {
+  const teamLabel = props.owner?.name ?? props.fallback?.label ?? "Team";
   return (
-    <SettingsRow
-      row={HOST_OVERVIEW.definitions.settingsRow}
-      status={
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>
-            {props.owner === null
-              ? props.fallback?.description
-              : `This computer belongs to ${props.owner.name}.`}
-          </span>
-          <OverviewCardDetailsLine
-            client={props.client}
-            hostId={props.hostId}
-            hostName={props.hostName}
-            status={props.status}
-          />
-        </div>
-      }
-      control={
-        <div className="flex flex-wrap items-center gap-2">
-          <FixedSettingsSource
-            value={props.owner?.name ?? props.fallback?.label ?? "Team"}
-          />
-          {props.isLocalMachine &&
-          props.owner !== null &&
-          props.binding !== null ? (
-            <ClaimLocalTeamComputer
-              environmentId={props.binding.environment.environmentId}
+    <div className="shrink-0" data-testid="host-settings-source">
+      <SettingsRow
+        row={HOST_OVERVIEW.definitions.settingsRow}
+        status={
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <EnvironmentKindIcon kind="team" />
+            <span>{teamLabel}</span>
+            <OverviewCardDetailsLine
+              client={props.client}
               hostId={props.hostId}
               hostName={props.hostName}
-              onClaimed={props.onClaimed}
+              status={props.status}
             />
-          ) : null}
-        </div>
-      }
-    />
+          </div>
+        }
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!props.canEdit}
+              data-testid="host-environment-move-to"
+              onClick={() =>
+                openMoveDialog({
+                  hostId: props.hostId,
+                  from: "team",
+                  to: null,
+                })
+              }
+            >
+              Move to…
+            </Button>
+            {props.isLocalMachine &&
+            props.owner !== null &&
+            props.binding !== null ? (
+              <ClaimLocalTeamComputer
+                environmentId={props.binding.environment.environmentId}
+                hostId={props.hostId}
+                hostName={props.hostName}
+                onClaimed={props.onClaimed}
+              />
+            ) : null}
+          </div>
+        }
+      />
+    </div>
   );
 }
 
@@ -545,7 +549,7 @@ function ClaimLocalTeamComputer(props: {
   );
 }
 
-/** Keep the settings value in the same control while it cannot be changed. */
+/** Keep the settings value in the same control while a move progress row holds it. */
 function FixedSettingsSource(props: { readonly value: string }): ReactNode {
   return (
     <Select value={props.value} disabled>
@@ -567,226 +571,13 @@ function FixedSettingsSource(props: { readonly value: string }): ReactNode {
       </TooltipWrapper>
       <SelectContent align="end">
         <SelectItem value={props.value}>
-          <EnvironmentOptionLabel label={props.value} detail={null} />
+          <span className="truncate">{props.value}</span>
         </SelectItem>
       </SelectContent>
     </Select>
   );
 }
 
-interface EnvironmentSourceSelectProps {
-  readonly value: HostSettingsRowOption["value"];
-  readonly options: readonly HostSettingsRowOption[];
-  /**
-   * An attempt under way, whatever it is, holds the choice: nothing it could
-   * offer can work until it ends. Only the select is held; a give dialog open
-   * beside it stays.
-   */
-  readonly held: boolean;
-  readonly onChoose: (option: HostSettingsRowOption) => void;
-}
-
-function EnvironmentSourceControl(
-  props: EnvironmentSourceSelectProps & {
-    readonly client: HostClient<HostRpcRegistry>;
-    readonly hostId: string;
-    readonly hostName: string;
-    readonly status: EnvironmentStatusResponseV13;
-    readonly owner: HostOwnerPrincipal | null;
-    readonly currentEnvironmentId: string | null;
-    readonly receipt: OwnershipReceipt;
-  },
-): ReactNode {
-  const planVersion = useHostMethodSchemaVersion(
-    props.hostId,
-    "environment.move.plan",
-  );
-  const mayTransfer = props.owner?.kind === "user" && planVersion?.major === 2;
-  return mayTransfer ? (
-    <TeamEnvironmentSourceControl {...props} />
-  ) : (
-    <EnvironmentSourceSelect
-      {...props}
-      teams={[]}
-      onChooseTeam={() => undefined}
-    />
-  );
-}
-
-function TeamEnvironmentSourceControl(
-  props: EnvironmentSourceSelectProps & {
-    readonly client: HostClient<HostRpcRegistry>;
-    readonly hostId: string;
-    readonly hostName: string;
-    readonly status: EnvironmentStatusResponseV13;
-    readonly currentEnvironmentId: string | null;
-    readonly receipt: OwnershipReceipt;
-  },
-): ReactNode {
-  const environments = useEnvironmentListQuery(true);
-  const teams = (environments.data?.environments ?? []).filter(
-    (environment) =>
-      environment.ownerKind === "organization" &&
-      mayChangeConfiguration(configurationRoleOf(environment)),
-  );
-  const [chosen, setChosen] = useState<EnvironmentDescriptorV11 | null>(null);
-  const { askAgain, askedAgain, giveMet } = props.receipt;
-  const selected =
-    chosen ?? teams.find((team) => team.environmentId === askAgain) ?? null;
-  const shown = statusGive(props.status);
-  const closeDialog = (): void => {
-    setChosen(null);
-    askedAgain();
-  };
-  return (
-    <>
-      {environments.isError ? (
-        <TeamReadFailed
-          message="Couldn't load teams."
-          onRetry={() => void environments.refetch()}
-        />
-      ) : null}
-      <EnvironmentSourceSelect
-        {...props}
-        teams={teams}
-        onChooseTeam={setChosen}
-      />
-      {selected === null ? null : (
-        <TeamGiveDialog
-          key={selected.environmentId}
-          client={props.client}
-          hostId={props.hostId}
-          hostName={props.hostName}
-          currentEnvironmentId={props.currentEnvironmentId}
-          team={selected}
-          giveUnderWay={
-            shown?.kind === "giving" &&
-            shown.environmentId === selected.environmentId
-              ? shown.attemptId
-              : null
-          }
-          openedUnfinished={chosen === null}
-          onClose={closeDialog}
-          onSent={(team, answer) => {
-            setChosen(team);
-            askedAgain();
-            return props.receipt.giveSent(
-              startedGive(props.hostName, team),
-              answer,
-            );
-          }}
-          onGiveMet={(attemptId) => {
-            setChosen(null);
-            giveMet(startedGive(props.hostName, selected), attemptId);
-          }}
-          onGiven={(team) => {
-            props.receipt.show(startedGive(props.hostName, team).line);
-            closeDialog();
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-function startedGive(
-  hostName: string,
-  team: EnvironmentDescriptorV11,
-): StartedGive {
-  return {
-    environmentId: team.environmentId,
-    teamId: team.ownerId,
-    teamLabel: team.label,
-    line: `${hostName} now belongs to ${team.label}. ${TEAM_CAN_CLAIM}`,
-  };
-}
-
-function EnvironmentSourceSelect(
-  props: EnvironmentSourceSelectProps & {
-    readonly teams: readonly EnvironmentDescriptorV11[];
-    readonly onChooseTeam: (team: EnvironmentDescriptorV11) => void;
-  },
-): ReactNode {
-  const current = props.options.find((option) => option.value === props.value);
-  if (props.held)
-    return <FixedSettingsSource value={current?.label ?? props.value} />;
-  return (
-    <Select
-      value={props.value}
-      onValueChange={(value) => {
-        const team = props.teams.find(
-          (item) => `team:${item.environmentId}` === value,
-        );
-        if (team !== undefined) {
-          props.onChooseTeam(team);
-          return;
-        }
-        const option = props.options.find((item) => item.value === value);
-        if (option === undefined || value === props.value) return;
-        props.onChoose(option);
-      }}
-    >
-      <TooltipWrapper
-        label={current === undefined ? null : current.label}
-        side="top"
-        sideOffset={undefined}
-        align="end"
-      >
-        <span className="max-w-full">
-          <SelectTrigger
-            size="sm"
-            aria-label="Environment"
-            className="max-w-[40vw] sm:max-w-64"
-          >
-            <SelectValue />
-          </SelectTrigger>
-        </span>
-      </TooltipWrapper>
-      <SelectContent align="end">
-        {props.teams.map((team) => (
-          <SelectItem
-            key={team.environmentId}
-            value={`team:${team.environmentId}`}
-          >
-            <EnvironmentOptionLabel
-              label={team.label}
-              detail="Use this computer for the team"
-            />
-          </SelectItem>
-        ))}
-        {props.options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            <EnvironmentOptionLabel
-              label={option.label}
-              detail={option.detail}
-            />
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-function EnvironmentOptionLabel(props: {
-  readonly label: string;
-  readonly detail: string | null;
-}): ReactNode {
-  return (
-    <span className="flex min-w-0 flex-col items-start gap-0.5">
-      <span className="truncate">{props.label}</span>
-      {props.detail === null ? null : (
-        <span className="text-ui-xs text-muted-foreground in-data-[slot=select-trigger]:hidden">
-          {props.detail}
-        </span>
-      )}
-    </span>
-  );
-}
-
-/**
- * The rail follows a resolved source. A loading row and a failed read pass
- * null and leave the dropdown where the person put it.
- */
 function railFollowKey(pick: EnvironmentPick): string {
   if (pick.kind === "local") {
     return `${environmentPickValue(pick)}:${pick.hostName}`;
@@ -794,13 +585,20 @@ function railFollowKey(pick: EnvironmentPick): string {
   return environmentPickValue(pick);
 }
 
-/**
- * The follow's owner for this host, counting the Overview's opening as an act
- * when this host's Overview has none yet: the Overview has just opened. A
- * host id that goes null and comes back as the same host is the same opening,
- * and so is this computer's id replaced by a re-enrolment while its Overview
- * stays open: only this computer's id is ever replaced.
- */
+// CloudPageFrame remounts the Overview on a configuration change. The
+// destination and press survive that boundary. A different host, a newer act
+// or the account transition that ends the press must never inherit it.
+function confirmedOverviewMove(hostId: string): ConfirmedMove | null {
+  const { confirmedMove, pick, acts, moveActs } =
+    useSettingsEnvironmentPickStore.getState();
+  return confirmedMove?.hostId === hostId &&
+    confirmedMove.configuration === pick &&
+    confirmedMove.act === acts &&
+    moveActs.get(hostId) === acts
+    ? confirmedMove
+    : null;
+}
+
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
@@ -813,32 +611,74 @@ function railFollowOwner(
     railFollowRef.current = replaced;
     return replaced;
   }
+  // Restoring the Overview after reload is not a new choice over a
+  // pending move. Let the move's own status reader decide its destination.
+  const picks = useSettingsEnvironmentPickStore.getState();
+  const waiting = picks.pendingMoves.some(
+    ({ move, act }) => move.hostId === hostId && act === picks.acts,
+  );
   const opened = {
     hostId,
     isLocalMachine,
-    act: useSettingsEnvironmentPickStore.getState().startFollow(),
+    act:
+      waiting || confirmedOverviewMove(hostId) !== null
+        ? picks.acts
+        : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
 }
 
-/**
- * Writes the host's source into the rail once per source. A stale Local pick
- * arrives as null and is never written. The write lands only while the
- * Overview's opening is still the person's newest act (`followPick`), so a
- * source that answers late never replaces a pick made after the Overview
- * opened, and a write the person did not make leaves the follow going.
- *
- * This host's own Local pick turning into Personal is not written here: the
- * pick upkeep makes that change (`EnvironmentPickUpkeep`), and keeps this host
- * shown under Personal when it moved there.
- */
-function useMatchEnvironmentRail(
-  hostId: string,
-  isLocalMachine: boolean,
-  pick: EnvironmentPick | null,
-  railFollowRef: RefObject<RailFollowOwner | null>,
-): void {
+// The owner label can change before the binding. At the committed
+// generation the binding must identify the exact destination. A later
+// generation belongs to another move and can follow normally.
+function holdConfirmedMove(
+  owner: RailFollowOwner,
+  pick: EnvironmentPick,
+  status: EnvironmentStatusResponseV14 | null,
+  bindingCurrent: (() => boolean) | undefined,
+): boolean {
+  const confirmed = confirmedOverviewMove(owner.hostId);
+  if (confirmed === null) return false;
+  if (
+    owner.act !== confirmed.act ||
+    status === null ||
+    status.moveDestination !== null
+  )
+    return true;
+  const generation = status.sharingGeneration;
+  if (generation === null || generation < confirmed.commitGeneration)
+    return true;
+  if (
+    pick.kind !== "local" &&
+    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
+  )
+    return true;
+  if (
+    generation === confirmed.commitGeneration &&
+    environmentPickValue(pick) !== environmentPickValue(confirmed.configuration)
+  )
+    return true;
+  useSettingsEnvironmentPickStore.setState({ confirmedMove: null });
+  return false;
+}
+
+function useMatchEnvironmentRail(input: {
+  readonly hostId: string;
+  readonly isLocalMachine: boolean;
+  readonly pick: EnvironmentPick | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
+  readonly bindingCurrent: (() => boolean) | undefined;
+  readonly railFollowRef: RefObject<RailFollowOwner | null>;
+}): void {
+  const {
+    hostId,
+    isLocalMachine,
+    pick,
+    status,
+    bindingCurrent,
+    railFollowRef,
+  } = input;
   const followPick = useSettingsEnvironmentPickStore(
     (state) => state.followPick,
   );
@@ -849,9 +689,21 @@ function useMatchEnvironmentRail(
   const currentKey = railFollowKey(current);
   const onOwnLocalPick = current.kind === "local" && current.hostId === hostId;
   const held = useRef<string | null>(null);
+  const preview = useHostOverviewPageContext()?.isStillLocalViewedFromPersonal;
   useEffect(() => {
+    // Personal owns the rail until the person explicitly opens Local.
+    if (preview) return;
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
+    if (
+      useSettingsEnvironmentPickStore
+        .getState()
+        .pendingMoves.some(
+          ({ move, act }) => move.hostId === hostId && act === owner.act,
+        )
+    )
+      return;
+    if (holdConfirmedMove(owner, pick, status, bindingCurrent)) return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
@@ -861,24 +713,21 @@ function useMatchEnvironmentRail(
     hostId,
     isLocalMachine,
     pick,
+    status,
+    bindingCurrent,
     nextKey,
     currentKey,
     onOwnLocalPick,
     followPick,
+    preview,
     railFollowRef,
   ]);
 }
 
-/**
- * A Local pick the Environment dropdown would keep. One it would drop
- * (`isStaleLocalPick`: no Local row, or a row that needs an update) is not
- * written. The stopped-move row still shows the computer's name; the rail
- * stays where it is, because Personal is not what that row shows.
- */
 function selectableLocalPick(
   hostId: string,
   hostName: string,
-  status: EnvironmentStatusResponseV11,
+  status: EnvironmentStatusResponseV14,
   version: NegotiatedMethodVersion,
 ): EnvironmentPick | null {
   const pick: EnvironmentPick = { kind: "local", hostId, hostName };
@@ -894,14 +743,9 @@ function selectableLocalPick(
   return stale ? null : pick;
 }
 
-/**
- * A running move shows Personal as the source only once no plane is the
- * computer's own any more: until then its own settings are the ones in use,
- * and its Local row is the only place they can be reached.
- */
 function movingRunsPersonal(
   progress: Extract<HostSettingsRowModel, { kind: "progress" }>["progress"],
-  status: EnvironmentStatusResponseV11,
+  status: EnvironmentStatusResponseV14,
 ): boolean {
   return progress.kind === "moving" && localRowCohort(status).kind === "none";
 }
@@ -910,7 +754,7 @@ function settingsRailPick(input: {
   readonly model: Exclude<HostSettingsRowModel, { kind: "loading" }>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11;
+  readonly status: EnvironmentStatusResponseV14;
   readonly version: NegotiatedMethodVersion;
 }): EnvironmentPick | null {
   const { model, hostId, hostName, status, version } = input;
@@ -927,6 +771,69 @@ function settingsRailPick(input: {
     : PERSONAL_PICK;
 }
 
+function confirmedRailBindingSubject(
+  confirmed: ConfirmedMove | null,
+  hostId: string | null,
+  userId: string | null,
+  status: EnvironmentStatusResponseV14 | null,
+): {
+  readonly key: QueryKey;
+  readonly subject: string | null;
+  readonly generation: number | null;
+} {
+  const generation = status?.sharingGeneration ?? null;
+  if (
+    confirmed === null ||
+    hostId === null ||
+    confirmed.hostId !== hostId ||
+    userId === null ||
+    status === null ||
+    status.sharingGeneration === null ||
+    status.sharingGeneration < confirmed.commitGeneration ||
+    status.moveDestination !== null
+  ) {
+    return { key: [], subject: null, generation };
+  }
+  return {
+    key: hostEnvironmentBindingQueryKey(hostId, userId),
+    subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
+    generation: status.sharingGeneration,
+  };
+}
+
+// A later status can beat the binding from the previous generation. Start
+// the exact computer's binding read after that status, including on the pool.
+function useConfirmedRailBinding(
+  hostId: string | null,
+  userId: string | null,
+  status: EnvironmentStatusResponseV14 | null,
+  placement: EnvironmentHostRead,
+): (() => boolean) | undefined {
+  const confirmed = useSettingsEnvironmentPickStore(
+    (state) => state.confirmedMove,
+  );
+  const { key, subject, generation } = confirmedRailBindingSubject(
+    confirmed,
+    hostId,
+    userId,
+    status,
+  );
+  const answer = useInventoryAnswer(
+    key,
+    placement.kind === "binding" ? placement.query : null,
+    subject,
+  );
+  if (answer === null || answer.data.hostId !== hostId) return undefined;
+  const binding = answer.data;
+  if (
+    "sharingGeneration" in binding &&
+    typeof binding.sharingGeneration === "number" &&
+    binding.sharingGeneration !== generation
+  )
+    return undefined;
+  return answer.isCurrent;
+}
+
 /** A failed read shows nothing. Pending reads reserve the control. */
 export function HostOverviewSettingsCardSlot(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -936,12 +843,6 @@ export function HostOverviewSettingsCardSlot(props: {
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
-  /** The card shows again after a time it could not: the host is back. */
-  readonly onReturn: () => void;
-  /**
-   * Settings shows the host from its account row while it still places it
-   * (`SettingsHostScope.shownFromRow`).
-   */
   readonly shownFromRow: boolean;
 }): ReactNode {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
@@ -961,6 +862,12 @@ export function HostOverviewSettingsCardSlot(props: {
     props.hostId,
     props.usable && bindingSupport === true,
   );
+  const bindingCurrent = useConfirmedRailBinding(
+    props.hostId,
+    userId,
+    status.data,
+    binding,
+  );
   const hidden =
     !props.usable ||
     props.client === null ||
@@ -970,24 +877,13 @@ export function HostOverviewSettingsCardSlot(props: {
     (bindingSupport === false && binding.kind !== "own_settings") ||
     binding.kind === "failed" ||
     (binding.kind === "binding" && binding.query.isError);
-  const wasHidden = useRef(hidden);
-  const { onReturn } = props;
-  useEffect(() => {
-    if (wasHidden.current && !hidden) onReturn();
-    wasHidden.current = hidden;
-  }, [hidden, onReturn]);
-  // The opening is counted here, even while the card is hidden: a pick made
-  // before the card first shows is the person's newer act. Not for a host
-  // Settings shows from its account row while it still places it: that
-  // opening is the entry's own, and counting it would refuse the entry's
-  // environment follow.
   const railFollowRef = useOverviewOpening();
-  const { hostId } = props;
-  const { shownFromRow, isLocalMachine } = props;
+  const preview = useHostOverviewPageContext()?.isStillLocalViewedFromPersonal;
+  const { hostId, shownFromRow, isLocalMachine } = props;
   useEffect(() => {
-    if (hostId !== null && !shownFromRow)
+    if (hostId !== null && !shownFromRow && !preview)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
-  }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
+  }, [hostId, shownFromRow, preview, isLocalMachine, railFollowRef]);
   if (hidden) return null;
   return (
     <HostOverviewSettingsCard
@@ -1001,6 +897,7 @@ export function HostOverviewSettingsCardSlot(props: {
       isLocalMachine={props.isLocalMachine}
       receipt={props.receipt}
       railFollowRef={railFollowRef}
+      bindingCurrent={bindingCurrent}
     />
   );
 }
@@ -1028,18 +925,11 @@ function TransferReceipt(props: { readonly value: string | null }): ReactNode {
 const HostOverviewOpeningContext =
   createContext<RefObject<RailFollowOwner | null> | null>(null);
 
-/** The opening held above the page's remount, or this card's own outside one. */
 function useOverviewOpening(): RefObject<RailFollowOwner | null> {
   const own = useRef<RailFollowOwner | null>(null);
   return useContext(HostOverviewOpeningContext) ?? own;
 }
 
-/**
- * Holds the Overview's opening above the page's per-host remount
- * (`HostSettingsPanel` keys the page by host), so the card under a new key
- * still meets the opening: a re-enrolment's new id keeps it, and a gap with
- * no host does not start a new one.
- */
 export function HostOverviewOpening(props: {
   readonly children: ReactNode;
 }): ReactNode {

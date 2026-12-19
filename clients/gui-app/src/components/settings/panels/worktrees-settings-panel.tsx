@@ -160,6 +160,7 @@ import {
   useWorktreesSettingsSelectionStore,
   type SelectedWorktreePathsUpdate,
 } from "@/stores/settings/worktrees-settings-selection-store";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 type WorktreeRowDeleteStatus = "deleting";
 // Per-row activity-enrichment state, driving ONLY the tier pill's presentation:
@@ -254,10 +255,25 @@ function useObservedHeight(): {
  */
 export function WorktreesSettingsPanel(): ReactNode {
   const scope = useHostScope();
-  // The panel has two views. The inventory is the default; cleanup history is
-  // reached from the automatic-cleanup popover, or arrived at directly from an
-  // automatic-cleanup notification (which also carries the host, so the run it
-  // names and the host being administered agree).
+  return (
+    <SettingsPanelShell
+      title="Worktrees"
+      fillHeight
+      bodyClassName="relative rounded-none border-none bg-transparent"
+    >
+      <HostWorktreesTab scope={scope} />
+    </SettingsPanelShell>
+  );
+}
+
+/**
+ * Hosts ▸ Worktrees tab body: lists and manages worktrees on `scope` without a
+ * nested `SettingsPanelShell`.
+ */
+export function HostWorktreesTab(props: {
+  readonly scope: HostScope;
+}): ReactNode {
+  const { scope } = props;
   const cleanupView = useWorktreeCleanupViewStore((state) => state.view);
   const openCleanupHistory = useWorktreeCleanupViewStore(
     (state) => state.openHistory,
@@ -268,42 +284,24 @@ export function WorktreesSettingsPanel(): ReactNode {
   const showCleanupHistory = useCallback(() => {
     openCleanupHistory(null);
   }, [openCleanupHistory]);
-  // One-shot `worktree.deleteBatchByPath` stream transport: it survives the panel
-  // unmounting (a backgrounded delete keeps its socket) but wires no proactive
-  // reconnect and no auth revalidation, so an OS wake / host respawn does not
-  // silently re-subscribe and re-run the delete pipeline. A dropped socket
-  // surfaces the failure instead.
   const openStreamTransport = useWorktreeDeleteStreamTransportFactory();
 
-  // No subtitle, and no card above the list: the automatic-cleanup policy is
-  // one chip in the inventory's own toolbar now, so the list card is the only
-  // child of the fill-height column and gets the whole panel height in both
-  // views.
   return (
-    <SettingsPanelShell
-      title="Worktrees"
-      fillHeight
-      bodyClassName="relative rounded-none border-none bg-transparent"
-    >
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
-          {cleanupView === "cleanupHistory" ? (
-            <WorktreeCleanupHistory
-              scope={scope}
-              onBack={closeCleanupHistory}
-            />
-          ) : (
-            <WorktreesBody
-              client={scope.client}
-              openStreamTransport={openStreamTransport}
-              hostId={scope.hostId}
-              scope={scope}
-              onOpenHistory={showCleanupHistory}
-            />
-          )}
-        </div>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+        {cleanupView === "cleanupHistory" ? (
+          <WorktreeCleanupHistory scope={scope} onBack={closeCleanupHistory} />
+        ) : (
+          <WorktreesBody
+            client={scope.client}
+            openStreamTransport={openStreamTransport}
+            hostId={scope.hostId}
+            scope={scope}
+            onOpenHistory={showCleanupHistory}
+          />
+        )}
       </div>
-    </SettingsPanelShell>
+    </div>
   );
 }
 
@@ -1228,6 +1226,7 @@ export function WorktreesList(props: {
   const invalidate = useCallback(() => {
     invalidateWorktreeDeleteCaches(queryClient, hostId);
   }, [queryClient, hostId]);
+  const canEdit = useCanEditConfiguration();
 
   const {
     target: confirmed,
@@ -1311,17 +1310,20 @@ export function WorktreesList(props: {
   );
   const selectableWorktreePaths = useMemo(
     () =>
-      visibleWorktrees
-        .filter((entry) =>
-          worktreeCanBeSelected(
-            entry,
-            backgroundedDeleteStatusByPath,
-            deleteEnrichmentStateFor(entry.worktreePath),
-          ),
-        )
-        .map((entry) => entry.worktreePath),
+      !canEdit
+        ? []
+        : visibleWorktrees
+            .filter((entry) =>
+              worktreeCanBeSelected(
+                entry,
+                backgroundedDeleteStatusByPath,
+                deleteEnrichmentStateFor(entry.worktreePath),
+              ),
+            )
+            .map((entry) => entry.worktreePath),
     [
       backgroundedDeleteStatusByPath,
+      canEdit,
       deleteEnrichmentStateFor,
       visibleWorktrees,
     ],
@@ -1330,17 +1332,20 @@ export function WorktreesList(props: {
   // because confirming them stops their holders.
   const selectAllWorktreePaths = useMemo(
     () =>
-      visibleWorktrees
-        .filter((entry) =>
-          worktreeIsSelectAllEligible(
-            entry,
-            backgroundedDeleteStatusByPath,
-            deleteEnrichmentStateFor(entry.worktreePath),
-          ),
-        )
-        .map((entry) => entry.worktreePath),
+      !canEdit
+        ? []
+        : visibleWorktrees
+            .filter((entry) =>
+              worktreeIsSelectAllEligible(
+                entry,
+                backgroundedDeleteStatusByPath,
+                deleteEnrichmentStateFor(entry.worktreePath),
+              ),
+            )
+            .map((entry) => entry.worktreePath),
     [
       backgroundedDeleteStatusByPath,
+      canEdit,
       deleteEnrichmentStateFor,
       visibleWorktrees,
     ],
@@ -1757,7 +1762,7 @@ export function WorktreesList(props: {
                 accessibleLabel="Select all visible worktrees"
                 selectableCount={selectAllWorktreePaths.length}
                 selectedCount={selectAllSelectedCount}
-                disabled={false}
+                disabled={!canEdit}
                 testId="worktrees-select-all"
                 onToggle={toggleSelectAllVisible}
               />
@@ -3141,7 +3146,8 @@ function WorktreeRowActions(props: {
   readonly label: string;
   readonly scriptsLabel: string;
 }): ReactNode {
-  const deleteDisabled = props.deleteDisabledReason !== null;
+  const canEdit = useCanEditConfiguration();
+  const deleteDisabled = !canEdit || props.deleteDisabledReason !== null;
   const deleteLabel =
     props.deleteDisabledReason === null
       ? props.label
@@ -3176,6 +3182,7 @@ function WorktreeRowActions(props: {
           <DropdownMenuItem
             data-testid="worktree-row-manage-scripts"
             aria-haspopup="dialog"
+            disabled={!canEdit}
             onSelect={props.onManageScripts}
             className="items-start gap-2 whitespace-normal text-left"
           >

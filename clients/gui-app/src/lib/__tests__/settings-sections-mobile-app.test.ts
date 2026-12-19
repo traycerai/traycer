@@ -33,6 +33,8 @@ const RETIRED: ReadonlyArray<SettingsSectionId> = [
   "agent-definitions",
   "browser-agent-access",
   "notifications",
+  "worktrees",
+  "diagnostics",
 ];
 
 const soundtrackOfferedMock = vi.hoisted(() => ({ value: true }));

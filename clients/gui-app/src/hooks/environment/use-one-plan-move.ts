@@ -1,0 +1,493 @@
+import { useCallback } from "react";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  OnePlanMovePlacedElsewhereError,
+  OnePlanMovePlanStaleError,
+  readOnePlanMovePlan,
+  readOnePlanMoveVerdict,
+  type OnePlanMoveIntent,
+  type OnePlanMoveVerdict,
+  recordOnePlanMoveAcceptance,
+  type OnePlanMovePlan,
+  type OnePlanMoveTarget,
+} from "@traycer-clients/shared/environment/one-plan-move";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
+import type {
+  EnvironmentMoveExecuteProfileMode,
+  EnvironmentMoveExecuteResponse,
+  EnvironmentMoveProfileSignInChoice,
+} from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
+import { resolveHostName } from "@/components/settings/host-scope/host-scope-model";
+import type { HostScopeStatus } from "@/components/settings/host-scope/host-scope-status";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  invalidateEnvironmentReads,
+  useEnvironmentCloud,
+} from "@/hooks/environment/use-environment-cloud";
+import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
+import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
+import { isUnknownOutcomeTransportFailure } from "@/lib/host-error-toast";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { authQueryKeys } from "@/lib/query-keys";
+import { onePlanMoveKeys } from "@/lib/query-keys/one-plan-move-keys";
+import { useRunnerHost } from "@/providers/use-runner-host";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import type {
+  MoveDestination,
+  OpenMoveDialogArgs,
+} from "@/stores/settings/one-plan-move-store";
+
+const UNNAMED_COMPUTER = "this computer";
+/** authn's `hostVersion` for a computer whose version this app has not read. */
+const UNKNOWN_HOST_VERSION = "unknown";
+
+/** The route a move takes from where the host is to where it goes; null for no move. */
+export function moveDirectionOf(
+  from: OpenMoveDialogArgs["from"],
+  to: MoveDestination,
+): MoveDirection | null {
+  switch (from) {
+    case "local":
+      if (to.kind === "personal") return "local_to_personal";
+      return to.kind === "team" ? "local_to_team" : null;
+    case "personal":
+      if (to.kind === "local") return "personal_to_local";
+      return to.kind === "team" ? "personal_to_team" : null;
+    case "team":
+      if (to.kind === "local") return "team_to_local";
+      return to.kind === "team" ? "team_to_team" : "team_to_personal";
+  }
+}
+
+/** The host as the move sheet names it: the registry's name, then the directory label. */
+export function useMoveHost(hostId: string): {
+  readonly hostName: string;
+  readonly hostVersion: string;
+  readonly currentTeamId: string | null;
+} {
+  const entry = useHostDirectoryEntryForHostId(hostId);
+  const item =
+    useRegisteredHosts().data?.hosts.find((host) => host.hostId === hostId) ??
+    null;
+  const name = resolveHostName(hostId, entry, item);
+  const version = entry?.version ?? null;
+  const currentTeamId = item?.owner?.kind === "team" ? item.owner.id : null;
+  return {
+    hostName: name === UNNAMED_HOST_LABEL ? UNNAMED_COMPUTER : name,
+    hostVersion:
+      version === null || version.length === 0 ? UNKNOWN_HOST_VERSION : version,
+    currentTeamId,
+  };
+}
+
+/**
+ * How the dialog reviews a move:
+ * - `live`: the host answers `host.effectiveSettings.read@1.0` and runs
+ *   `environment.move.execute@1.0`; authn plans from its snapshot.
+ * - `stored`: a team computer that cannot answer leaves its team from authn
+ *   alone, planned from the team's stored settings.
+ * - `legacy`: an older host moving between Local and Personal, on that
+ *   route's earlier dialog.
+ * - `needs_update`: an older host on any other route.
+ * - `waiting`: nothing is known of the host's methods yet.
+ * - `unreachable`: the host cannot be reached, and the route needs it.
+ */
+export type OnePlanMoveMode =
+  | "live"
+  | "stored"
+  | "legacy"
+  | "needs_update"
+  | "waiting"
+  | "unreachable";
+
+export function onePlanMoveMode(input: {
+  readonly direction: MoveDirection;
+  readonly readsSnapshot: boolean | null;
+  readonly executes: boolean | null;
+  readonly scopeStatus: HostScopeStatus;
+}): OnePlanMoveMode {
+  const { direction, readsSnapshot, executes, scopeStatus } = input;
+  // The last handshake stays recorded after the computer goes away, so a
+  // team departure must claim from stored settings before that live path.
+  if (
+    direction === "team_to_local" &&
+    (scopeStatus === "unreachable" || scopeStatus === "vanished")
+  )
+    return "stored";
+  if (readsSnapshot === true && executes === true) return "live";
+  const known = readsSnapshot !== null && executes !== null;
+  const away = scopeStatus === "unreachable" || scopeStatus === "vanished";
+  if (direction === "team_to_local") return known ? "stored" : "waiting";
+  if (known)
+    return direction === "local_to_personal" ||
+      direction === "personal_to_local"
+      ? "legacy"
+      : "needs_update";
+  return away ? "unreachable" : "waiting";
+}
+
+export function useOnePlanMoveMode(
+  hostId: string,
+  direction: MoveDirection,
+  scopeStatus: HostScopeStatus,
+): OnePlanMoveMode {
+  const readsSnapshot = useHostMethodSupport(
+    hostId,
+    "host.effectiveSettings.read",
+  );
+  const executes = useHostMethodSupport(hostId, "environment.move.execute");
+  return onePlanMoveMode({ direction, readsSnapshot, executes, scopeStatus });
+}
+
+/** The plan authn returned, with the target it was asked for: Confirm sends both back. */
+export interface OnePlanMoveReading {
+  readonly plan: OnePlanMovePlan;
+  readonly target: OnePlanMoveTarget;
+}
+
+/**
+ * authn's plan for this move (`move-plan`), from the host's own snapshot
+ * (`live`) or from the team's stored settings (`stored`). Read afresh per
+ * opening and never refetched on its own: the review shows this one answer
+ * until Confirm finds it stale.
+ */
+export function useOnePlanMovePlanQuery(args: {
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly direction: MoveDirection;
+  readonly targetTeamId: string | null;
+  readonly source: "live" | "stored";
+  readonly isThisHost: boolean;
+  readonly opening: number;
+  readonly enabled: boolean;
+}): UseQueryResult<OnePlanMoveReading> {
+  const { hostId, client, direction, targetTeamId, source, isThisHost } = args;
+  const cloud = useEnvironmentCloud();
+  const viewerId = useCloudChatViewerId();
+  const authorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  return useQuery(
+    // `cloud` and `client` are the sign-in and host the key already names.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions<OnePlanMoveReading>({
+      queryKey: onePlanMoveKeys.plan({
+        viewerId,
+        hostId,
+        direction,
+        targetTeamId,
+        source,
+        isThisHost,
+        opening: args.opening,
+      }),
+      meta: signInReadMeta(viewerId, null),
+      queryFn: async () => {
+        if (cloud === null) throw new Error("Sign in to move this computer.");
+        const operation = cloud();
+        const sourceSnapshot =
+          source === "live" && client !== null
+            ? await client.request("host.effectiveSettings.read", {})
+            : null;
+        const target: OnePlanMoveTarget = {
+          direction,
+          targetEnvironmentId: null,
+          targetTeamId,
+          sourceSnapshot,
+          isThisHost,
+        };
+        return {
+          plan: await readOnePlanMovePlan(operation, hostId, target),
+          target,
+        };
+      },
+      enabled:
+        args.enabled &&
+        cloud !== null &&
+        viewerId.length > 0 &&
+        authorized &&
+        (source === "stored" || client !== null),
+      staleTime: Number.POSITIVE_INFINITY,
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    }),
+  );
+}
+
+/** Read only while the computer has a fresh, settled answer. */
+export function useMoveVerdict(
+  move: OnePlanMoveIntent,
+  userId: string,
+  enabled: boolean,
+) {
+  const cloud = useEnvironmentCloud();
+  return useQuery(
+    // The key names the actor, computer and immutable acceptance.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions<OnePlanMoveVerdict>({
+      queryKey: onePlanMoveKeys.verdict(userId, move.hostId, move.acceptanceId),
+      meta: signInReadMeta(userId, null),
+      enabled: enabled && cloud !== null,
+      queryFn: async () =>
+        cloud === null
+          ? { kind: "waiting" }
+          : readOnePlanMoveVerdict(cloud(), move),
+      gcTime: 0,
+      retry: false,
+      refetchInterval: (query) =>
+        query.state.data === undefined || query.state.data.kind === "waiting"
+          ? 5000
+          : false,
+    }),
+  );
+}
+
+export interface OnePlanMoveConfirm {
+  readonly onDispatch: (acceptanceId: string) => void;
+  readonly reading: OnePlanMoveReading;
+  readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
+  readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
+}
+
+/**
+ * What Confirm came to:
+ * - `completed`: the plan was applied as reviewed.
+ * - `lost`: the host took the move but its answer was lost (a restart or a
+ *   relay drop), or answered conflict after the cloud committed it
+ *   ({@link COMMITTED_CONFLICT_REASONS}); the progress dialog follows it from
+ *   the host.
+ * - `stale`: something the plan was read from changed; nothing was applied.
+ * - `placed`: the computer is no longer where the review started; nothing
+ *   was applied. The dialog reads where it is now.
+ * - `sign_ins_stale`: a staged Personal sign-in expired; nothing was applied.
+ * - `conflict`: the host refused the move, or answered a conflict that does
+ *   not say the cloud committed it.
+ */
+export type OnePlanMoveOutcome =
+  | {
+      readonly kind: "completed";
+      readonly profileResults: readonly EnvironmentMoveProfileResult[];
+    }
+  | {
+      readonly kind: "lost";
+      readonly acceptanceId: string;
+      readonly commitGeneration: number;
+      /**
+       * The host answered that the cloud committed the move (a committed
+       * conflict reason); false when execute's answer itself was lost, and
+       * the move may never have committed.
+       */
+      readonly commitKnown: boolean;
+    }
+  | { readonly kind: "stale" }
+  | { readonly kind: "placed" }
+  | {
+      readonly kind: "sign_ins_stale";
+      readonly staleSignIns: NonNullable<
+        EnvironmentMoveExecuteResponse["staleSignIns"]
+      >;
+    }
+  | { readonly kind: "conflict" };
+
+/**
+ * The host's conflict reasons that answer after the cloud committed the move,
+ * which this computer then finishes on its own: `owed` (a step the commit
+ * promised is still owed and the host runs it again) and `not_followed` (the
+ * follow into Personal did not land, and the next status read retries it).
+ */
+const COMMITTED_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "owed",
+  "not_followed",
+]);
+
+interface ConfirmPress {
+  readonly cloud: EnvironmentCloud | null;
+  /** authn's idempotency key for this press, with the plan hash. */
+  readonly attemptId: string;
+}
+
+/**
+ * Confirm: records the person's acceptance of exactly the plan the review
+ * shows (`move-acceptances`, which authn checks against the plan hash it
+ * computes again), then has the host run it (`environment.move.execute@1.0`,
+ * which commits only authn's stored operations). A team computer's claim
+ * from stored settings commits in the acceptance itself. One request per
+ * press.
+ */
+export function useOnePlanMoveConfirmMutation(args: {
+  readonly hostId: string;
+  readonly hostVersion: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+}): UseMutationResult<OnePlanMoveOutcome, Error, OnePlanMoveConfirm> {
+  const { hostId, hostVersion, client } = args;
+  const source = useEnvironmentCloud();
+  const refresh = useRefreshAfterMove();
+  return usePressCapturedMutation<
+    OnePlanMoveOutcome,
+    Error,
+    OnePlanMoveConfirm,
+    ConfirmPress
+  >(
+    () => ({
+      cloud: source === null ? null : source(),
+      attemptId: crypto.randomUUID(),
+    }),
+    {
+      mutationKey: onePlanMoveKeys.confirm(),
+      retry: false,
+      mutationFn: async (confirm, pressed) => {
+        if (pressed.cloud === null)
+          throw new Error("Sign in to move this computer.");
+        const { plan, target } = confirm.reading;
+        const claim = target.sourceSnapshot === null;
+        let acceptanceId: string;
+        try {
+          const acceptance = await recordOnePlanMoveAcceptance(
+            pressed.cloud,
+            hostId,
+            {
+              target,
+              plan,
+              attemptId: pressed.attemptId,
+              hostVersion,
+              profileMode: confirm.profileMode,
+              commitNow: claim,
+            },
+          );
+          acceptanceId = acceptance.acceptanceId;
+        } catch (error) {
+          if (error instanceof OnePlanMovePlanStaleError)
+            return { kind: "stale" };
+          if (error instanceof OnePlanMovePlacedElsewhereError)
+            return { kind: "placed" };
+          throw error;
+        }
+        if (claim) return { kind: "completed", profileResults: [] };
+        return executeOnHost(client, confirm, acceptanceId);
+      },
+      onSettled: (data) => {
+        if (data?.kind === "completed" || data?.kind === "lost")
+          refresh(hostId);
+      },
+    },
+  );
+}
+
+async function executeOnHost(
+  client: HostClient<HostRpcRegistry> | null,
+  confirm: OnePlanMoveConfirm,
+  acceptanceId: string,
+): Promise<OnePlanMoveOutcome> {
+  const { plan, target } = confirm.reading;
+  // Nothing was sent: no computer took a move, so none was committed.
+  if (client === null) return { kind: "conflict" };
+  confirm.onDispatch(acceptanceId);
+  try {
+    const answer = await client.request("environment.move.execute", {
+      planId: plan.planId,
+      planHash: plan.planHash,
+      acceptanceId,
+      direction: target.direction,
+      targetEnvironmentId: plan.targetEnvironmentId,
+      targetTeamId: plan.targetTeamId,
+      expectedSourceSnapshotHash: plan.sourceSnapshotHash,
+      expectedSharingGeneration: plan.sharingGeneration,
+      profileMode: confirm.profileMode,
+      profileSignIns: [...confirm.profileSignIns],
+    });
+    switch (answer.outcome) {
+      case "completed":
+        return {
+          kind: "completed",
+          profileResults: answer.profileResults ?? [],
+        };
+      case "plan_stale":
+        return { kind: "stale" };
+      case "sign-ins-stale":
+        return {
+          kind: "sign_ins_stale",
+          staleSignIns: answer.staleSignIns ?? [],
+        };
+      case "conflict":
+        return answer.reason !== undefined &&
+          COMMITTED_CONFLICT_REASONS.has(answer.reason)
+          ? {
+              kind: "lost",
+              acceptanceId,
+              commitGeneration:
+                answer.newSharingGeneration ?? plan.sharingGeneration + 1,
+              commitKnown: true,
+            }
+          : { kind: "conflict" };
+    }
+  } catch (error) {
+    if (
+      error instanceof HostRpcError &&
+      isUnknownOutcomeTransportFailure(error)
+    )
+      return {
+        kind: "lost",
+        acceptanceId,
+        commitGeneration: plan.sharingGeneration + 1,
+        commitKnown: false,
+      };
+    throw error;
+  }
+}
+
+/**
+ * After a move, every read that names where the host is: its binding, the
+ * account's host lists and placements, and its directory entry.
+ */
+function useRefreshAfterMove(): (hostId: string) => void {
+  const queryClient = useQueryClient();
+  const binding = useHostBinding();
+  const runnerHost = useRunnerHost();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  return useCallback(
+    (hostId: string) => {
+      noteHostMembershipChanged(hostId);
+      void queryClient.invalidateQueries({
+        queryKey: authQueryKeys.registeredHostsAll(),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: authQueryKeys.hostOwnershipAll(),
+      });
+      if (userId !== null)
+        void queryClient.invalidateQueries({
+          queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
+        });
+      void invalidateEnvironmentReads(queryClient, [
+        "environment.list",
+        "environment.host.list",
+        "host.effectiveSettings.read",
+      ]);
+      refreshComputerPlacementReads(queryClient, hostId);
+      void binding?.directory.refresh();
+      requestFleetRefresh(runnerHost);
+    },
+    [queryClient, binding, runnerHost, userId],
+  );
+}

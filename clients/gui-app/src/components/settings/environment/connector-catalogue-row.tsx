@@ -77,6 +77,7 @@ export function ConnectorCatalogueRow(
     readonly name: string;
     readonly catalogueId: string;
     readonly connected: boolean;
+    readonly subtitle?: string | null;
     readonly actions: ReactNode;
   },
 ): ReactNode {
@@ -84,7 +85,14 @@ export function ConnectorCatalogueRow(
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
         <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
-        <span className="truncate text-ui-sm font-medium">{props.name}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate text-ui-sm font-medium">{props.name}</span>
+          {props.subtitle !== undefined && props.subtitle !== null ? (
+            <span className="text-ui-xs text-muted-foreground">
+              {props.subtitle}
+            </span>
+          ) : null}
+        </span>
       </span>
       {props.connected ? (
         <span role="status" className="sr-only">

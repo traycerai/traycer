@@ -49,6 +49,7 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 /**
  * Settings ▸ Worktrees ▸ Automatic cleanup — the per-HOST opt-in, as ONE chip
@@ -223,6 +224,7 @@ function AutoCleanupPolicyChip(props: {
   readonly onOpenHistory: () => void;
 }): ReactNode {
   const { client, onOpenHistory } = props;
+  const canEdit = useCanEditConfiguration();
   const policyQuery = useWorktreeAutoCleanupPolicy(client, true);
   const setPolicy = useWorktreeSetAutoCleanupPolicy(client);
   const policy = policyQuery.data ?? null;
@@ -301,6 +303,7 @@ function AutoCleanupPolicyChip(props: {
       <AutoCleanupPopoverPanel
         policy={policy}
         busy={setPolicy.isPending}
+        canEdit={canEdit}
         pending={policyQuery.isPending}
         readError={
           policyQuery.isError ? (
@@ -347,6 +350,7 @@ function autoCleanupChipTone(
 function AutoCleanupPopoverPanel(props: {
   readonly policy: WorktreeAutoCleanupPolicyState | null;
   readonly busy: boolean;
+  readonly canEdit: boolean;
   readonly pending: boolean;
   readonly readError: ReactNode;
   readonly conflicted: boolean;
@@ -354,7 +358,7 @@ function AutoCleanupPopoverPanel(props: {
   readonly onCommitDays: (days: number) => void;
   readonly onOpenHistory: () => void;
 }): ReactNode {
-  const { policy, busy } = props;
+  const { policy, busy, canEdit } = props;
   const enabled = policy !== null && policy.enabled;
   // Where the caret lands on open. Radix parks it on the content container, a
   // `tabIndex={-1}` div — but a keyboard arrival, and the Sweep dialog's deep
@@ -366,7 +370,7 @@ function AutoCleanupPopoverPanel(props: {
   // it claims the caret the moment the switch can hold it, and only FROM the
   // container Radix parked it on. Once the person has moved focus themselves,
   // it is theirs.
-  const focusable = policy !== null && !busy;
+  const focusable = policy !== null && !busy && canEdit;
   useEffect(() => {
     if (!focusable) return;
     const node = switchRef.current;
@@ -409,7 +413,7 @@ function AutoCleanupPopoverPanel(props: {
             ref={switchRef}
             aria-label="Automatic cleanup"
             checked={enabled}
-            disabled={policy === null || busy}
+            disabled={policy === null || busy || !canEdit}
             onCheckedChange={props.onSetEnabled}
           />
         </div>
@@ -422,7 +426,7 @@ function AutoCleanupPopoverPanel(props: {
       {enabled ? (
         <AutoCleanupThresholdEditor
           policy={policy}
-          busy={busy}
+          busy={busy || !canEdit}
           onCommitDays={props.onCommitDays}
         />
       ) : null}

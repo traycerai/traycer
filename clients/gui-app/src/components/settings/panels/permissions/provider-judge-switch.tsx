@@ -198,7 +198,7 @@ export function ProviderJudgeSwitch(props: {
       <p className={LINE_CLASSNAME} data-testid="provider-auto-judge-help">
         {value === "provider"
           ? "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations."
-          : "Checks each command against your rules."}
+          : "Uses Traycer's judge and your rules from Permissions."}
       </p>
     </div>
   );

@@ -293,7 +293,7 @@ describe("providers.list@10.12 offersSignIns", () => {
 
 describe("providers.list downgrade from major 10", () => {
   it("strips localSignIn and usageReporting from Claude for a 1.0 peer", () => {
-    expect(listLine.latestMinor).toBe(20);
+    expect(listLine.latestMinor).toBe(21);
     expect(listRegistry[1].latestMinor).toBe(0);
     const canonical = headResponse.parse({
       ...host1012Answer,

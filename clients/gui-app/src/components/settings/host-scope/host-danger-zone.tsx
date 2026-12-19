@@ -3,6 +3,7 @@ import type { TraycerRemoved } from "@traycer-clients/shared/platform/runner-hos
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { toast } from "sonner";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import {
   sandboxCardActions,
@@ -39,6 +40,7 @@ export function HostDangerZone(props: {
   readonly scope: HostScope;
 }): ReactNode {
   const { scope } = props;
+  const canEdit = useCanEditConfiguration();
   const { hostManagement } = useRunnerHost();
   const host = scope.host;
   if (host === null) return null;
@@ -55,6 +57,7 @@ export function HostDangerZone(props: {
       <HostRemovalRow
         host={host}
         removal={removal}
+        canEdit={canEdit}
         onRemoved={scope.returnToActive}
       />
     </SettingsGroup>
@@ -110,15 +113,17 @@ function isTeamOwnedHost(host: HostScopeOption): boolean {
 function HostRemovalRow(props: {
   readonly host: HostScopeOption;
   readonly removal: HostRemoval;
+  readonly canEdit: boolean;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const { host, removal } = props;
-  if (removal === "uninstall") return <RemoveTraycerRow />;
+  const { host, removal, canEdit } = props;
+  if (removal === "uninstall") return <RemoveTraycerRow canEdit={canEdit} />;
   if (removal !== "remove") {
     return (
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
+        canEdit={canEdit}
         onDestroyed={props.onRemoved}
       />
     );
@@ -131,6 +136,7 @@ function HostRemovalRow(props: {
       key={host.hostId}
       hostId={host.hostId}
       hostName={host.name}
+      canEdit={canEdit}
       onRemoved={props.onRemoved}
     />
   );
@@ -138,6 +144,7 @@ function HostRemovalRow(props: {
 
 function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
+  readonly canEdit: boolean;
   readonly onDestroyed: () => void;
 }): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -152,7 +159,8 @@ function DestroySandboxRow(props: {
             variant="destructive"
             size="sm"
             disabled={
-              operation?.kind === "pending" && operation.verb === "destroy"
+              !props.canEdit ||
+              (operation?.kind === "pending" && operation.verb === "destroy")
             }
             onClick={() => setConfirmOpen(true)}
           >
@@ -198,9 +206,10 @@ function DestroySandboxRow(props: {
 function RemoveFromAccountRow(props: {
   readonly hostId: string;
   readonly hostName: string;
+  readonly canEdit: boolean;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const { hostId, hostName, onRemoved } = props;
+  const { hostId, hostName, canEdit, onRemoved } = props;
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Closing over `hostId` is NOT by itself what stops a scope change from
   // retargeting an open confirmation - a re-render with a new prop rebuilds
@@ -218,7 +227,7 @@ function RemoveFromAccountRow(props: {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={removeFromAccount.isPending}
+            disabled={!canEdit || removeFromAccount.isPending}
             data-testid="settings-remove-host-from-account"
             onClick={() => setConfirmOpen(true)}
           >
@@ -280,7 +289,7 @@ export function LocalRecoveryDangerZone(): ReactNode {
       dataTestId="host-danger-zone"
       fill={false}
     >
-      <RemoveTraycerRow />
+      <RemoveTraycerRow canEdit />
     </SettingsGroup>
   );
 }
@@ -379,7 +388,7 @@ function RemovedTraycerStatus(props: RemovedTraycerStatusProps): ReactNode {
  * on the host's own page rather than beside app-global resets in General.
  * Local host only — there is no remote uninstall verb.
  */
-function RemoveTraycerRow(): ReactNode {
+function RemoveTraycerRow(props: { readonly canEdit: boolean }): ReactNode {
   const { hostManagement } = useRunnerHost();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const uninstall = useRunnerUninstallTraycer();
@@ -424,7 +433,9 @@ function RemoveTraycerRow(): ReactNode {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={uninstall.isPending || blockedReason !== null}
+            disabled={
+              !props.canEdit || uninstall.isPending || blockedReason !== null
+            }
             aria-describedby={blockedReason === null ? undefined : reasonId}
             data-testid="settings-remove-traycer"
             onClick={() => setConfirmOpen(true)}

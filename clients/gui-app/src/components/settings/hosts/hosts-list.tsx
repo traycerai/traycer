@@ -1,0 +1,440 @@
+import "@/components/settings/environment/host-overrides.css";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ChevronDown,
+  CircleArrowUp,
+  Laptop,
+  Monitor,
+  Search,
+  Server,
+  Trash2,
+  X,
+} from "lucide-react";
+import type {
+  HostListRowItem,
+  HostsListPresentation,
+  HostsVirtualItem,
+} from "@/components/settings/hosts/hosts-page-model";
+import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
+import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+
+const ROW_HEIGHT_ESTIMATE_PX = 36;
+const VIRTUAL_OVERSCAN = 10;
+
+export interface HostsListPaneProps {
+  readonly presentation: HostsListPresentation;
+  readonly selectedHostId: string | null;
+  readonly query: string;
+  readonly differs: boolean;
+  readonly listSegment: HostsListSegment;
+  readonly canEdit: boolean;
+  readonly reveal: { readonly hostId: string; readonly at: number } | null;
+  readonly onQueryChange: (query: string) => void;
+  readonly onToggleDiffers: () => void;
+  readonly onClearHostFilter: () => void;
+  readonly onSelectListSegment: (segment: HostsListSegment) => void;
+  readonly onSelectHost: (host: HostListRowItem) => void;
+  readonly onExpandSuspended: () => void;
+  readonly onShowMoreOffline: () => void;
+  readonly onShowLocalOffline: () => void;
+  readonly onOpenRemoveOffline: () => void;
+}
+
+export function HostsListPane(props: HostsListPaneProps): ReactNode {
+  const { presentation } = props;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const hostIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    presentation.virtualItems.forEach((item, index) => {
+      if (item.kind === "host") {
+        map.set(item.host.hostId, index);
+      }
+    });
+    return map;
+  }, [presentation.virtualItems]);
+
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: presentation.virtualItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT_ESTIMATE_PX,
+    overscan: VIRTUAL_OVERSCAN,
+    // Seed an initial rect so unit/jsdom tests with 0px layout containers still
+    // render the visible window and exercise real virtualizer rows & scrollToIndex.
+    initialRect: { width: 280, height: 640 },
+  });
+
+  useEffect(() => {
+    if (props.reveal === null) return;
+    const index = hostIndexById.get(props.reveal.hostId);
+    if (index === undefined) return;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [hostIndexById, props.reveal, virtualizer]);
+
+  const showTopControls =
+    presentation.searchVisible || presentation.differsButtonVisible;
+
+  return (
+    <div
+      data-testid="hosts-list-pane"
+      className="flex min-h-0 flex-1 flex-col gap-1.5 p-2"
+    >
+      {showTopControls ? (
+        <div className="flex shrink-0 items-center gap-1.5">
+          {presentation.searchVisible ? (
+            <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+              <Search
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <input
+                type="text"
+                value={props.query}
+                onChange={(event) => props.onQueryChange(event.target.value)}
+                placeholder="Search hosts"
+                aria-label="Search hosts"
+                autoComplete="off"
+                data-testid="hosts-search-input"
+                className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              {props.query.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  data-testid="hosts-search-clear"
+                  onClick={() => props.onQueryChange("")}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden />
+                </button>
+              ) : null}
+            </label>
+          ) : null}
+          {presentation.differsButtonVisible ? (
+            <button
+              type="button"
+              aria-pressed={props.differs}
+              data-testid="hosts-differs-toggle"
+              onClick={props.onToggleDiffers}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                props.differs
+                  ? "border-primary/40 bg-primary/15 text-foreground"
+                  : "border-border/60 bg-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
+                !presentation.searchVisible && "w-full justify-between",
+              )}
+            >
+              <span>Differs</span>
+              <span
+                data-testid="hosts-differs-count"
+                data-host-override-count-badge=""
+              >
+                {presentation.totalDiffersCount}
+              </span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {presentation.segmentToggleVisible ? (
+        <div
+          role="tablist"
+          aria-label="Host kinds"
+          data-testid="hosts-segment-toggle"
+          className="grid shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-border/60 bg-foreground/5 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={props.listSegment === "computers"}
+            data-testid="hosts-segment-computers"
+            onClick={() => props.onSelectListSegment("computers")}
+            className={cn(
+              "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              props.listSegment === "computers"
+                ? "bg-foreground/10 text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span>Computers</span>
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none tabular-nums">
+              {presentation.computersCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={props.listSegment === "sandboxes"}
+            data-testid="hosts-segment-sandboxes"
+            onClick={() => props.onSelectListSegment("sandboxes")}
+            className={cn(
+              "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              props.listSegment === "sandboxes"
+                ? "bg-foreground/10 text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span>Sandboxes</span>
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none tabular-nums">
+              {presentation.sandboxesCount}
+            </span>
+          </button>
+        </div>
+      ) : null}
+
+      <div
+        ref={scrollRef}
+        data-testid="hosts-virtual-scroll"
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <div
+          className="relative w-full"
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+          }}
+        >
+          {virtualizer.getVirtualItems().map((virtualRow) => {
+            const entry = presentation.virtualItems[virtualRow.index];
+            return (
+              <div
+                key={entry.key}
+                data-index={virtualRow.index}
+                ref={virtualizer.measureElement}
+                className="absolute top-0 left-0 w-full"
+                style={{
+                  transform: `translateY(${virtualRow.start}px)`,
+                }}
+              >
+                <HostsVirtualRowView
+                  item={entry}
+                  selectedHostId={props.selectedHostId}
+                  canEdit={props.canEdit}
+                  onClearHostFilter={props.onClearHostFilter}
+                  onSelectHost={props.onSelectHost}
+                  onExpandSuspended={props.onExpandSuspended}
+                  onShowMoreOffline={props.onShowMoreOffline}
+                  onShowLocalOffline={props.onShowLocalOffline}
+                  onOpenRemoveOffline={props.onOpenRemoveOffline}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HostsVirtualRowView(props: {
+  readonly item: HostsVirtualItem;
+  readonly selectedHostId: string | null;
+  readonly canEdit: boolean;
+  readonly onClearHostFilter: () => void;
+  readonly onSelectHost: (host: HostListRowItem) => void;
+  readonly onExpandSuspended: () => void;
+  readonly onShowMoreOffline: () => void;
+  readonly onShowLocalOffline: () => void;
+  readonly onOpenRemoveOffline: () => void;
+}): ReactNode {
+  const { item } = props;
+  switch (item.kind) {
+    case "heading":
+      return (
+        <div className="flex min-w-0 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs font-semibold tracking-wide text-muted-foreground/80 uppercase">
+          <span className="min-w-0 truncate">{item.title}</span>
+          {item.countText.length > 0 ? (
+            <span className="shrink-0 font-medium normal-case tracking-normal">
+              {`· ${item.countText}`}
+            </span>
+          ) : null}
+          {item.showAllTotal !== null ? (
+            <button
+              type="button"
+              data-testid="hosts-filter-show-all"
+              onClick={props.onClearHostFilter}
+              className="ml-auto shrink-0 font-semibold text-primary normal-case tracking-normal hover:underline"
+            >
+              {`Show all ${item.showAllTotal}`}
+            </button>
+          ) : null}
+        </div>
+      );
+    case "host":
+      return (
+        <HostRowButton
+          host={item.host}
+          selected={props.selectedHostId === item.host.hostId}
+          rightStatusOverride={item.rightStatusOverride}
+          sublabel={item.sublabel}
+          onSelect={() => props.onSelectHost(item.host)}
+        />
+      );
+    case "more-suspended":
+      return (
+        <button
+          type="button"
+          data-testid="hosts-more-suspended"
+          onClick={props.onExpandSuspended}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          <span>{`${item.hiddenCount} more`}</span>
+        </button>
+      );
+    case "more-offline-sandboxes":
+      return (
+        <button
+          type="button"
+          data-testid="hosts-more-offline-sandboxes"
+          onClick={props.onShowMoreOffline}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          <span>{item.label}</span>
+        </button>
+      );
+    case "remove-offline-sandboxes":
+      return (
+        <div className="px-1.5 py-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!props.canEdit}
+            data-testid="hosts-remove-offline-sandboxes"
+            onClick={props.onOpenRemoveOffline}
+            className="w-full"
+          >
+            <Trash2 aria-hidden />
+            {`Remove ${item.count} offline ${item.count === 1 ? "sandbox" : "sandboxes"}…`}
+          </Button>
+        </div>
+      );
+    case "more-local-offline":
+      return (
+        <button
+          type="button"
+          data-testid="hosts-more-local-offline"
+          onClick={props.onShowLocalOffline}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          <span>{`${item.hiddenCount} offline`}</span>
+        </button>
+      );
+    case "empty":
+      return (
+        <div
+          data-testid={item.testId}
+          className="px-2 py-2 text-ui-xs text-muted-foreground"
+        >
+          {item.message}
+        </div>
+      );
+  }
+}
+
+function HostListRowIcon(props: { readonly host: HostListRowItem }): ReactNode {
+  if (props.host.kind === "sandbox") {
+    return <Server className="size-4 shrink-0" aria-hidden />;
+  }
+  if (props.host.isThisMac) {
+    return <Laptop className="size-4 shrink-0" aria-hidden />;
+  }
+  return <Monitor className="size-4 shrink-0" aria-hidden />;
+}
+
+function HostStatusDot(props: {
+  readonly tone: HostListRowItem["dotTone"];
+}): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "size-1.75 shrink-0 rounded-full",
+        props.tone === "online" && "bg-success",
+        props.tone === "idle" && "bg-warning",
+        props.tone === "offline" &&
+          "border border-muted-foreground/60 bg-transparent",
+      )}
+    />
+  );
+}
+
+function HostRowButton(props: {
+  readonly host: HostListRowItem;
+  readonly selected: boolean;
+  readonly rightStatusOverride: string | null;
+  readonly sublabel: string | null;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const { host } = props;
+  const updateTip =
+    host.latestAvailableVersion === null
+      ? "Update available"
+      : `Can update to ${host.latestAvailableVersion}`;
+  const statusText = props.rightStatusOverride ?? host.statusWord;
+  return (
+    <button
+      type="button"
+      data-testid={`hosts-list-row-${host.hostId}`}
+      aria-current={props.selected ? "true" : undefined}
+      onClick={props.onSelect}
+      className={cn(
+        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        props.selected
+          ? "bg-accent font-semibold text-accent-foreground"
+          : "font-medium text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",
+      )}
+    >
+      <HostStatusDot tone={host.dotTone} />
+      <HostListRowIcon host={host} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          {/* `.nm` truncates while duplicate `.hid` stays outside so short IDs never clip. */}
+          <span
+            data-testid={`hosts-list-row-name-${host.hostId}`}
+            className="min-w-0 truncate"
+          >
+            {host.name}
+          </span>
+          {host.isDuplicateName ? (
+            <span
+              data-testid={`hosts-list-row-short-id-${host.hostId}`}
+              className="shrink-0 font-mono text-ui-xs font-normal text-muted-foreground"
+            >
+              {host.shortId}
+            </span>
+          ) : null}
+        </span>
+        {props.sublabel === null ? null : (
+          <span className="min-w-0 truncate text-ui-xs font-normal text-muted-foreground">
+            {props.sublabel}
+          </span>
+        )}
+      </span>
+      <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
+        {statusText === null ? null : <span>{statusText}</span>}
+        {props.rightStatusOverride === null && host.canUpdate ? (
+          <TooltipWrapper
+            label={updateTip}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span
+              data-testid={`hosts-list-row-update-${host.hostId}`}
+              className="inline-flex text-primary"
+            >
+              <CircleArrowUp className="size-3.5 shrink-0" aria-hidden />
+            </span>
+          </TooltipWrapper>
+        ) : null}
+      </span>
+    </button>
+  );
+}

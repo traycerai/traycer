@@ -1,0 +1,234 @@
+import { useMemo, useState, type ReactNode } from "react";
+import { CircleArrowUp, Laptop, Monitor, Server } from "lucide-react";
+import {
+  formatBatchUpdateHeaderSummary,
+  type HostBatchUpdateReceipt,
+} from "@/components/settings/hosts/hosts-batch-update";
+import type { HostListRowItem } from "@/components/settings/hosts/hosts-page-model";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useFleetUpdateViews } from "@/hooks/host/use-fleet-update-views";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+
+export function HostsBatchUpdateStatusSummary(props: {
+  readonly receipt: HostBatchUpdateReceipt | null;
+  readonly envHosts: readonly HostListRowItem[];
+}): ReactNode {
+  const hostIds = useMemo(
+    () =>
+      props.receipt === null
+        ? []
+        : props.receipt.results
+            .filter((r) => {
+              const row = props.envHosts.find((h) => h.hostId === r.hostId);
+              return row?.kind !== "sandbox";
+            })
+            .map((r) => r.hostId),
+    [props.envHosts, props.receipt],
+  );
+  const updateViewForHost = useFleetUpdateViews(hostIds);
+  const rowsById = useMemo(() => {
+    const map = new Map<string, HostListRowItem>();
+    for (const row of props.envHosts) {
+      map.set(row.hostId, row);
+    }
+    return map;
+  }, [props.envHosts]);
+
+  if (props.receipt === null) return null;
+  const summary = formatBatchUpdateHeaderSummary({
+    receipt: props.receipt,
+    rowsById,
+    updateViewForHost,
+  });
+  if (summary.text.length === 0) return null;
+  const failureLabel =
+    summary.failures.length === 0
+      ? null
+      : summary.failures.map((f) => `${f.hostName}: ${f.detail}`).join("\n");
+
+  const node = (
+    <span
+      data-testid="hosts-batch-update-summary"
+      className="text-ui-xs text-muted-foreground"
+    >
+      {summary.text}
+    </span>
+  );
+  if (failureLabel === null) return node;
+  return (
+    <TooltipWrapper
+      label={failureLabel}
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {node}
+    </TooltipWrapper>
+  );
+}
+
+function BatchTargetRowIcon(props: {
+  readonly host: HostListRowItem;
+}): ReactNode {
+  if (props.host.kind === "sandbox") {
+    return <Server className="size-4 shrink-0 text-muted-foreground" />;
+  }
+  if (props.host.isThisMac) {
+    return <Laptop className="size-4 shrink-0 text-muted-foreground" />;
+  }
+  return <Monitor className="size-4 shrink-0 text-muted-foreground" />;
+}
+
+function formatTargetVersionLine(host: HostListRowItem): string {
+  const ver =
+    host.currentVersion === null ? "Traycer" : `Traycer ${host.currentVersion}`;
+  if (host.kind === "sandbox") {
+    if (host.sandboxBucket === "suspended") {
+      return `${ver} · Suspended · updates when it resumes`;
+    }
+    return `${ver} · Awake`;
+  }
+  return ver;
+}
+
+export function HostsBatchUpdateDialog(props: {
+  readonly open: boolean;
+  readonly targets: readonly HostListRowItem[];
+  readonly targetVersion: string;
+  readonly canEdit: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onConfirm: (targets: readonly HostListRowItem[]) => Promise<void>;
+}): ReactNode {
+  return props.open ? (
+    <HostsBatchUpdateDialogInner
+      targets={props.targets}
+      targetVersion={props.targetVersion}
+      canEdit={props.canEdit}
+      onOpenChange={props.onOpenChange}
+      onConfirm={props.onConfirm}
+    />
+  ) : null;
+}
+
+function HostsBatchUpdateDialogInner(props: {
+  readonly targets: readonly HostListRowItem[];
+  readonly targetVersion: string;
+  readonly canEdit: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onConfirm: (targets: readonly HostListRowItem[]) => Promise<void>;
+}): ReactNode {
+  const write = useWriteSlot<"batch-update">();
+  const pending = write.holder !== null;
+  // Snapshot the targets named when the dialog opened so background poll refreshes
+  // cannot silently swap a new host under the user's cursor before confirm.
+  const [snapshot] = useState(() =>
+    props.targets.filter(
+      (t) =>
+        t.policyRoute.kind === "registry" || t.policyRoute.kind === "sandbox",
+    ),
+  );
+  const count = snapshot.length;
+  const noun = count === 1 ? "host" : "hosts";
+  const title =
+    props.targetVersion.length > 0
+      ? `Update ${count} ${noun} to Traycer ${props.targetVersion}`
+      : `Update ${count} ${noun}`;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!pending) props.onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className="w-full sm:max-w-lg"
+        data-testid="hosts-batch-update-dialog"
+        aria-describedby={undefined}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CircleArrowUp className="size-5 shrink-0 text-primary" />
+            <span>{title}</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <ul
+          data-testid="hosts-batch-update-targets"
+          className="max-h-72 divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60"
+        >
+          {snapshot.map((host) => (
+            <li
+              key={host.hostId}
+              className="flex min-w-0 items-center gap-3 px-3.5 py-2.5 text-ui-sm"
+            >
+              <BatchTargetRowIcon host={host} />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 items-baseline gap-1.5 font-medium text-foreground">
+                  <span className="min-w-0 truncate">{host.name}</span>
+                  {host.isDuplicateName ? (
+                    <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
+                      {host.shortId}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="text-ui-xs text-muted-foreground">
+                  {formatTargetVersionLine(host)}
+                </span>
+              </div>
+              {host.isThisMac ? (
+                <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-ui-xs font-semibold text-primary">
+                  This Mac
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending}
+            onClick={() => props.onOpenChange(false)}
+          >
+            Not now
+          </Button>
+          <Button
+            type="button"
+            aria-disabled={
+              !props.canEdit || pending || count === 0 ? true : undefined
+            }
+            data-testid="hosts-batch-update-confirm"
+            onClick={() => {
+              if (!props.canEdit || count === 0) return;
+              const release = write.take("batch-update");
+              if (release === null) return;
+              void Promise.resolve(props.onConfirm(snapshot))
+                .catch(() => undefined)
+                .finally(release);
+            }}
+          >
+            {pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="hosts-batch-update-pending"
+                variant={undefined}
+              />
+            ) : null}
+            {`Update ${count} ${noun}`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

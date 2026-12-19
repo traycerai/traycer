@@ -1,6 +1,12 @@
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useWritePress, type WritePress } from "@/hooks/use-write-press";
+import {
+  failedOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -15,14 +21,19 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import {
+  isSandboxAuthorityFailure,
   sandboxDestroyMutationOptions,
   SandboxDestroySkippedError,
+  type SandboxDestroyBatchGuard,
   type SandboxDestroyRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+
+/** Bounded concurrency so a 243-sandbox batch finishes promptly without saturating connections. */
+export const SANDBOX_DESTROY_BATCH_CONCURRENCY = 6;
 
 /** One target's own outcome: a batch never reports for the set as a whole. */
 export type SandboxBatchOutcome =
@@ -47,6 +58,8 @@ export interface SandboxDestroyBatchRequest {
   readonly targets: readonly SandboxBatchTarget[];
   /** The account signed in when the person confirmed the batch. */
   readonly startedBy: string | null;
+  /** `"offline"` restricts batch removal to `stopped` | `failed` (never `suspended`). */
+  readonly guard?: SandboxDestroyBatchGuard | undefined;
 }
 
 interface SandboxDestroyBatchContext {
@@ -55,13 +68,13 @@ interface SandboxDestroyBatchContext {
 }
 
 /**
- * `Destroy all idle`: destroys the enumerated rows the confirmation named,
- * one by one, and never more. Each target is re-read at execution: a row
- * that woke or is no longer authorized is skipped rather than destroyed, and a
- * retry passes only failed targets, so it never widens the set. The server
- * rechecks authority per target. Each request carries whoever is signed in
- * when it is sent, so the batch stops before any read or destroy once the
- * account that confirmed it (`startedBy`) is no longer the one signed in.
+ * Batch sandbox removal (`Destroy all idle` and `Remove N offline sandboxes…`):
+ * snapshots the current account's authorized sandbox list ONCE before the
+ * batch, checks each enumerated target against that snapshot (never waking or
+ * touching an awake/automation sandbox, and under `guard: "offline"` never
+ * touching a `suspended` sandbox), and runs destroys with bounded concurrency.
+ * The server rechecks state (`idleOnly: true` -> `409 transition_conflict`
+ * becomes `skipped`) and authority per target.
  */
 export function useSandboxDestroyBatch(): UseMutationResult<
   readonly SandboxBatchResult[],
@@ -89,7 +102,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       userId: startedBy,
     }),
     mutationFn: async (
-      { targets, startedBy },
+      { targets, startedBy, guard },
       write,
     ): Promise<readonly SandboxBatchResult[]> => {
       if (binding === null) {
@@ -100,50 +113,122 @@ export function useSandboxDestroyBatch(): UseMutationResult<
           throw new Error("The account changed, so the batch stopped.");
         }
       };
-      const results: SandboxBatchResult[] = [];
-      for (const target of targets) {
-        stopIfAccountChanged();
-        const row = sandboxDestroyMutationOptions(
-          {
-            id: target.sandboxId,
-            hostId: target.hostId,
-            displayName: target.name,
-          },
-          { binding, queryClient, runnerHost, feedback: "batch" },
-        );
-        const mutation = queryClient.getMutationCache().build(queryClient, {
-          ...row,
-          // Every row on the batch's own press.
-          mutationFn: (request: SandboxDestroyRequest) =>
-            row.mutationFn(request, write),
-        });
-        try {
-          const gone = await mutation.execute({ idleOnly: true, startedBy });
-          results.push({
+      if (targets.length === 0) return [];
+      stopIfAccountChanged();
+
+      // Single pre-batch snapshot of the authorized sandbox list (eliminates
+      // the O(N) per-target `listSandboxes()` loop across 243+ sandboxes).
+      const listed = await failedOnPress(
+        write,
+        "sandboxes.list",
+        "Couldn't destroy these sandboxes.",
+        () => binding.auth.listSandboxes(),
+      );
+      stopIfAccountChanged();
+
+      if (listed.kind !== "ok") {
+        if (isSandboxAuthorityFailure(listed)) {
+          const skipMessage = new SandboxDestroySkippedError("authority")
+            .message;
+          return targets.map((target) => ({
             ...target,
-            outcome: { kind: gone ? "destroyed" : "destroying" },
-          });
-        } catch (error) {
-          // The batch's sign-in ended: the rest is not sent, and it fails as
-          // that press.
-          if (error instanceof SettingsSaveSignInEndedError) throw error;
-          const message =
-            error instanceof Error
-              ? error.message
-              : "Couldn't destroy this sandbox.";
-          results.push({
-            ...target,
-            outcome: {
-              kind:
-                error instanceof SandboxDestroySkippedError
-                  ? "skipped"
-                  : "failed",
-              message,
-            },
-          });
+            outcome: { kind: "skipped", message: skipMessage },
+          }));
         }
+        const message = new SandboxOperationError(listed).message;
+        return targets.map((target) => ({
+          ...target,
+          outcome: { kind: "failed", message },
+        }));
       }
-      return results;
+
+      const snapshot = new Map<string, SandboxSummary>();
+      for (const row of listed.response.sandboxes) {
+        snapshot.set(row.id, row);
+      }
+
+      const results = new Array<SandboxBatchResult | undefined>(targets.length);
+      let cursor = 0;
+      const abortState: { error: Error | null } = { error: null };
+
+      const runWorker = async (): Promise<void> => {
+        while (abortState.error === null && cursor < targets.length) {
+          const index = cursor;
+          cursor += 1;
+          const target = targets[index];
+          try {
+            stopIfAccountChanged();
+          } catch (accountErr) {
+            abortState.error =
+              accountErr instanceof Error
+                ? accountErr
+                : new Error("The account changed, so the batch stopped.");
+            return;
+          }
+          const row = sandboxDestroyMutationOptions(
+            {
+              id: target.sandboxId,
+              hostId: target.hostId,
+              displayName: target.name,
+            },
+            { binding, queryClient, runnerHost, feedback: "batch" },
+          );
+          const rowMutation = queryClient
+            .getMutationCache()
+            .build(queryClient, {
+              ...row,
+              mutationFn: (request: SandboxDestroyRequest) =>
+                row.mutationFn(request, write),
+            });
+          try {
+            const req: SandboxDestroyRequest = {
+              idleOnly: true,
+              startedBy,
+              ...(guard === undefined ? {} : { guard }),
+              snapshot,
+            };
+            const gone = await rowMutation.execute(req);
+            results[index] = {
+              ...target,
+              outcome: { kind: gone ? "destroyed" : "destroying" },
+            };
+          } catch (error) {
+            if (error instanceof SettingsSaveSignInEndedError) {
+              abortState.error = error;
+              return;
+            }
+            const message =
+              error instanceof Error
+                ? error.message
+                : "Couldn't destroy this sandbox.";
+            results[index] = {
+              ...target,
+              outcome: {
+                kind:
+                  error instanceof SandboxDestroySkippedError
+                    ? "skipped"
+                    : "failed",
+                message,
+              },
+            };
+          }
+        }
+      };
+
+      const workerCount = Math.min(
+        SANDBOX_DESTROY_BATCH_CONCURRENCY,
+        targets.length,
+      );
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      const readAbortError = (): Error | null => abortState.error;
+      const aborted = readAbortError();
+      if (aborted !== null) {
+        throw aborted;
+      }
+      return targets.flatMap((_, idx) => {
+        const entry = results[idx];
+        return entry === undefined ? [] : [entry];
+      });
     },
     onSettled: (_data, _error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;

@@ -116,6 +116,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:sandbox-shape-memory", "sandbox-shape-memory", null),
   device("traycer-gui-app:account-context:v1", "account-context-v1", null),
   device("traycer-gui-app:onboarding", "onboarding", null),
+  device("traycer-gui-app:one-plan-kept-local", "one-plan-kept-local", null),
   device(
     "traycer-gui-app:feature-announcements",
     "feature-announcements",

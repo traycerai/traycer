@@ -24,6 +24,7 @@ import {
   sessionImportIsRunning,
   useSessionImportRun,
 } from "@/stores/session-import/session-import-run-store";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 
 const MIGRATION_PROGRESS_LABEL = "Migrating tasks";
 
@@ -85,7 +86,9 @@ function SessionImportRow(props: {
   readonly binding: StreamRuntimeBinding;
   readonly hostId: string;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const [importOpen, setImportOpen] = useState(false);
+  if (importOpen && !canEdit) setImportOpen(false);
   // Availability is read off the SAME client the import will run on, not off
   // whatever `StreamRuntimeContext` resolves separately: a row that offers an
   // import because host A negotiated the method would submit it to host B.
@@ -123,6 +126,7 @@ function SessionImportRow(props: {
             type="button"
             variant="outline"
             size="sm"
+            disabled={!canEdit}
             data-testid="settings-import-sessions"
             onClick={() => setImportOpen(true)}
           >
@@ -153,6 +157,7 @@ function DataMigrationRow(props: {
   readonly binding: StreamRuntimeBinding;
   readonly hostId: string;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const migrationState = useMigrationRun(props.hostId);
   // Not per host, and deliberately: it comes from the desktop's cross-window
   // IPC, which carries one running bit and no host. Another window migrating
@@ -171,7 +176,7 @@ function DataMigrationRow(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={running}
+          disabled={!canEdit || running}
           data-testid="settings-reattempt-migration"
           onClick={() => {
             startMigrationRun(props.binding);

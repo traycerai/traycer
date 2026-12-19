@@ -25,6 +25,7 @@ import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sid
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { BellReader } from "./bell-reader";
 import {
@@ -176,6 +177,9 @@ export function mountBell(
       list: { environments: [...environments] },
     });
   signInAsPerson(harness, shell);
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+  });
   useSkillsPickStore.setState({ pick: TEAM_PICK });
   const rootRoute = createRootRoute({ component: BellSurface });
   const indexRoute = createRoute({
