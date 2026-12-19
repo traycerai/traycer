@@ -210,9 +210,9 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     useSettingsEnvironmentPickStore.setState({ pendingMoves: [] });
     mountBridge();
     const restored = useSettingsEnvironmentPickStore.getState().pendingMoves[0];
-    expect(restored?.move).toEqual(move);
-    expect(restored?.executing).toBeUndefined();
-    expect(restored?.onLocal).toBeUndefined();
+    expect(restored.move).toEqual(move);
+    expect(restored.executing).toBeUndefined();
+    expect(restored.onLocal).toBeUndefined();
   });
 
   it("restores this window's pick for the signed-in account after a reload, as its newest act", () => {

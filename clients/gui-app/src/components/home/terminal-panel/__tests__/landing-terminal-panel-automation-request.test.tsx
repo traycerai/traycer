@@ -423,6 +423,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
         <TooltipProvider>
           <LandingTerminalGestureProvider draftId={LANDING_PAGE_ID}>
             <SandboxRowActions
+              pod={null}
               summary={automationsRow()}
               configuration={{ kind: "personal" }}
               credits={{ kind: "personal" }}
@@ -431,6 +432,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
               settingsFailed={false}
             />
             <SandboxRowActions
+              pod={null}
               summary={sandboxSummaryFixture({
                 id: "sbx-build",
                 hostId: BUILD_HOST,

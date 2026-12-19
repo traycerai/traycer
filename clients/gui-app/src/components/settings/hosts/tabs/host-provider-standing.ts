@@ -8,14 +8,13 @@ import type {
   ProviderId,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  cloudProviderStanding,
-  teamProviderStateWord,
-  type CloudProviderStanding,
-} from "@/components/settings/environment/team-provider-state-word";
+import { cloudProviderStanding } from "@/components/settings/environment/team-provider-state-word";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { useCloudProviderKeyScope, useCloudProviderApiKeyQuery } from "@/hooks/providers/use-cloud-provider-api-key-query";
+import {
+  useCloudProviderKeyScope,
+  useCloudProviderApiKeyQuery,
+} from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 
 const STANDING_CACHE_IDENTITY = ["host-providers-standing"] as const;
@@ -40,10 +39,27 @@ export function hostProviderHasExistingAuth(
   input: HostProviderAuthInput,
 ): boolean {
   const harnessId = harnessIdOfProvider(input.providerId);
-  const standing = standingOf(input, harnessId);
-  if (standing === "configured") return true;
-  if (standing !== "absent") return false;
-  return localSignInPromotes(input, harnessId);
+  const profileCount = profileCountFor(input, harnessId);
+  const linkedPlan = linkedPlanFor(input.plans, harnessId);
+  // Like the environment rail, trust a known sign-in even when a cloud key
+  // read failed. A key itself already qualifies as configured.
+  if (profileCount === 0 && !linkedPlan && input.liveSignedIn) return true;
+  if (usesKeyRecords(input)) {
+    return (
+      (profileCount !== null && profileCount > 0) ||
+      linkedPlan ||
+      liveKeyFor(input.keyRecords, input.providerId)
+    );
+  }
+  return (
+    cloudProviderStanding({
+      providerId: input.providerId,
+      harnessId,
+      profileCount,
+      plans: input.plans,
+      secrets: input.secrets,
+    }) === "configured"
+  );
 }
 
 /**
@@ -57,7 +73,10 @@ export function useHostProviderExistingAuth(args: {
   readonly itemsReady: boolean;
   readonly liveReadable: boolean;
   readonly liveProviders: ProvidersListResponse["providers"] | undefined;
-}): (providerId: ProviderId) => boolean {
+}): {
+  readonly hasExistingAuth: (providerId: ProviderId) => boolean;
+  readonly loading: boolean;
+} {
   const enabled = args.environmentId !== null;
   const environmentId = args.environmentId ?? "";
   const plansQuery = useEnvironmentCloudQuery({
@@ -85,7 +104,7 @@ export function useHostProviderExistingAuth(args: {
   const secrets = secretsQuery.isSuccess ? secretsQuery.data : null;
   const keyRecords = keyQuery.isSuccess ? keyQuery.data : null;
   const { items, itemsReady, liveReadable, liveProviders } = args;
-  return useCallback(
+  const hasExistingAuth = useCallback(
     (providerId: ProviderId) =>
       hostProviderHasExistingAuth({
         providerId,
@@ -96,52 +115,21 @@ export function useHostProviderExistingAuth(args: {
         keyRecords,
         liveSignedIn: liveSignedIn(liveReadable, liveProviders, providerId),
       }),
-    [items, itemsReady, keyRecords, liveProviders, liveReadable, plans, secrets],
+    [
+      items,
+      itemsReady,
+      keyRecords,
+      liveProviders,
+      liveReadable,
+      plans,
+      secrets,
+    ],
   );
-}
-
-function standingOf(
-  input: HostProviderAuthInput,
-  harnessId: string,
-): CloudProviderStanding {
-  const profileCount = profileCountFor(input, harnessId);
-  const linkedPlan = linkedPlanFor(input.plans, harnessId);
-  const recordKey = liveKeyFor(input.keyRecords, input.providerId);
-  if (usesKeyRecords(input)) {
-    return keyRecordStanding({
-      profileCount,
-      linkedPlan,
-      recordKey,
-      plansKnown: input.plans !== null,
-      recordsKnown: input.keyRecords !== null,
-    });
-  }
-  return cloudProviderStanding({
-    providerId: input.providerId,
-    harnessId,
-    profileCount,
-    plans: input.plans,
-    secrets: input.secrets,
-  });
-}
-
-function localSignInPromotes(
-  input: HostProviderAuthInput,
-  harnessId: string,
-): boolean {
-  if (!input.liveSignedIn) return false;
-  if (profileCountFor(input, harnessId) !== 0) return false;
-  if (linkedPlanFor(input.plans, harnessId)) return false;
-  if (usesKeyRecords(input)) {
-    return !liveKeyFor(input.keyRecords, input.providerId);
-  }
-  const word = teamProviderStateWord({
-    providerId: input.providerId,
-    harnessId,
-    plans: input.plans,
-    secrets: input.secrets,
-  });
-  return word !== "key";
+  return {
+    hasExistingAuth,
+    loading:
+      plansQuery.isLoading || secretsQuery.isLoading || keyQuery.isLoading,
+  };
 }
 
 function usesKeyRecords(input: HostProviderAuthInput): boolean {
@@ -185,26 +173,6 @@ function liveKeyFor(
       (record) => record.providerId === providerId && record.state === "live",
     ) === true
   );
-}
-
-function keyRecordStanding(input: {
-  readonly profileCount: number | null;
-  readonly linkedPlan: boolean;
-  readonly recordKey: boolean;
-  readonly plansKnown: boolean;
-  readonly recordsKnown: boolean;
-}): CloudProviderStanding {
-  if (
-    (input.profileCount !== null && input.profileCount > 0) ||
-    input.linkedPlan ||
-    input.recordKey
-  ) {
-    return "configured";
-  }
-  if (input.profileCount === null || !input.plansKnown || !input.recordsKnown) {
-    return "unknown";
-  }
-  return "absent";
 }
 
 function liveSignedIn(

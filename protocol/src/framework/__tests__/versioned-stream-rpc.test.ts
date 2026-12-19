@@ -152,8 +152,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // external messages and replies; @1.58 connector proposals; @1.59 a send's
     // next steps; @1.60 held records; @1.61 skill changes; @1.62 trigger proposals;
     // @1.63 access and publication; @1.64 the revisioned chat history fact;
-    // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(65);
+    // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
+    // @1.66 forwards on any port from 1.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(66);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

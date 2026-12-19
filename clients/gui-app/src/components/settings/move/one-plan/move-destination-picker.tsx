@@ -176,6 +176,10 @@ export function MoveDestinationPicker(props: {
   const [query, setQuery] = useState("");
   const envList = useEnvironmentListQuery(true);
   const personal = useHostsRunningPersonal(from !== "personal");
+  const personalSubtitle =
+    personal.state === "ready" && !personal.thisComputerUnread
+      ? formatPersonalHostsCount(personal.hosts.length)
+      : "Shared settings";
   const queryClient = useQueryClient();
   // Read cached member counts only; never start a members read from the picker.
   const { viewerUserId, pageKey } = useEnvironmentMembersPages(null, false);
@@ -223,10 +227,11 @@ export function MoveDestinationPicker(props: {
         id: "personal",
         destination: { kind: "personal" },
         title: "Personal",
-        subtitle: formatPersonalHostsCount(personal.hosts.length),
+        subtitle: personalSubtitle,
         icon: "personal",
       });
     }
+    if (from === "team" && currentTeamId === null) return items;
     for (const env of environments) {
       if (env.kind !== "team") continue;
       if (!mayChangeConfiguration(configurationRoleOf(env))) continue;
@@ -257,7 +262,7 @@ export function MoveDestinationPicker(props: {
     environments,
     from,
     hostName,
-    personal.hosts.length,
+    personalSubtitle,
     serializedMemberCounts,
   ]);
 

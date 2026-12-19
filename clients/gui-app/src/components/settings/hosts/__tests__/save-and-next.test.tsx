@@ -205,7 +205,6 @@ async function mountFilteredHostsPage(options: {
         },
       ],
     }),
-    "sandbox.list": () => ({ sandboxes: [] }),
   });
   await teamPageSignedIn();
   admitCurrentUserToTeamWindow();

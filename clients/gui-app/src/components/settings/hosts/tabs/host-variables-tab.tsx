@@ -7,7 +7,6 @@ import {
   type RefObject,
 } from "react";
 import { Check, ChevronDown, Plus, TerminalSquare, X } from "lucide-react";
-import { z } from "zod";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import { Button } from "@/components/ui/button";
@@ -42,6 +41,7 @@ import {
   HostSaveAndNextArrivalFocus,
   HostSaveFeedbackConsumer,
   HostSavedOnBadge,
+  type HostOverrideDrafts,
   type HostOverrideWriteFailure,
   type HostSaveQueueFeedback,
 } from "./providers/host-env-segment";
@@ -56,6 +56,7 @@ import {
   writeLocksScope,
 } from "./providers/use-host-form-scope";
 
+const SHELL_FOCUS_KEY = "control:shell";
 const SHELL_FIELD: SaveAndNextField = {
   providerId: null,
   kind: "shell",
@@ -75,9 +76,8 @@ const SHELL_PRESETS: readonly {
   { label: "fish", path: "/usr/local/bin/fish" },
 ];
 
-const hostShellOverrideSchema = z.object({
-  path: z.string(),
-  args: z.array(z.string()).optional(),
+const hostShellOverrideSchema = configurationShellValueSchema.partial({
+  args: true,
 });
 
 export interface HostVariablesTabProps {
@@ -102,16 +102,13 @@ function readTextValue(value: unknown): string {
   return parsed.success ? parsed.data.value : "";
 }
 
-function readShellPath(value: unknown): string {
+function readShell(value: unknown) {
   const parsed = hostShellOverrideSchema.safeParse(value);
-  if (parsed.success) return parsed.data.path;
-  const cfg = configurationShellValueSchema.safeParse(value);
-  return cfg.success ? cfg.data.path : "";
+  return parsed.success ? parsed.data : { path: "", args: [] };
 }
 
 function shellDisplayLabel(path: string): string {
   const trimmed = path.trim();
-  if (trimmed.length === 0) return "None";
   const parts = trimmed.split("/");
   return parts[parts.length - 1] || trimmed;
 }
@@ -317,6 +314,7 @@ function HostAddedVariableRow(props: {
 
 function HostShellSection(props: {
   readonly shellOverride: HostOverrideRow | null;
+  readonly inheritedShellPath: string;
   readonly shownShellPath: string;
   readonly shellChanged: boolean;
   readonly savedHostLabel: string | null;
@@ -331,12 +329,20 @@ function HostShellSection(props: {
 }): ReactNode {
   const {
     shellOverride,
+    inheritedShellPath,
     shownShellPath,
     shellChanged,
     canEdit,
     pending,
     onSaveShellPath,
   } = props;
+  const fallbackLabel = inheritedShellPath.trim()
+    ? `Inherit ${shellDisplayLabel(inheritedShellPath)}`
+    : "None";
+  const pickerLabel =
+    !shownShellPath.trim() || (shellOverride === null && !shellChanged)
+      ? fallbackLabel
+      : shellDisplayLabel(shownShellPath);
 
   return (
     <section className="flex flex-col gap-3">
@@ -368,7 +374,7 @@ function HostShellSection(props: {
                   disabled={!canEdit || pending}
                   data-testid="host-shell-picker"
                 >
-                  <span>{shellDisplayLabel(shownShellPath)}</span>
+                  <span>{pickerLabel}</span>
                   <ChevronDown className="size-3.5" aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
@@ -388,16 +394,16 @@ function HostShellSection(props: {
                     void onSaveShellPath("");
                   }}
                 >
-                  <span className="text-ui-xs">None</span>
+                  <span className="text-ui-xs">{fallbackLabel}</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <Input
-              data-focus-key="shell"
+              data-focus-key={SHELL_FOCUS_KEY}
               data-save-and-next-target="shell"
               value={shownShellPath}
               disabled={!canEdit || pending}
-              placeholder="None"
+              placeholder={fallbackLabel}
               aria-label={`Shell path on ${props.hostDisplayName}`}
               font="mono"
               size="xs"
@@ -573,24 +579,35 @@ interface SavedHostCompletion {
   readonly filterScopeKey: string;
 }
 
-function useFocusKeyInContainer(
-  containerRef: RefObject<HTMLDivElement | null>,
-  focusKey: string | null,
-  overridesData: readonly HostOverrideRow[] | undefined,
-  envItemsData: readonly ConfigurationItem[] | undefined,
-): void {
+function useFocusKeyInContainer(input: {
+  readonly containerRef: RefObject<HTMLDivElement | null>;
+  readonly focusKey: string | null;
+  readonly scopeKey: string;
+  readonly addedVars: readonly HostOverrideRow[];
+  readonly envVars: readonly ConfigurationItem[];
+  readonly pending: boolean;
+  readonly shellPending: boolean;
+}): void {
+  const { containerRef, focusKey, scopeKey, addedVars, envVars } = input;
+  const pending =
+    focusKey === SHELL_FOCUS_KEY ? input.shellPending : input.pending;
+  const focused = useRef<string | null>(null);
   useEffect(() => {
-    if (focusKey === null || containerRef.current === null) return;
+    const target = focusKey === null ? null : `${scopeKey}\0${focusKey}`;
+    if (focused.current === target) return;
+    focused.current = null;
+    if (target === null || pending || containerRef.current === null) return;
     const candidates =
       containerRef.current.querySelectorAll<HTMLElement>("[data-focus-key]");
     for (const node of candidates) {
       if (node.dataset.focusKey === focusKey) {
+        focused.current = target;
         node.scrollIntoView({ block: "nearest" });
         node.focus();
         break;
       }
     }
-  }, [containerRef, envItemsData, focusKey, overridesData]);
+  }, [containerRef, focusKey, scopeKey, addedVars, envVars, pending]);
 }
 
 function useSavedHostsForFilter(currentFilterKey: string | null): {
@@ -647,24 +664,28 @@ function resolveShellState(
   envItems: readonly ConfigurationItem[],
   overrides: readonly HostOverrideRow[],
   hostOs: HostOs | null,
-  shellDraft: string | null,
+  shellDraft: string | undefined,
 ): {
   readonly shellOverride: HostOverrideRow | null;
+  readonly inheritedShellPath: string;
   readonly shownShellPath: string;
   readonly shellChanged: boolean;
+  readonly shellArgs: string[];
 } {
-  const envShellItem = projectShellItemForHost(envItems, hostOs);
-  const envShellPath =
-    envShellItem === null ? "" : readShellPath(envShellItem.value);
+  const inherited = readShell(projectShellItemForHost(envItems, hostOs)?.value);
   const shellOverride =
     overrides.find((row) => row.kind === "shell" && row.key === "shell") ??
     null;
-  const effectiveShellPath =
-    shellOverride !== null ? readShellPath(shellOverride.value) : envShellPath;
-  const shownShellPath = shellDraft ?? effectiveShellPath;
-  const shellChanged =
-    shellDraft !== null && shellDraft.trim() !== effectiveShellPath.trim();
-  return { shellOverride, shownShellPath, shellChanged };
+  const effective =
+    shellOverride === null ? inherited : readShell(shellOverride.value);
+  const shownShellPath = shellDraft ?? effective.path;
+  return {
+    shellOverride,
+    inheritedShellPath: inherited.path,
+    shownShellPath,
+    shellChanged: shownShellPath.trim() !== effective.path.trim(),
+    shellArgs: effective.args ?? [],
+  };
 }
 
 function HostVariablesTabBody(
@@ -691,9 +712,7 @@ function HostVariablesTabBody(
     putOverride.isPending ||
     deleteOverride.isPending;
 
-  const [draftValues, setDraftValues] = useState<
-    Readonly<Record<string, string>>
-  >({});
+  const [drafts, setDrafts] = useState<HostOverrideDrafts>({});
   const [failures, setFailures] = useState<
     Readonly<Record<string, HostOverrideWriteFailure>>
   >({});
@@ -702,28 +721,19 @@ function HostVariablesTabBody(
   const [newName, setNewName] = useState("");
   const [newValue, setNewValue] = useState("");
   const addDraftGenRef = useRef(0);
-  const [shellDraft, setShellDraft] = useState<string | null>(null);
   const scope = useHostFormScope(`${environmentId ?? ""}\0${hostId}`);
   const [writeScope, setWriteScope] = useState<string | null>(null);
   const locked = writeLocksScope(scope, pending, writeScope);
   resetHostFormOnSwitch(scope, () => {
-    setDraftValues({});
+    setDrafts({});
     setFailures({});
     saved.resetSaved();
     setAdding(false);
     setNewName("");
     setNewValue("");
-    setShellDraft(null);
   });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  useFocusKeyInContainer(
-    containerRef,
-    focusKey,
-    overridesQuery.data,
-    envItemsQuery.data,
-  );
-
   const envItems = envItemsQuery.data ?? EMPTY_ITEMS;
   const overrides = overridesQuery.data ?? EMPTY_OVERRIDES;
 
@@ -748,13 +758,33 @@ function HostVariablesTabBody(
     [overrides],
   );
 
+  const shellPending =
+    pending ||
+    envItemsQuery.data === undefined ||
+    overridesQuery.data === undefined;
+  useFocusKeyInContainer({
+    containerRef,
+    focusKey,
+    scopeKey: scope.scopeKey,
+    addedVars,
+    envVars,
+    pending,
+    shellPending,
+  });
+
   if (environmentId === null) return null;
 
-  const { shellOverride, shownShellPath, shellChanged } = resolveShellState(
+  const {
+    shellOverride,
+    inheritedShellPath,
+    shownShellPath,
+    shellChanged,
+    shellArgs,
+  } = resolveShellState(
     envItems,
     overrides,
     meta.hostOs,
-    shellDraft,
+    drafts["shell"]?.value,
   );
 
   const setFailureIfHere = (
@@ -780,10 +810,16 @@ function HostVariablesTabBody(
     saved.recordSaved(savedKey, terminalLabel, pressedFilterKey);
   };
 
-  const updateVariableDraft = (draftKey: string, value: string): void => {
-    setDraftValues((prev) => ({ ...prev, [draftKey]: value }));
+  const updateDraft = (draftKey: string, value: string): void => {
+    setDrafts((prev) => ({ ...prev, [draftKey]: { value } }));
     setFailures((prev) => omitRecordKey(prev, draftKey));
     saved.clearSaved(draftKey);
+  };
+
+  const clearSubmittedDraft = (key: string): void => {
+    setDrafts((prev) =>
+      prev[key] === drafts[key] ? omitRecordKey(prev, key) : prev,
+    );
   };
 
   const saveVariableOverride = async (input: {
@@ -829,7 +865,7 @@ function HostVariablesTabBody(
         return false;
       }
       if (scope.matches(pressed)) {
-        setDraftValues((prev) => omitRecordKey(prev, draftKey));
+        clearSubmittedDraft(draftKey);
         if (matchesAddDraft()) {
           setFailures((prev) => omitRecordKey(prev, input.issueKey));
         }
@@ -867,6 +903,9 @@ function HostVariablesTabBody(
         key,
         revision,
       });
+      if (answer.outcome === "saved" && scope.matches(pressed)) {
+        clearSubmittedDraft(recordKey);
+      }
       setFailureIfHere(
         pressed,
         recordKey,
@@ -916,7 +955,7 @@ function HostVariablesTabBody(
     try {
       if (trimmed.length === 0 && shellOverride === null) {
         if (scope.matches(pressed)) {
-          setShellDraft(null);
+          clearSubmittedDraft("shell");
           setFailures((prev) => omitRecordKey(prev, "shell"));
         }
         return true;
@@ -935,7 +974,7 @@ function HostVariablesTabBody(
               hostId,
               kind: "shell",
               key: "shell",
-              value: { path: trimmed, args: [] },
+              value: { path: trimmed, args: shellArgs },
               revision: shellOverride?.revision ?? null,
             });
       if (answer.outcome !== "saved") {
@@ -944,7 +983,7 @@ function HostVariablesTabBody(
         return false;
       }
       if (scope.matches(pressed)) {
-        setShellDraft(null);
+        clearSubmittedDraft("shell");
         setFailures((prev) => omitRecordKey(prev, "shell"));
       }
       setSavedIfHere(pressed, "shell", terminalLabel, pressedFilterKey);
@@ -990,7 +1029,7 @@ function HostVariablesTabBody(
                   ? readTextValue(overrideRow.value)
                   : readTextValue(item.value);
               const draftKey = `variable:${item.key}`;
-              const currentValue = draftValues[draftKey] ?? effectiveValue;
+              const currentValue = drafts[draftKey]?.value ?? effectiveValue;
               return (
                 <HostInheritedVariableRow
                   key={item.key}
@@ -1003,9 +1042,7 @@ function HostVariablesTabBody(
                   environmentName={meta.environmentName}
                   canEdit={canEdit}
                   pending={pending}
-                  onDraftChange={(value) =>
-                    updateVariableDraft(draftKey, value)
-                  }
+                  onDraftChange={(value) => updateDraft(draftKey, value)}
                   onSave={() =>
                     saveVariableOverride({
                       kind: "variable",
@@ -1026,7 +1063,7 @@ function HostVariablesTabBody(
             {addedVars.map((row) => {
               const effectiveValue = readTextValue(row.value);
               const draftKey = `host_variable:${row.key}`;
-              const currentValue = draftValues[draftKey] ?? effectiveValue;
+              const currentValue = drafts[draftKey]?.value ?? effectiveValue;
               return (
                 <HostAddedVariableRow
                   key={`added:${row.key}`}
@@ -1037,9 +1074,7 @@ function HostVariablesTabBody(
                   hostDisplayName={meta.hostDisplayName}
                   canEdit={canEdit}
                   pending={pending}
-                  onDraftChange={(value) =>
-                    updateVariableDraft(draftKey, value)
-                  }
+                  onDraftChange={(value) => updateDraft(draftKey, value)}
                   onSave={() =>
                     saveVariableOverride({
                       kind: "host_variable",
@@ -1093,6 +1128,7 @@ function HostVariablesTabBody(
 
       <HostShellSection
         shellOverride={shellOverride}
+        inheritedShellPath={inheritedShellPath}
         shownShellPath={shownShellPath}
         shellChanged={shellChanged}
         savedHostLabel={savedLabelFor("shell")}
@@ -1100,12 +1136,8 @@ function HostVariablesTabBody(
         hostDisplayName={meta.hostDisplayName}
         environmentName={meta.environmentName}
         canEdit={canEdit}
-        pending={pending}
-        onDraftChange={(value) => {
-          setShellDraft(value);
-          setFailures((prev) => omitRecordKey(prev, "shell"));
-          saved.clearSaved("shell");
-        }}
+        pending={shellPending}
+        onDraftChange={(value) => updateDraft("shell", value)}
         onSaveShellPath={saveShellPath}
         onResetShell={(revision) => {
           void removeOverride("shell", "shell", revision);

@@ -59,6 +59,11 @@ import {
 } from "./worktrees-virtualizer-test-utils";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 // The delete is a stream: mock the wrapper so a test can drive server frames
 // (started / phase / output / complete / failed) and assert the modal + cache
@@ -529,6 +534,22 @@ function renderList(args: {
   );
 }
 
+function defaultWorktreesList(toolbarProps: ToolbarTestProps): ReactNode {
+  return (
+    <WorktreesList
+      openStreamTransport={() => () => stubOpenStreamTransport()}
+      hostId="host-a"
+      worktrees={WORKTREES}
+      enrichedByPath={fullyEnriched(WORKTREES)}
+      erroredPaths={new Set()}
+      seededPaths={new Set()}
+      onVisiblePathsChange={vi.fn()}
+      taskTitlesByEpicId={new Map()}
+      toolbarProps={toolbarProps}
+    />
+  );
+}
+
 // Renders the toolbar with explicit props (the `renderList` helper always
 // passes the null-timestamp default) so tests can exercise the freshness label.
 function renderListWithToolbar(toolbarProps: ToolbarTestProps): void {
@@ -538,21 +559,7 @@ function renderListWithToolbar(toolbarProps: ToolbarTestProps): void {
       <TooltipProvider>{props.children}</TooltipProvider>
     </QueryClientProvider>
   );
-  render(
-    <Wrapper>
-      <WorktreesList
-        openStreamTransport={() => () => stubOpenStreamTransport()}
-        hostId="host-a"
-        worktrees={WORKTREES}
-        enrichedByPath={fullyEnriched(WORKTREES)}
-        erroredPaths={new Set()}
-        seededPaths={new Set()}
-        onVisiblePathsChange={vi.fn()}
-        taskTitlesByEpicId={new Map()}
-        toolbarProps={toolbarProps}
-      />
-    </Wrapper>,
-  );
+  render(<Wrapper>{defaultWorktreesList(toolbarProps)}</Wrapper>);
 }
 
 function renderDefault(): void {
@@ -2481,6 +2488,50 @@ describe("WorktreesList delete flow", () => {
       "Delete worktree",
     );
   });
+
+  it.each(["single", "batch", "force"])(
+    "withdraws the %s delete prompt on demotion and keeps it closed on restoration",
+    (kind) => {
+      const queryClient = new QueryClient();
+      const list = defaultWorktreesList(testToolbarProps());
+      const tree = (role: ConfigurationRole) => (
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+              {list}
+            </ConfigurationSourceContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      );
+      const view = render(tree("editor"));
+      if (kind === "batch") {
+        selectRows(["feat-clean", "feat-dirty"]);
+        fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+        screen.getByText("Delete 2 worktrees?");
+      } else if (kind === "force") {
+        confirmDelete("feat-clean");
+        act(() => {
+          callbacksFor("/wt/clean").onFailed(
+            "Worktree is in use",
+            BUSY_HOLDERS,
+            "WORKTREE_BUSY",
+          );
+        });
+        screen.getByTestId("teardown-force-delete-confirm");
+      } else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Delete worktree feat-clean" }),
+        );
+        screen.getByText("Delete worktree?");
+      }
+
+      view.rerender(tree("viewer"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      view.rerender(tree("editor"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(streamMock.commandCount).toBe(kind === "force" ? 1 : 0);
+    },
+  );
 
   it("requires an extra discard confirm naming the change count when dirty", () => {
     renderDefault();

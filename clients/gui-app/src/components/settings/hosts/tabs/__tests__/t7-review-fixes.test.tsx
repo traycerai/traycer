@@ -33,6 +33,7 @@ import { useConfigurationHostListQuery } from "@/hooks/environment/use-configura
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   useHostsPageStore,
   type openHostPage as openHostPageFn,
@@ -236,10 +237,6 @@ function writes(
   return harness.cloudRequests.filter(
     (request) => request.method === method && request.url.includes(suffix),
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function optionPutValue(raw: unknown): Record<string, unknown> {

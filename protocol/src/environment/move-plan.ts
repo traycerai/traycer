@@ -406,9 +406,11 @@ function autoJudgeText(id: string, judge: "traycer" | "provider"): string {
 }
 
 function shellText(shell: HostEffectiveShell): string {
-  return shell.args.length === 0
-    ? shell.path
-    : `${shell.path} ${shell.args.join(" ")}`;
+  return [shell.path, ...shell.args]
+    .map((part) =>
+      part === "" || /[\s"]/u.test(part) ? JSON.stringify(part) : part,
+    )
+    .join(" ");
 }
 
 function normalizeProviderOptions(
@@ -820,7 +822,7 @@ function diffConnectorConfigs(
   };
 }
 
-function connectorEnablementText(
+function enablementText(
   states: readonly boolean[],
   basis: readonly string[],
 ): string {
@@ -1868,8 +1870,20 @@ function diffSharedToggleItem<TSource, TDest>(
     return;
   }
   if (spec.sourceItem === undefined && spec.destItem !== undefined) {
+    const after = enablementText(
+      ctx.activeDestHarnesses.map(spec.isDestEnabledForHarness),
+      ctx.activeDestHarnesses,
+    );
     ctx.rows.push({
-      ...makeRow("gain", spec.kind, rowKey, null, spec.displayName, null, "On"),
+      ...makeRow(
+        "gain",
+        spec.kind,
+        rowKey,
+        null,
+        spec.displayName,
+        null,
+        after,
+      ),
       keys: allKeys,
     });
     return;
@@ -1885,11 +1899,11 @@ function diffSharedToggleItem<TSource, TDest>(
     dOn: spec.isDestEnabledForHarness(harnessId),
   }));
   if (spec.configDiff !== null) {
-    const sEnablement = connectorEnablementText(
+    const sEnablement = enablementText(
       perHarness.map((e) => e.sOn),
       basis,
     );
-    const dEnablement = connectorEnablementText(
+    const dEnablement = enablementText(
       perHarness.map((e) => e.dOn),
       basis,
     );
@@ -1909,7 +1923,10 @@ function diffSharedToggleItem<TSource, TDest>(
   }
   const changed = perHarness.filter((e) => e.sOn !== e.dOn);
   if (changed.length === 0) {
-    const w = onOff(perHarness[0]?.sOn ?? true);
+    const w = enablementText(
+      perHarness.map((e) => e.sOn),
+      basis,
+    );
     ctx.rows.push({
       ...makeRow("same", spec.kind, rowKey, null, spec.displayName, w, w),
       keys: perHarness.map((e) => e.key),
@@ -2372,6 +2389,11 @@ function planToCloudEnvironment(
     compareOs: context.sourceHostOs,
     source: sShellText,
     dest: dShellText,
+    isSame:
+      sShell !== null &&
+      dest.shell !== null &&
+      sShell.path === dest.shell.path &&
+      stringArraysEqual(sShell.args, dest.shell.args),
     canMove: isFromLocalToPersonal,
     onMove: () => {
       if (sShell !== null) {

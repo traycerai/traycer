@@ -112,6 +112,7 @@ export type {
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,

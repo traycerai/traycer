@@ -58,6 +58,7 @@ export function OnePlanMoveReviewView(props: {
     onClose,
     onConfirm,
   } = props;
+  const cannotConfirm = confirmPending || confirmDisabled;
 
   return (
     <>
@@ -134,12 +135,10 @@ export function OnePlanMoveReviewView(props: {
           <Button
             type="button"
             size="sm"
-            className="aria-disabled:opacity-50"
-            aria-disabled={confirmPending || confirmDisabled ? true : undefined}
-            disabled={confirmDisabled ? !confirmPending : undefined}
+            disabled={cannotConfirm}
             data-testid="one-plan-move-confirm"
             onClick={() => {
-              if (!confirmPending && confirmDisabled) return;
+              if (cannotConfirm) return;
               onConfirm();
             }}
           >
@@ -338,7 +337,7 @@ function ReplacedRowView(props: {
         {row.label}
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-mono break-all text-muted-foreground line-through select-text">
+        <span className="font-mono break-all whitespace-pre-wrap text-muted-foreground line-through select-text">
           {row.before}
         </span>
         {row.beforeDetail !== null ? (
@@ -348,7 +347,7 @@ function ReplacedRowView(props: {
         ) : null}
       </div>
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-mono font-medium break-all text-foreground select-text">
+        <span className="font-mono font-medium break-all whitespace-pre-wrap text-foreground select-text">
           {row.after}
         </span>
         {row.afterDetail !== null ? (

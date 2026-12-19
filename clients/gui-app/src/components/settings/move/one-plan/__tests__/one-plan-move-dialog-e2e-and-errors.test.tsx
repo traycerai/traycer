@@ -1043,6 +1043,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       environments: [personalDescriptor(0)],
       registeredOwner: undefined,
       manifest: fullHostManifest(),
+      planResponder: (index) =>
+        index === 2 ? { status: 503, body: {} } : null,
       acceptanceResponder: (attempt) => {
         if (attempt === 1) {
           harness.setSnapshot(updatedSnapshot);
@@ -1067,12 +1069,19 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
     await screen.findByText("FIRST_VAR");
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await screen.findByTestId("one-plan-move-plan-error");
+    expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
+    expect(harness.acceptanceRequests).toHaveLength(1);
+    expect(harness.executeRequests).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     const banner = await screen.findByTestId("one-plan-move-stale-banner");
     expect(banner.textContent).toBe(
       "Settings changed while this review was open — review the updated plan before confirming.",
     );
     expect(await screen.findByText(/SECOND_VAR/)).toBeTruthy();
+    expect(harness.planCalls).toHaveLength(3);
+    expect(harness.acceptanceRequests).toHaveLength(1);
     expect(harness.executeRequests).toEqual([]);
     expect(useOnePlanMoveStore.getState().request).not.toBeNull();
     expect(harness.plansServed).toHaveLength(2);
@@ -1190,7 +1199,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(screen.queryByTestId("move-destination-picker")).toBeNull();
   });
 
-  it("loads the plan from the other team under the changed-plan banner", async () => {
+  it("reloads from the other team once and shows a second placement refusal", async () => {
     const onTeamB = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1245,7 +1254,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         harness.setSnapshot(onTeamB);
         return { status: 409, body: { code: "move_direction_mismatch" } };
       },
-      acceptanceResponder: () => null,
+      acceptanceResponder: () => ({
+        status: 409,
+        body: { code: "move_direction_mismatch" },
+      }),
       executeResponder: null,
       extraHostHandlers: {},
     });
@@ -1263,6 +1275,15 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(await screen.findByText("SECOND_VAR")).toBeTruthy();
     expect(screen.queryByText("The settings request was refused.")).toBeNull();
     expect(screen.queryByTestId("move-destination-picker")).toBeNull();
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    expect((await screen.findByTestId("one-plan-move-error")).textContent).toBe(
+      "The settings request was refused.",
+    );
+    expect(harness.acceptanceRequests).toHaveLength(1);
+    expect(harness.acceptanceRequests[0]?.sourceSnapshot).toMatchObject({
+      environmentId: TEST_TEAM_B_ENV_ID,
+    });
+    expect(harness.executeRequests).toEqual([]);
     expect(harness.planCalls).toEqual([
       {
         direction: "team_to_team",
@@ -1612,6 +1633,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       environments: [personalDescriptor(0)],
       registeredOwner: undefined,
       manifest: fullHostManifest(),
+      planResponder: (index) =>
+        index === 2 ? { status: 503, body: {} } : null,
       acceptanceResponder: () => null,
       executeResponder: (attempt, request) => {
         if (attempt === 1) {
@@ -1636,6 +1659,11 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
     await screen.findByText("INITIAL_VAR");
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await screen.findByTestId("one-plan-move-plan-error");
+    expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
+    expect(harness.acceptanceRequests).toHaveLength(1);
+    expect(harness.executeRequests).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(
       (await screen.findByTestId("one-plan-move-stale-banner")).textContent,
@@ -1643,6 +1671,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       "Settings changed while this review was open — review the updated plan before confirming.",
     );
     expect(await screen.findByText(/HOST_DRIFT_VAR/)).toBeTruthy();
+    expect(harness.planCalls).toHaveLength(3);
+    expect(harness.acceptanceRequests).toHaveLength(1);
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     expect(boundary.openedHostTargets).toEqual([]);
 

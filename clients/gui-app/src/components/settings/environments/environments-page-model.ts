@@ -7,12 +7,14 @@ import {
   environmentPickValue,
   environmentSectionShown,
   PERSONAL_PICK,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
+import type { EnvironmentsTransientSnapshot } from "@/stores/settings/environments-page-store";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 
 export interface ThisMacEnvironmentInfo {
@@ -173,7 +175,7 @@ export interface TeamEnvironmentRowItem {
   readonly environmentId: string;
   readonly label: string;
   readonly effectiveRole: EnvironmentEffectiveRole;
-  readonly hostCount: number;
+  readonly hostCount: number | null;
 }
 
 export const TEAMS_COLLAPSED_THRESHOLD = 5;
@@ -189,71 +191,58 @@ function cleanAlphanumericHostId(hostId: string): string {
   return alphanumeric.length > 0 ? alphanumeric : hostId.slice(0, 4);
 }
 
-function countNormalizedHostNames(
-  hosts: ReadonlyArray<{ readonly hostId: string; readonly name: string }>,
-): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>();
-  for (const host of hosts) {
-    const key = host.name.trim().toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function countDuplicateLeadingPrefixes(
-  hosts: ReadonlyArray<{ readonly hostId: string; readonly name: string }>,
-  countByName: ReadonlyMap<string, number>,
-  cleanedById: ReadonlyMap<string, string>,
-): ReadonlyMap<string, number> {
-  const leadingCounts = new Map<string, number>();
-  for (const host of hosts) {
-    const nameKey = host.name.trim().toLowerCase();
-    if ((countByName.get(nameKey) ?? 0) <= 1) continue;
-    const clean = cleanedById.get(host.hostId) ?? "";
-    const compound = `${nameKey}::${clean.slice(0, 4)}`;
-    leadingCounts.set(compound, (leadingCounts.get(compound) ?? 0) + 1);
-  }
-  return leadingCounts;
-}
-
-/**
- * Computes concise 4-character alphanumeric short IDs for hosts, falling back
- * to the trailing 4 characters whenever two hosts with the same name share a
- * leading prefix (for example `runner-dup-1` and `runner-dup-2`).
- */
+/** Prefer four leading characters, then four trailing ones for shared prefixes. */
 export function buildShortHostIds(
   hosts: ReadonlyArray<{ readonly hostId: string; readonly name: string }>,
 ): ReadonlyMap<
   string,
   { readonly shortId: string; readonly isDuplicateName: boolean }
 > {
-  const countByName = countNormalizedHostNames(hosts);
-  const cleanedById = new Map<string, string>();
-  for (const host of hosts) {
-    cleanedById.set(host.hostId, cleanAlphanumericHostId(host.hostId));
-  }
-  const leadingCounts = countDuplicateLeadingPrefixes(
-    hosts,
-    countByName,
-    cleanedById,
-  );
   const result = new Map<
     string,
     { readonly shortId: string; readonly isDuplicateName: boolean }
   >();
-  for (const host of hosts) {
-    const nameKey = host.name.trim().toLowerCase();
-    const isDuplicateName = (countByName.get(nameKey) ?? 0) > 1;
-    const clean = cleanedById.get(host.hostId) ?? host.hostId.slice(0, 4);
-    const lead = clean.slice(0, 4);
-    const useTail =
-      isDuplicateName &&
-      clean.length > 4 &&
-      (leadingCounts.get(`${nameKey}::${lead}`) ?? 0) > 1;
-    result.set(host.hostId, {
-      shortId: useTail ? clean.slice(-4) : lead,
-      isDuplicateName,
-    });
+  const byName = Map.groupBy(hosts, (host) => host.name.trim().toLowerCase());
+  for (const group of byName.values()) {
+    if (group.length === 1) {
+      const { hostId } = group[0];
+      result.set(hostId, {
+        shortId: cleanAlphanumericHostId(hostId).slice(0, 4),
+        isDuplicateName: false,
+      });
+      continue;
+    }
+    const ids = new Map(
+      group.map(({ hostId }) => [hostId, cleanAlphanumericHostId(hostId)]),
+    );
+    const labels = new Map<string, string>();
+    for (const [prefix, peers] of Map.groupBy(ids, ([, id]) =>
+      id.slice(0, 4),
+    )) {
+      for (const [hostId, id] of peers) {
+        labels.set(hostId, peers.length > 1 ? id.slice(-4) : prefix);
+      }
+    }
+
+    // A suffix can also collide with another host's prefix. Recheck the
+    // whole name group, using the original ID when normalization loses detail.
+    let width = 4;
+    while (new Set(labels.values()).size < labels.size) {
+      width++;
+      for (const peers of Map.groupBy(labels, ([, label]) => label).values()) {
+        if (peers.length < 2) continue;
+        for (const [hostId, label] of peers) {
+          const clean = ids.get(hostId) ?? "";
+          const longer = clean.startsWith(label)
+            ? clean.slice(0, width)
+            : clean.slice(-width);
+          labels.set(hostId, longer.length < width ? hostId : longer);
+        }
+      }
+    }
+    for (const [hostId, shortId] of labels) {
+      result.set(hostId, { shortId, isDuplicateName: ids.size > 1 });
+    }
   }
   return result;
 }
@@ -283,15 +272,15 @@ export function formatTeamRoleLabel(role: EnvironmentEffectiveRole): string {
   }
 }
 
-export function formatCloudEnvironmentCounts(
-  hosts: ReadonlyArray<EnvironmentHostPreviewItem>,
+function formatCloudEnvironmentCounts(
+  hosts: ReadonlyArray<EnvironmentHostPreviewItem> | undefined,
   fallbackCount: number | null,
-): string {
-  if (hosts.length === 0) {
+): string | null {
+  if (hosts === undefined || hosts.length === 0) {
     if (fallbackCount !== null && fallbackCount > 0) {
-      return fallbackCount === 1 ? "1 host" : `${fallbackCount} hosts`;
+      return formatHostsCountWord(fallbackCount);
     }
-    return "no hosts yet";
+    return hosts === undefined ? null : "no hosts yet";
   }
   const totalWord = hosts.length === 1 ? "1 host" : `${hosts.length} hosts`;
   const computers = hosts.filter((host) => host.kind === "computer").length;
@@ -373,18 +362,18 @@ export function buildCloudDetailMetaLine(input: {
     { readonly kind: "personal" | "team" }
   >;
   readonly team: TeamEnvironmentRowItem | undefined;
-  readonly hosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly hosts: ReadonlyArray<EnvironmentHostPreviewItem> | undefined;
   readonly memberCount: number | null;
 }): { readonly envName: string; readonly metaLine: string } {
   const { env, team, hosts, memberCount } = input;
   const envName =
     env.kind === "personal" ? "Personal" : (team?.label ?? "Team");
-  const counts = formatCloudEnvironmentCounts(
-    hosts,
-    team === undefined ? null : team.hostCount,
-  );
+  const counts = formatCloudEnvironmentCounts(hosts, team?.hostCount ?? null);
   if (env.kind === "personal") {
-    return { envName, metaLine: `Cloud · ${counts}` };
+    return {
+      envName,
+      metaLine: counts === null ? "Cloud" : `Cloud · ${counts}`,
+    };
   }
   const rolePart =
     team === undefined ? null : formatTeamRoleLabel(team.effectiveRole);
@@ -437,10 +426,7 @@ export function environmentMatchesSearch(input: {
   }
   if (pick.kind === "local") {
     const local = localById.get(pick.hostId);
-    if (local !== undefined) {
-      return hostMatchesSearch(local, normalizedQuery);
-    }
-    return pick.hostName.toLowerCase().includes(normalizedQuery);
+    return local !== undefined && hostMatchesSearch(local, normalizedQuery);
   }
   return false;
 }
@@ -458,44 +444,6 @@ function clearedSearchResolution(
   anySearchMatch: boolean,
 ): EnvironmentsDetailResolution {
   return anySearchMatch ? { kind: "select-result" } : { kind: "empty" };
-}
-
-function resolveSearchEnvironmentsDetail(input: {
-  readonly candidate: ResolvedEnvironmentPick;
-  readonly selectedHostId: string | null;
-  readonly pickedHost: EnvironmentHostPreviewItem | null;
-  readonly explicitSearchPick: boolean;
-  readonly normalizedQuery: string;
-  readonly anySearchMatch: boolean;
-  readonly teamLabelById: ReadonlyMap<string, string>;
-  readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
-}): EnvironmentsDetailResolution {
-  if (!input.explicitSearchPick) {
-    return clearedSearchResolution(input.anySearchMatch);
-  }
-  if (input.selectedHostId !== null) {
-    if (
-      input.pickedHost === null ||
-      !hostMatchesSearch(input.pickedHost, input.normalizedQuery)
-    ) {
-      return clearedSearchResolution(input.anySearchMatch);
-    }
-    return {
-      kind: "detail",
-      env: input.candidate,
-      selectedHost: input.pickedHost,
-    };
-  }
-  const envStillMatches = environmentMatchesSearch({
-    pick: input.candidate,
-    teamLabelById: input.teamLabelById,
-    localById: input.localById,
-    normalizedQuery: input.normalizedQuery,
-  });
-  if (!envStillMatches) {
-    return clearedSearchResolution(input.anySearchMatch);
-  }
-  return { kind: "detail", env: input.candidate, selectedHost: null };
 }
 
 function isVanishedPreviewCandidate(
@@ -527,39 +475,18 @@ export function resolveEnvironmentsDetail(input: {
   readonly activePick: EnvironmentPick;
   readonly selectedEnv: EnvironmentPick | null;
   readonly selectedHostId: string | null;
-  readonly explicitSearchPick: boolean;
+  readonly searchOrigin: EnvironmentsTransientSnapshot["searchOrigin"];
   readonly normalizedQuery: string;
   readonly anySearchMatch: boolean;
   readonly teamLabelById: ReadonlyMap<string, string>;
   readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
   readonly hostsForEnv: (
-    env: ResolvedEnvironmentPick,
+    env: ConfigurationPick,
   ) => ReadonlyArray<EnvironmentHostPreviewItem>;
 }): EnvironmentsDetailResolution {
   const candidateRaw = input.selectedEnv ?? input.activePick;
   const candidate: ResolvedEnvironmentPick =
     candidateRaw.kind === "unresolved" ? RESOLVED_PERSONAL_PICK : candidateRaw;
-  const candidateHosts =
-    candidate.kind === "local" ? [] : input.hostsForEnv(candidate);
-  const pickedHost =
-    input.selectedHostId !== null && candidate.kind !== "local"
-      ? (candidateHosts.find((host) => host.hostId === input.selectedHostId) ??
-        null)
-      : null;
-
-  if (input.normalizedQuery.length > 0) {
-    return resolveSearchEnvironmentsDetail({
-      candidate,
-      selectedHostId: input.selectedHostId,
-      pickedHost,
-      explicitSearchPick: input.explicitSearchPick,
-      normalizedQuery: input.normalizedQuery,
-      anySearchMatch: input.anySearchMatch,
-      teamLabelById: input.teamLabelById,
-      localById: input.localById,
-    });
-  }
-
   if (
     isVanishedPreviewCandidate(
       candidate,
@@ -568,6 +495,9 @@ export function resolveEnvironmentsDetail(input: {
       input.localById,
     )
   ) {
+    if (input.normalizedQuery.length > 0) {
+      return clearedSearchResolution(input.anySearchMatch);
+    }
     const fallback: ResolvedEnvironmentPick =
       input.activePick.kind === "unresolved"
         ? RESOLVED_PERSONAL_PICK
@@ -575,6 +505,28 @@ export function resolveEnvironmentsDetail(input: {
     return { kind: "detail", env: fallback, selectedHost: null };
   }
 
+  const pickedHost =
+    input.selectedHostId !== null && candidate.kind !== "local"
+      ? (input
+          .hostsForEnv(candidate)
+          .find((host) => host.hostId === input.selectedHostId) ?? null)
+      : null;
+  if (input.normalizedQuery.length > 0) {
+    const matches =
+      input.searchOrigin === "host"
+        ? pickedHost !== null &&
+          hostMatchesSearch(pickedHost, input.normalizedQuery)
+        : input.searchOrigin === "environment" &&
+          environmentMatchesSearch({
+            pick: candidate,
+            teamLabelById: input.teamLabelById,
+            localById: input.localById,
+            normalizedQuery: input.normalizedQuery,
+          });
+    if (!matches || (input.selectedHostId !== null && pickedHost === null)) {
+      return clearedSearchResolution(input.anySearchMatch);
+    }
+  }
   return { kind: "detail", env: candidate, selectedHost: pickedHost };
 }
 

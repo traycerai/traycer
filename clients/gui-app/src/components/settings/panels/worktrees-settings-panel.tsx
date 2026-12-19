@@ -160,7 +160,10 @@ import {
   useWorktreesSettingsSelectionStore,
   type SelectedWorktreePathsUpdate,
 } from "@/stores/settings/worktrees-settings-selection-store";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 
 type WorktreeRowDeleteStatus = "deleting";
 // Per-row activity-enrichment state, driving ONLY the tier pill's presentation:
@@ -951,6 +954,13 @@ function useStableRowCallback<Args extends readonly unknown[]>(
   }, []);
 }
 
+function usePendingDeleteTargets(canEdit: boolean) {
+  const [targets, setTargets] =
+    useState<ReadonlyArray<WorktreeHostEntryV14> | null>(null);
+  if (!canEdit && targets !== null) setTargets(null);
+  return [targets, setTargets] as const;
+}
+
 export function WorktreesList(props: {
   readonly openStreamTransport: WorktreeDeleteStreamOpener;
   readonly hostId: string;
@@ -1227,6 +1237,7 @@ export function WorktreesList(props: {
     invalidateWorktreeDeleteCaches(queryClient, hostId);
   }, [queryClient, hostId]);
   const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
 
   const {
     target: confirmed,
@@ -1254,7 +1265,7 @@ export function WorktreesList(props: {
     [hostId, setSelectedPathsForHost],
   );
   const [pendingDeleteTargets, setPendingDeleteTargets] =
-    useState<ReadonlyArray<WorktreeHostEntryV14> | null>(null);
+    usePendingDeleteTargets(canEdit);
   const [pendingScriptReview, setPendingScriptReview] =
     useState<WorktreeScriptReviewDraft | null>(null);
   const reviewedScriptsByPathRef = useRef<ReadonlyMap<
@@ -1482,7 +1493,11 @@ export function WorktreesList(props: {
       ),
     );
     setPendingDeleteTargets(null);
-  }, [pendingConfirmation.resolution, deleteEnrichmentStateFor]);
+  }, [
+    pendingConfirmation.resolution,
+    deleteEnrichmentStateFor,
+    setPendingDeleteTargets,
+  ]);
   const progressSummary = useMemo(
     () => summarizeWorktreeDeleteRuns(runs),
     [runs],
@@ -1563,7 +1578,7 @@ export function WorktreesList(props: {
       if (deletableTargets.length === 0) return;
       setPendingDeleteTargets(deletableTargets);
     },
-    [selectablePathSet, deleteEnrichmentStateFor],
+    [selectablePathSet, deleteEnrichmentStateFor, setPendingDeleteTargets],
   );
   const requestDeleteTarget = useStableRowCallback(
     (target: WorktreeHostEntryV14) => {
@@ -1590,6 +1605,7 @@ export function WorktreesList(props: {
   };
 
   const handleConfirm = (): void => {
+    if (!canEditNow()) return;
     if (pendingResolution === null || pendingDeleteTargets === null) return;
     if (confirmationBlockedReason !== null) return;
     // `pendingResolution` already re-resolved each pending path to its freshest
@@ -1743,10 +1759,12 @@ export function WorktreesList(props: {
     >
       <div className="flex h-full min-h-0 flex-col">
         <WorktreeDeleteForegroundSurface
+          canEdit={canEdit}
           confirmed={confirmed}
           run={run}
           reviewedScriptsByPath={reviewedScriptsByPath}
           onForceDelete={(target, scripts) => {
+            if (!canEditNow()) return;
             close();
             start(target, scripts, true);
           }}
@@ -1978,6 +1996,7 @@ export function WorktreesList(props: {
 }
 
 function WorktreeDeleteForegroundSurface(props: {
+  readonly canEdit: boolean;
   readonly confirmed: WorktreeHostEntry | null;
   readonly run: WorktreeDeleteRunState | null;
   readonly reviewedScriptsByPath: ReadonlyMap<string, WorktreeEntryScripts>;
@@ -1988,21 +2007,29 @@ function WorktreeDeleteForegroundSurface(props: {
   readonly onDismissForceDelete: () => void;
   readonly onCloseProgress: () => void;
 }): ReactNode {
-  const { confirmed, run } = props;
+  const { canEdit, confirmed, run, onDismissForceDelete } = props;
+  const holders = run?.pendingBusyHolders ?? null;
+  const needsConsent = holders !== null && holders.length > 0;
+  // A busy result asks for a new delete that stops holders. Dismiss just
+  // that offer from the run store, leaving active streams and progress alone.
+  useLayoutEffect(() => {
+    if (needsConsent && !canEdit) onDismissForceDelete();
+  }, [needsConsent, canEdit, onDismissForceDelete]);
   if (confirmed === null || run === null) return null;
-  if (run.pendingBusyHolders !== null && run.pendingBusyHolders.length > 0) {
+  if (needsConsent) {
+    if (!canEdit) return null;
     return (
       <TeardownForceDeleteDialog
         open
         worktreeLabel={branchLabel(confirmed)}
-        holders={run.pendingBusyHolders}
+        holders={holders}
         onConfirm={() => {
           const scripts =
             props.reviewedScriptsByPath.get(confirmed.worktreePath) ??
             confirmed.scripts;
           props.onForceDelete(confirmed, scripts);
         }}
-        onDismiss={props.onDismissForceDelete}
+        onDismiss={onDismissForceDelete}
       />
     );
   }

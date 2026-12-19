@@ -75,7 +75,8 @@ export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
   const { setSection } = useSystemTabModalActions();
-  const shown = shownSettingsSection(props.section ?? "general");
+  const requested = props.section ?? "general";
+  const shown = shownSettingsSection(requested);
   const section: SettingsSectionId = isSettingsSectionVisible(shown)
     ? shown
     : "general";
@@ -99,7 +100,9 @@ export function SettingsModalContent(
           data-settings-panel-pane
           className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          <SettingsPanelForSection section={section} />
+          <SettingsPanelForSection
+            section={section === "host" ? requested : section}
+          />
         </div>
       </div>
     </SettingsDensityContext.Provider>

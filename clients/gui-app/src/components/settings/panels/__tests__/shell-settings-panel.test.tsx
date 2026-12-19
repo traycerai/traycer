@@ -177,6 +177,7 @@ function renderShellPanelOverRpc(options: {
         options.hostKind === "sandbox"
           ? {
               state: null,
+              registryState: null,
               frozen: false,
               summary: null,
               teamOwned: false,

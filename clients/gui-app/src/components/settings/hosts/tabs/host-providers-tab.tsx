@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient, type QueryStatus } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import {
   harnessIdOfOverride,
@@ -56,7 +56,10 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import { cn } from "@/lib/utils";
-import type { HostProviderSegment } from "@/stores/settings/hosts-page-store";
+import {
+  useHostsPageStore,
+  type HostProviderSegment,
+} from "@/stores/settings/hosts-page-store";
 import "@/components/settings/environment/host-overrides.css";
 import {
   HostCliSegment,
@@ -116,7 +119,7 @@ export interface HostProvidersTabProps {
 }
 
 function segmentsForProvider(
-  providerId: ProviderId,
+  providerId: ProviderId | null,
 ): readonly { readonly id: HostProviderSegment; readonly label: string }[] {
   return SEGMENT_ORDER.filter(
     (entry) => entry.id !== "model-providers" || providerId === "opencode",
@@ -137,43 +140,87 @@ function matchesOverrideFocusKey(
   );
 }
 
-function resolveActiveProvider(args: {
+function resolveProviderTarget(args: {
   readonly requested: string | null;
+  readonly sourceProviderId: string | null;
   readonly requestedSegment: HostProviderSegment | null;
   readonly focusKey: string | null;
   readonly enabledProviders: readonly ProviderId[];
   readonly overrides: readonly HostOverrideRow[];
-}): ProviderId {
+}): ProviderId | null {
   const { requested, requestedSegment, focusKey, enabledProviders, overrides } =
     args;
   if (requested !== null) {
-    const mapped = providerIdOfHarness(requested) ?? requested;
-    return enabledProviders.find((id) => id === mapped) ?? enabledProviders[0];
+    const mapped = providerIdOfHarness(requested);
+    // Set for one host can name a provider without a row to focus. Its
+    // return link distinguishes that destination from a remembered choice.
+    if (
+      focusKey !== null ||
+      requestedSegment === "model-providers" ||
+      requested === args.sourceProviderId
+    ) {
+      return mapped;
+    }
+    return (
+      enabledProviders.find((id) => id === mapped) ??
+      enabledProviders.at(0) ??
+      null
+    );
   }
-  if (requestedSegment !== null && overrides.length > 0) {
-    if (focusKey !== null) {
-      const byFocus = enabledProviders.find((pid) => {
-        const hid = harnessIdOfProvider(pid);
-        return overrides.some(
+  if (requestedSegment !== null) {
+    const matching = new Set(
+      overrides
+        .filter(
           (row) =>
             SEGMENT_BY_KIND[row.kind] === requestedSegment &&
-            harnessIdOfOverride(row.kind, row.key) === hid &&
-            matchesOverrideFocusKey(row, focusKey),
-        );
-      });
-      if (byFocus !== undefined) return byFocus;
-    }
-    const bySegment = enabledProviders.find((pid) => {
-      const hid = harnessIdOfProvider(pid);
-      return overrides.some(
-        (row) =>
-          SEGMENT_BY_KIND[row.kind] === requestedSegment &&
-          harnessIdOfOverride(row.kind, row.key) === hid,
+            (focusKey === null || matchesOverrideFocusKey(row, focusKey)),
+        )
+        .map((row) => harnessIdOfOverride(row.kind, row.key)),
+    );
+    const matches = (pid: ProviderId): boolean =>
+      matching.has(harnessIdOfProvider(pid));
+    const enabled = enabledProviders.find(matches);
+    if (enabled !== undefined) return enabled;
+    if (focusKey !== null) {
+      return (
+        ORDERED_PROVIDERS.find(({ providerId }) => matches(providerId))
+          ?.providerId ?? null
       );
-    });
-    if (bySegment !== undefined) return bySegment;
+    }
   }
-  return enabledProviders[0];
+  return enabledProviders.at(0) ?? null;
+}
+
+function unavailableProviderMessage(args: {
+  readonly targetProvider: ProviderId | null;
+  readonly requested: string | null;
+  readonly focusKey: string | null;
+  readonly itemsStatus: QueryStatus;
+  readonly overridesStatus: QueryStatus;
+  readonly authLoading: boolean;
+  readonly liveLoading: boolean;
+}): string {
+  const resolvingOverride = args.requested === null && args.focusKey !== null;
+  if (
+    args.itemsStatus === "error" ||
+    (resolvingOverride && args.overridesStatus === "error")
+  ) {
+    return "Couldn’t load provider settings.";
+  }
+  if (
+    args.itemsStatus === "pending" ||
+    args.authLoading ||
+    args.liveLoading ||
+    (resolvingOverride && args.overridesStatus === "pending")
+  ) {
+    return "Loading providers…";
+  }
+  if (args.targetProvider !== null) {
+    return `Enable ${PROVIDER_DISPLAY_NAMES[args.targetProvider]} in this environment’s Providers settings to view its overrides.`;
+  }
+  return args.focusKey === null
+    ? "No providers are enabled for this environment."
+    : "This override is unavailable.";
 }
 
 function resolveActiveSegment(
@@ -189,10 +236,29 @@ function resolveActiveSegment(
   return availableSegments[0].id;
 }
 
+function segmentIndexForKey(
+  key: string,
+  index: number,
+  length: number,
+): number | null {
+  switch (key) {
+    case "ArrowLeft":
+      return (index + length - 1) % length;
+    case "ArrowRight":
+      return (index + 1) % length;
+    case "Home":
+      return 0;
+    case "End":
+      return length - 1;
+    default:
+      return null;
+  }
+}
+
 function resolveLiveProviderState(args: {
   readonly liveReadable: boolean;
   readonly data: ProvidersListResponse | undefined;
-  readonly activeProvider: ProviderId;
+  readonly activeProvider: ProviderId | null;
   readonly antigravityTabsAllowed: boolean;
 }): ProviderCliState | null {
   if (!args.liveReadable || args.data === undefined) return null;
@@ -243,7 +309,7 @@ function buildAntigravityContext(args: {
 
 function computeOverrideCounts(
   overrides: readonly HostOverrideRow[],
-  activeHarnessId: string,
+  activeProvider: ProviderId | null,
 ) {
   const countsByProvider = new Map<ProviderId, number>();
   const countsBySegment = new Map<HostProviderSegment, number>();
@@ -251,10 +317,9 @@ function computeOverrideCounts(
     const harnessId = harnessIdOfOverride(row.kind, row.key);
     if (harnessId === null) continue;
     const pid = providerIdOfHarness(harnessId);
-    if (pid !== null) {
-      countsByProvider.set(pid, (countsByProvider.get(pid) ?? 0) + 1);
-    }
-    if (harnessId === activeHarnessId) {
+    if (pid === null) continue;
+    countsByProvider.set(pid, (countsByProvider.get(pid) ?? 0) + 1);
+    if (pid === activeProvider) {
       const seg = SEGMENT_BY_KIND[row.kind];
       if (seg !== undefined) {
         countsBySegment.set(seg, (countsBySegment.get(seg) ?? 0) + 1);
@@ -265,7 +330,7 @@ function computeOverrideCounts(
 }
 
 function HostProviderPickerMenu(props: {
-  readonly activeProvider: ProviderId;
+  readonly activeProvider: ProviderId | null;
   readonly activeSegment: HostProviderSegment;
   readonly enabledProviders: readonly ProviderId[];
   readonly countsByProvider: ReadonlyMap<ProviderId, number>;
@@ -283,6 +348,8 @@ function HostProviderPickerMenu(props: {
   const [menuQuery, setMenuQuery] = useState("");
   const transferFocusOnClose = useRef(false);
 
+  if (enabledProviders.length === 0) return null;
+
   const showMenuSearch =
     enabledProviders.length > PROVIDER_MENU_SEARCH_THRESHOLD;
   const normalizedMenuQuery = menuQuery.trim().toLowerCase();
@@ -291,7 +358,8 @@ function HostProviderPickerMenu(props: {
       normalizedMenuQuery.length === 0 ||
       PROVIDER_DISPLAY_NAMES[pid].toLowerCase().includes(normalizedMenuQuery),
   );
-  const activeProviderCount = countsByProvider.get(activeProvider) ?? 0;
+  const activeProviderCount =
+    activeProvider === null ? 0 : (countsByProvider.get(activeProvider) ?? 0);
 
   return (
     <DropdownMenu
@@ -308,8 +376,16 @@ function HostProviderPickerMenu(props: {
           size="sm"
           data-testid="host-provider-menu-trigger"
         >
-          <HarnessIcon harnessId={providerIdToGuiHarnessId(activeProvider)} />
-          <span>{PROVIDER_DISPLAY_NAMES[activeProvider]}</span>
+          {activeProvider === null ? (
+            "Choose provider"
+          ) : (
+            <>
+              <HarnessIcon
+                harnessId={providerIdToGuiHarnessId(activeProvider)}
+              />
+              <span>{PROVIDER_DISPLAY_NAMES[activeProvider]}</span>
+            </>
+          )}
           {activeProviderCount > 0 ? (
             <span data-host-override-count-badge="">{activeProviderCount}</span>
           ) : null}
@@ -319,7 +395,7 @@ function HostProviderPickerMenu(props: {
       <DropdownMenuContent
         align="start"
         data-host-provider-menu-content=""
-        className="w-60"
+        className="w-[min(var(--radix-dropdown-menu-content-available-width),15rem)] min-w-0"
         onCloseAutoFocus={(event) => {
           if (transferFocusOnClose.current) {
             transferFocusOnClose.current = false;
@@ -454,6 +530,9 @@ function HostProviderActiveSegment(props: {
             hostId: props.hostId,
             hostDisplayName: props.meta.hostDisplayName,
             environmentName: props.meta.environmentName,
+            focusJudge:
+              props.focusKey === "provider_auto_judge" ||
+              props.focusKey === props.activeHarnessId,
             overrideRow:
               props.overrides.find(
                 (row) =>
@@ -547,13 +626,6 @@ interface HostTabMetaView {
   readonly environmentName: string;
 }
 
-/**
- * Host `Providers` tab (seam 2): stacked provider dropdown above 7 segments
- * (`CLI & Args`, `Env`, `Permissions`, `Model Providers`, `Connectors`,
- * `Plugins`, `Skills`), cleanly partitioned into cloud-authoritative overrides
- * (works offline and on suspended sandboxes with zero wakes) and host-live
- * reads (only when the host is already online/awake).
- */
 function isCloudQuerySettled(
   query: { readonly isSuccess: boolean; readonly isFetching: boolean },
   isInvalidated: boolean | undefined,
@@ -561,6 +633,7 @@ function isCloudQuerySettled(
   return query.isSuccess && !query.isFetching && isInvalidated !== true;
 }
 
+/** Cloud overrides stay available offline. Host-only reads never wake a sandbox. */
 export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const { environmentId, hostId, canEdit, focusKey, onSelect } = props;
   const queryClient = useQueryClient();
@@ -591,36 +664,46 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const [antigravityProfileId, setAntigravityProfileId] = useState<
     string | null
   >(null);
-  const segmentBarRef = useRef<HTMLDivElement | null>(null);
+  const selectedTabRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
 
   const envItems = envItemsQuery.data ?? EMPTY_ITEMS;
   const overrides = overridesQuery.data ?? EMPTY_OVERRIDES;
-  const hasExistingAuth = useHostProviderExistingAuth({
-    environmentId,
-    items: envItems,
-    itemsReady: envItemsQuery.isSuccess,
-    liveReadable: readiness.liveReadable,
-    liveProviders: liveProvidersQuery.data?.providers,
-  });
+  const { hasExistingAuth, loading: authLoading } = useHostProviderExistingAuth(
+    {
+      environmentId,
+      items: envItems,
+      itemsReady: envItemsQuery.isSuccess,
+      liveReadable: readiness.liveReadable,
+      liveProviders: liveProvidersQuery.data?.providers,
+    },
+  );
 
+  const itemsKnown = envItemsQuery.data !== undefined;
   const enabledProviders = useMemo(() => {
-    const list = ORDERED_PROVIDERS.filter((entry) =>
+    if (!itemsKnown) return [];
+    return ORDERED_PROVIDERS.filter((entry) =>
       resolveCloudProviderEnabled({
         providerId: entry.providerId,
         items: envItems,
         hasExistingAuth: hasExistingAuth(entry.providerId),
       }),
     ).map((entry) => entry.providerId);
-    return list.length > 0 ? list : (["claude-code"] as const);
-  }, [envItems, hasExistingAuth]);
+  }, [envItems, hasExistingAuth, itemsKnown]);
 
-  const activeProvider = resolveActiveProvider({
+  const sourceProviderId = useHostsPageStore((state) =>
+    state.returnTo?.section === "providers" ? state.returnTo.providerId : null,
+  );
+  const targetProvider = resolveProviderTarget({
     requested: props.providerId,
+    sourceProviderId,
     requestedSegment: props.segment,
     focusKey,
     enabledProviders,
     overrides,
   });
+  const activeProvider =
+    enabledProviders.find((id) => id === targetProvider) ?? null;
   const availableSegments = segmentsForProvider(activeProvider);
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
 
@@ -638,12 +721,11 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   >({
     client: readiness.client,
     method: "providers.listModelProviders",
-    params: { providerId: activeProvider },
+    params: { providerId: "opencode" },
     cacheKeyIdentity: undefined,
     options: {
       enabled:
-        readiness.liveReadable &&
-        readiness.client !== null &&
+        liveProvidersActive &&
         activeProvider === "opencode" &&
         activeSegment === "model-providers",
       staleTime: 60_000,
@@ -684,11 +766,45 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     readiness.liveReadable,
   ]);
 
-  const activeHarnessId = harnessIdOfProvider(activeProvider);
   const { countsByProvider, countsBySegment } = computeOverrideCounts(
     overrides,
-    activeHarnessId,
+    activeProvider,
   );
+
+  if (environmentId === null) return null;
+
+  const picker = (
+    <HostProviderPickerMenu
+      activeProvider={activeProvider}
+      activeSegment={activeSegment}
+      enabledProviders={enabledProviders}
+      countsByProvider={countsByProvider}
+      onTransferFocusToSegments={() => selectedTabRef.current?.focus()}
+      onSelect={onSelect}
+    />
+  );
+
+  if (activeProvider === null) {
+    const message = unavailableProviderMessage({
+      targetProvider,
+      requested: props.providerId,
+      focusKey,
+      itemsStatus: envItemsQuery.status,
+      overridesStatus: overridesQuery.status,
+      authLoading,
+      liveLoading: liveProvidersQuery.isLoading,
+    });
+    return (
+      <div className="flex flex-col gap-4" data-testid="host-providers-tab">
+        <div className="flex flex-col items-start gap-2.5 empty:hidden">
+          {picker}
+        </div>
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          {message}
+        </p>
+      </div>
+    );
+  }
 
   const antigravityContext = buildAntigravityContext({
     liveReadable: readiness.liveReadable,
@@ -704,8 +820,6 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const antigravitySelection =
     antigravityAccountSelectionFor(antigravityContext);
 
-  if (environmentId === null) return null;
-
   const overridesCacheState = queryClient.getQueryState(
     hostOverrideQueryKeys.host(environmentId, hostId, viewerId),
   );
@@ -715,32 +829,20 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   );
   const envItemsReady = isCloudQuerySettled(envItemsQuery, false);
   // Hoisted out of JSX so `react/jsx-no-leaked-render` never rewrites `&&` to `... ? ... : null`.
-  const liveStateLoading =
-    liveProvidersActive &&
-    (liveProvidersQuery.isLoading || liveProvidersQuery.isPending);
+  const liveStateLoading = liveProvidersActive && liveProvidersQuery.isPending;
 
   return (
     <div className="flex flex-col gap-4" data-testid="host-providers-tab">
       <div className="flex flex-col items-start gap-2.5">
-        <HostProviderPickerMenu
-          activeProvider={activeProvider}
-          activeSegment={activeSegment}
-          enabledProviders={enabledProviders}
-          countsByProvider={countsByProvider}
-          onTransferFocusToSegments={() =>
-            segmentBarRef.current?.querySelector("button")?.focus()
-          }
-          onSelect={onSelect}
-        />
+        {picker}
 
         <div
-          ref={segmentBarRef}
           role="tablist"
           aria-label="Provider settings"
           className="flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-foreground/3 p-1"
           data-testid="host-provider-segments"
         >
-          {availableSegments.map((seg) => {
+          {availableSegments.map((seg, index) => {
             const count = countsBySegment.get(seg.id) ?? 0;
             const selected = seg.id === activeSegment;
             return (
@@ -748,7 +850,25 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
                 key={seg.id}
                 type="button"
                 role="tab"
+                ref={selected ? selectedTabRef : null}
+                id={`${panelId}-${seg.id}`}
+                aria-controls={panelId}
                 aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                onKeyDown={(event) => {
+                  const next = segmentIndexForKey(
+                    event.key,
+                    index,
+                    availableSegments.length,
+                  );
+                  if (next === null) return;
+                  event.preventDefault();
+                  const nextSegment = availableSegments[next].id;
+                  event.currentTarget.ownerDocument
+                    .getElementById(`${panelId}-${nextSegment}`)
+                    ?.focus();
+                  onSelect(activeProvider, nextSegment);
+                }}
                 data-testid={`host-provider-segment-${seg.id}`}
                 data-host-override-focus-ring=""
                 onClick={() => onSelect(activeProvider, seg.id)}
@@ -769,7 +889,11 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
         </div>
       </div>
 
-      <div>
+      <div
+        role="tabpanel"
+        id={panelId}
+        aria-labelledby={`${panelId}-${activeSegment}`}
+      >
         <HostProviderFocusKeyProvider
           focusKey={focusKey}
           overridesReady={overridesReady}
@@ -784,7 +908,7 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
             focusKey={focusKey}
             overridesReady={overridesReady}
             activeProvider={activeProvider}
-            activeHarnessId={activeHarnessId}
+            activeHarnessId={harnessIdOfProvider(activeProvider)}
             meta={meta}
             envItems={envItems}
             overrides={overrides}

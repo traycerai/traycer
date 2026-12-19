@@ -55,7 +55,7 @@ export interface HostPageTarget {
   /** The row to bring into view and focus on the host, or null. */
   readonly focusKey: string | null;
   readonly returnTo: HostPageReturn | null;
-  /** "Differs on 11 hosts ›" opens the list showing exactly these hosts; null leaves the list as it is. */
+  /** "Differs on 11 hosts ›" shows only these hosts. A null target filter clears the list filter and turns Differs off. */
   readonly hostFilter: readonly string[] | null;
   /** The narrowed list's heading, e.g. "Codex · CLI path"; read only when `hostFilter` is not null, and null shows "Differs from <Env>". */
   readonly hostFilterLabel: string | null;

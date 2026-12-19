@@ -30,14 +30,17 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
   const keepLocal = useOnePlanMoveStore((state) => state.keepLocal);
   if (!shown) return null;
 
-  const inPersonal = personal.hosts;
+  const hostsKnown = personal.state === "ready" && !personal.thisComputerUnread;
+  const inPersonal = hostsKnown ? personal.hosts : [];
   const preview = inPersonal.slice(0, PREVIEW_HOST_LIMIT);
   const extraCount = Math.max(0, inPersonal.length - preview.length);
   const names = preview.map((host) => host.name).join(", ");
-  const description =
-    inPersonal.length > 0
-      ? `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already share Personal. ${hostName} keeps its own settings until you move it.`
-      : "Each computer keeps its own settings today. Personal shares one set between the computers you move.";
+  let description = "Personal shares one set between the computers you move.";
+  if (inPersonal.length > 0) {
+    description = `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already share Personal. ${hostName} keeps its own settings until you move it.`;
+  } else if (hostsKnown) {
+    description = `Each computer keeps its own settings today. ${description}`;
+  }
 
   return (
     <section
@@ -103,11 +106,12 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
                 </span>
               ) : null}
             </div>
-          ) : (
+          ) : null}
+          {hostsKnown && inPersonal.length === 0 ? (
             <span className="text-ui-xs text-muted-foreground">
               No hosts yet
             </span>
-          )}
+          ) : null}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">

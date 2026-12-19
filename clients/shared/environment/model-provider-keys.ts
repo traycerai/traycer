@@ -45,19 +45,20 @@ export async function listModelProviderKeys(
   );
   // An authn without the route has no keys to list.
   if (answer.status === 404 && errorBodyCode(answer.body) === null) return [];
-  return parseSettings(answer, modelProviderKeysSchema).modelProviderKeys.flatMap(
-    (row) => {
-      const parsed = modelProviderKeyRowSchema.safeParse(row);
-      return parsed.success && parsed.data.state === "live"
-        ? [
-            {
-              harnessId: parsed.data.harnessId,
-              modelProviderId: parsed.data.modelProviderId,
-            },
-          ]
-        : [];
-    },
-  );
+  return parseSettings(
+    answer,
+    modelProviderKeysSchema,
+  ).modelProviderKeys.flatMap((row) => {
+    const parsed = modelProviderKeyRowSchema.safeParse(row);
+    return parsed.success && parsed.data.state === "live"
+      ? [
+          {
+            harnessId: parsed.data.harnessId,
+            modelProviderId: parsed.data.modelProviderId,
+          },
+        ]
+      : [];
+  });
 }
 
 export interface ModelProviderKeyAddress {
@@ -85,7 +86,9 @@ export async function changeModelProviderKey(
     cloud,
     change.action === "set" ? "PUT" : "DELETE",
     path,
-    change.action === "set" ? { key: change.apiKey, onlyIfAbsent: false } : null,
+    change.action === "set"
+      ? { key: change.apiKey, onlyIfAbsent: false }
+      : null,
   );
   if (answer.status === 403) return { outcome: "forbidden" };
   if (!isSuccess(answer)) throw settingsRefusal(answer);

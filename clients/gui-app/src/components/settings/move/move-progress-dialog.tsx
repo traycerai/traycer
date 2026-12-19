@@ -288,7 +288,7 @@ function MoveProgressDialogBody(props: {
     finished: moved,
     allApplied,
     owedCounts: owedMoveCounts(state, data),
-    stillOnOwnSettings: !onDestination && destinationKind !== "local",
+    statusReadFailed: status.isError,
     away,
     cantReach,
     client,
@@ -803,8 +803,7 @@ function moveDialogView(input: {
   readonly allApplied: number | null;
   /** The count of a move that still owes uploads; null while it owes none. */
   readonly owedCounts: MovingCounts | null;
-  /** Whether the stopped move says the computer is still on its own settings. */
-  readonly stillOnOwnSettings: boolean;
+  readonly statusReadFailed: boolean;
   readonly away: MoveAway | null;
   /** A committed move's can't-reach line while the computer cannot be read. */
   readonly cantReach: string | null;
@@ -827,6 +826,12 @@ function moveDialogView(input: {
   if (away !== null) {
     return <MoveAwayView hostName={target.hostName} away={away} />;
   }
+  const stillOnOwnSettings =
+    destinationKind !== "local" &&
+    !input.statusReadFailed &&
+    input.cantReach === null &&
+    input.lineProps !== null &&
+    localRowCohort(input.lineProps.status).kind === "local";
   if (state?.kind === "move_stopped") {
     return (
       <MoveStoppedView
@@ -834,7 +839,7 @@ function moveDialogView(input: {
         hostName={target.hostName}
         destinationLabel={destinationLabel}
         text={moveStoppedText(state.reason, state.left)}
-        stillOnOwnSettings={input.stillOnOwnSettings}
+        stillOnOwnSettings={stillOnOwnSettings}
         cantReach={input.cantReach}
         client={input.client}
         lineProps={input.lineProps}
@@ -846,6 +851,7 @@ function moveDialogView(input: {
       hostName={target.hostName}
       destinationLabel={destinationLabel}
       destinationKind={destinationKind}
+      stillOnOwnSettings={stillOnOwnSettings}
       counts={input.owedCounts}
       cantReach={input.cantReach}
       lineProps={input.lineProps}
@@ -966,6 +972,7 @@ function MovingView(props: {
   readonly hostName: string;
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
+  readonly stillOnOwnSettings: boolean;
   readonly counts: MovingCounts | null;
   readonly cantReach: string | null;
   readonly lineProps: OverviewCardLineProps | null;
@@ -987,11 +994,11 @@ function MovingView(props: {
       )}
       <UpdateProgressBar percent={null} label={title} className={undefined} />
       <CantReachLine text={props.cantReach} />
-      {props.destinationKind === "local" ? null : (
+      {props.stillOnOwnSettings ? (
         <DialogDescription>
           This computer keeps its own settings until the move finishes.
         </DialogDescription>
-      )}
+      ) : null}
       <DialogFooter>
         {props.lineProps === null ? null : (
           <OverviewCardDetailsLine {...props.lineProps} />

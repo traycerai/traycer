@@ -1161,9 +1161,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
     }
     const row = items.data?.find(
       (item) =>
-        item.kind === "env_override" &&
-        item.key === key &&
-        isAllOs(item.os),
+        item.kind === "env_override" && item.key === key && isAllOs(item.os),
     );
     submitted.set(value);
     put.mutate(

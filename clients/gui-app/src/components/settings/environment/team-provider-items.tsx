@@ -6,6 +6,7 @@ import { ProviderRowDetails } from "@/components/settings/details/provider-row-d
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import {
   ProviderPackVersionManagerPanel,
+  type EnvironmentPackAction,
   type EnvironmentPackPinSelection,
 } from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { useProviderPackVersionManagerSupport } from "@/components/settings/panels/provider-pack-version-manager-capability";
@@ -16,6 +17,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { Switch } from "@/components/ui/switch";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
@@ -174,6 +176,7 @@ function VersionMenuTrigger(props: {
   readonly environmentPin: EnvironmentPackPinSelection;
 }): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const insets = useSafeAreaCollisionPadding();
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
   );
@@ -203,7 +206,16 @@ function VersionMenuTrigger(props: {
         align="end"
         container={dialogContainer ?? undefined}
         collisionBoundary={dialogContainer ?? undefined}
-        collisionPadding={8}
+        collisionPadding={
+          dialogContainer === null
+            ? {
+                top: Math.max(8, insets.top),
+                right: Math.max(8, insets.right),
+                bottom: Math.max(8, insets.bottom),
+                left: Math.max(8, insets.left),
+              }
+            : 8
+        }
         className="flex max-h-[min(var(--radix-popover-content-available-height,70vh),70vh,32rem)] w-[min(90vw,26rem)] flex-col overflow-hidden"
       >
         {props.data.kind === "unavailable" ? (
@@ -326,7 +338,7 @@ export function TeamPackItem(props: {
   const canEdit = useCanEditConfiguration();
   const mayWrite = useCanEditConfigurationNow();
   const { put } = useConfigurationItemMutations();
-  const slot = useWriteSlot<"updates">();
+  const slot = useWriteSlot<EnvironmentPackAction>();
   const saved = readPackPolicy(props.item);
   const [accepted, setAccepted] = useState(() => ({
     value: saved,
@@ -342,8 +354,11 @@ export function TeamPackItem(props: {
   // the stored pin with the new autoDownload. Choosing a version sends the
   // stored autoDownload with the new pin. The viewed computer supplies only
   // the list of versions.
-  const writePack = (sent: PackPolicyValue): void => {
-    const release = slot.take("updates");
+  const writePack = (
+    action: EnvironmentPackAction,
+    sent: PackPolicyValue,
+  ): void => {
+    const release = slot.take(action);
     if (release === null) return;
     if (!mayWrite() || source.kind !== "pool") {
       release();
@@ -380,10 +395,13 @@ export function TeamPackItem(props: {
     })();
   };
   const writeUpdates = (autoDownload: boolean): void => {
-    writePack({ pinnedVersion: stored.pinnedVersion, autoDownload });
+    writePack("updates", { pinnedVersion: stored.pinnedVersion, autoDownload });
   };
   const writePin = (pinnedVersion: string | null): void => {
-    writePack({ pinnedVersion, autoDownload: stored.autoDownload });
+    writePack(pinnedVersion === null ? "clear" : `pin:${pinnedVersion}`, {
+      pinnedVersion,
+      autoDownload: stored.autoDownload,
+    });
   };
 
   return (
@@ -397,7 +415,7 @@ export function TeamPackItem(props: {
         environmentPin={{
           pinnedVersion: stored.pinnedVersion,
           onSelectVersion: writePin,
-          pending,
+          pending: slot.holder,
         }}
       />
       <PackUpdatesGroup

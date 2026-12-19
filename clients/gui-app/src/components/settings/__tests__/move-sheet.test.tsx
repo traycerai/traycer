@@ -862,6 +862,7 @@ describe("<MoveSheet />", () => {
         state: "running",
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
+        target: { kind: "personal" },
       },
     });
     mount({ plans: [FIRST_PLAN] });

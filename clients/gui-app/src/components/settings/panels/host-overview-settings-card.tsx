@@ -380,15 +380,13 @@ function useCardGive(card: {
   const status = card.owner?.kind === "team" ? null : card.status;
   const shown = statusGive(status);
   const teamLabel = useListedTeamLabel(shown?.environmentId ?? null);
-  const give =
-    shown !== null && teamLabel !== null
-      ? { kind: shown.kind, teamLabel }
-      : null;
-  const giving = give?.kind === "giving";
+  const giving = shown?.kind === "giving";
   return {
-    givingLine: giving ? givingComputerLine(give.teamLabel) : null,
+    givingLine: giving ? givingComputerLine(teamLabel ?? "a team") : null,
     notFinishedLine:
-      give === null || giving ? null : giveNotFinishedLine(give.teamLabel),
+      shown?.kind === "not_finished" && teamLabel !== null
+        ? giveNotFinishedLine(teamLabel)
+        : null,
     held: giving || (status !== null && moveAttemptUnderWay(status)),
   };
 }

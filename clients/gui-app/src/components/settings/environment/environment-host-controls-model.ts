@@ -407,12 +407,15 @@ export function resolveConnectorRowProviderId(
 }
 
 function hostStatusLabel(args: {
+  readonly os: HostOs | null;
   readonly isThisComputer: boolean;
   readonly kind: "computer" | "sandbox";
   readonly reachable: boolean;
   readonly sandboxState: string | null;
 }): string {
-  if (args.isThisComputer) return "This Mac";
+  if (args.isThisComputer) {
+    return args.os === "macos" ? "This Mac" : "This computer";
+  }
   if (args.kind === "sandbox") {
     if (args.sandboxState === null || args.sandboxState === "awake") return "";
     return (
@@ -551,13 +554,15 @@ function buildOverrideHostEntries(args: {
             recordById: byId,
           });
     const kind = host.kind === "sandbox" ? "sandbox" : "computer";
+    const os = hostOsOfPlatform(record?.hostPlatform ?? null);
     return {
       hostId: host.hostId,
       ...identity,
       kind,
       isThisComputer: host.isThisComputer,
-      os: hostOsOfPlatform(record?.hostPlatform ?? null),
+      os,
       statusLabel: hostStatusLabel({
+        os,
         isThisComputer: host.isThisComputer,
         kind,
         reachable: record?.reachable ?? false,

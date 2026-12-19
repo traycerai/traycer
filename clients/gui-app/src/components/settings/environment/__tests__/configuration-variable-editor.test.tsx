@@ -1299,7 +1299,9 @@ describe("Variables and shells service variables", () => {
     expect(name).toHaveProperty("disabled", true);
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
 
-    await userEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
     const draftName = screen.getByRole("textbox", {
       name: "New variable name",
     });

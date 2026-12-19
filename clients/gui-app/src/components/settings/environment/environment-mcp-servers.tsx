@@ -2045,7 +2045,7 @@ function connectorDisplayName(server: EnvironmentMcpServer): string {
 }
 
 function buildToolBackedConnectorNames(
-  listed: readonly EnvironmentMcpServer[],
+  listed: readonly ConfigurationConnectorServer[],
   services: readonly EnvironmentConnectorSummary[],
   servicesUnavailable: boolean,
 ): ReadonlyMap<string, string> {

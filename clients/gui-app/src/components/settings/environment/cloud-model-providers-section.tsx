@@ -14,7 +14,6 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ListFilter, Search } from "lucide-react";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { ModelProviderAuthResult } from "@traycer/protocol/host/provider-native-schemas";
@@ -72,6 +71,7 @@ import {
   readModelProviderHidden,
   usePutProviderEnvironmentItemMutation,
 } from "@/hooks/environment/use-provider-environment-items";
+import { useHostMutation } from "@/hooks/host/use-host-query";
 import { invalidateAfterModelProviderMutation } from "@/hooks/providers/model-provider-invalidations";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
@@ -79,6 +79,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { redactLogText } from "@/lib/logger";
 import { modelProviderAuthErrorMessage } from "@/lib/providers/model-provider-error-copy";
+import { providersMutationKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { useCanEditConfigurationNow } from "./configuration-source";
@@ -801,150 +802,103 @@ function isNativeModelProviderRemovableNow(
   return confirmed !== null && confirmed.canDisconnect;
 }
 
-function useNativeModelProviderRemove(args: {
-  readonly providerId: ProviderId;
-  readonly harnessId: string;
-  readonly canEdit: boolean;
-  readonly sharedKeysReady: boolean;
-  readonly keysQueryKey: QueryKey;
-  readonly renderedKeysData: readonly ModelProviderKeyRead[] | undefined;
-  readonly renderedDataUpdatedAt: number;
-  readonly mode: CloudModelProvidersMode;
-  readonly connectedKeyIds: ReadonlySet<string>;
-  readonly nativeById: ReadonlyMap<string, HostNativeModelProvider>;
-}) {
-  const {
-    providerId,
-    harnessId,
-    canEdit,
-    sharedKeysReady,
-    keysQueryKey,
-    renderedKeysData,
-    renderedDataUpdatedAt,
-    mode,
-    connectedKeyIds,
-    nativeById,
-  } = args;
+function useNativeModelProviderRemove(
+  args: NativeModelProviderRemoveGate & { readonly providerId: ProviderId },
+) {
+  const { mode, providerId } = args;
   const queryClient = useQueryClient();
   const [nativeRemoveTarget, setNativeRemoveTarget] =
     useState<HostNativeModelProvider | null>(null);
-  const [nativeRemovingId, setNativeRemovingId] = useState<string | null>(null);
   const [nativeRowError, setNativeRowError] = useState<NativeRowError | null>(
     null,
   );
   const nativeRemoveInFlightRef = useRef(false);
 
-  const liveGateRef = useRef<NativeModelProviderRemoveGate>({
-    harnessId,
-    canEdit,
-    sharedKeysReady,
-    keysQueryKey,
-    renderedKeysData,
-    renderedDataUpdatedAt,
-    mode,
-    connectedKeyIds,
-    nativeById,
-  });
+  const liveGateRef = useRef<NativeModelProviderRemoveGate>(args);
   useLayoutEffect(() => {
-    liveGateRef.current = {
-      harnessId,
-      canEdit,
-      sharedKeysReady,
-      keysQueryKey,
-      renderedKeysData,
-      renderedDataUpdatedAt,
-      mode,
-      connectedKeyIds,
-      nativeById,
-    };
+    liveGateRef.current = args;
     return () => {
-      liveGateRef.current = {
-        harnessId,
-        canEdit: false,
-        sharedKeysReady: false,
-        keysQueryKey,
-        renderedKeysData: undefined,
-        renderedDataUpdatedAt: 0,
-        mode,
-        connectedKeyIds,
-        nativeById,
-      };
+      liveGateRef.current = { ...args, canEdit: false };
     };
+  });
+
+  const client = mode.kind === "host" ? mode.liveClient : null;
+  const canRemove = (id: string): boolean => {
+    const gate = liveGateRef.current;
+    return (
+      isNativeModelProviderRemovableNow(gate, id) &&
+      areSharedKeysSettledWithoutId({
+        queryClient,
+        keysQueryKey: gate.keysQueryKey,
+        renderedKeysData: gate.renderedKeysData,
+        renderedDataUpdatedAt: gate.renderedDataUpdatedAt,
+        harnessId: gate.harnessId,
+        modelProviderId: id,
+      })
+    );
+  };
+  const remove = useHostMutation<
+    HostRpcRegistry,
+    "providers.modelProviderAuth",
+    { readonly hostId: string | null },
+    HostNativeModelProvider
+  >({
+    // The press captures the client. Eligibility can still change before dispatch.
+    client: (target) => (canRemove(target.id) ? client : null),
+    method: "providers.modelProviderAuth",
+    mapVariables: (target) => ({
+      providerId,
+      action: { action: "disconnect", modelProviderId: target.id },
+    }),
+    options: {
+      mutationKey: providersMutationKeys.modelProviderAuth(),
+      onMutate: () => ({
+        hostId:
+          client?.getActiveHostId() ??
+          (mode.kind === "host" ? mode.hostId : null),
+      }),
+      onSuccess: async (data, target, context) => {
+        if (data.result.kind === "done" || target.configDeclaredCustom) {
+          await invalidateAfterModelProviderMutation({
+            queryClient,
+            hostId: context.hostId,
+            providerId,
+          });
+        }
+        setNativeRowError(nativeDisconnectRowError(target.id, data.result));
+      },
+      onError: (error) =>
+        toastFromHostError(error, "Couldn't remove model provider."),
+      onSettled: () => {
+        nativeRemoveInFlightRef.current = false;
+        setNativeRemoveTarget(null);
+      },
+    },
   });
 
   const confirmNativeRemove = (): void => {
     if (nativeRemoveTarget === null || nativeRemoveInFlightRef.current) {
       return;
     }
-    const gate = liveGateRef.current;
-    const keysSettledNow = areSharedKeysSettledWithoutId({
-      queryClient,
-      keysQueryKey: gate.keysQueryKey,
-      renderedKeysData: gate.renderedKeysData,
-      renderedDataUpdatedAt: gate.renderedDataUpdatedAt,
-      harnessId: gate.harnessId,
-      modelProviderId: nativeRemoveTarget.id,
-    });
-    if (
-      !keysSettledNow ||
-      !isNativeModelProviderRemovableNow(gate, nativeRemoveTarget.id) ||
-      gate.mode.kind !== "host" ||
-      gate.mode.liveClient === null
-    ) {
+    if (!canRemove(nativeRemoveTarget.id)) {
       setNativeRemoveTarget(null);
       return;
     }
-    const client = gate.mode.liveClient;
-    const target = nativeRemoveTarget;
-    const targetHostId = client.getActiveHostId() ?? gate.mode.hostId;
     nativeRemoveInFlightRef.current = true;
-    setNativeRemovingId(target.id);
     setNativeRowError(null);
-    void client
-      .request("providers.modelProviderAuth", {
-        providerId,
-        action: { action: "disconnect", modelProviderId: target.id },
-      })
-      .then(async (data) => {
-        if (data.result.kind === "done" || target.configDeclaredCustom) {
-          await invalidateAfterModelProviderMutation({
-            queryClient,
-            hostId: targetHostId,
-            providerId,
-          });
-        }
-        setNativeRowError(nativeDisconnectRowError(target.id, data.result));
-      })
-      .catch((error: HostRpcError) => {
-        toastFromHostError(error, "Couldn't remove model provider.");
-      })
-      .finally(() => {
-        nativeRemoveInFlightRef.current = false;
-        setNativeRemovingId(null);
-        setNativeRemoveTarget(null);
-      });
+    remove.mutate(nativeRemoveTarget);
   };
 
-  const currentGate: NativeModelProviderRemoveGate = {
-    harnessId,
-    canEdit,
-    sharedKeysReady,
-    keysQueryKey,
-    renderedKeysData,
-    renderedDataUpdatedAt,
-    mode,
-    connectedKeyIds,
-    nativeById,
-  };
-  const activeDialogTarget =
+  if (
     nativeRemoveTarget !== null &&
-    isNativeModelProviderRemovableNow(currentGate, nativeRemoveTarget.id)
-      ? nativeRemoveTarget
-      : null;
+    !isNativeModelProviderRemovableNow(args, nativeRemoveTarget.id)
+  ) {
+    setNativeRemoveTarget(null);
+  }
 
   return {
-    activeDialogTarget,
-    nativeRemovingId,
+    activeDialogTarget: nativeRemoveTarget,
+    nativeRemovingId: remove.isPending ? remove.variables.id : null,
     nativeRowError,
     setNativeRowError,
     setNativeRemoveTarget,
@@ -1077,6 +1031,16 @@ export function CloudModelProvidersSection(props: {
     [harnessId, keysQuery.data],
   );
 
+  if (
+    connectingId !== null &&
+    (!canEdit ||
+      mode.kind !== "environment" ||
+      connectedKeyIds.has(connectingId))
+  ) {
+    setConnectingId(null);
+    setKeyDraft("");
+  }
+
   const hostOverrideByKey = useMemo(() => {
     const map = new Map<string, HostOverrideRow>();
     if (mode.kind !== "host") return map;
@@ -1140,12 +1104,13 @@ export function CloudModelProvidersSection(props: {
 
   const showConnected = filter !== "available" && connected.length > 0;
   const showAvailable = filter !== "connected" && available.length > 0;
-  const pending =
-    createKeyMutation.isPending ||
-    keyMutation.isPending ||
-    putEnv.isPending ||
-    putHost.isPending ||
-    deleteHost.isPending;
+  const pending = [
+    createKeyMutation,
+    keyMutation,
+    putEnv,
+    putHost,
+    deleteHost,
+  ].some((write) => write.isPending);
 
   const saveApiKey = (modelProviderId: string): void => {
     const trimmed = keyDraft.trim();
@@ -1296,10 +1261,6 @@ export function CloudModelProvidersSection(props: {
                 onToggleVisibility={toggleVisibility}
                 onDisconnect={(id) => {
                   setKeyWriteIssue(null);
-                  if (connectingId === id) {
-                    setConnectingId(null);
-                    setKeyDraft("");
-                  }
                   keyMutation.mutate({
                     address: { environmentId, harnessId, modelProviderId: id },
                     change: { action: "clear" },

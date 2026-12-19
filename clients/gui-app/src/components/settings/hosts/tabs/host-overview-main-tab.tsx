@@ -373,7 +373,9 @@ function HostOverviewDiffersSection(props: {
       return;
     }
     selectTab(entry.tab);
-    useHostsPageStore.setState({ focusKey: entry.key });
+    useHostsPageStore.setState({
+      focusKey: entry.kind === "shell" ? "control:shell" : entry.key,
+    });
   };
 
   return (

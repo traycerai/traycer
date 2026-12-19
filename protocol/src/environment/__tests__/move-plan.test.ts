@@ -1748,6 +1748,173 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
 });
 
 describe("computeMovePlan — suppression, xmprov reconciliation, and determinism", () => {
+  it("distinguishes one shell argument containing a space from two arguments", () => {
+    const destination = makeCloudSnapshot({
+      items: [
+        {
+          kind: "shell",
+          key: "shell",
+          os: "linux",
+          value: { path: "/bin/test-shell", args: ["a", "b"] },
+        },
+      ],
+    });
+    const changed = parsePlan(
+      computeMovePlan(
+        makeDeclarative({ shell: { path: "/bin/test-shell", args: ["a b"] } }),
+        destination,
+        makeContext({}),
+      ),
+    ).rows.filter((row) => row.settingKind === "shell");
+    expect(changed).toMatchObject([
+      {
+        category: "replaced",
+        key: "shell",
+        before: '/bin/test-shell "a b"',
+        after: "/bin/test-shell a b",
+      },
+    ]);
+    const equal = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          shell: { path: "/bin/test-shell", args: ["a", "b"] },
+        }),
+        destination,
+        makeContext({}),
+      ),
+    ).rows.filter((row) => row.settingKind === "shell");
+    expect(equal).toMatchObject([{ category: "same", key: "shell" }]);
+  });
+
+  it("uses destination enablement for all-off connector and mixed skill gains", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          providerEnabled: { claude: false, antigravity: false },
+        }),
+        makeCloudSnapshot({
+          skills: [{ skillKey: "builtin:mixed-skill", name: "Mixed Skill" }],
+          items: [
+            {
+              kind: "mcp_server",
+              key: "all-off-connector",
+              os: "any",
+              value: {
+                transport: "stdio",
+                command: "connector",
+                offFor: ["claude", "codex"],
+              },
+            },
+            {
+              kind: "skill_provider_toggle",
+              key: "claude:builtin:mixed-skill",
+              os: "any",
+              value: { enabled: false },
+            },
+            {
+              kind: "provider_enabled",
+              key: "claude",
+              os: "any",
+              value: { enabled: true },
+            },
+          ],
+        }),
+        makeContext({}),
+      ),
+    );
+
+    expect(
+      plan.rows.filter(
+        (row) => row.settingKind === "connector" || row.settingKind === "skill",
+      ),
+    ).toMatchObject([
+      {
+        category: "gain",
+        key: "conn:all-off-connector",
+        keys: [
+          "conn:claude::all-off-connector",
+          "conn:codex::all-off-connector",
+        ],
+        after: "Off",
+      },
+      {
+        category: "gain",
+        key: "skill:builtin:mixed-skill",
+        after: "Off for Claude Code",
+      },
+    ]);
+  });
+
+  it("groups unchanged mixed connector and skill states regardless of first harness state", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          providerEnabled: { antigravity: false },
+          mcpServers: [
+            {
+              scope: "environment",
+              name: "grouped-connector",
+              transport: "stdio",
+              command: "connector",
+              enabledByHarness: { claude: true, codex: false },
+            },
+          ],
+          skills: [
+            {
+              scope: "environment",
+              skillKey: "builtin:grouped-skill",
+              name: "Grouped Skill",
+              enabledByHarness: { claude: false, codex: true },
+            },
+          ],
+        }),
+        makeCloudSnapshot({
+          skills: [
+            { skillKey: "builtin:grouped-skill", name: "Grouped Skill" },
+          ],
+          items: [
+            {
+              kind: "mcp_server",
+              key: "grouped-connector",
+              os: "any",
+              value: {
+                transport: "stdio",
+                command: "connector",
+                args: [],
+                offFor: ["codex"],
+              },
+            },
+            {
+              kind: "skill_provider_toggle",
+              key: "claude:builtin:grouped-skill",
+              os: "any",
+              value: { enabled: false },
+            },
+          ],
+        }),
+        makeContext({}),
+      ),
+    );
+    expect(
+      plan.rows.filter(
+        (row) => row.settingKind === "connector" || row.settingKind === "skill",
+      ),
+    ).toMatchObject([
+      {
+        category: "same",
+        key: "conn:grouped-connector",
+        before: "Off for Codex",
+        after: "Off for Codex",
+      },
+      {
+        category: "same",
+        key: "skill:builtin:grouped-skill",
+        before: "Off for Claude Code",
+        after: "Off for Claude Code",
+      },
+    ]);
+  });
+
   it("suppresses all child rows and operations for a destination-disabled provider, including xconn, xskill, xmprov, and shared conn/skill harness keys", () => {
     const source = makeDeclarative({
       providerAccounts: [

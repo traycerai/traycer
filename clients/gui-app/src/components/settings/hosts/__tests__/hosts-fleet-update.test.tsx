@@ -6,10 +6,17 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
 import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  formatBatchUpdateHeaderSummary,
+  type HostBatchUpdateReceipt,
+  type HostBatchUpdateTarget,
+} from "@/components/settings/hosts/hosts-batch-update";
+import {
+  UNKNOWN_FLEET_UPDATE_VIEW,
+  type FleetUpdateView,
+} from "@/lib/host/fleet-update/fleet-update-view";
 import {
   hostPolicyWritable,
   resolveHostPolicyWriteRoute,
@@ -18,7 +25,6 @@ import { HostsBatchUpdateDialog } from "@/components/settings/hosts/hosts-batch-
 import {
   buildHostsPageRows,
   computeHostUpdateEligibility,
-  type HostListRowItem,
 } from "@/components/settings/hosts/hosts-page-model";
 
 function record(input: {
@@ -46,13 +52,6 @@ function record(input: {
     sandboxState: input.sandboxState,
     updatesExternallyManaged: input.updatesExternallyManaged,
   };
-}
-
-function renderDialog(node: ReactNode): void {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 
 describe("Update N hosts", () => {
@@ -194,12 +193,50 @@ describe("Update N hosts", () => {
     expect(known?.policyRoute).toEqual({ kind: "registry" });
   });
 
-  it("confirms only the registry and sandbox rows named when the dialog opened", async () => {
+  it("keeps already-running attempts busy until a matching fresh update view confirms progress", () => {
+    const receipt: HostBatchUpdateReceipt = {
+      targetVersion: "2.0.0",
+      results: [
+        {
+          hostId: "computer-1",
+          hostName: "computer-1",
+          targetVersion: "2.0.0",
+          state: { kind: "already-updating" },
+        },
+      ],
+    };
+    const summarize = (view: FleetUpdateView): string =>
+      formatBatchUpdateHeaderSummary({
+        receipt,
+        rowsById: new Map(),
+        updateViewForHost: () => view,
+      }).text;
+
+    expect(summarize(UNKNOWN_FLEET_UPDATE_VIEW)).toBe("1 busy");
+    expect(
+      summarize({
+        ...UNKNOWN_FLEET_UPDATE_VIEW,
+        kind: "downloading",
+        targetVersion: "3.0.0",
+        qualified: false,
+      }),
+    ).toBe("1 busy");
+    expect(
+      summarize({
+        ...UNKNOWN_FLEET_UPDATE_VIEW,
+        kind: "downloading",
+        targetVersion: "2.0.0",
+        qualified: false,
+      }),
+    ).toBe("1 updating");
+  });
+
+  it("confirms only the writable hosts and versions shown at open, including the fallback", async () => {
     const listed = sandboxSummaryFixture({
       id: "sbx-listed",
       hostId: "sandbox-listed",
       displayName: "sandbox-listed",
-      state: "awake",
+      state: "stopping",
     });
     const built = buildHostsPageRows({
       isTeamEnvironment: true,
@@ -252,18 +289,17 @@ describe("Update N hosts", () => {
     expect(allowed?.canUpdate).toBe(true);
     expect(denied?.canUpdate).toBe(false);
 
-    const targets = [computer, allowed, denied].flatMap((host) =>
-      host === undefined ? [] : [host],
-    );
-    let resolveConfirm: (() => void) | null = null;
+    const targets = built.envHosts.map((host) => ({
+      ...host,
+      latestAvailableVersion: host.kind === "computer" ? "2.0.0" : null,
+    }));
+    const submission = Promise.withResolvers<void>();
     const onConfirm = vi.fn(
-      (_confirmed: readonly HostListRowItem[]) =>
-        new Promise<void>((resolve) => {
-          resolveConfirm = resolve;
-        }),
+      (_confirmed: readonly HostBatchUpdateTarget[], _fallback: string) =>
+        submission.promise,
     );
     const onOpenChange = vi.fn();
-    renderDialog(
+    const view = render(
       <HostsBatchUpdateDialog
         open
         targets={targets}
@@ -273,29 +309,44 @@ describe("Update N hosts", () => {
         onConfirm={onConfirm}
       />,
     );
-    const list = screen.getByTestId("hosts-batch-update-targets");
-    expect(list.textContent).toContain("computer-1");
-    expect(list.textContent).toContain("sandbox-listed");
-    expect(list.textContent).not.toContain("sandbox-denied");
+    view.rerender(
+      <HostsBatchUpdateDialog
+        open
+        targets={[]}
+        targetVersion="10.0.0"
+        canEdit
+        onOpenChange={onOpenChange}
+        onConfirm={onConfirm}
+      />,
+    );
     expect(
-      screen.getByTestId("hosts-batch-update-dialog").textContent,
-    ).toContain("Update 2 hosts to Traycer 9.4.0");
+      screen.getByRole("heading", { name: "Update 2 hosts" }),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("listitem").map((row) => row.textContent),
+    ).toEqual([
+      "computer-1Traycer 1.0.0 → 2.0.0",
+      "sandbox-listedTraycer 1.0.0 → 9.4.0 · Stopping",
+    ]);
 
     const confirm = screen.getByTestId("hosts-batch-update-confirm");
-    await act(() => {
+    act(() => {
       fireEvent.click(confirm);
       fireEvent.click(confirm);
-      return Promise.resolve();
     });
     expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(confirm instanceof HTMLButtonElement && confirm.disabled).toBe(true);
     const confirmed = onConfirm.mock.calls[0]?.[0] ?? [];
-    expect(confirmed.map((host) => host.hostId)).toEqual([
-      "computer-1",
-      "sandbox-listed",
+    expect(
+      confirmed.map(({ hostId, targetVersion }) => [hostId, targetVersion]),
+    ).toEqual([
+      ["computer-1", "2.0.0"],
+      ["sandbox-listed", "9.4.0"],
     ]);
-    await act(() => {
-      resolveConfirm?.();
-      return Promise.resolve();
+    expect(onConfirm.mock.calls[0]?.[1]).toBe("9.4.0");
+    await act(async () => {
+      submission.resolve();
+      await submission.promise;
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));

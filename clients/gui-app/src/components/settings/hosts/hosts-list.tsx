@@ -1,5 +1,5 @@
 import "@/components/settings/environment/host-overrides.css";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
@@ -17,6 +17,7 @@ import type {
   HostsVirtualItem,
 } from "@/components/settings/hosts/hosts-page-model";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
@@ -45,36 +46,18 @@ export interface HostsListPaneProps {
 
 export function HostsListPane(props: HostsListPaneProps): ReactNode {
   const { presentation } = props;
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-
-  const hostIndexById = useMemo(() => {
-    const map = new Map<string, number>();
-    presentation.virtualItems.forEach((item, index) => {
-      if (item.kind === "host") {
-        map.set(item.host.hostId, index);
-      }
-    });
-    return map;
-  }, [presentation.virtualItems]);
-
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer({
-    count: presentation.virtualItems.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT_ESTIMATE_PX,
-    overscan: VIRTUAL_OVERSCAN,
-    // Seed an initial rect so unit/jsdom tests with 0px layout containers still
-    // render the visible window and exercise real virtualizer rows & scrollToIndex.
-    initialRect: { width: 280, height: 640 },
-  });
-
-  useEffect(() => {
-    if (props.reveal === null) return;
-    const index = hostIndexById.get(props.reveal.hostId);
-    if (index === undefined) return;
-    virtualizer.scrollToIndex(index, { align: "auto" });
-  }, [hostIndexById, props.reveal, virtualizer]);
-
+  const segments = [
+    {
+      value: "computers",
+      label: "Computers",
+      count: presentation.computersCount,
+    },
+    {
+      value: "sandboxes",
+      label: "Sandboxes",
+      count: presentation.sandboxesCount,
+    },
+  ] as const;
   const showTopControls =
     presentation.searchVisible || presentation.differsButtonVisible;
 
@@ -86,7 +69,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       {showTopControls ? (
         <div className="flex shrink-0 items-center gap-1.5">
           {presentation.searchVisible ? (
-            <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+            <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
               <Search
                 className="size-3.5 shrink-0 text-muted-foreground"
                 aria-hidden
@@ -112,7 +95,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                   <X className="size-3" aria-hidden />
                 </button>
               ) : null}
-            </label>
+            </div>
           ) : null}
           {presentation.differsButtonVisible ? (
             <button
@@ -141,89 +124,120 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       ) : null}
 
       {presentation.segmentToggleVisible ? (
-        <div
-          role="tablist"
-          aria-label="Host kinds"
-          data-testid="hosts-segment-toggle"
-          className="grid shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-border/60 bg-foreground/5 p-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={props.listSegment === "computers"}
-            data-testid="hosts-segment-computers"
-            onClick={() => props.onSelectListSegment("computers")}
-            className={cn(
-              "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-              props.listSegment === "computers"
-                ? "bg-foreground/10 text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>Computers</span>
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none tabular-nums">
-              {presentation.computersCount}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={props.listSegment === "sandboxes"}
-            data-testid="hosts-segment-sandboxes"
-            onClick={() => props.onSelectListSegment("sandboxes")}
-            className={cn(
-              "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-              props.listSegment === "sandboxes"
-                ? "bg-foreground/10 text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>Sandboxes</span>
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none tabular-nums">
-              {presentation.sandboxesCount}
-            </span>
-          </button>
-        </div>
-      ) : null}
-
-      <div
-        ref={scrollRef}
-        data-testid="hosts-virtual-scroll"
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        <div
-          className="relative w-full"
-          style={{
-            height: `${virtualizer.getTotalSize()}px`,
+        <Tabs
+          value={props.listSegment}
+          onValueChange={(segment) => {
+            if (segment === "computers" || segment === "sandboxes") {
+              props.onSelectListSegment(segment);
+            }
           }}
+          className="min-h-0 flex-1 gap-1.5"
         >
-          {virtualizer.getVirtualItems().map((virtualRow) => {
-            const entry = presentation.virtualItems[virtualRow.index];
-            return (
-              <div
-                key={entry.key}
-                data-index={virtualRow.index}
-                ref={virtualizer.measureElement}
-                className="absolute top-0 left-0 w-full"
-                style={{
-                  transform: `translateY(${virtualRow.start}px)`,
-                }}
+          <TabsList
+            aria-label="Host kinds"
+            data-testid="hosts-segment-toggle"
+            size="sm"
+            className="w-full shrink-0"
+          >
+            {segments.map(({ value, label, count }) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                data-testid={`hosts-segment-${value}`}
+                className="min-w-0"
               >
-                <HostsVirtualRowView
-                  item={entry}
-                  selectedHostId={props.selectedHostId}
-                  canEdit={props.canEdit}
-                  onClearHostFilter={props.onClearHostFilter}
-                  onSelectHost={props.onSelectHost}
-                  onExpandSuspended={props.onExpandSuspended}
-                  onShowMoreOffline={props.onShowMoreOffline}
-                  onShowLocalOffline={props.onShowLocalOffline}
-                  onOpenRemoveOffline={props.onOpenRemoveOffline}
-                />
-              </div>
-            );
-          })}
-        </div>
+                <span className="truncate">{label}</span>
+                <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none tabular-nums">
+                  {count}
+                </span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {segments.map(({ value }) => (
+            <TabsContent
+              key={value}
+              value={value}
+              className="flex min-h-0 flex-col"
+            >
+              {props.listSegment === value ? (
+                <HostsVirtualList {...props} />
+              ) : null}
+            </TabsContent>
+          ))}
+        </Tabs>
+      ) : (
+        <HostsVirtualList {...props} />
+      )}
+    </div>
+  );
+}
+
+function HostsVirtualList(props: HostsListPaneProps): ReactNode {
+  const { presentation, reveal } = props;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrolledReveal = useRef<HostsListPaneProps["reveal"]>(null);
+
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: presentation.virtualItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT_ESTIMATE_PX,
+    overscan: VIRTUAL_OVERSCAN,
+    // Seed an initial rect so unit/jsdom tests with 0px layout containers still
+    // render the visible window and exercise real virtualizer rows & scrollToIndex.
+    initialRect: { width: 280, height: 640 },
+  });
+
+  useEffect(() => {
+    // The page keeps the request while filtered so it can open the right bucket on clear.
+    if (reveal === null) return;
+    if (presentation.isFiltered && reveal === scrolledReveal.current) return;
+    const index = presentation.virtualItems.findIndex(
+      (item) => item.kind === "host" && item.host.hostId === reveal.hostId,
+    );
+    if (index < 0) return;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+    scrolledReveal.current = reveal;
+  }, [presentation.isFiltered, presentation.virtualItems, reveal, virtualizer]);
+
+  return (
+    <div
+      ref={scrollRef}
+      data-testid="hosts-virtual-scroll"
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      <div
+        className="relative w-full"
+        style={{
+          height: `${virtualizer.getTotalSize()}px`,
+        }}
+      >
+        {virtualizer.getVirtualItems().map((virtualRow) => {
+          const entry = presentation.virtualItems[virtualRow.index];
+          return (
+            <div
+              key={entry.key}
+              data-index={virtualRow.index}
+              ref={virtualizer.measureElement}
+              className="absolute top-0 left-0 w-full"
+              style={{
+                transform: `translateY(${virtualRow.start}px)`,
+              }}
+            >
+              <HostsVirtualRowView
+                item={entry}
+                selectedHostId={props.selectedHostId}
+                canEdit={props.canEdit}
+                onClearHostFilter={props.onClearHostFilter}
+                onSelectHost={props.onSelectHost}
+                onExpandSuspended={props.onExpandSuspended}
+                onShowMoreOffline={props.onShowMoreOffline}
+                onShowLocalOffline={props.onShowLocalOffline}
+                onOpenRemoveOffline={props.onOpenRemoveOffline}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

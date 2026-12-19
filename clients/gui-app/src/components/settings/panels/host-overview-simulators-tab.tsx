@@ -17,7 +17,10 @@ import type {
 } from "@traycer/protocol/host/simulator/schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useLiveFlag,
+} from "@/components/settings/environment/configuration-source";
 import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -200,6 +203,7 @@ function SimulatorSettingsRows(props: {
       status.data !== undefined &&
       (switches.enabled || installed !== null) ? (
         <SimulatorToolsRow
+          canEdit={canEdit}
           remove={remove}
           status={status.data}
           switches={switches}
@@ -418,6 +422,7 @@ function platformSummary(
 }
 
 function SimulatorToolsRow(props: {
+  readonly canEdit: boolean;
   readonly remove: GatedSimulatorMutation<"simulator.removeTools">;
   readonly status: SimulatorStatusResponse;
   readonly switches: SimulatorSwitch;
@@ -428,6 +433,8 @@ function SimulatorToolsRow(props: {
   const installed = status.installed;
   const { remove } = props;
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const canEditNow = useLiveFlag(props.canEdit);
+  if (confirmingRemove && !props.canEdit) setConfirmingRemove(false);
   // Remove is offered only for bytes the switch no longer needs: off, with
   // the tools still in the host's store. On, and they are in use or about
   // to be; the host refuses either way, so the button is not drawn.
@@ -469,6 +476,7 @@ function SimulatorToolsRow(props: {
         isPending={remove.mutation.isPending}
         blockedReason={null}
         onConfirm={() => {
+          if (!canEditNow()) return;
           // The row's button carries the pending state; a refusal toasts
           // from the hook, and the status read is asked again either way.
           setConfirmingRemove(false);

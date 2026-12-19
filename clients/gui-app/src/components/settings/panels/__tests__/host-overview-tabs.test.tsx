@@ -612,6 +612,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -843,6 +844,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
           kind: "sandbox",
           sandbox: {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: sandboxSummaryFixture({ hostId: "host-a" }),
             ownerKind: "unknown",
@@ -938,6 +940,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -965,6 +968,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -2023,6 +2027,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
           },
           sandbox: {
             state,
+            registryState: state,
             frozen: false,
             teamOwned: false,
             ownerKind: "user",

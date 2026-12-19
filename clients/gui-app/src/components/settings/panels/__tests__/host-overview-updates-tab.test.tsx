@@ -407,6 +407,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         version: "1.5.0",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: true,
@@ -529,6 +530,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         version: "0.0.1",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: true,
@@ -1809,6 +1811,7 @@ async function renderHeldUpdatesTab(input: {
     sandbox: input.sandbox
       ? {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: false,

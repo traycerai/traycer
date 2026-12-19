@@ -1,0 +1,815 @@
+import "../../../../../__tests__/test-browser-apis";
+import { useState, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import type {
+  ProvidersDetectVersionResponse,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  hostOptionsFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
+import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
+import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { HostSaveFeedbackProvider } from "@/components/settings/hosts/tabs/providers/host-env-segment";
+import type { HostLiveReadiness } from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
+import {
+  HostsListNavigationContext,
+  type HostsListNavigation,
+} from "@/components/settings/hosts/hosts-list-navigation";
+import {
+  SaveAndNextQueueProvider,
+  type SaveAndNextArrival,
+  type SaveAndNextField,
+} from "@/components/settings/hosts/save-and-next";
+import {
+  negotiateMethodsOn,
+  providerState,
+  reachableHost,
+} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import {
+  admitCurrentUserToTeamWindow,
+  configurationItem,
+  mountSignedInTeamPage,
+  personalPoolSource,
+  poolSource,
+  requireTeamEnvironmentAuthnBinding,
+  requireTeamHostClient,
+  resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
+  teamPageSignedIn,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
+
+const HOST_ID = mockLocalHostEntry.hostId;
+const ALPHA_HOST_ID = "host-alpha";
+const PUT_PATH = `PUT /api/v3/environments/env-a/host-overrides/${HOST_ID}/cli_path`;
+const ENVIRONMENT_ID = "env-a";
+const PERSONAL_ENVIRONMENT_ID = "env-personal";
+const NEXT_HOST_ID = "host-offline";
+
+const queueHostMocks = vi.hoisted((): { hosts: HostScopeOption[] } => ({
+  hosts: [],
+}));
+
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () =>
+    hostOptionsFixture({ hosts: queueHostMocks.hosts, listsFailed: false }),
+}));
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: () => null,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+
+const OFFLINE_READINESS: HostLiveReadiness = {
+  liveReadable: false,
+  client: null,
+  isSandbox: false,
+  sandboxState: null,
+  offlineNote: "Host is offline. Live host settings load when online.",
+};
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => requireTeamHostClient(),
+  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
+}));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostClient: () => requireTeamHostClient(),
+  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
+}));
+
+function cliOverride(
+  path: string,
+  customPaths: readonly string[],
+  revision: string,
+): HostOverrideRow {
+  return {
+    hostId: HOST_ID,
+    kind: "cli_path",
+    key: "claude",
+    value: { selection: "custom", path, customPaths: [...customPaths] },
+    revision,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+}
+
+async function mountCli(
+  extra: MockHandlerMap<HostRpcRegistry>,
+): Promise<TeamPageHarness> {
+  const harness = mountSignedInTeamPage(poolSource("editor"), {
+    ...providerHandlers(() => []),
+    ...extra,
+  });
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides",
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  return harness;
+}
+
+async function mountPersonalProviders(
+  grokSignedIn: boolean,
+): Promise<TeamPageHarness> {
+  queueHostMocks.hosts = [
+    hostScopeOptionFixture({
+      hostId: HOST_ID,
+      name: "Alpha",
+      isLocalMachine: false,
+      isActive: false,
+    }),
+    hostScopeOptionFixture({
+      hostId: NEXT_HOST_ID,
+      name: "Beta",
+      isLocalMachine: false,
+      isActive: false,
+    }),
+  ];
+  negotiateMethodsOn(HOST_ID, {
+    "providers.list": { major: 10, minor: 20 },
+  });
+  const harness = mountSignedInTeamPage(personalPoolSource(), {
+    ...providerHandlers(() => []),
+    "environment.list": () => ({
+      environments: [
+        {
+          environmentId: PERSONAL_ENVIRONMENT_ID,
+          ownerKind: "user" as const,
+          ownerId: TEAM_TEST_VIEWER,
+          roomId: "room-personal",
+          label: "Personal",
+          effectiveRole: "owner" as const,
+          kind: "personal" as const,
+          hostCount: 2,
+          providerHandle: null,
+        },
+      ],
+    }),
+    "environment.host.list": () => ({
+      hosts: [
+        { ...reachableHost, hostId: HOST_ID, hostLabel: "Alpha" },
+        {
+          ...reachableHost,
+          hostId: NEXT_HOST_ID,
+          hostLabel: "Beta",
+          reachable: false,
+        },
+      ],
+    }),
+    "providers.list": (): ProvidersListResponse => ({
+      providers: grokSignedIn
+        ? [
+            {
+              ...providerState("grok", null),
+              localSignIn: { status: "signed-in", needsSignIn: false },
+            },
+          ]
+        : [],
+      native: null,
+    }),
+  });
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides`,
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  return harness;
+}
+
+async function mountHostsPageProviderFallback(): Promise<TeamPageHarness> {
+  queueHostMocks.hosts = [
+    hostScopeOptionFixture({
+      hostId: ALPHA_HOST_ID,
+      name: "Alpha",
+      isLocalMachine: false,
+      isActive: false,
+    }),
+    hostScopeOptionFixture({
+      hostId: HOST_ID,
+      name: "Beta",
+      isLocalMachine: false,
+      isActive: false,
+    }),
+  ];
+  negotiateMethodsOn(HOST_ID, {
+    "providers.list": { major: 10, minor: 20 },
+  });
+  const items = [
+    configurationItem({
+      kind: "provider_enabled",
+      key: "claude",
+      value: { enabled: false },
+      revision: 1,
+    }),
+  ];
+  const harness = mountSignedInTeamPage(poolSource("editor"), {
+    ...providerHandlers(() => items),
+    "environment.host.list": () => ({
+      hosts: [
+        {
+          ...reachableHost,
+          hostId: ALPHA_HOST_ID,
+          hostLabel: "Alpha",
+          hostPlatform: "linux",
+          reachable: false,
+        },
+        {
+          ...reachableHost,
+          hostId: HOST_ID,
+          hostLabel: "Beta",
+          reachable: true,
+        },
+      ],
+    }),
+    "providers.list": (): ProvidersListResponse => ({
+      providers: [
+        {
+          ...providerState("grok", null),
+          localSignIn: { status: "signed-in", needsSignIn: false },
+        },
+      ],
+      native: null,
+    }),
+  });
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides/summary",
+    () => jsonEnvironmentAnswer({ hosts: [] }),
+  );
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides",
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  harness.cloudResponses.set(
+    `PUT /api/v3/environments/env-a/host-overrides/${ALPHA_HOST_ID}/cli_path`,
+    () =>
+      jsonEnvironmentAnswer({
+        override: {
+          ...cliOverride("/opt/codex", ["/opt/codex"], "1"),
+          hostId: ALPHA_HOST_ID,
+          key: "codex",
+        },
+      }),
+  );
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: "env-a" },
+  });
+  useSettingsHostScopeStore.setState({
+    hostByEnvironment: {
+      "team:env-a": { hostId: HOST_ID, name: "Beta" },
+    },
+  });
+  useHostsPageStore.getState().reset();
+  useHostsPageStore.setState({
+    tab: "providers",
+    providerId: null,
+    segment: "cli",
+    query: "a",
+  });
+  return harness;
+}
+
+const cliProps = {
+  environmentId: ENVIRONMENT_ID,
+  hostId: HOST_ID,
+  hostDisplayName: "Alpha",
+  environmentName: "Acme",
+  providerId: "claude-code",
+  canEdit: true,
+  envItems: [],
+  overrides: [],
+  readiness: OFFLINE_READINESS,
+  liveState: null,
+} as const;
+
+function pathWrites(harness: TeamPageHarness): unknown[] {
+  return harness.cloudRequests
+    .filter(
+      (request) =>
+        request.method === "PUT" && request.url.endsWith("/cli_path"),
+    )
+    .map((request) => request.body);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetNegotiatedManifests();
+  queueHostMocks.hosts = [];
+  useHostsPageStore.getState().reset();
+  useSettingsHostScopeStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  resetTeamPageHarness();
+});
+
+describe("HostCliSegment regressions", () => {
+  it("locks the custom path and Cancel until its save settles", async () => {
+    const harness = await mountCli({});
+    const pending = Promise.withResolvers<EnvironmentTransportAnswer>();
+    harness.cloudResponses.set(PUT_PATH, () => pending.promise);
+    const user = userEvent.setup();
+    render(<HostCliSegment {...cliProps} />, { wrapper: harness.Wrapper });
+    await user.click(screen.getByRole("button", { name: "Add custom path" }));
+    const input = screen.getByLabelText("Custom path");
+    await user.type(input, "/opt/claude");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(pathWrites(harness)).toHaveLength(1);
+    });
+    expect(input).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await act(async () => {
+      pending.resolve(
+        jsonEnvironmentAnswer({
+          override: cliOverride("/opt/claude", ["/opt/claude"], "2"),
+        }),
+      );
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Custom path")).toBeNull(),
+    );
+  });
+
+  it("keeps saved siblings and asks for another selection before removing the active path", async () => {
+    const harness = await mountCli({});
+    const row = cliOverride(
+      "/opt/claude-b",
+      ["/opt/claude-a", "/opt/claude-b"],
+      "1",
+    );
+    const selected = cliOverride(
+      "/opt/claude-a",
+      ["/opt/claude-a", "/opt/claude-b"],
+      "2",
+    );
+    const removed = cliOverride("/opt/claude-a", ["/opt/claude-a"], "3");
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: selected }),
+    );
+    const view = render(<HostCliSegment {...cliProps} overrides={[row]} />, {
+      wrapper: harness.Wrapper,
+    });
+    const activeRemove = screen.getByRole("button", {
+      name: "Remove /opt/claude-b",
+    });
+    expect(activeRemove).toHaveProperty("disabled", true);
+    expect(screen.getByText(/Select another path/)).toBeTruthy();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: "Use /opt/claude-a" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("radio", { name: "Use /opt/claude-a" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(pathWrites(harness)).toEqual([
+      { key: "claude", revision: "1", value: selected.value },
+    ]);
+    view.rerender(<HostCliSegment {...cliProps} overrides={[selected]} />);
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: removed }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Remove /opt/claude-b" }),
+    );
+    await waitFor(() =>
+      expect(pathWrites(harness).at(-1)).toEqual({
+        key: "claude",
+        revision: "2",
+        value: removed.value,
+      }),
+    );
+  });
+
+  it("keeps an offline Antigravity draft on a refused save without probing", async () => {
+    const harness = await mountCli({});
+    harness.cloudResponses.set(PUT_PATH, () => ({ status: 403, text: "{}" }));
+    vi.useFakeTimers();
+    render(<HostCliSegment {...cliProps} providerId="antigravity" />, {
+      wrapper: harness.Wrapper,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
+    const input = screen.getByLabelText("Custom path");
+    fireEvent.change(input, { target: { value: "/opt/offline-agy" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.getByTestId("host-cli-version-check-offline")).toBeTruthy();
+    expect(harness.paramsOf("providers.detectVersion")).toEqual([]);
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/no longer have access/)).toBeTruthy();
+    expect(screen.getByLabelText("Custom path")).toHaveProperty(
+      "value",
+      "/opt/offline-agy",
+    );
+    expect(pathWrites(harness)).toMatchObject([
+      { value: { path: "/opt/offline-agy" } },
+    ]);
+  });
+
+  it("gates Enter and Save on the exact trimmed Antigravity path in both replacement directions", async () => {
+    const old = Promise.withResolvers<ProvidersDetectVersionResponse>();
+    const harness = await mountCli({
+      "providers.detectVersion": ({ candidatePath }) =>
+        candidatePath === "/opt/old"
+          ? old.promise
+          : { executable: true, version: "1.5.31", refusal: null },
+    });
+    const path = "/opt/valid";
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({
+        override: { ...cliOverride(path, [path], "2"), key: "antigravity" },
+      }),
+    );
+    vi.useFakeTimers();
+    render(
+      <HostCliSegment
+        {...cliProps}
+        providerId="antigravity"
+        readiness={{
+          ...OFFLINE_READINESS,
+          liveReadable: true,
+          client: requireTeamHostClient(),
+          offlineNote: null,
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
+    const input = screen.getByLabelText("Custom path");
+    const save = screen.getByRole("button", { name: "Save" });
+    const awaitDetectedVersion = async (): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await vi.waitFor(async () => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(screen.getByText("Detected version 1.5.31")).toBeTruthy();
+      });
+    };
+    fireEvent.change(input, { target: { value: "/opt/first" } });
+    await awaitDetectedVersion();
+    fireEvent.change(input, { target: { value: "  /opt/old  " } });
+    expect(screen.queryByText(/Detected version/)).toBeNull();
+    expect(save).toHaveProperty("disabled", true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(harness.paramsOf("providers.detectVersion")).toEqual([
+      { providerId: "antigravity", candidatePath: "/opt/first" },
+      { providerId: "antigravity", candidatePath: "/opt/old" },
+    ]);
+    expect(save).toHaveProperty("disabled", true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    old.resolve({ executable: true, version: "1.5.30", refusal: null });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByRole("alert").textContent).toContain("Needs agy");
+    });
+    fireEvent.change(input, { target: { value: `  ${path}  ` } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(save).toHaveProperty("disabled", true);
+    await awaitDetectedVersion();
+    expect(pathWrites(harness)).toEqual([]);
+    expect(save).toHaveProperty("disabled", false);
+    vi.useRealTimers();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(pathWrites(harness)).toMatchObject([
+        { value: { path, customPaths: [path] } },
+      ]),
+    );
+  });
+
+  it("reports a refused reset inline and keeps the selected path", async () => {
+    const harness = await mountCli({});
+    const row = cliOverride("/opt/claude", ["/opt/claude"], "1");
+    render(<HostCliSegment {...cliProps} overrides={[row]} />, {
+      wrapper: harness.Wrapper,
+    });
+    harness.cloudResponses.set(
+      `DELETE /api/v3/environments/env-a/host-overrides/${HOST_ID}/cli_path`,
+      () => ({
+        status: 409,
+        text: JSON.stringify({ code: "revision_conflict", current: row }),
+      }),
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Use Acme's value" }));
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Changed by another member a moment ago",
+    );
+    expect(
+      screen.getByRole("radio", { name: "Use /opt/claude" }),
+    ).toHaveProperty("checked", true);
+  });
+
+  it("uses the real Providers tab and Alt+Down to open the default provider's Custom path on the next host", async () => {
+    const harness = await mountPersonalProviders(false);
+    const path = "/opt/claude";
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/${HOST_ID}/cli_path`,
+      () =>
+        jsonEnvironmentAnswer({
+          override: cliOverride(path, [path], "2"),
+        }),
+    );
+    const arrivals: Array<{
+      readonly hostId: string;
+      readonly field: SaveAndNextField | null;
+    }> = [];
+    const consumed = vi.fn();
+    render(
+      <ProvidersQueueHarness
+        providerId="claude-code"
+        arrivals={arrivals}
+        consumed={consumed}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-provider-menu-trigger").textContent,
+      ).toContain("Claude Code");
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Add custom path" }));
+    await user.type(screen.getByLabelText("Custom path"), path);
+    await screen.findByRole("button", { name: /Save and next/ });
+    fireEvent.keyDown(screen.getByLabelText("Custom path"), {
+      key: "ArrowDown",
+      altKey: true,
+    });
+    await waitFor(() => expect(arrivals).toHaveLength(1));
+    expect(arrivals[0]).toEqual({
+      hostId: NEXT_HOST_ID,
+      field: { kind: "cli_path", providerId: "claude-code", key: "claude" },
+    });
+    expect(
+      screen.getByTestId("host-provider-menu-trigger").textContent,
+    ).toContain("Claude Code");
+    expect(screen.getByTestId("queue-host").textContent).toBe(NEXT_HOST_ID);
+    const nextInput = await screen.findByLabelText("Custom path");
+    expect(document.activeElement).toBe(nextInput);
+    expect(nextInput).toHaveProperty("value", "");
+    expect(consumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let Alt+Down save or advance for unavailable Grok", async () => {
+    const harness = await mountPersonalProviders(true);
+    const path = "/opt/grok";
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/${HOST_ID}/cli_path`,
+      () =>
+        jsonEnvironmentAnswer({
+          override: {
+            ...cliOverride(path, [path], "2"),
+            key: "grok",
+          },
+        }),
+    );
+    const arrivals: Array<{
+      readonly hostId: string;
+      readonly field: SaveAndNextField | null;
+    }> = [];
+    render(
+      <ProvidersQueueHarness
+        providerId="grok"
+        arrivals={arrivals}
+        consumed={vi.fn()}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-provider-menu-trigger").textContent,
+      ).toContain("Grok");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
+    const input = screen.getByLabelText("Custom path");
+    fireEvent.change(input, { target: { value: path } });
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    vi.useFakeTimers();
+    fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.queryByRole("button", { name: /Save and next/ })).toBeNull();
+    expect(pathWrites(harness)).toEqual([]);
+    expect(arrivals).toEqual([]);
+    expect(screen.getByTestId("queue-host").textContent).toBe(HOST_ID);
+    expect(
+      screen.getByTestId("host-provider-menu-trigger").textContent,
+    ).toContain("Grok");
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Custom path")).toBeNull(),
+    );
+    expect(pathWrites(harness)).toMatchObject([
+      { key: "grok", value: { path, customPaths: [path] } },
+    ]);
+    expect(arrivals).toEqual([]);
+    expect(screen.getByTestId("queue-host").textContent).toBe(HOST_ID);
+  });
+
+  it("arrives on the saved Codex editor after the store's unavailable Grok falls back on Alpha", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.dataset.testid === "hosts-virtual-scroll" ? 640 : 36;
+      },
+    );
+    const harness = await mountHostsPageProviderFallback();
+    render(<HostsPage />, { wrapper: harness.Wrapper });
+    const user = userEvent.setup();
+    const providerMenu = await screen.findByTestId(
+      "host-provider-menu-trigger",
+    );
+    await waitFor(() => expect(providerMenu.textContent).toContain("Codex"));
+    await user.click(providerMenu);
+    await user.click(await screen.findByRole("menuitem", { name: "Grok" }));
+    await waitFor(() => expect(providerMenu.textContent).toContain("Grok"));
+    expect(useHostsPageStore.getState().providerId).toBe("grok");
+
+    await user.click(screen.getByTestId(`hosts-list-row-${ALPHA_HOST_ID}`));
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment["team:env-a"]
+        ?.hostId,
+    ).toBe(ALPHA_HOST_ID);
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("host-provider-menu-trigger").textContent,
+      ).toContain("Codex"),
+    );
+    expect(useHostsPageStore.getState().providerId).toBe("grok");
+
+    await user.click(screen.getByRole("button", { name: "Add custom path" }));
+    await user.type(screen.getByLabelText("Custom path"), "/opt/codex");
+    const saveAndNext = await screen.findByTestId("hosts-save-and-next");
+    expect(saveAndNext.textContent).toContain("Beta");
+    await user.click(saveAndNext);
+
+    await waitFor(() =>
+      expect(
+        useSettingsHostScopeStore.getState().hostByEnvironment["team:env-a"]
+          ?.hostId,
+      ).toBe(HOST_ID),
+    );
+    const betaEditor = await screen.findByLabelText("Custom path");
+    expect(betaEditor).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(betaEditor);
+    expect(
+      screen.getByTestId("host-provider-menu-trigger").textContent,
+    ).toContain("Codex");
+    expect(useHostsPageStore.getState().providerId).toBe("codex");
+    const pathPuts = harness.cloudRequests.filter(
+      (request) =>
+        request.method === "PUT" && request.url.endsWith("/cli_path"),
+    );
+    expect(pathPuts.map((request) => new URL(request.url).pathname)).toEqual([
+      `/api/v3/environments/env-a/host-overrides/${ALPHA_HOST_ID}/cli_path`,
+    ]);
+    expect(
+      harness.cloudRequests.filter(
+        (request) =>
+          (request.method === "PUT" || request.method === "DELETE") &&
+          request.url.includes(`/host-overrides/${HOST_ID}/`),
+      ),
+    ).toEqual([]);
+    expect(pathPuts[0]?.body).toEqual({
+      key: "codex",
+      revision: null,
+      value: {
+        selection: "custom",
+        path: "/opt/codex",
+        customPaths: ["/opt/codex"],
+      },
+    });
+  });
+});
+
+function ProvidersQueueHarness(props: {
+  readonly providerId: string;
+  readonly arrivals: Array<{
+    readonly hostId: string;
+    readonly field: SaveAndNextField | null;
+  }>;
+  readonly consumed: (token: number) => void;
+}): ReactNode {
+  const [hostId, setHostId] = useState(HOST_ID);
+  const [arrival, setArrival] = useState<SaveAndNextArrival | null>(null);
+  const [detailContainer, setDetailContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const navigation: HostsListNavigation = {
+    currentHostId: hostId,
+    readCurrentHostId: () => hostId,
+    readNextHostId: (currentHostId) =>
+      currentHostId === HOST_ID ? NEXT_HOST_ID : null,
+    hostLabel: (targetHostId) => targetHostId,
+    selectHost: setHostId,
+    registerAdvance: () => () => undefined,
+  };
+  return (
+    <HostsListNavigationContext.Provider value={navigation}>
+      <div ref={setDetailContainer}>
+        <output data-testid="queue-host">{hostId}</output>
+        <SaveAndNextQueueProvider
+          enabled
+          detailContainer={detailContainer}
+          envItems={[]}
+          hostOsById={new Map<string, null>()}
+          summaryByHostId={null}
+          readNavigationGeneration={() => 0}
+          prepareArrival={(targetHostId, field) => {
+            props.arrivals.push({ hostId: targetHostId, field });
+            if (field?.kind !== "cli_path") return;
+            setArrival((current) => ({
+              token: (current?.token ?? 0) + 1,
+              environmentId: PERSONAL_ENVIRONMENT_ID,
+              tab: "providers",
+              fromHostId: HOST_ID,
+              hostId: targetHostId,
+              field,
+            }));
+          }}
+        >
+          {() => (
+            <HostSaveFeedbackProvider
+              feedback={null}
+              arrival={{
+                arrival,
+                consumeArrival: (token) => {
+                  props.consumed(token);
+                  setArrival((current) =>
+                    current?.token === token ? null : current,
+                  );
+                },
+              }}
+            >
+              <HostProvidersTab
+                environmentId={PERSONAL_ENVIRONMENT_ID}
+                hostId={hostId}
+                canEdit
+                providerId={props.providerId}
+                segment="cli"
+                focusKey={null}
+                onSelect={() => undefined}
+              />
+            </HostSaveFeedbackProvider>
+          )}
+        </SaveAndNextQueueProvider>
+      </div>
+    </HostsListNavigationContext.Provider>
+  );
+}

@@ -412,7 +412,6 @@ async function mountRealEditorsQueue(options: {
         hostPlatform: host.platform === "macos" ? "darwin" : "linux",
       })),
     }),
-    "sandbox.list": () => ({ sandboxes: [] }),
   });
   await teamPageSignedIn();
   admitCurrentUserToTeamWindow();
@@ -747,7 +746,7 @@ describe("Save and next queue", () => {
     });
 
     const input0101 = await screen.findByLabelText(
-      "Value for NODE_ENV on bot-connectors-runner-74 (0101-run)",
+      "Value for NODE_ENV on bot-connectors-runner-74 · 0101",
     );
     await user.clear(input0101);
     await user.type(input0101, "staging-1");
@@ -757,7 +756,7 @@ describe("Save and next queue", () => {
     await user.click(nextTo0202);
 
     const input0202 = await screen.findByLabelText(
-      "Value for NODE_ENV on bot-connectors-runner-74 (0202-run)",
+      "Value for NODE_ENV on bot-connectors-runner-74 · 0202",
     );
     await waitFor(() => {
       expect(document.activeElement).toBe(input0202);
@@ -777,7 +776,7 @@ describe("Save and next queue", () => {
     fireEvent.keyDown(input0202, { key: "ArrowDown", altKey: true });
 
     const input0203 = await screen.findByLabelText(
-      "Value for NODE_ENV on bot-connectors-runner-74 (0203-run)",
+      "Value for NODE_ENV on bot-connectors-runner-74 · 0203",
     );
     await waitFor(() => {
       expect(document.activeElement).toBe(input0203);
@@ -797,7 +796,7 @@ describe("Save and next queue", () => {
     fireEvent.keyDown(input0203, { key: "ArrowDown", altKey: true });
     expect(
       screen.getByLabelText(
-        "Value for NODE_ENV on bot-connectors-runner-74 (0203-run)",
+        "Value for NODE_ENV on bot-connectors-runner-74 · 0203",
       ),
     ).toBeTruthy();
 
@@ -809,7 +808,7 @@ describe("Save and next queue", () => {
     });
     expect(
       screen.getByLabelText(
-        "Value for NODE_ENV on bot-connectors-runner-74 (0203-run)",
+        "Value for NODE_ENV on bot-connectors-runner-74 · 0203",
       ),
     ).toBeTruthy();
   });
