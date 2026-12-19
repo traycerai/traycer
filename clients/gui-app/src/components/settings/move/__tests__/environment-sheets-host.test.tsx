@@ -110,8 +110,7 @@ vi.mock(
   },
 );
 
-// The move sheet reads the host runtime this suite does not mount; the target
-// the retrospective sheet hands it is what is asserted.
+// Only the legacy sheet needs the host runtime this suite does not mount.
 vi.mock("@/components/settings/move-sheet", () => ({
   MoveSheet: () => null,
 }));
@@ -387,6 +386,12 @@ describe("<EnvironmentSheetsHost /> hand-offs from the retrospective sheet", () 
       await screen.findByTestId("retrospective-move-to-personal"),
     );
 
+    expect(
+      await screen.findByRole("dialog", {
+        name: /^Move .+ to Personal$/u,
+        description: "Reading what this move changes…",
+      }),
+    ).toBeTruthy();
     expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
       from: "local",

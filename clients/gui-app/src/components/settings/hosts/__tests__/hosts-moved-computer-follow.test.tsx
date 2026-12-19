@@ -174,7 +174,10 @@ import {
   setSystemTabModalApi,
   setSystemModalsAvailable,
 } from "@/stores/tabs/system-tab-modal-bridge";
-import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  armSettingsOpenIntent,
+  resetSettingsOpenIntentForTests,
+} from "@/stores/tabs/settings-open-intent-store";
 import { installListLayout } from "./hosts-list-layout";
 
 /** The window's own computer, the one that moves. */
@@ -1635,6 +1638,30 @@ describe("Settings after the window's computer moved out of a team", () => {
     });
   });
 
+  it("opens a requested host tab from the phone list and lets Back return to both computers", async () => {
+    setPhoneLayoutOnly(true);
+    macPlace = { kind: "personal" };
+    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    await screen.findByTestId(`hosts-list-row-${WINDOW_HOST_ID}`);
+
+    act(() => {
+      armSettingsOpenIntent({
+        section: "host",
+        resetToGeneral: false,
+        tab: "diagnostics",
+        draft: null,
+        hostId: null,
+      });
+    });
+    const panel = await screen.findByTestId(
+      "host-overview-tab-panel-diagnostics",
+    );
+    expect(panel.getAttribute("data-state")).toBe("active");
+    fireEvent.click(screen.getByTestId("hosts-mobile-back"));
+    await screen.findByTestId(`hosts-list-row-${WINDOW_HOST_ID}`);
+    expect(screen.getByTestId(`hosts-list-row-${OTHER_HOST_ID}`)).toBeTruthy();
+  });
+
   it("exposes Personal host-list Retry on the phone list with detail closed while keeping Still local selectable, then loads D on Retry", async () => {
     setPhoneLayoutOnly(true);
     macPlace = { kind: "local" };
@@ -1674,9 +1701,11 @@ describe("Settings after the window's computer moved out of a team", () => {
       await screen.findByTestId("host-identity-open-local-settings"),
     ).not.toBeNull();
 
+    expect(useHostsPageStore.getState().reveal?.hostId).toBe(WINDOW_HOST_ID);
     fireEvent.click(await screen.findByTestId("hosts-mobile-back"));
     expect(useHostsPageStore.getState().mobileDetailOpen).toBe(false);
     const retryOnList = await screen.findByTestId("host-scope-retry-lists");
+    expect(useHostsPageStore.getState().reveal).toBeNull();
     failing = false;
     fireEvent.click(retryOnList);
     expect(retry).not.toBeNull();

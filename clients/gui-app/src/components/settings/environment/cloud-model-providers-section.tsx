@@ -90,6 +90,7 @@ import {
   diffingHostIdsFor,
   type EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
+import { TeamReadFailed } from "./team-read-failed";
 
 export type ModelProvidersFilterMode = "all" | "connected" | "available";
 
@@ -920,6 +921,8 @@ function useModelProviderFocusEffect(args: {
   readonly mode: CloudModelProvidersMode;
   readonly providerId: ProviderId;
   readonly prefix: string;
+  readonly canEdit: boolean;
+  readonly sharedKeysReady: boolean;
   readonly connected: readonly KnownModelProvider[];
   readonly rowRefs: React.RefObject<Map<string, HTMLLIElement>>;
 }): void {
@@ -927,14 +930,19 @@ function useModelProviderFocusEffect(args: {
   const lastFocusedSignatureRef = useRef<string | null>(null);
   const targetId = resolveTargetModelProviderId(mode, prefix);
   const hostId = mode.kind === "host" ? mode.hostId : null;
-  const overridesReady = mode.kind === "host" && mode.overridesReady;
+  // A native row can arrive before its switch is enabled. Read-only
+  // navigation targets the row itself and need not wait for keys.
+  const ready =
+    mode.kind === "host" &&
+    mode.overridesReady &&
+    (!args.canEdit || args.sharedKeysReady);
 
   useEffect(() => {
     if (targetId === null || hostId === null) {
       lastFocusedSignatureRef.current = null;
       return;
     }
-    if (!overridesReady) return;
+    if (!ready) return;
     const signature = `${hostId}\0${providerId}\0${targetId}`;
     if (lastFocusedSignatureRef.current === signature) return;
     const rowNode = rowRefs.current.get(targetId);
@@ -946,7 +954,7 @@ function useModelProviderFocusEffect(args: {
         rowNode;
       control.focus();
     }
-  }, [connected, hostId, overridesReady, providerId, rowRefs, targetId]);
+  }, [connected, hostId, providerId, ready, rowRefs, targetId]);
 }
 
 function buildModelProviderCatalog(
@@ -1098,6 +1106,8 @@ export function CloudModelProvidersSection(props: {
     mode,
     providerId,
     prefix: `${harnessId}:`,
+    canEdit,
+    sharedKeysReady,
     connected,
     rowRefs,
   });
@@ -1209,6 +1219,14 @@ export function CloudModelProvidersSection(props: {
         its models in Traycer; it stays connected in {providerName}.
       </p>
 
+      {keysQuery.isError ? (
+        <TeamReadFailed
+          message="Couldn't read model provider keys."
+          onRetry={() => {
+            void keysQuery.refetch({ cancelRefetch: false });
+          }}
+        />
+      ) : null}
       <ConfigurationWriteFeedback issue={keyWriteIssue} />
 
       {mode.kind === "host" && mode.offlineNote !== null ? (
@@ -1250,7 +1268,7 @@ export function CloudModelProvidersSection(props: {
                 }
                 mode={mode}
                 canEdit={canEdit}
-                pending={pending}
+                pending={pending || !sharedKeysReady}
                 nativeRemoving={nativeRemove.nativeRemovingId === entry.id}
                 rowErrorMessage={
                   nativeRemove.nativeRowError?.modelProviderId === entry.id

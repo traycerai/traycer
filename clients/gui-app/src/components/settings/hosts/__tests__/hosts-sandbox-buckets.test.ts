@@ -5,6 +5,7 @@ import {
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   buildHostsListPresentation,
@@ -165,6 +166,36 @@ function assertPresentation(envHosts: readonly HostListRowItem[]): void {
 }
 
 describe("sandbox buckets on the Hosts list", () => {
+  it("excludes an awake removal target even when its scope still says stopped", () => {
+    const sandbox = summary("awake", "agent");
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: true,
+      envRecords: [record("awake", "agent")],
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts: [
+        hostScopeOptionFixture({
+          hostId: sandbox.hostId,
+          isLocalMachine: false,
+          kind: "sandbox",
+          sandbox: {
+            state: "stopped",
+            registryState: "stopped",
+            frozen: false,
+            summary: sandbox,
+            lifecycleFromRegistry: true,
+            teamOwned: true,
+            ownerKind: "team",
+          },
+        }),
+      ],
+      listedSandboxes: [sandbox],
+      summaryByHostId: new Map(),
+    });
+    expect(envHosts[0]?.sandboxBucket).toBe("offline");
+    expectRemovable(envHosts[0], false);
+  });
+
   it("maps all 12 sandbox states and drops destroyed rows from the list", () => {
     expect(HOST_SANDBOX_STATES).toHaveLength(12);
     for (const state of HOST_SANDBOX_STATES) {

@@ -308,10 +308,15 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     );
     await user.click(await screen.findByRole("option", { name: "Linux" }));
 
-    const linuxLinks = await screen.findAllByTestId("differs-on-link");
-    expect(linuxLinks).toHaveLength(1);
-    expect(linuxLinks[0]?.textContent).toContain("Differs on Linux box");
-    await user.click(linuxLinks[0]);
+    const linuxApiRow = screen.getByRole("listitem", { name: "API_URL" });
+    expect(
+      within(linuxApiRow).getByDisplayValue("https://linux.example"),
+    ).toBeTruthy();
+    expect(screen.queryByDisplayValue("https://any.example")).toBeNull();
+    const linuxLink = screen.getByTestId("differs-on-link");
+    expect(linuxApiRow.contains(linuxLink)).toBe(true);
+    expect(linuxLink.textContent).toContain("Differs on Linux box");
+    await user.click(linuxLink);
     expect(openHostCalls.calls[0]).toMatchObject({
       hostId: "host-linux",
       tab: "variables",

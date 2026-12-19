@@ -352,7 +352,9 @@ function HostProviderPickerMenu(props: {
 
   const showMenuSearch =
     enabledProviders.length > PROVIDER_MENU_SEARCH_THRESHOLD;
-  const normalizedMenuQuery = menuQuery.trim().toLowerCase();
+  const normalizedMenuQuery = showMenuSearch
+    ? menuQuery.trim().toLowerCase()
+    : "";
   const visibleMenuProviders = enabledProviders.filter(
     (pid) =>
       normalizedMenuQuery.length === 0 ||

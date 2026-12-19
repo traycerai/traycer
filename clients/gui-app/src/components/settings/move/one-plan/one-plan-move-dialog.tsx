@@ -211,6 +211,13 @@ export function OnePlanMoveDialog(): ReactNode {
   );
 }
 
+type PlanSource = "live" | "stored";
+
+interface ConfirmSlot {
+  readonly holder: PlanSource | null;
+  readonly take: (source: PlanSource) => (() => void) | null;
+}
+
 function OpenOnePlanMoveDialog(props: {
   readonly request: MoveDialogRequest;
   readonly onClose: () => void;
@@ -227,11 +234,16 @@ function OpenOnePlanMoveDialog(props: {
   const destination = reviewedDestination(request);
   const direction =
     destination === null ? null : moveDirectionOf(request.from, destination);
-  const mode = useOnePlanMoveMode(
+  const availableMode = useOnePlanMoveMode(
     request.hostId,
     direction ?? "local_to_personal",
     scope.status,
   );
+
+  // A disconnect during Confirm must not unmount the session that owns
+  // the reply. Dismissal or a new opening still retires that session.
+  const confirmSlot = useWriteSlot<PlanSource>();
+  const mode = confirmSlot.holder ?? availableMode;
 
   // Older host moving Local -> Personal: hand off directly to legacy MoveSheet.
   const handoffLegacyMoveSheet =
@@ -289,6 +301,7 @@ function OpenOnePlanMoveDialog(props: {
           destination={destination}
           direction={direction}
           mode={mode}
+          confirmSlot={confirmSlot}
           onBack={request.to === null ? () => pick(null) : null}
           onClose={onClose}
           onPending={onPending}
@@ -308,6 +321,7 @@ function OnePlanMoveRouteBody(props: {
   readonly destination: MoveDestination;
   readonly direction: MoveDirection;
   readonly mode: OnePlanMoveMode;
+  readonly confirmSlot: ConfirmSlot;
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
   readonly onPending: (
@@ -366,6 +380,7 @@ function OnePlanMoveRouteBody(props: {
       destination={destination}
       direction={direction}
       source={mode === "stored" ? "stored" : "live"}
+      confirmSlot={props.confirmSlot}
       onBack={onBack}
       onClose={onClose}
       onPending={onPending}
@@ -815,7 +830,8 @@ function PlannedRouteSession(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly destination: MoveDestination;
   readonly direction: MoveDirection;
-  readonly source: "live" | "stored";
+  readonly source: PlanSource;
+  readonly confirmSlot: ConfirmSlot;
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
   readonly onPending: (
@@ -832,6 +848,7 @@ function PlannedRouteSession(props: {
     destination,
     direction,
     source,
+    confirmSlot,
     onBack,
     onClose,
     onPending,
@@ -896,7 +913,6 @@ function PlannedRouteSession(props: {
   const placementNoted = useRef(false);
   const sameSideReload = useRef(false);
   const staleReread = useRef(false);
-  const confirmSlot = useWriteSlot<"confirm">();
   const openingLife = useRef(0);
   useLayoutEffect(() => {
     return () => {
@@ -1022,7 +1038,7 @@ function PlannedRouteSession(props: {
   const confirmPending = confirmSlot.holder !== null;
   const handleConfirm = (): void => {
     if (!leave.previewReady || asking) return;
-    const release = confirmSlot.take("confirm");
+    const release = confirmSlot.take(source);
     if (release === null) return;
     const life = openingLife.current;
     const pressedBy = signedInUserId(useAuthStore.getState());

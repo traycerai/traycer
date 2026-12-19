@@ -329,7 +329,9 @@ export function useHostTabMeta(args: {
       listedSandbox,
       hostLabel: record?.hostLabel ?? null,
     });
-    const hostOs = hostOsOfPlatform(record?.hostPlatform ?? null);
+    const hostOs =
+      hostOsOfPlatform(record?.hostPlatform ?? null) ??
+      hostOsOfPlatform(scopeHost?.platform ?? null);
     if (pageContext !== null || args.environmentId === null) {
       return buildContextOrLocalTabMeta({
         hostId: args.hostId,

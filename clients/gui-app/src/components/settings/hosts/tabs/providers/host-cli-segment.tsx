@@ -94,11 +94,17 @@ export function HostProviderFocusKeyProvider(props: {
   );
 }
 
-const cliPathOverrideValueSchema = z.object({
-  selection: z.enum(["path", "custom"]),
-  path: z.string().min(1),
-  customPaths: z.array(z.string()).optional(),
-});
+const cliPathOverrideValueSchema = z.discriminatedUnion("selection", [
+  z.object({
+    selection: z.enum(["path", "custom"]),
+    path: z.string().min(1),
+    customPaths: z.array(z.string()).optional(),
+  }),
+  z.strictObject({
+    selection: z.literal("inherit"),
+    customPaths: z.array(z.string().min(1).max(4096)).min(1).max(32),
+  }),
+]);
 
 type CliPathOverrideValue = z.infer<typeof cliPathOverrideValueSchema>;
 
@@ -178,31 +184,39 @@ function resolveCandidatePresentation(args: {
   readonly liveReadable: boolean;
   readonly liveState: ProviderCliState | null;
   readonly candidate: ProviderCliCandidate | undefined;
-}): { readonly versionLabel: string; readonly unavailable: boolean } {
+}): {
+  readonly versionLabel: string;
+  readonly unavailable: boolean;
+  readonly incompatible: boolean;
+} {
   if (!args.liveReadable || args.liveState === null) {
-    return { versionLabel: "—", unavailable: false };
+    return { versionLabel: "—", unavailable: false, incompatible: false };
   }
   if (
     args.liveState.availabilityPending ||
     args.candidate?.versionPending === true
   ) {
-    return { versionLabel: "Checking…", unavailable: false };
+    return {
+      versionLabel: "Checking…",
+      unavailable: false,
+      incompatible: false,
+    };
   }
+  const incompatible =
+    args.providerId === "antigravity" &&
+    isBelowAntigravityCliMinVersion(args.candidate?.version ?? null);
   if (args.candidate === undefined || !args.candidate.available) {
     return {
       versionLabel: resolveMissingCandidateLabel(args.candidate),
       unavailable: true,
+      incompatible,
     };
   }
-  const antigravityTooOld =
-    args.providerId === "antigravity" &&
-    args.candidate.version !== null &&
-    isBelowAntigravityCliMinVersion(args.candidate.version);
   const versionLabel =
     args.candidate.version !== null
       ? formatCliVersion(args.candidate.version)
       : "—";
-  return { versionLabel, unavailable: antigravityTooOld };
+  return { versionLabel, unavailable: incompatible, incompatible };
 }
 
 function useInlinePanelEscape(
@@ -289,6 +303,7 @@ function HostCliCandidateRow(props: {
   readonly isCustom: boolean;
   readonly versionLabel: string;
   readonly unavailable: boolean;
+  readonly incompatible: boolean;
   readonly requiresReplacement: boolean;
   readonly providerName: string;
   readonly hostDisplayName: string;
@@ -324,7 +339,7 @@ function HostCliCandidateRow(props: {
           type="radio"
           name={props.radioGroupName}
           checked={isChecked}
-          disabled={!canEdit || pending}
+          disabled={!canEdit || pending || props.incompatible}
           aria-label={`Use ${path}`}
           onChange={props.onSelect}
         />
@@ -813,11 +828,13 @@ function HostCliPathsTable(props: {
     path: string,
     customPaths: readonly string[],
   ) => Promise<boolean>;
-  readonly onResetToManaged: () => void;
+  readonly onInherit: (customPaths: string[]) => void;
   readonly onCloseAddCustom: () => void;
   readonly onCancelAddCustomAndRefocus: () => void;
 }): ReactNode {
   const radioGroupName = `host-cli-${props.hostId}-${props.providerId}`;
+  const resetSelection = (): void =>
+    props.onInherit([...props.savedCustomPaths]);
   const managedPresentation = resolveManagedVersionPresentation({
     packPinned: props.packPinned,
     liveReadable: props.readiness.liveReadable,
@@ -848,7 +865,7 @@ function HostCliPathsTable(props: {
             environmentName={props.environmentName}
             versionLabel={managedPresentation.versionLabel}
             unavailable={managedPresentation.unavailable}
-            onSelect={props.onResetToManaged}
+            onSelect={resetSelection}
           />
         ) : null}
 
@@ -889,6 +906,7 @@ function HostCliPathsTable(props: {
               isCustom={isCustom}
               versionLabel={presentation.versionLabel}
               unavailable={presentation.unavailable}
+              incompatible={presentation.incompatible}
               requiresReplacement={requiresReplacement}
               providerName={props.providerName}
               hostDisplayName={props.hostDisplayName}
@@ -900,7 +918,7 @@ function HostCliPathsTable(props: {
                   !props.supportsManaged &&
                   props.defaultUnmanagedPath === path
                 ) {
-                  props.onResetToManaged();
+                  resetSelection();
                   return;
                 }
                 void props.onSelectPath(isCustom ? "custom" : "path", path, [
@@ -911,9 +929,10 @@ function HostCliPathsTable(props: {
                 const remaining = [...props.savedCustomPaths].filter(
                   (entry) => entry !== path,
                 );
-                if (isOverriddenSelection) {
-                  if (remaining.length === 0) props.onResetToManaged();
-                } else if (props.selectedPath !== null) {
+                if (isOverriddenSelection && remaining.length > 0) return;
+                if (isOverriddenSelection || props.selectedPath === null) {
+                  props.onInherit(remaining);
+                } else {
                   void props.onSelectPath(
                     props.activeSelectionKind,
                     props.selectedPath,
@@ -921,7 +940,7 @@ function HostCliPathsTable(props: {
                   );
                 }
               }}
-              onResetToManaged={props.onResetToManaged}
+              onResetToManaged={resetSelection}
             />
           );
         })}
@@ -970,10 +989,11 @@ function resolveHostCliDerivedState(args: {
     args.overrides.find(
       (row) => row.kind === "provider_options" && row.key === args.harnessId,
     ) ?? null;
-  const activeOverride = parseCliOverride(cliOverride);
+  const stored = parseCliOverride(cliOverride);
+  const activeOverride = stored?.selection === "inherit" ? null : stored;
   const selectedPath = activeOverride?.path ?? null;
   // A custom selection is saved even on rows that omit the optional list.
-  const savedCustomPaths = new Set(activeOverride?.customPaths);
+  const savedCustomPaths = new Set(stored?.customPaths);
   if (activeOverride?.selection === "custom")
     savedCustomPaths.add(activeOverride.path);
   const activeSelectionKind = activeOverride?.selection ?? "path";
@@ -1161,12 +1181,17 @@ export function HostCliSegment(props: {
               }),
             )
           }
-          onResetToManaged={() => {
-            if (revision !== null) {
-              void writePath(() =>
-                deleteOverride.mutateAsync({ ...target, revision }),
-              );
-            }
+          onInherit={(customPaths) => {
+            if (revision === null) return;
+            void writePath(() =>
+              customPaths.length === 0
+                ? deleteOverride.mutateAsync({ ...target, revision })
+                : putOverride.mutateAsync({
+                    ...target,
+                    revision,
+                    value: { selection: "inherit", customPaths },
+                  }),
+            );
           }}
           onCloseAddCustom={() => setAddingCustom(false)}
           onCancelAddCustomAndRefocus={() => {

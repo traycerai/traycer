@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -7,6 +7,7 @@ import {
 import type {
   HostOverrideRow,
   HostOverrideSummaryHostRead,
+  HostOverrideWriteAnswer,
 } from "@traycer-clients/shared/environment/host-overrides";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,10 +21,12 @@ import {
 } from "@/components/ui/select";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
+  OVERRIDE_WRITE_FAILED,
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
 } from "@/hooks/environment/use-host-override-mutations";
 import {
+  ENVIRONMENT_ITEM_WRITE_FAILED,
   providerAutoJudgeValueSchema,
   readProviderAutoJudge,
   usePutProviderEnvironmentItemMutation,
@@ -31,6 +34,12 @@ import {
 import { cn } from "@/lib/utils";
 import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
+import {
+  configurationWriteIssue,
+  typedWriteIssue,
+  type ConfigurationWriteIssue,
+} from "./configuration-write-issue";
 import { DiffersOnLink } from "./environment-host-controls";
 import {
   diffingHostIdsFor,
@@ -183,6 +192,17 @@ export function CloudProviderPermissionsSection(props: {
   const deleteHost = useDeleteHostOverrideMutation();
   const pending = putEnv.isPending || putHost.isPending || deleteHost.isPending;
 
+  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const hostFeedback = {
+    onSuccess: (answer: HostOverrideWriteAnswer) =>
+      setIssue(
+        answer.outcome === "host_not_bound"
+          ? { kind: "refused", line: OVERRIDE_WRITE_FAILED }
+          : typedWriteIssue(answer, OVERRIDE_WRITE_FAILED),
+      ),
+    onError: () => setIssue({ kind: "refused", line: OVERRIDE_WRITE_FAILED }),
+  };
+
   const diffingIds =
     mode.kind === "environment" && hasNative
       ? diffingHostIdsFor(mode.summary, {
@@ -198,34 +218,47 @@ export function CloudProviderPermissionsSection(props: {
     if (!canEdit || (next !== "traycer" && next !== "provider")) return;
     if (next === value) return;
     if (mode.kind === "environment") {
-      putEnv.mutate({
+      putEnv.mutate(
+        {
+          environmentId,
+          kind: "provider_auto_judge",
+          key: harnessId,
+          value: { autoJudge: next },
+          revision: envRead.item?.revision ?? null,
+        },
+        {
+          onSuccess: (answer) => setIssue(configurationWriteIssue(answer)),
+          onError: () =>
+            setIssue({ kind: "refused", line: ENVIRONMENT_ITEM_WRITE_FAILED }),
+        },
+      );
+      return;
+    }
+    putHost.mutate(
+      {
         environmentId,
+        hostId: mode.hostId,
         kind: "provider_auto_judge",
         key: harnessId,
         value: { autoJudge: next },
-        revision: envRead.item?.revision ?? null,
-      });
-      return;
-    }
-    putHost.mutate({
-      environmentId,
-      hostId: mode.hostId,
-      kind: "provider_auto_judge",
-      key: harnessId,
-      value: { autoJudge: next },
-      revision: hostOverrideRow?.revision ?? null,
-    });
+        revision: hostOverrideRow?.revision ?? null,
+      },
+      hostFeedback,
+    );
   };
 
   const resetHostOverride = (): void => {
     if (mode.kind !== "host" || hostOverrideRow === null || !canEdit) return;
-    deleteHost.mutate({
-      environmentId,
-      hostId: mode.hostId,
-      kind: "provider_auto_judge",
-      key: harnessId,
-      revision: hostOverrideRow.revision,
-    });
+    deleteHost.mutate(
+      {
+        environmentId,
+        hostId: mode.hostId,
+        kind: "provider_auto_judge",
+        key: harnessId,
+        revision: hostOverrideRow.revision,
+      },
+      hostFeedback,
+    );
   };
 
   return (
@@ -266,6 +299,7 @@ export function CloudProviderPermissionsSection(props: {
         />
       )}
 
+      <ConfigurationWriteFeedback issue={issue} />
       <Button
         type="button"
         variant="link"

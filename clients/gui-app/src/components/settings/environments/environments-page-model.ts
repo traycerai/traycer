@@ -1,7 +1,11 @@
 import type { EnvironmentEffectiveRole } from "@traycer/protocol/host/environment/contracts";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
+import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { EnvironmentPickerStatusModel } from "@/components/settings/environment/use-environment-picker-model";
-import { formatPlatform } from "@/components/settings/host-scope/host-scope-model";
+import {
+  formatPlatform,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   environmentPickValue,
@@ -44,13 +48,39 @@ function findTeamIdByNameOrId(
   return null;
 }
 
+function resolveThisMacTeam(
+  host: HostScopeOption,
+  reportedName: string | null,
+  teamLabelById: ReadonlyMap<string, string>,
+): ThisMacEnvironmentInfo | null {
+  let match =
+    reportedName === null
+      ? null
+      : findTeamIdByNameOrId(teamLabelById, reportedName, null);
+  const owner = host.item?.owner;
+  if (match === null && owner?.kind === "team") {
+    match = findTeamIdByNameOrId(teamLabelById, owner.name, owner.id);
+  }
+  if (match === null) return null;
+  return {
+    hostId: host.hostId,
+    hostName: host.name,
+    pick: { kind: "team", environmentId: match.environmentId },
+    envLabel: match.label,
+  };
+}
+
 /**
  * Resolves which environment this local machine belongs to (`Personal`, a
- * `Team`, or its own `Local` row), or `null` on shells with no local machine.
+ * `Team`, or its own `Local` row), or `null` until placement is known.
  */
 export function resolveThisMacEnvironment(input: {
   readonly scope: HostScope;
   readonly status: EnvironmentPickerStatusModel;
+  readonly personal: Pick<
+    HostsRunningConfiguration,
+    "state" | "hosts" | "thisComputerUnread"
+  >;
   readonly teamLabelById: ReadonlyMap<string, string>;
 }): ThisMacEnvironmentInfo | null {
   const hereHost = input.scope.hosts.find((host) => host.isLocalMachine);
@@ -70,37 +100,18 @@ export function resolveThisMacEnvironment(input: {
       envLabel: localRow.name,
     };
   }
-  const hostStatus = input.status.statuses.get(hereHost.hostId) ?? null;
-  if (hostStatus?.principal?.kind === "team") {
-    const match = findTeamIdByNameOrId(
-      input.teamLabelById,
-      hostStatus.principal.teamName,
-      null,
-    );
-    if (match !== null) {
-      return {
-        hostId: hereHost.hostId,
-        hostName: hereHost.name,
-        pick: { kind: "team", environmentId: match.environmentId },
-        envLabel: match.label,
-      };
-    }
+  const principal = input.status.statuses.get(hereHost.hostId)?.principal;
+  const teamName = principal?.kind === "team" ? principal.teamName : null;
+  if (teamName !== null || hereHost.item?.owner?.kind === "team") {
+    return resolveThisMacTeam(hereHost, teamName, input.teamLabelById);
   }
-  const owner = hereHost.item?.owner;
-  if (owner?.kind === "team") {
-    const match = findTeamIdByNameOrId(
-      input.teamLabelById,
-      owner.name,
-      owner.id,
-    );
-    if (match !== null) {
-      return {
-        hostId: hereHost.hostId,
-        hostName: hereHost.name,
-        pick: { kind: "team", environmentId: match.environmentId },
-        envLabel: match.label,
-      };
-    }
+  if (input.personal.thisComputerUnread) return null;
+  if (
+    principal?.kind !== "personal" &&
+    (input.personal.state !== "ready" ||
+      !input.personal.hosts.some((host) => host.hostId === hereHost.hostId))
+  ) {
+    return null;
   }
   return {
     hostId: hereHost.hostId,
@@ -108,6 +119,14 @@ export function resolveThisMacEnvironment(input: {
     pick: PERSONAL_PICK,
     envLabel: "Personal",
   };
+}
+
+/** A zero in the directory can also mean the host count could not be read. */
+export function teamHostCount(
+  visibleCount: number | undefined,
+  descriptorCount: number | null,
+): number | null {
+  return visibleCount ?? (descriptorCount === 0 ? null : descriptorCount);
 }
 
 export function formatHostsCountWord(count: number): string {

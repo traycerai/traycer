@@ -35,7 +35,13 @@ import {
 import { recordAnsweredVersionPolicy } from "@/hooks/environment/answered-version-policies";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys, uiQueryKeys } from "@/lib/query-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import { observationFromStatus } from "@/lib/host/fleet-update/borrowed-status-read";
+import {
+  hostUpdateAttempt,
+  parkedHostStatus,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
   answerUpdateInstall,
   expectNullBoundReads,
@@ -46,7 +52,10 @@ import {
   sweepTree,
 } from "./settings-cloud-sweep-support";
 import { sweepHostOptions } from "./settings-cloud-sweep-hosts";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { LAPTOP_ID, STUDIO_ID } from "./settings-cloud-sweep-record";
@@ -673,6 +682,95 @@ describe("Update N hosts on the Hosts page", () => {
     fireEvent.change(search, { target: { value: "" } });
   });
 
+  it("keeps the cleared host in Differs but leaves it out of the batch", async () => {
+    onTestFinished(installListLayout());
+    const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);
+    const differing = new Set([STUDIO_ID, AWAKE, RESTING]);
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
+      () =>
+        authnAnswer(200, {
+          hosts: [...differing].map((hostId) => ({
+            hostId,
+            overrideRevision: "1",
+            entries: [{ kind: "cli_path", key: "codex", effectiveEnvOs: null }],
+          })),
+        }),
+    );
+    await renderSection("host");
+    fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
+    expect(batchButton()?.textContent).toContain("Update 3 hosts");
+    differing.delete(STUDIO_ID);
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        queryKey: hostOverrideQueryKeys.summary(
+          PERSONAL_ENVIRONMENT_ID,
+          "user-me",
+        ),
+      }),
+    );
+    expect(
+      screen.getByTestId(`hosts-list-row-${STUDIO_ID}`).textContent,
+    ).toContain("Matches Personal");
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    expect(targetRows(openBatchDialog())).toEqual([
+      `awake-boxTraycer ${BEHIND} · Awake`,
+      `resting-boxTraycer ${BEHIND} · Suspended · updates when it resumes`,
+    ]);
+  });
+
+  it("offers a batch only once the available updates have a release", async () => {
+    onTestFinished(installListLayout());
+    const options = sweepHostOptions();
+    const scope =
+      await import("@/components/settings/host-scope/use-host-options");
+    const hosts = options.hosts.map((host) => ({
+      ...host,
+      updateState: "available" as const,
+    }));
+    vi.spyOn(scope, "useHostOptions").mockReturnValue({
+      ...options,
+      hosts,
+      readHosts: () => hosts,
+    });
+    const laptop = { ...STUDIO, hostId: LAPTOP_ID, hostName: "Laptop" };
+    const { harness, server } = serveHosts([STUDIO, laptop], "");
+    await renderSection("host");
+    for (const hostId of [STUDIO_ID, LAPTOP_ID]) {
+      expect(
+        screen.getByTestId(`hosts-list-row-update-${hostId}`),
+      ).toBeTruthy();
+    }
+    expect(batchButton()).toBeNull();
+
+    server.latestByHost.set(STUDIO_ID, NEXT);
+    await act(() => readHostList(harness.queryClient));
+    const dialog = openBatchDialog();
+    server.latestByHost.clear();
+    await act(() => readHostList(harness.queryClient));
+    expect(batchButton()).toBeNull();
+    expect(
+      within(dialog).getByRole("heading", {
+        name: `Update 2 hosts to Traycer ${NEXT}`,
+      }),
+    ).toBeTruthy();
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    answerUpdateInstall(() =>
+      Promise.resolve({ outcome: "accepted", attemptId: null }),
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    await act(() => settled);
+    expect(server.desired).toEqual(
+      new Map([
+        [STUDIO_ID, NEXT],
+        [LAPTOP_ID, NEXT],
+      ]),
+    );
+  });
+
   it("counts and names the awake and suspended sandboxes, writes only their version policy, and stays gone once the answer lands", async () => {
     const { harness, server, policyWrites, teamRouteWrites } = serveHosts(
       [STUDIO, ...SANDBOXES],
@@ -720,11 +818,49 @@ describe("Update N hosts on the Hosts page", () => {
     expect(teamRouteWrites).toEqual([]);
     expect(hostIdsOf(harness, "host.update.install")).toEqual([]);
 
+    const observationKey = uiQueryKeys.hostUpdateObservation(RESTING);
+    expect(harness.queryClient.getQueryState(observationKey)).toBeUndefined();
     server.wake(RESTING);
     await act(() => readLists(harness.queryClient));
     expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
       "2 updating",
     );
+
+    const progress = (
+      phase: "waiting-for-work" | "failed",
+      targetVersion: string,
+      nowMs: number,
+    ): string | null => {
+      const waiting = phase === "waiting-for-work";
+      const attempt = hostUpdateAttempt({
+        targetVersion,
+        phase,
+        execution: waiting ? "parked" : "terminal",
+        liveness: waiting ? "active" : "terminal",
+      });
+      act(() => {
+        harness.queryClient.setQueryData(
+          observationKey,
+          observationFromStatus({
+            hostId: RESTING,
+            status: {
+              ...parkedHostStatus(attempt, waiting, waiting ? 1 : 0),
+              hostVersion: BEHIND,
+            },
+            nowMs,
+            legacyFacts: null,
+          }),
+        );
+      });
+      return screen.getByTestId("hosts-batch-update-summary").textContent;
+    };
+    const now = Date.now();
+    expect(progress("waiting-for-work", LATEST, now)).toBe(
+      "1 updating · 1 waiting on busy sessions",
+    );
+    expect(progress("failed", NEXT, now)).toBe("2 updating");
+    expect(progress("failed", LATEST, 0)).toBe("2 updating");
+    expect(progress("failed", LATEST, now)).toBe("1 updating · 1 failed");
   });
 
   it("offers no batch button for a single host that can update", async () => {
@@ -855,56 +991,74 @@ describe("Update N hosts on the Hosts page", () => {
     expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
   });
 
-  it("dismisses an unsubmitted offer on demotion and skips the policy after a pending install", async () => {
-    const { harness, server, policyWrites } = serveComputerFleet();
-    const source = poolSource("admin");
-    if (source.kind !== "pool")
-      throw new Error("expected a team configuration");
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: source.environmentId },
-    });
-    harness.cloudResponses.set(
-      `GET /api/v3/environments/${source.environmentId}/hosts`,
-      () => server.answer(),
-    );
-    const { HostsPage } =
-      await import("@/components/settings/hosts/hosts-page");
-    expectNullBoundReads("host");
-    const tree = (role: "admin" | "viewer") =>
-      sweepTree(
-        <ConfigurationSourceContext.Provider value={poolSource(role)}>
-          <HostsPage />
-        </ConfigurationSourceContext.Provider>,
-      );
-    const view = render(tree("admin"));
-    await settle();
-    openBatchDialog();
-    view.rerender(tree("viewer"));
-    expect(screen.queryByTestId("hosts-batch-update-dialog")).toBeNull();
+  it.each(["viewer demotion", "editable team change"] as const)(
+    "dismisses unsubmitted offers and preserves pending installs on %s",
+    async (change) => {
+      const { harness, server, policyWrites } = serveComputerFleet();
+      const source = poolSource("admin");
+      if (source.kind !== "pool")
+        throw new Error("expected a team configuration");
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: source.environmentId },
+      });
+      const other = { ...source, environmentId: "env-b", roomId: "room-b" };
+      for (const team of [source, other]) {
+        harness.cloudResponses.set(
+          `GET /api/v3/environments/${team.environmentId}/hosts`,
+          () => server.answer(),
+        );
+      }
+      const { HostsPage } =
+        await import("@/components/settings/hosts/hosts-page");
+      expectNullBoundReads("host");
+      const tree = (configuration: ConfigurationSource) =>
+        sweepTree(
+          <ConfigurationSourceContext.Provider value={configuration}>
+            <HostsPage />
+          </ConfigurationSourceContext.Provider>,
+        );
+      const view = render(tree(source));
+      await settle();
+      const replacement =
+        change === "viewer demotion" ? poolSource("viewer") : other;
+      openBatchDialog();
+      view.rerender(tree(replacement));
+      expect(screen.queryByTestId("hosts-batch-update-dialog")).toBeNull();
+      view.rerender(tree(source));
+      await settle();
 
-    view.rerender(tree("admin"));
-    const sent = Promise.withResolvers<void>();
-    const install = Promise.withResolvers<InstallAnswer>();
-    answerUpdateInstall(() => {
-      sent.resolve();
-      return install.promise;
-    });
-    const dialog = openBatchDialog();
-    const settled = policyMutationSettled(
-      harness.queryClient,
-      "updateHostVersionPolicyBatch",
-    );
-    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
-    await sent.promise;
-    view.rerender(tree("viewer"));
-    expect(screen.getByTestId("hosts-batch-update-pending")).toBeTruthy();
-    install.resolve({ outcome: "accepted", attemptId: null });
-    const receipt = unwrapBatchReceipt(await act(() => settled));
-    expect(policyWrites).toEqual([]);
-    expect(
-      receipt.results.find((item) => item.hostId === STUDIO_ID)?.state,
-    ).toEqual({ kind: "updating" });
-  });
+      const sent = Promise.withResolvers<void>();
+      const install = Promise.withResolvers<InstallAnswer>();
+      answerUpdateInstall(() => {
+        sent.resolve();
+        return install.promise;
+      });
+      const dialog = openBatchDialog();
+      const settled = policyMutationSettled(
+        harness.queryClient,
+        "updateHostVersionPolicyBatch",
+      );
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+      try {
+        await sent.promise;
+        view.rerender(tree(replacement));
+        expect(screen.getByTestId("hosts-batch-update-pending")).toBeTruthy();
+      } finally {
+        install.resolve({ outcome: "accepted", attemptId: null });
+      }
+      const receipt = unwrapBatchReceipt(await act(() => settled));
+      expect(policyWrites).toEqual([]);
+      expect(
+        receipt.results.find((item) => item.hostId === STUDIO_ID)?.state,
+      ).toEqual({ kind: "updating" });
+      if (change === "editable team change") {
+        expect(
+          screen.getByTestId("hosts-add-host-button").hasAttribute("disabled"),
+        ).toBe(false);
+        expect(screen.queryByTestId("hosts-batch-update-summary")).toBeNull();
+      }
+    },
+  );
 
   it("installs once and writes the versions shown at open after the offers refresh", async () => {
     const venue = serveComputerFleet();

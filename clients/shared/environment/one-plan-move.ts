@@ -133,8 +133,8 @@ export class OnePlanMovePlacedElsewhereError extends EnvironmentCloudError {
 }
 
 /**
- * A `commitNow` response was lost or its successful answer had no valid
- * commit matching the accepted plan.
+ * A `commitNow` response was lost, a gateway could not relay it, or the
+ * successful answer had no valid commit matching the accepted plan.
  * Authn may have committed the claim, so callers must refresh placement (and
  * check the exact verdict when `acceptanceId` was independently valid) before
  * reporting failure.
@@ -281,6 +281,10 @@ export async function recordOnePlanMoveAcceptance(
     }
     throw error;
   });
+  // A gateway failure can hide a completed claim. Its body is not a receipt.
+  if (request.commitNow && (answer.status === 502 || answer.status === 504)) {
+    throw new OnePlanMoveAcceptanceAmbiguousError(null);
+  }
   if (request.commitNow && isSuccess(answer)) {
     const parsed = onePlanMoveAcceptanceSchema.safeParse(answer.body);
     if (!parsed.success) {

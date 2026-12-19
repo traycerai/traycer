@@ -4,9 +4,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  skipToken,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { Plus } from "lucide-react";
 import { z } from "zod";
@@ -18,6 +24,7 @@ import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
+import type { EnvironmentBuiltInSkillsListResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type {
   ProviderNativeAccountSelector,
@@ -30,7 +37,11 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { TeamReadRetry } from "@/components/settings/environment/team-read-failed";
+import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
+import {
+  TeamReadFailed,
+  TeamReadRetry,
+} from "@/components/settings/environment/team-read-failed";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "@/components/settings/panels/antigravity-account-scope-bar";
 import {
@@ -69,6 +80,7 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import {
   type HostQueryResult,
   useHostMutation,
+  useHostQuery,
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
 import {
@@ -77,10 +89,19 @@ import {
   mapProvidersListToSkills,
   type SkillsListData,
 } from "@/hooks/providers/native-response-map";
-import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillListQuery,
+  useSkillStoreViewer,
+  type SkillListAnswer,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
-import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
+import {
+  hostQueryKeys,
+  providersMutationKeys,
+  skillStoreQueryKeys,
+} from "@/lib/query-keys";
 import {
   isNativeSkillsListQueryKey,
   nativeSkillsListParams,
@@ -91,11 +112,15 @@ import {
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { cn } from "@/lib/utils";
+import {
+  HostOverrideWriteNotice,
+  type HostOverrideWriteFailure,
+} from "./host-env-segment";
 import type { HostLiveReadiness } from "./use-host-live-readiness";
 
-const hostSkillValueSchema = z.object({
-  enabled: z.boolean().optional(),
-  description: z.string().optional(),
+const hostSkillValueSchema = z.strictObject({
+  enabled: z.boolean(),
+  origin: z.enum(["folder", "added"]),
 });
 
 const ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE =
@@ -333,14 +358,12 @@ function useFolderSkillRemoveController(args: {
 
 function EnvSkillHostCard(props: {
   readonly skill: ListedSkill;
-  readonly suffix: string;
+  readonly envEnabled: boolean | null;
   readonly rowKeys: readonly string[];
   readonly isCloudHost: boolean;
-  readonly providerId: ProviderId;
   readonly providerName: string;
   readonly hostDisplayName: string;
   readonly environmentName: string;
-  readonly envItems: readonly ConfigurationItem[];
   readonly overrideRow: HostOverrideRow | null;
   readonly canEdit: boolean;
   readonly pending: boolean;
@@ -354,14 +377,9 @@ function EnvSkillHostCard(props: {
   const { skill, isCloudHost, overrideRow, canEdit, pending } = props;
   const name = skill.inUse?.name ?? skill.builtIn?.name ?? skill.skillId;
   const description = skill.inUse?.description ?? "";
-  const envToggle = readSkillProviderToggle(
-    props.envItems,
-    props.providerId,
-    props.suffix,
-  );
   const effectiveEnabled = resolveEffectiveSkillToggle(
     overrideRow,
-    envToggle.enabled,
+    props.envEnabled,
   );
 
   return (
@@ -441,8 +459,6 @@ function AddedSkillHostCard(props: {
   const { row, isCloudHost, canEdit, pending } = props;
   const name = row.key.slice(props.prefix.length);
   const parsed = hostSkillValueSchema.safeParse(row.value);
-  const existingData = parsed.success ? parsed.data : {};
-  const enabled = existingData.enabled ?? true;
   const rowKeys = [name, row.key];
 
   return (
@@ -466,10 +482,12 @@ function AddedSkillHostCard(props: {
             {props.providerName}
           </Badge>
           <Switch
-            checked={enabled}
-            disabled={!canEdit || pending || !isCloudHost}
+            checked={parsed.success ? parsed.data.enabled : false}
+            disabled={!canEdit || pending || !isCloudHost || !parsed.success}
             aria-label={`${name} for ${props.providerName} on ${props.hostDisplayName}`}
-            onCheckedChange={(checked) => props.onToggle(checked, existingData)}
+            onCheckedChange={(checked) => {
+              if (parsed.success) props.onToggle(checked, parsed.data);
+            }}
           />
         </div>
       </div>
@@ -570,9 +588,15 @@ function LocalFolderSkillHostCard(props: {
   );
 }
 
+interface SkillDraft {
+  readonly name: string;
+  readonly failure: HostOverrideWriteFailure | null;
+}
+
 function HostSkillInlineAddForm(props: {
   readonly addName: string;
-  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly saving: boolean;
   readonly onChange: (value: string) => void;
   readonly onCommit: () => void;
   readonly onCancel: () => void;
@@ -633,9 +657,11 @@ function HostSkillInlineAddForm(props: {
       <Button
         type="button"
         size="sm"
-        disabled={props.pending || props.addName.trim().length === 0}
+        disabled={props.disabled || props.addName.trim().length === 0}
+        aria-busy={props.saving}
         onClick={props.onCommit}
       >
+        {props.saving ? <MutedAgentSpinner /> : null}
         Add
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={props.onCancel}>
@@ -649,8 +675,8 @@ function HostSkillAddSection(props: {
   readonly isCloudHost: boolean;
   readonly canEdit: boolean;
   readonly locked: boolean;
-  readonly adding: boolean;
-  readonly addName: string;
+  readonly draft: SkillDraft | null;
+  readonly pendingPut: HostOverridePut | null;
   readonly offlineNote: string | null;
   readonly onStartAdd: () => void;
   readonly onNameChange: (value: string) => void;
@@ -687,10 +713,14 @@ function HostSkillAddSection(props: {
         </p>
       ) : null}
 
-      {props.adding ? (
+      {props.draft !== null ? (
         <HostSkillInlineAddForm
-          addName={props.addName}
-          pending={props.locked}
+          addName={props.draft.name}
+          disabled={props.locked}
+          saving={
+            props.pendingPut?.kind === "host_skill" &&
+            props.pendingPut.revision === null
+          }
           onChange={props.onNameChange}
           onCommit={props.onCommit}
           onCancel={() => {
@@ -699,29 +729,89 @@ function HostSkillAddSection(props: {
           }}
         />
       ) : null}
+      <HostOverrideWriteNotice failure={props.draft?.failure ?? null} />
     </>
+  );
+}
+
+// A frozen copy is delivered from the store even when the person's list
+// shows no edited text. Before places were sent a copy applied everywhere.
+function followsWholeEnvironment(skill: ListedSkill): boolean {
+  return (
+    skill.mode !== "frozen" &&
+    skill.inUse === null &&
+    skill.builtIn !== null &&
+    skill.builtIn.places.every(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    )
   );
 }
 
 function resolveEnvSkillKeys(
   skill: ListedSkill,
-  toggleOverrideBySuffix: ReadonlyMap<string, HostOverrideRow>,
-): { readonly suffix: string; readonly rowKeys: readonly string[] } {
+  catalog: EnvironmentBuiltInSkillsListResponse | undefined,
+) {
   const storeSuffix = `store:${skill.skillId}`;
-  const builtInId = skill.builtIn === null ? null : builtInIdOf(skill.builtIn);
-  const builtInSuffix = builtInId === null ? null : `builtin:${builtInId}`;
-  const suffix =
-    !toggleOverrideBySuffix.has(storeSuffix) &&
-    builtInSuffix !== null &&
-    toggleOverrideBySuffix.has(builtInSuffix)
-      ? builtInSuffix
-      : storeSuffix;
-  const name = skill.inUse?.name ?? skill.builtIn?.name ?? skill.skillId;
-  const rowKeys =
-    builtInId !== null && builtInSuffix !== null
-      ? [storeSuffix, skill.skillId, name, builtInSuffix, builtInId]
-      : [storeSuffix, skill.skillId, name];
-  return { suffix, rowKeys };
+  const { builtIn, inUse } = skill;
+  const name = inUse?.name ?? builtIn?.name ?? skill.skillId;
+  if (builtIn === null) {
+    return {
+      suffix: storeSuffix,
+      follows: false,
+      rowKeys: [storeSuffix, skill.skillId, name],
+    };
+  }
+
+  // An app rename leaves the copy under its old name, delivered by store ID.
+  // Without a host catalog, keep the offline default for a following copy.
+  const builtInId = builtInIdOf(builtIn);
+  const follows = followsWholeEnvironment(skill);
+  const shipped =
+    follows &&
+    (catalog?.outcome !== "listed" ||
+      catalog.skills.some(
+        (app) => app.id === builtInId && app.name === builtIn.name,
+      ));
+  return {
+    suffix: shipped ? `builtin:${builtIn.name}` : storeSuffix,
+    follows,
+    rowKeys: [
+      storeSuffix,
+      skill.skillId,
+      name,
+      `builtin:${builtInId}`,
+      builtInId,
+    ],
+  };
+}
+
+interface SkillListWriteGate {
+  readonly ready: boolean;
+  readonly current: () => boolean;
+}
+
+function useSkillListWriteGate(
+  environmentId: string | null,
+  displayed: SkillListAnswer | undefined,
+): SkillListWriteGate {
+  const { userId } = useSkillStoreViewer();
+  const client = useQueryClient();
+  const key = skillStoreQueryKeys.list(userId, environmentId);
+  const subscribe = useQueryEntrySubscribe(key);
+  // The list goes stale immediately. A write needs a settled read, including
+  // at the press before a changed identity has reached the rendered switch.
+  const current = (): boolean => {
+    const state = client.getQueryState<SkillListAnswer>(key);
+    return (
+      state?.status === "success" &&
+      state.fetchStatus === "idle" &&
+      !state.isInvalidated &&
+      state.data === displayed
+    );
+  };
+  const ready = useSyncExternalStore(subscribe, current);
+  return { ready, current };
 }
 
 function HostSkillsCombinedList(props: {
@@ -737,6 +827,8 @@ function HostSkillsCombinedList(props: {
   readonly pending: boolean;
   readonly envItems: readonly ConfigurationItem[];
   readonly envSkills: readonly ListedSkill[];
+  readonly envGate: SkillListWriteGate;
+  readonly readiness: HostLiveReadiness;
   readonly addedSkills: readonly HostOverrideRow[];
   readonly localFolderSkills: readonly ProviderSkill[];
   readonly toggleOverrideBySuffix: ReadonlyMap<string, HostOverrideRow>;
@@ -755,32 +847,87 @@ function HostSkillsCombinedList(props: {
   ) => void;
 }): ReactNode {
   const { environmentId, hostId, prefix } = props;
+  const client = useQueryClient();
+  const live =
+    environmentId !== null &&
+    props.readiness.liveReadable &&
+    props.envSkills.some(followsWholeEnvironment)
+      ? props.readiness.client
+      : null;
+  const { userId } = useSkillStoreViewer();
+  const method = "environment.builtInSkills.list";
+  const params = { environmentId: environmentId ?? "" };
+  // The host ships one catalog across provider accounts. Going offline
+  // clears the selected account while the same viewer still needs its names.
+  const cacheKeyIdentity = [userId];
+  // A null requester has no host in its key. Observe the original host's
+  // entry across offline remounts without providing any way to dial it.
+  const catalogKey = [
+    ...hostQueryKeys.method<HostRpcRegistry, typeof method>(
+      hostId,
+      method,
+      params,
+    ),
+    ...cacheKeyIdentity,
+  ];
+  const cached = useQuery(
+    queryOptions<EnvironmentBuiltInSkillsListResponse>({
+      queryKey: catalogKey,
+      queryFn: skipToken,
+      subscribed: !props.readiness.liveReadable && environmentId !== null,
+    }),
+  );
+  const shipped = useHostQuery<HostRpcRegistry, typeof method>({
+    client: live,
+    method,
+    params,
+    cacheKeyIdentity,
+    options: { enabled: live !== null },
+  });
+  const catalog = live === null ? cached.data : shipped.data;
   return (
     <ul className="flex w-full flex-col gap-2">
       {props.envSkills.map((skill) => {
-        const { suffix, rowKeys } = resolveEnvSkillKeys(
+        const { suffix, rowKeys, follows } = resolveEnvSkillKeys(
           skill,
-          props.toggleOverrideBySuffix,
+          catalog,
+        );
+        const needsCatalog = live !== null && follows;
+        const canWrite = (): boolean => {
+          if (!props.envGate.current()) return false;
+          if (!follows) return true;
+          if (live === null) {
+            return client.getQueryData(catalogKey) === catalog;
+          }
+          const state = client.getQueryCache().get(shipped.entryHash)?.state;
+          return state?.fetchStatus === "idle" && state.data === catalog;
+        };
+        const envToggle = readSkillProviderToggle(
+          props.envItems,
+          props.providerId,
+          suffix,
         );
         const overrideRow = props.toggleOverrideBySuffix.get(suffix) ?? null;
         return (
           <EnvSkillHostCard
             key={skill.skillId}
             skill={skill}
-            suffix={suffix}
+            envEnabled={envToggle.enabled}
             rowKeys={rowKeys}
             isCloudHost={props.isCloudHost}
-            providerId={props.providerId}
             providerName={props.providerName}
             hostDisplayName={props.hostDisplayName}
             environmentName={props.environmentName}
-            envItems={props.envItems}
             overrideRow={overrideRow}
             canEdit={props.canEdit}
-            pending={props.pending}
+            pending={
+              props.pending ||
+              !props.envGate.ready ||
+              (needsCatalog && shipped.fetchStatus !== "idle")
+            }
             onRegisterRow={props.onRegisterRow}
             onToggle={(checked) => {
-              if (environmentId === null) return;
+              if (environmentId === null || !canWrite()) return;
               props.onPutOverride({
                 environmentId,
                 hostId,
@@ -791,7 +938,7 @@ function HostSkillsCombinedList(props: {
               });
             }}
             onReset={(revision) => {
-              if (environmentId === null) return;
+              if (environmentId === null || !canWrite()) return;
               props.onDeleteOverride({
                 environmentId,
                 hostId,
@@ -1126,6 +1273,9 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
   const prefix = `${harnessId}:`;
 
   const envSkillsQuery = useSkillListQuery(environmentId);
+  const envGate = useSkillListWriteGate(environmentId, envSkillsQuery.data);
+  const environmentReadFailed =
+    isCloudHost && (envSkillsQuery.isError || envSkillsQuery.data === null);
   const negotiatedEnvStatus = useHostNegotiatedMethodVersion(
     readiness.liveReadable ? readiness.client : null,
     "environment.status",
@@ -1140,7 +1290,7 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
   const deleteOverride = useDeleteHostOverrideMutation();
   const pending = putOverride.isPending || deleteOverride.isPending;
 
-  const [draft, setDraft] = useState<{ name: string } | null>(null);
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const registerRow = useCallback(
     (keys: readonly string[], node: HTMLLIElement | null): void => {
@@ -1197,14 +1347,20 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         hostId,
         kind: "host_skill",
         key: `${prefix}${trimmed}`,
-        value: { enabled: true },
+        value: { enabled: true, origin: "added" },
         revision: null,
       },
       {
-        onSuccess: (answer) => {
-          if (answer.outcome === "saved") {
-            setDraft((current) => (current === draft ? null : current));
-          }
+        onSettled: (answer, error) => {
+          setDraft((current) => {
+            if (current !== draft) return current;
+            if (answer?.outcome === "saved") return null;
+            const failure: HostOverrideWriteFailure =
+              answer === undefined
+                ? { kind: "error", error }
+                : { kind: "answer", answer };
+            return { ...draft, failure };
+          });
         },
       },
     );
@@ -1231,15 +1387,23 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         isCloudHost={isCloudHost}
         canEdit={canEdit}
         locked={pending || !canEdit}
-        adding={draft !== null}
-        addName={draft?.name ?? ""}
+        draft={draft}
+        pendingPut={putOverride.isPending ? putOverride.variables : null}
         offlineNote={!readiness.liveReadable ? readiness.offlineNote : null}
-        onStartAdd={() => setDraft((current) => current ?? { name: "" })}
-        onNameChange={(name) => setDraft({ name })}
+        onStartAdd={() =>
+          setDraft((current) => current ?? { name: "", failure: null })
+        }
+        onNameChange={(name) => setDraft({ name, failure: null })}
         onCommit={commitAdd}
         onCloseDraft={() => setDraft(null)}
       />
 
+      {environmentReadFailed ? (
+        <TeamReadFailed
+          message={skillsReadFailed(environmentName)}
+          onRetry={() => void envSkillsQuery.refetch()}
+        />
+      ) : null}
       <FolderSkillsReadStatus query={query} />
 
       {folderRemove.removeError !== null ? (
@@ -1264,6 +1428,8 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         pending={pending}
         envItems={envItems}
         envSkills={envSkills}
+        envGate={envGate}
+        readiness={readiness}
         addedSkills={addedSkills}
         localFolderSkills={skills}
         toggleOverrideBySuffix={toggleOverrideBySuffix}

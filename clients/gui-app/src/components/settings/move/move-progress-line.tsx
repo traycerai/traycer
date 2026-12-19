@@ -41,8 +41,8 @@ export type MoveProgress =
  * The move while it runs, where a person is looking: the Overview's settings
  * card and the Local row's note. `Moving this computer's settings to
  * <where it runs> · <n> of <m> items applied · Details` (no count while it has
- * registered no item, and no sentence while the status does not say where the
- * computer runs); once it stalls or fails,
+ * registered no item, and no destination unless the status names it).
+ * Once it stalls or fails,
  * `Moving stopped: <reason>. <n> items left. · Retry · Export diagnostics`.
  * Retry starts the move again (`environment.setup.retry`), which applies
  * nothing twice.
@@ -60,6 +60,13 @@ export function MoveProgressLine(
             {moveProgressText(progress.applied, progress.total, destination)}
           </p>
         )}
+        {destination === null &&
+        lineProps.status.moveDestination?.kind !== "local" &&
+        progress.total > 0 ? (
+          <span>
+            {`Moving settings · ${String(progress.applied)} of ${String(progress.total)} items applied`}
+          </span>
+        ) : null}
         <OverviewCardDetailsLine {...lineProps} />
       </div>
     );

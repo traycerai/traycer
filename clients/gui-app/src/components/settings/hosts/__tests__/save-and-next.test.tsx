@@ -323,6 +323,7 @@ async function mountFilteredHostsPage(options: {
 }
 
 async function pressBlockedShortcut(
+  repeat: boolean,
   ...targets: (Element | null)[]
 ): Promise<void> {
   vi.useFakeTimers();
@@ -330,7 +331,7 @@ async function pressBlockedShortcut(
     await act(async () => {
       for (const target of targets) {
         if (target !== null)
-          fireEvent.keyDown(target, { key: "ArrowDown", altKey: true });
+          fireEvent.keyDown(target, { key: "ArrowDown", altKey: true, repeat });
       }
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -481,6 +482,7 @@ describe("Save and next", () => {
     );
     expect(inactivePanel.getAttribute("data-state")).toBe("inactive");
     await pressBlockedShortcut(
+      false,
       screen.getByTestId("host-overview-tab-panel-overview"),
       dbInput,
     );
@@ -490,7 +492,7 @@ describe("Save and next", () => {
     await user.click(screen.getByTestId("host-overview-tab-variables"));
     await user.click(screen.getByTestId("host-shell-picker"));
     expect(screen.getByRole("menu")).toBeTruthy();
-    await pressBlockedShortcut(dbInput);
+    await pressBlockedShortcut(false, dbInput);
     expect(putAttempts).toBe(0);
 
     await user.keyboard("{Escape}");
@@ -499,6 +501,9 @@ describe("Save and next", () => {
     });
 
     dbInput.focus();
+    await pressBlockedShortcut(true, dbInput);
+    expect(putAttempts).toBe(0);
+
     await holdingNotifications(async () => {
       act(() => {
         fireEvent.keyDown(dbInput, {
@@ -551,7 +556,11 @@ describe("Save and next", () => {
     const shellPicker = screen.getByTestId("host-shell-picker");
     expect(shellPicker.getAttribute("aria-haspopup")).toBe("menu");
     shellPicker.focus();
-    await pressBlockedShortcut(shellPicker, shellPicker.querySelector("span"));
+    await pressBlockedShortcut(
+      false,
+      shellPicker,
+      shellPicker.querySelector("span"),
+    );
 
     const shellPutsBefore = harness.cloudRequests.filter(
       (req) =>

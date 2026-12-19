@@ -62,6 +62,7 @@ import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-stor
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxRowSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
@@ -554,6 +555,7 @@ function useTeamPodAccess(
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration, configurations } = props;
+  const canEdit = useCanEditConfiguration();
   // One reader of the minute clock for every row: a new reader wakes all.
   const now = useSampledNow();
   const rowFacts = useListRowFacts(configuration, configurations);
@@ -672,8 +674,8 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   );
   const destroyAllOffered = sandboxDestroyAllIdleOffered(filter);
   const idleTargets = shown
-    .map(({ row }) => row)
-    .filter((row) => row.kind !== "automation");
+    .filter(({ row }) => canEdit && row.kind !== "automation")
+    .map(({ row }) => row);
   return (
     <section
       aria-label="Sandboxes"

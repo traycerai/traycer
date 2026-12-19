@@ -9,18 +9,21 @@ import { useHostsRunningConfiguration } from "./use-hosts-running-configuration"
 /**
  * Where an environment page reaches, word for word from the prototype:
  * - Local: `on <host>`
- * - Cloud/Team: `in <Env> · no hosts yet` | `in <Env> · Mac, Linux and 2 sandboxes`
+ * - Cloud/Team: `in <Env>` while membership is unknown, then
+ *   `in <Env> · no hosts yet` | `in <Env> · Mac, Linux and 2 sandboxes`
  *   (when 1–3 computers) | `in <Env> · 283 hosts`, plus ` · View only` when read-only.
  */
 export function formatEnvironmentReachLine(args: {
   readonly localHostName: string | null;
   readonly environmentName: string;
-  readonly hosts: readonly Pick<RunningHost, "name" | "kind">[];
+  readonly hosts: readonly Pick<RunningHost, "name" | "kind">[] | null;
   readonly canEdit: boolean;
 }): string {
   if (args.localHostName !== null) {
     return `on ${args.localHostName}`;
   }
+  const viewOnly = args.canEdit ? "" : " · View only";
+  if (args.hosts === null) return `in ${args.environmentName}${viewOnly}`;
   const computers = args.hosts.filter((host) => host.kind !== "sandbox");
   const sandboxes = args.hosts.length - computers.length;
   let reach: string;
@@ -36,7 +39,6 @@ export function formatEnvironmentReachLine(args: {
   } else {
     reach = `${args.hosts.length} ${args.hosts.length === 1 ? "host" : "hosts"}`;
   }
-  const viewOnly = args.canEdit ? "" : " · View only";
   return `in ${args.environmentName} · ${reach}${viewOnly}`;
 }
 
@@ -71,7 +73,10 @@ export function useEnvironmentReachLine(
   return formatEnvironmentReachLine({
     localHostName: null,
     environmentName,
-    hosts: membership.hosts,
+    hosts:
+      membership.state === "ready" && !membership.thisComputerUnread
+        ? membership.hosts
+        : null,
     canEdit,
   });
 }

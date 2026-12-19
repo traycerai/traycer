@@ -1,5 +1,9 @@
 import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 import {
+  hostOsOfPlatform,
+  type HostOs,
+} from "@traycer/protocol/host/environment/host-os";
+import {
   HOST_SANDBOX_STATES,
   HOST_SANDBOX_STATE_WORDS,
   type HostSandboxState,
@@ -256,7 +260,11 @@ export function isRemovableOfflineSandboxRow(row: HostListRowItem): boolean {
   if (row.kind !== "sandbox" || row.sandboxBucket !== "offline") return false;
   if (row.isAutomationSandbox) return false;
   if (row.sandboxSummary === null || row.sandboxSummary.frozen) return false;
-  return row.sandboxSummary.kind !== "automation";
+  return (
+    row.sandboxSummary.kind !== "automation" &&
+    (row.sandboxSummary.state === "stopped" ||
+      row.sandboxSummary.state === "failed")
+  );
 }
 
 /**
@@ -297,6 +305,22 @@ export interface BuildHostsPageRowsInput {
     string,
     readonly HostOverrideSummaryEntry[]
   > | null;
+}
+
+export function buildHostOsById(
+  scopeHosts: BuildHostsPageRowsInput["scopeHosts"],
+  envRecords: BuildHostsPageRowsInput["envRecords"],
+): ReadonlyMap<string, HostOs> {
+  const byId = new Map<string, HostOs>();
+  for (const host of scopeHosts) {
+    const os = hostOsOfPlatform(host.platform);
+    if (os !== null) byId.set(host.hostId, os);
+  }
+  for (const record of envRecords) {
+    const os = hostOsOfPlatform(record.hostPlatform);
+    if (os !== null) byId.set(record.hostId, os);
+  }
+  return byId;
 }
 
 function isComputerOnline(
@@ -575,7 +599,6 @@ interface RowBuildContext {
   readonly fallbackThisMacIds: ReadonlySet<string>;
   readonly fallbackSandboxIds: ReadonlySet<string>;
   readonly shortIds: ReadonlyMap<string, ShortHostIdEntry>;
-  readonly highestLatest: string | null;
 }
 
 function detectIsSandboxRow(
@@ -638,7 +661,6 @@ function resolveRowIdentity(input: {
 }
 
 function resolveRowVersions(
-  ctx: RowBuildContext,
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostRecordV13 | undefined,
 ): {
@@ -647,8 +669,9 @@ function resolveRowVersions(
   readonly latestAvailableVersion: string | null;
   readonly updatesExternallyManaged: boolean;
 } {
-  const latestAvailableVersion =
-    normalizeSemver(record?.latestAvailableVersion) ?? ctx.highestLatest;
+  const latestAvailableVersion = normalizeSemver(
+    record?.latestAvailableVersion,
+  );
   return {
     currentVersion:
       normalizeSemver(scopeHost?.version) ??
@@ -796,7 +819,7 @@ function buildSingleHostRow(
     record,
     isThisMac: identity.isThisMac,
   });
-  const versions = resolveRowVersions(ctx, scopeHost, record);
+  const versions = resolveRowVersions(scopeHost, record);
   const policyRoute = resolveRowPolicyRoute(ctx, hostId, isSandbox, scopeHost);
 
   const { canUpdate, isQueuedForUpdate } = computeHostUpdateEligibility({
@@ -900,7 +923,6 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
     fallbackThisMacIds,
     fallbackSandboxIds,
     shortIds,
-    highestLatest,
   };
 
   const envHosts: HostListRowItem[] = [];

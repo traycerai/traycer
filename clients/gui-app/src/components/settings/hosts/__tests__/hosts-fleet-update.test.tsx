@@ -151,7 +151,7 @@ describe("Update N hosts", () => {
     ).toBe(true);
   });
 
-  it("reads latestAvailableVersion from the environment list with no scope host", () => {
+  it("keeps the fleet release separate from individual update eligibility", () => {
     const built = buildHostsPageRows({
       isTeamEnvironment: true,
       envRecords: [
@@ -165,7 +165,7 @@ describe("Update N hosts", () => {
           updatesExternallyManaged: false,
         }),
         record({
-          hostId: "computer-inherited",
+          hostId: "computer-unknown",
           kind: "personal",
           appVersion: "1.0.0",
           latestAvailableVersion: null,
@@ -183,13 +183,16 @@ describe("Update N hosts", () => {
     const known = built.envHosts.find(
       (host) => host.hostId === "computer-known",
     );
-    const inherited = built.envHosts.find(
-      (host) => host.hostId === "computer-inherited",
+    const unknown = built.envHosts.find(
+      (host) => host.hostId === "computer-unknown",
     );
     expect(built.latestVersion).toBe("9.4.0");
     expect(known?.latestAvailableVersion).toBe("9.4.0");
     expect(known?.currentVersion).toBe("1.2.0");
-    expect(inherited?.latestAvailableVersion).toBe("9.4.0");
+    expect(known?.canUpdate).toBe(true);
+    expect(unknown?.latestAvailableVersion).toBeNull();
+    expect(unknown?.canUpdate).toBe(false);
+    expect(unknown?.versionFacts?.line).toBeNull();
     expect(known?.policyRoute).toEqual({ kind: "registry" });
   });
 

@@ -78,6 +78,7 @@ export function TeamTransferWarning(): ReactNode {
         </button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label="What the team receives"
         align="start"
         onPointerEnter={cancelHoverClose}
         onPointerLeave={leaveHover}

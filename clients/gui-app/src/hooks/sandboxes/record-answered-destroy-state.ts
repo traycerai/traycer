@@ -23,6 +23,7 @@ interface AnsweredDestroyMark {
 
 const answeredDestroyMarks = new Map<string, AnsweredDestroyMark>();
 let sandboxListReadOrder = 0;
+let lastAppliedListRead = 0;
 
 /**
  * The destroy answer still standing for this host. Only a sandbox-list read
@@ -36,6 +37,7 @@ export function answeredDestroyState(hostId: string): HostSandboxState | null {
 /** A mark belongs to the account that pressed: a sign-out or a switch drops them all. */
 function clearAnsweredDestroyMarks(): void {
   answeredDestroyMarks.clear();
+  lastAppliedListRead = 0;
 }
 
 function isAnsweredDestroyState(
@@ -54,6 +56,11 @@ export function noteSandboxListReadStarted(): number {
   return sandboxListReadOrder;
 }
 
+/** Orders list dispatches within this window, independently of the clock. */
+export function sandboxListReadBoundary(): number {
+  return sandboxListReadOrder;
+}
+
 /**
  * Drops a mark when this list read was sent after the answer and lists the
  * host in a state outside the destroy: the destroy failed or was undone. An
@@ -64,11 +71,19 @@ export function releaseAnsweredDestroysCoveredByList(
   sandboxes: readonly Pick<SandboxSummary, "hostId" | "state">[],
   readOrder: number,
 ): void {
-  for (const [hostId, mark] of answeredDestroyMarks) {
-    if (readOrder <= mark.readOrder) continue;
-    const listed = sandboxes.find((row) => row.hostId === hostId);
-    if (listed === undefined || isAnsweredDestroyState(listed.state)) continue;
-    answeredDestroyMarks.delete(hostId);
+  if (answeredDestroyMarks.size === 0 || readOrder <= lastAppliedListRead)
+    return;
+  // Even an omission supersedes older list answers for this account.
+  lastAppliedListRead = readOrder;
+  const kept = new Set<string>();
+  for (const { hostId, state } of sandboxes) {
+    const mark = answeredDestroyMarks.get(hostId);
+    if (mark === undefined || readOrder <= mark.readOrder || kept.has(hostId)) {
+      continue;
+    }
+    // Only the first listed row for a host decides its state.
+    if (isAnsweredDestroyState(state)) kept.add(hostId);
+    else answeredDestroyMarks.delete(hostId);
   }
 }
 

@@ -85,6 +85,6 @@
 
 /* Cap the host provider picker inside the viewport so 20+ providers scroll cleanly. */
 [data-host-provider-menu-content] {
-  max-height: min(360px, calc(100vh - 180px));
+  max-height: min(360px, var(--radix-dropdown-menu-content-available-height));
   overflow-y: auto;
 }

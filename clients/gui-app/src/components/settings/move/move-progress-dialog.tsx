@@ -166,14 +166,8 @@ function MoveProgressDialogBody(props: {
       destinationLabel,
       target.commitGeneration ?? null,
     );
-  const laterTeamBinding = useKnownTeamLaterBinding({
-    target,
-    destinationKind,
-    client,
-    onDestination,
-    state,
-    data,
-  });
+  const { verdict: laterTeamBinding, bindingCurrent } =
+    useKnownTeamLaterBinding({ target, destinationKind, client, data });
   // An unknown execute is settled by PendingMoveWatch alone. A different
   // acceptance can move the computer to another team at the same generation.
   const moved = useFinishSeen(
@@ -186,8 +180,20 @@ function MoveProgressDialogBody(props: {
     }),
   );
   useEffect(() => {
-    if (!moved && laterTeamBinding === "displaced") onClose();
-  }, [laterTeamBinding, moved, onClose]);
+    // A layout effect can revoke a binding after render. Verify it before
+    // latching Done or closing the opening that requested the read.
+    if (
+      moved ||
+      useMoveProgressDialogStore.getState().target !== target ||
+      (bindingCurrent !== null && !bindingCurrent())
+    )
+      return;
+    if (laterTeamBinding === "displaced") onClose();
+    if (laterTeamBinding === "matched")
+      useMoveProgressDialogStore.setState({
+        target: { ...target, verified: true },
+      });
+  }, [bindingCurrent, laterTeamBinding, moved, onClose, target]);
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -430,26 +436,25 @@ interface LaterTeamBindingSpec {
 function laterTeamBindingSpec(input: {
   readonly target: MoveProgressDialogTarget;
   readonly destinationKind: "local" | "personal" | "team";
-  readonly onDestination: boolean;
-  readonly state: HostSettingsCardState | null;
   readonly data: EnvironmentStatusResponseV14 | null;
-}): LaterTeamBindingSpec | null {
-  const { target, destinationKind, onDestination, state, data } = input;
-  const commitGeneration = target.commitGeneration ?? null;
-  const targetEnvironmentId = target.targetEnvironmentId ?? null;
+}): LaterTeamBindingSpec | "displaced" | null {
+  const { target, destinationKind, data } = input;
+  const { commitGeneration, targetEnvironmentId } = target;
   const statusGeneration = data?.sharingGeneration ?? null;
   if (
     target.commitKnown === false ||
+    target.verified === true ||
     destinationKind !== "team" ||
-    commitGeneration === null ||
-    targetEnvironmentId === null ||
-    !onDestination ||
-    !moveSettled(state, data) ||
+    typeof commitGeneration !== "number" ||
+    typeof targetEnvironmentId !== "string" ||
     statusGeneration === null ||
     statusGeneration <= commitGeneration
   ) {
     return null;
   }
+  const actual = settledActualPlacement(data ?? undefined);
+  if (actual === null) return null;
+  if (actual !== "team") return "displaced";
   return {
     targetEnvironmentId,
     statusGeneration,
@@ -462,7 +467,7 @@ function laterTeamBindingSpec(input: {
 }
 
 function resolveLaterTeamBindingVerdict(input: {
-  readonly spec: LaterTeamBindingSpec | null;
+  readonly spec: LaterTeamBindingSpec | "displaced" | null;
   readonly hostId: string;
   readonly answer: {
     readonly data: EnvironmentHostBinding;
@@ -471,6 +476,7 @@ function resolveLaterTeamBindingVerdict(input: {
 }): LaterTeamBindingVerdict {
   const { spec, hostId, answer } = input;
   if (spec === null) return "not_needed";
+  if (spec === "displaced") return "displaced";
   if (answer === null || !answer.isCurrent()) return "waiting";
   return evaluateLaterTeamBinding({
     hostId,
@@ -482,22 +488,26 @@ function resolveLaterTeamBindingVerdict(input: {
 
 /**
  * On a known team commit, a status settled at a higher sharing generation may
- * already reflect a subsequent move to a different team. Require a current
- * binding answer for this generation before latching Done, or retire the
- * obsolete dialog once displacement to another team is confirmed.
+ * already reflect a subsequent move. The status distinguishes Local and
+ * Personal, but only a current binding can distinguish two teams.
  */
 function useKnownTeamLaterBinding(input: {
   readonly target: MoveProgressDialogTarget;
   readonly destinationKind: "local" | "personal" | "team";
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly onDestination: boolean;
-  readonly state: HostSettingsCardState | null;
   readonly data: EnvironmentStatusResponseV14 | null;
-}): LaterTeamBindingVerdict {
+}): {
+  readonly verdict: LaterTeamBindingVerdict;
+  readonly bindingCurrent: (() => boolean) | null;
+} {
   const { target, client } = input;
   const spec = laterTeamBindingSpec(input);
   const userId = useAuthStore(signedInUserId);
-  const active = spec !== null && userId !== null && userId.length > 0;
+  const active =
+    spec !== null &&
+    spec !== "displaced" &&
+    userId !== null &&
+    userId.length > 0;
   const placement = useEnvironmentHostReadQuery(client, target.hostId, active);
   const query = placement.kind === "binding" ? placement.query : null;
   const answer = useInventoryAnswer(
@@ -524,7 +534,7 @@ function useKnownTeamLaterBinding(input: {
     );
     return () => clearTimeout(timer);
   }, [shouldRetry, refetch]);
-  return verdict;
+  return { verdict, bindingCurrent: answer?.isCurrent ?? null };
 }
 
 function targetMoveFinished(input: {
@@ -535,12 +545,7 @@ function targetMoveFinished(input: {
   readonly data: EnvironmentStatusResponseV14 | null;
 }): boolean {
   if (input.target.verified === true) return true;
-  if (
-    input.laterTeamBinding === "waiting" ||
-    input.laterTeamBinding === "displaced"
-  ) {
-    return false;
-  }
+  if (input.laterTeamBinding !== "not_needed") return false;
   return (
     input.target.commitKnown !== false &&
     input.onDestination &&
@@ -613,7 +618,11 @@ function PendingMoveWatch({
     advanced,
     generation,
   });
-  const receipt = useMoveVerdict(move, userId, source || candidate);
+  // A closed acceptance is definitive even before the computer knows its
+  // generation. A committed one still needs a qualifying placement.
+  const readVerdict =
+    source || candidate || (actual !== null && generation === null);
+  const receipt = useMoveVerdict(move, userId, readVerdict);
   const verdict =
     receipt.isSuccess && receipt.isFetchedAfterMount ? receipt.data.kind : null;
   useEffect(() => {
@@ -622,11 +631,19 @@ function PendingMoveWatch({
       resolvePendingMove(pending, false);
       return;
     }
-    if (verdict === "closed" && (source || advanced || candidate))
-      resolvePendingMove(pending, false);
+    if (verdict === "closed" && readVerdict) resolvePendingMove(pending, false);
     if (candidate && actual === "local" && verdict === "committed")
       resolvePendingMove(pending, true);
-  }, [pending, status, actual, advanced, source, candidate, move, verdict]);
+  }, [
+    pending,
+    status,
+    actual,
+    advanced,
+    readVerdict,
+    candidate,
+    move,
+    verdict,
+  ]);
   if (!candidate || actual === "local" || status === null) return null;
   return (
     <ConfirmPlacement

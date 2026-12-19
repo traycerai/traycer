@@ -183,10 +183,16 @@ it.each([
     await router.load();
     expect(router.state.location.pathname).toBe("/settings/host");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-    expect(useHostsPageStore.getState().tab).toBe("overview");
+    expect(useHostsPageStore.getState()).toMatchObject({
+      tab: "overview",
+      mobileDetailOpen: false,
+    });
 
     render(<RouterProvider router={router} />);
     await waitFor(() => expect(useHostsPageStore.getState().tab).toBe(tab));
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(
+      width === PHONE_WIDTH,
+    );
     if (width === PHONE_WIDTH) {
       expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
         "/settings/host",

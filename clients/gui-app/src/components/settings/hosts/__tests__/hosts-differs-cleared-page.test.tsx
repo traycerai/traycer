@@ -8,6 +8,7 @@ import {
   buildHostsPageRows,
   summaryByHostIdFromAnswer,
 } from "@/components/settings/hosts/hosts-page-model";
+import { installListLayout } from "./hosts-list-layout";
 
 const HOST_ID = "linux-vm";
 
@@ -28,62 +29,6 @@ function linuxVmRecord(): EnvironmentHostRecordV13 {
     sandboxState: null,
     updatesExternallyManaged: false,
     overrideCount: 1,
-  };
-}
-
-const SCROLL_PANE = "hosts-virtual-scroll";
-
-function paneHeight(element: Element): number {
-  return element.getAttribute("data-testid") === SCROLL_PANE ? 640 : 36;
-}
-
-function restoreProperty(
-  target: object,
-  key: "getBoundingClientRect" | "offsetHeight" | "clientHeight",
-  previous: PropertyDescriptor | undefined,
-): void {
-  if (previous === undefined) {
-    Reflect.deleteProperty(target, key);
-    return;
-  }
-  Object.defineProperty(target, key, previous);
-}
-
-function installListLayout(): () => void {
-  const previousRect = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "getBoundingClientRect",
-  );
-  const previousOffset = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    "offsetHeight",
-  );
-  const previousClient = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    "clientHeight",
-  );
-  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value(this: Element): DOMRect {
-      return new DOMRect(0, 0, 280, paneHeight(this));
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement): number {
-      return paneHeight(this);
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get(this: HTMLElement): number {
-      return paneHeight(this);
-    },
-  });
-  return () => {
-    restoreProperty(Element.prototype, "getBoundingClientRect", previousRect);
-    restoreProperty(HTMLElement.prototype, "offsetHeight", previousOffset);
-    restoreProperty(HTMLElement.prototype, "clientHeight", previousClient);
   };
 }
 

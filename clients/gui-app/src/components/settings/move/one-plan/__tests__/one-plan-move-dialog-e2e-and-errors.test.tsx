@@ -105,11 +105,13 @@ const TEST_TEAM_C_ENV_ID = "env-team-gamma";
 const boundary = vi.hoisted(
   (): {
     clients: Map<string, HostClient<HostRpcRegistry>>;
+    unreachable: boolean;
     auth: unknown;
     registeredHosts: HostListItem[];
     openedHostTargets: HostPageTarget[];
   } => ({
     clients: new Map(),
+    unreachable: false,
     auth: null,
     registeredHosts: [],
     openedHostTargets: [],
@@ -164,18 +166,19 @@ vi.mock(
       await importOriginal<
         typeof import("@/components/settings/host-scope/use-host-scope")
       >();
-    const readyScope = () =>
+    const namedScope = () =>
       hostScopeFixture({
-        status: "ready",
+        status: boundary.unreachable ? "unreachable" : "ready",
         host: hostScopeOptionFixture({
           hostId: TEST_HOST_ID,
           name: TEST_HOST_NAME,
+          connectable: !boundary.unreachable,
         }),
       });
     return {
       ...actual,
-      useNamedHostScope: () => readyScope(),
-      useHostScopeFor: () => readyScope(),
+      useNamedHostScope: namedScope,
+      useHostScopeFor: namedScope,
     };
   },
 );
@@ -242,6 +245,7 @@ vi.mock("@/components/settings/move/this-computer", () => ({
 }));
 
 interface E2eHarness {
+  readonly disconnect: () => void;
   readonly queryClient: QueryClient;
   /** How many times the account's environment list has been read. */
   readonly environmentListReads: () => number;
@@ -590,8 +594,9 @@ function mountE2eDialog(input: {
     },
   };
 
-  render(
-    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+  const runnerHost = createFakeRunnerHost({});
+  const view = () => (
+    <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         {input.showMoveCard === true ? (
           <GettingStartedCards entries={[moveCardEntry]} surface="settings" />
@@ -599,10 +604,16 @@ function mountE2eDialog(input: {
         <OnePlanMoveDialog />
         {input.watchMove === true ? <MoveProgressDialog /> : null}
       </QueryClientProvider>
-    </RunnerHostProvider>,
+    </RunnerHostProvider>
   );
+  const { rerender } = render(view());
 
   return {
+    disconnect: () => {
+      boundary.unreachable = true;
+      boundary.clients.delete(TEST_HOST_ID);
+      rerender(view());
+    },
     queryClient,
     environmentListReads: () => environmentListReads,
     plansServed,
@@ -803,6 +814,7 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   boundary.clients.clear();
+  boundary.unreachable = false;
   boundary.auth = null;
   boundary.registeredHosts = [];
   useOnePlanMoveStore.setState({
@@ -1566,8 +1578,14 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-      // The transport must be reached with the clock still frozen.
-      await held.reached;
+      // setImmediate marks the next task without advancing the frozen timers.
+      const first = await Promise.race([
+        held.reached.then(() => "sent"),
+        new Promise<string>((resolve) => {
+          setImmediate(() => resolve("deferred"));
+        }),
+      ]);
+      expect(first).toBe("sent");
     } finally {
       vi.useRealTimers();
       held.release();
@@ -2100,6 +2118,126 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       commitKnown: false,
     });
   });
+
+  it.each(["lost", "completed"] as const)(
+    "settles a %s Personal to Team execute after the computer disconnects",
+    async (outcome) => {
+      const answer = Promise.withResolvers<void>();
+      const harness = mountE2eDialog({
+        initialSnapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "personal",
+          environmentId: TEST_PERSONAL_ENV_ID,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: {},
+        }),
+        destSnapshot: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+        }),
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+        ],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: async (_attempt, request) => {
+          await answer.promise;
+          if (outcome === "lost") {
+            const error = new RetryableTransportError({
+              replaySafetyFromKey: false,
+              code: "RPC_ERROR",
+              message: "The relay did not answer.",
+              requestId: "req-lost-during-disconnect",
+              method: "environment.move.execute",
+              fatalDetails: null,
+            });
+            markMayHaveReachedHost(error);
+            throw error;
+          }
+          return {
+            outcome: "completed",
+            newEnvironmentId: request.targetEnvironmentId,
+            newSharingGeneration: 3,
+            profileResults: [],
+          };
+        },
+        extraHostHandlers: {},
+      });
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "personal",
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+      fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+      await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+
+      try {
+        harness.disconnect();
+        expect(
+          screen.getByTestId("one-plan-move-confirm-spinner"),
+        ).toBeTruthy();
+      } finally {
+        answer.resolve();
+      }
+      await waitFor(() => {
+        expect(useOnePlanMoveStore.getState().request).toBeNull();
+        expect(
+          useSettingsEnvironmentPickStore
+            .getState()
+            .inFlightMoves.has(TEST_HOST_ID),
+        ).toBe(false);
+      });
+      expect(harness.acceptanceRequests).toHaveLength(1);
+      expect(harness.executeRequests).toMatchObject([
+        { direction: "personal_to_team", acceptanceId: TEST_ACCEPTANCE_ID },
+      ]);
+      const { pick, pendingMoves } = useSettingsEnvironmentPickStore.getState();
+      if (outcome === "lost") {
+        expect(pendingMoves).toMatchObject([
+          {
+            executing: false,
+            move: { hostId: TEST_HOST_ID, acceptanceId: TEST_ACCEPTANCE_ID },
+          },
+        ]);
+        expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+          hostId: TEST_HOST_ID,
+          planId: harness.plansServed[0]?.planId,
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          targetEnvironmentId: TEST_TEAM_A_ENV_ID,
+          commitKnown: false,
+        });
+        expect(pick).toEqual({ kind: "personal" });
+        expect(boundary.openedHostTargets).toEqual([]);
+      } else {
+        const configuration = {
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+        };
+        expect(pendingMoves).toEqual([]);
+        expect(pick).toEqual(configuration);
+        expect(boundary.openedHostTargets).toMatchObject([
+          {
+            hostId: TEST_HOST_ID,
+            tab: "overview",
+            confirmedPlacement: { configuration },
+          },
+        ]);
+        expect(useMoveProgressDialogStore.getState().target).toBeNull();
+      }
+    },
+  );
 
   describe("an answer that lands after the account changed", () => {
     async function switchBeforeAnswer(

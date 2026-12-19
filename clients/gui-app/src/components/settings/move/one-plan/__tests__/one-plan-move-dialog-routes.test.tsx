@@ -1271,15 +1271,15 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     );
 
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-    await waitFor(() => expect(mounted.acceptances).toHaveLength(1));
+    await waitFor(() =>
+      expect(mounted.messengerCalls()).toContainEqual(
+        expect.objectContaining({ method: "environment.move.execute" }),
+      ),
+    );
+    expect(mounted.acceptances).toHaveLength(1);
     expect(Object.hasOwn(mounted.acceptances[0] ?? {}, "commitNow")).toBe(
       false,
     );
-    expect(
-      mounted
-        .messengerCalls()
-        .some((c) => c.method === "environment.move.execute"),
-    ).toBe(true);
   });
 
   it("renders offline team_to_local with offline wipe note, ClaimRunningWork, commitNow: true, and zero host RPCs", async () => {
@@ -1421,6 +1421,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       firstOutcome: "still_team",
       secondOutcome: "still_team",
     },
+    { response: 502, firstOutcome: "local", secondOutcome: null },
+    { response: 504, firstOutcome: "still_team", secondOutcome: "local" },
     { response: "lost", firstOutcome: "local", secondOutcome: null },
     { response: "lost", firstOutcome: "still_team", secondOutcome: "local" },
   ] as const)(
@@ -1470,6 +1472,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         warmSidebarCache: true,
         acceptanceResponder: () => {
           if (response === "lost") throw new Error("Lost claim response");
+          if (typeof response === "number") {
+            return { status: response, body: null };
+          }
           return {
             status: 201,
             body: { acceptanceId: "not-a-uuid", broken: true },
@@ -1790,6 +1795,50 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         .some((c) => c.method === "environment.move.execute"),
     ).toBe(false);
   });
+
+  it.each(["unreachable", "vanished"] as const)(
+    "blocks live Personal to Team review when a previously connected host is %s",
+    async (status) => {
+      const mounted = mountRoutesDialog({
+        snapshot: null,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+        ],
+        registeredOwner: undefined,
+        online: false,
+        handshook: true,
+        activeTurns: 0,
+      });
+      if (status === "vanished") {
+        boundary.scope = hostScopeFixture({
+          status,
+          host: null,
+          hostLabel: TEST_HOST_NAME,
+          vanishedHostId: TEST_HOST_ID,
+        });
+      }
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "personal",
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      expect(
+        await screen.findByRole("dialog", {
+          description: "This computer must be online for this move.",
+        }),
+      ).toBeTruthy();
+      expect(mounted.messengerCalls()).toEqual([]);
+      expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
+    },
+  );
 
   it("claims stored settings when a handshook team host is now offline", async () => {
     const teamA = makeEnvironmentDescriptor({

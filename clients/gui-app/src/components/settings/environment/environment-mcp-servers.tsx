@@ -8,12 +8,12 @@ import {
 } from "./environment-host-controls";
 import {
   EnvironmentConnectorOverridesContext,
-  diffingHostIdsForKeySuffix,
-  resolveConnectorRowProviderId,
+  connectorDifferencesByServer,
+  firstByHostId,
   useEnvironmentOverrideHosts,
+  type ConnectorDifference,
   type EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
-import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import {
   ConnectorCatalogueList,
   ConnectorCatalogueRow,
@@ -605,35 +605,15 @@ function ListedConnectorRow(props: {
   ) => void;
   readonly onClearCredential: (server: ConfigurationConnectorServer) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
-  readonly overrideHosts: readonly EnvironmentOverrideHost[];
-  readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
+  readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
+  readonly difference: ConnectorDifference | undefined;
 }): ReactNode {
   const { model } = props;
   const held = model.uncertain || props.actionsHeld;
   const service = model.service;
   const hasToolsServer = service === undefined || service.tools !== null;
-  const rawDiffingIds = hasToolsServer
-    ? diffingHostIdsForKeySuffix(
-        props.overrideSummary,
-        ["mcp_server_toggle"],
-        `:${props.server.serverId}`,
-      )
-    : [];
-  const confirmedMemberIds = new Set(
-    props.overrideHosts.map((host) => host.hostId),
-  );
-  const diffingIds = props.pool
-    ? rawDiffingIds.filter((id) => confirmedMemberIds.has(id))
-    : rawDiffingIds;
+  const difference = hasToolsServer ? props.difference : undefined;
   const displayName = connectorDisplayName(props.server);
-  const targetProviderId =
-    diffingIds.length > 0
-      ? resolveConnectorRowProviderId(
-          props.overrideSummary,
-          diffingIds[0],
-          props.server.serverId,
-        )
-      : null;
   const fence: GuardedConnectorFence | null =
     service === undefined
       ? null
@@ -655,12 +635,12 @@ function ListedConnectorRow(props: {
         />
       }
       differsLink={
-        diffingIds.length > 0 ? (
+        difference !== undefined ? (
           <DiffersOnLink
             hosts={props.overrideHosts}
-            diffingHostIds={diffingIds}
+            diffingHostIds={difference.hostIds}
             tab="providers"
-            providerId={targetProviderId}
+            providerId={difference.providerId}
             segment="connectors"
             focusKey={props.server.serverId}
             returnTo={{
@@ -1681,6 +1661,11 @@ function EnvironmentMcpServers({
       </McpPage>
     );
   }
+  const members = firstByHostId(overrideHosts);
+  const differences = connectorDifferencesByServer(
+    overrideSummary.data,
+    members,
+  );
   const toolBackedConnectors = buildToolBackedConnectorNames(
     query.data,
     combined.rows,
@@ -1765,8 +1750,8 @@ function EnvironmentMcpServers({
                     onPress={pressListedConnector}
                     onClearCredential={clearListedCredential}
                     onIssue={setIssue}
-                    overrideHosts={overrideHosts}
-                    overrideSummary={overrideSummary.data}
+                    overrideHosts={members}
+                    difference={differences.get(server.serverId)}
                   />
                 ),
               };

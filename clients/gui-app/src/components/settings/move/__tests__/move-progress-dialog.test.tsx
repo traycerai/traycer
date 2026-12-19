@@ -44,6 +44,8 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
+import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
+import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -55,6 +57,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { onePlanMoveKeys } from "@/lib/query-keys/one-plan-move-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearHostDoorState,
@@ -823,6 +826,60 @@ afterEach(() => {
     keptLocalByAccount: {},
   });
   useHostsPageStore.getState().reset();
+});
+
+function RevokeBindingBeforePassiveEffect({
+  shouldRevoke,
+}: {
+  readonly shouldRevoke: () => boolean;
+}): ReactNode {
+  const queryClient = useQueryClient();
+  const [seenSuccess, setSeenSuccess] = useState(0);
+  useEffect(() => {
+    const bindingKey = hostEnvironmentBindingQueryKey(HOST_ID, "user-me");
+    const hash = queryClient.defaultQueryOptions({
+      queryKey: bindingKey,
+    }).queryHash;
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.query.queryHash === hash &&
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        !event.action.manual
+      ) {
+        setSeenSuccess((count) => count + 1);
+      }
+    });
+  }, [queryClient]);
+  useLayoutEffect(() => {
+    if (seenSuccess === 0 || !shouldRevoke()) return;
+    void queryClient.invalidateQueries({
+      queryKey: hostEnvironmentBindingQueryKey(HOST_ID, "user-me"),
+      refetchType: "none",
+    });
+  }, [seenSuccess, queryClient, shouldRevoke]);
+  return null;
+}
+
+it("shows the reported count without inferring a destination from the principal", () => {
+  const status = movingStatus(1, 3);
+  const progress = hostSettingsCardState(status);
+  if (progress.kind !== "moving") throw new Error("Expected a running move");
+  const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers: {} });
+  render(
+    <MoveProgressLine
+      client={client}
+      hostId={HOST_ID}
+      hostName="Old laptop"
+      status={status}
+      progress={progress}
+    />,
+  );
+
+  expect(
+    screen.getByText("Moving settings · 1 of 3 items applied"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
 });
 
 describe("<MoveProgressDialog />", () => {
@@ -2407,21 +2464,49 @@ describe("<MoveProgressDialog />", () => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     });
 
-    it("concludes nothing from a null generation", async () => {
-      mount(atRest({ kind: "team", teamName: "Alpha" }, null));
-      openOnePlan({
-        planId: "plan-no-generation",
-        movedCount: 2,
-        destinationLabel: "Personal",
-        destinationKind: "personal",
-        commitGeneration: 5,
-        commitKnown: false,
-      });
-      await settle();
+    it.each(["closed", "committed"] as const)(
+      "reads a %s receipt on a settled team with no generation without assuming arrival",
+      async (verdict) => {
+        const harness = mount(
+          atRest({ kind: "team", teamName: "Alpha" }, null),
+        );
+        openOnePlan({
+          planId: "plan-no-generation",
+          movedCount: 2,
+          destinationLabel: "Personal",
+          destinationKind: "personal",
+          commitGeneration: 5,
+          commitKnown: false,
+          verdict,
+        });
 
-      expect(dialogIsGone()).toBe(false);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
-    });
+        if (verdict === "closed") {
+          await waitFor(() => expect(dialogIsGone()).toBe(true));
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(0);
+        } else {
+          const key = onePlanMoveKeys.verdict(
+            "user-me",
+            HOST_ID,
+            ACCEPTANCE_ID,
+          );
+          await waitFor(() =>
+            expect(harness.queryClient.getQueryData(key)).toMatchObject({
+              kind: "committed",
+            }),
+          );
+          await advance(DONE_CLOSE_DELAY_MS + 1);
+          expect(dialogIsGone()).toBe(false);
+          expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(1);
+        }
+        expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+        expect(useHostsPageStore.getState().reveal).toBeNull();
+      },
+    );
   });
 
   describe("a committed move is done once the computer reads the commit's sharing generation", () => {
@@ -2751,6 +2836,40 @@ describe("<MoveProgressDialog />", () => {
       });
     }
 
+    it("retires a known team move only once a later Personal placement settles", async () => {
+      const personal = environmentStatusFixture({ sharingGeneration: 6 });
+      const harness = mount({
+        ...personal,
+        setup: { stage: "applying", state: "running" },
+      });
+      openOnePlan({
+        planId: "plan-displaced-by-personal",
+        movedCount: 2,
+        destinationLabel: "Beta",
+        destinationKind: "team",
+        targetEnvironmentId: "env-team-b",
+        commitGeneration: 5,
+        commitKnown: true,
+      });
+      const pick = { kind: "personal" } as const;
+      act(() => useSettingsEnvironmentPickStore.getState().setPick(pick));
+      await settle();
+      expect(screen.getByText("Moving Old laptop to Beta")).toBeTruthy();
+
+      harness.feed.answer = {
+        ...personal,
+        moveDestination: { kind: "personal" },
+      };
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Moving Old laptop to Beta")).toBeTruthy();
+
+      harness.feed.answer = personal;
+      await deliverSteadyStatusRead();
+      expect(dialogIsGone()).toBe(true);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
+      expect(useHostsPageStore.getState().reveal).toBeNull();
+    });
+
     it("never latches Done, starts a close timer, or navigates to B when owed B is followed directly by settled C at a higher generation, and retires on C's confirmed binding", async () => {
       const harness = mount(owedTeamStatus("Beta", 5));
       let releaseBinding = (): void => undefined;
@@ -2842,6 +2961,39 @@ describe("<MoveProgressDialog />", () => {
       );
       expect(useHostsPageStore.getState().reveal).toBeNull();
     });
+
+    it.each(["env-team-b", "env-team-c"])(
+      "ignores a later binding for %s revoked before the known move settles",
+      async (environmentId) => {
+        const shouldRevoke = vi.fn(() => true);
+        const harness = mountWithExtra(
+          settledTeamStatus("Beta", 6),
+          <RevokeBindingBeforePassiveEffect shouldRevoke={shouldRevoke} />,
+        );
+        harness.feed.binding = teamBinding(environmentId, "Beta", 6);
+        openOnePlan({
+          planId: "plan-revoked-binding",
+          movedCount: 2,
+          destinationLabel: "Beta",
+          destinationKind: "team",
+          targetEnvironmentId: "env-team-b",
+          commitGeneration: 5,
+          commitKnown: true,
+        });
+        await waitFor(() => expect(shouldRevoke).toHaveBeenCalled());
+        await advance(DONE_CLOSE_DELAY_MS + 1);
+        expect(screen.getByText("Moving Old laptop to Beta")).toBeTruthy();
+
+        shouldRevoke.mockReturnValue(false);
+        harness.feed.binding = teamBinding("env-team-b", "Beta", 6);
+        await act(async () => {
+          await harness.queryClient.refetchQueries({
+            queryKey: hostEnvironmentBindingQueryKey(HOST_ID, "user-me"),
+          });
+        });
+        expect(await screen.findByText("Old laptop is on Beta")).toBeTruthy();
+      },
+    );
 
     it("waits for a fresh matching B binding at a higher generation and then latches Done", async () => {
       const harness = mount(owedTeamStatus("Beta", 5));
@@ -3419,50 +3571,18 @@ describe("<MoveProgressDialog />", () => {
         kind: "team",
         environmentId: "env-team-a",
       } as const;
-      let revokeWhileActive = true;
-      let revokedCount = 0;
+      const shouldRevoke = vi.fn(() => true);
       const bindingKey = hostEnvironmentBindingQueryKey(HOST_ID, "user-me");
-
-      function RevokeFirstBindingBeforePassiveEffect(): ReactNode {
-        const queryClient = useQueryClient();
-        const [seenSuccess, setSeenSuccess] = useState(0);
-        useEffect(() => {
-          const hash = queryClient.defaultQueryOptions({
-            queryKey: bindingKey,
-          }).queryHash;
-          return queryClient.getQueryCache().subscribe((event) => {
-            if (
-              revokeWhileActive &&
-              event.query.queryHash === hash &&
-              event.type === "updated" &&
-              event.action.type === "success" &&
-              !event.action.manual
-            ) {
-              setSeenSuccess((count) => count + 1);
-            }
-          });
-        }, [queryClient]);
-        useLayoutEffect(() => {
-          if (!revokeWhileActive || seenSuccess === 0) return;
-          revokedCount += 1;
-          void queryClient.invalidateQueries({
-            queryKey: bindingKey,
-            refetchType: "none",
-          });
-        }, [seenSuccess, queryClient]);
-        return null;
-      }
-
       const harness = mountWithExtra(
         settledTeam("Beta", 5),
-        <RevokeFirstBindingBeforePassiveEffect />,
+        <RevokeBindingBeforePassiveEffect shouldRevoke={shouldRevoke} />,
       );
       // First accepted answer is mismatched C5; layout effect revokes it before ConfirmPlacement's passive effect runs.
       harness.feed.binding = teamBinding("env-team-c", "Charlie", 5);
       openLostTeamB(sourcePick);
       await settle();
 
-      expect(revokedCount).toBeGreaterThanOrEqual(1);
+      expect(shouldRevoke).toHaveBeenCalled();
       // Because the mismatched verdict was revoked before passive effect, it must NOT retire the pending move.
       expect(dialogIsGone()).toBe(false);
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
@@ -3474,7 +3594,7 @@ describe("<MoveProgressDialog />", () => {
       );
 
       // Stop revoking and deliver a subsequent current answer (matching B5); ConfirmPlacement resolves cleanly.
-      revokeWhileActive = false;
+      shouldRevoke.mockReturnValue(false);
       harness.feed.binding = teamBinding("env-team-b", "Beta", 5);
       await act(async () => {
         await harness.queryClient.refetchQueries({ queryKey: bindingKey });

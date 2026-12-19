@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import {
   defaultScheduler,
@@ -40,7 +41,10 @@ import {
   type SandboxDestroyBatchRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListReadSequence,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -912,6 +916,26 @@ describe("a destroy answer keeps the host list and the directory on one state", 
 
   it("the answer stands until a list read sent after it lists the host outside the destroy", async () => {
     await runRelease();
+  });
+
+  it("ignores a cancelled sandbox list response after a newer list omits the host", async () => {
+    const harness = await paint("single");
+    const early = harness.lists.hold();
+    await pressAndAnswer(harness, "single", destroyAnswer("destroying"));
+    await early.sent;
+    await act(() =>
+      harness.client.cancelQueries({ queryKey: harness.listKey, exact: true }),
+    );
+    await listRead(harness, emptyList());
+
+    // The shared query has settled, but the original transport still answers.
+    const stale = listed("awake");
+    early.answer(stale);
+    await waitFor(() => {
+      expect(sandboxListReadSequence(stale.response)).not.toBeNull();
+    });
+    expect(answeredDestroyState(HOST)).toBe("destroying");
+    assertRowGone();
   });
 
   it("drops the answered destroys when another account signs in", async () => {

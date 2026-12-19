@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useRef, type ReactNode, type RefObject } from "react";
+import { Suspense, use, useRef, type ReactNode, type RefObject } from "react";
+import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import {
   act,
   cleanup,
@@ -17,6 +19,8 @@ import {
 } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
+  SettingsRetiredHostTabContext,
+  useHostsPageTabSelection,
   type HostOverviewTabBodies,
 } from "@/components/settings/panels/host-overview-tab-state";
 import {
@@ -72,10 +76,45 @@ function NameAction(): ReactNode {
   );
 }
 
+function SuspendedHostTab(props: { readonly ready: Promise<void> }): ReactNode {
+  const selection = useHostsPageTabSelection(hostScopeFixture({}));
+  use(props.ready);
+  return <span>{selection.tab}</span>;
+}
+
 describe("Host overview tabs and header", () => {
   afterEach(() => {
     cleanup();
+    useHostsPageStore.getState().reset();
     vi.useRealTimers();
+  });
+
+  it("keeps provider focus until a suspended Hosts tab selection commits", async () => {
+    const ready = Promise.withResolvers<void>();
+    useHostsPageStore.setState({ tab: "providers", focusKey: "cliPath" });
+    const content = (
+      <SettingsRetiredHostTabContext value="worktrees">
+        <Suspense fallback="Opening">
+          <SuspendedHostTab ready={ready.promise} />
+        </Suspense>
+      </SettingsRetiredHostTabContext>
+    );
+    await act(() => Promise.resolve(render(content)));
+
+    expect(screen.getByText("Opening")).toBeTruthy();
+    expect(useHostsPageStore.getState()).toMatchObject({
+      tab: "providers",
+      focusKey: "cliPath",
+    });
+    await act(async () => {
+      ready.resolve();
+      await ready.promise;
+    });
+    expect(await screen.findByText("worktrees")).toBeTruthy();
+    expect(useHostsPageStore.getState()).toMatchObject({
+      tab: "worktrees",
+      focusKey: null,
+    });
   });
 
   it("shows the eight tabs in order, and six when providers and variables have no body", () => {

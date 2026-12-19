@@ -11,7 +11,16 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
+import {
+  hostScopeFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import * as hostScope from "@/components/settings/host-scope/use-host-scope";
+import { HostVariablesTab } from "../host-variables-tab";
+import { HostSaveFeedbackProvider } from "../providers/host-env-segment";
+import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { hostProviderHasExistingAuth } from "../host-provider-standing";
 import { resolveCloudProviderEnabled } from "@/hooks/environment/use-provider-environment-items";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
@@ -239,6 +248,129 @@ describe("HostProvidersTab navigation regressions", () => {
       screen.getByTestId("host-provider-menu-trigger").textContent,
     ).toContain("Claude Code");
   });
+});
+
+it("distinguishes same-name team members without Hosts page or scope rows", async () => {
+  const harness = mountSignedInTeamPage(
+    poolSource("editor"),
+    providerHandlers(() => []),
+  );
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
+    jsonEnvironmentAnswer({
+      hosts: ["sbx-build1111", "sbx-build2222"].map((hostId) => ({
+        hostId,
+        hostName: "Build",
+        hostKind: "sandbox",
+        sandboxState: "destroying",
+        reportedAt: 1,
+        online: false,
+        purgePending: false,
+        items: [],
+      })),
+    }),
+  );
+
+  const { result } = renderHook(useEnvironmentOverrideHosts, {
+    wrapper: harness.Wrapper,
+  });
+  await waitFor(() => {
+    expect(result.current.map((host) => host.displayName)).toEqual([
+      "Build · 1111",
+      "Build · 2222",
+    ]);
+  });
+});
+
+it("focuses the macOS-only REGION field on arrival at Beta when its directory platform is null", async () => {
+  const alpha = hostScopeOptionFixture({
+    hostId: "host-a",
+    name: "Alpha",
+    platform: "linux-x64",
+  });
+  const beta = hostScopeOptionFixture({
+    hostId: "host-b",
+    name: "Beta",
+    isLocalMachine: false,
+    isActive: false,
+  });
+  const harness = mountSignedInTeamPage(poolSource("editor"), {
+    ...providerHandlers(() => [
+      configurationItem({
+        kind: "variable",
+        key: "REGION",
+        os: "macos",
+        value: { value: "west" },
+      }),
+    ]),
+    "environment.host.list": () => ({
+      hosts: [
+        {
+          ...reachableHost,
+          hostId: beta.hostId,
+          hostLabel: beta.name,
+          hostPlatform: null,
+        },
+      ],
+    }),
+  });
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides",
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+
+  const { result } = renderHook(
+    () =>
+      useConfigurationHostListQuery({
+        environmentId: "env-a",
+        enabled: true,
+        poll: false,
+      }),
+    { wrapper: harness.Wrapper },
+  );
+  await waitFor(() => {
+    expect(result.current.data?.hosts).toMatchObject([
+      { hostId: beta.hostId, hostPlatform: null },
+    ]);
+  });
+
+  const scope = vi
+    .spyOn(hostScope, "useHostScopeFor")
+    .mockReturnValue(hostScopeFixture({ host: alpha, hosts: [alpha, beta] }));
+  try {
+    render(
+      <HostSaveFeedbackProvider
+        feedback={null}
+        arrival={{
+          arrival: {
+            token: 1,
+            environmentId: "env-a",
+            tab: "variables",
+            fromHostId: alpha.hostId,
+            hostId: beta.hostId,
+            field: { providerId: null, kind: "variable", key: "REGION" },
+          },
+          consumeArrival: vi.fn(),
+        }}
+      >
+        <HostVariablesTab
+          environmentId="env-a"
+          hostId={beta.hostId}
+          canEdit
+          focusKey={null}
+        />
+      </HostSaveFeedbackProvider>,
+      { wrapper: harness.Wrapper },
+    );
+    const field = await screen.findByLabelText("Value for REGION on Beta");
+    expect(field).toHaveProperty("value", "west");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+  } finally {
+    scope.mockRestore();
+  }
 });
 
 it("blocks a suspended sandbox with a borrowable session before its configuration record arrives", async () => {
