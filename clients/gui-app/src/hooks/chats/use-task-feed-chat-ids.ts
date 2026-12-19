@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useStore, type StoreApi } from "zustand";
+import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import { conversationLinkOf } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
@@ -56,21 +57,22 @@ export function useTaskFeedChatIds(
   }, [activity, epicId, notified, warm]);
 }
 
-/** A chat a held chain is missing, `level` parents above the prompt's chat. */
+/** The chat a prompt's held chain is missing, `level` parents above the prompt's chat. */
 export interface PromptAncestor {
   readonly chatId: string;
+  readonly ancestorId: string;
   readonly level: number;
 }
 
 const NO_ANCESTORS: readonly PromptAncestor[] = [];
 
 /**
- * For each prompt of this task still waiting on the person whose chat is
- * held, the first link its walk to its bot or thread misses, as the task
- * list's count walks it: an archived agent between the prompt's chat and
- * its conversation. Its level counts from the prompt's chat, so a link
- * found once an earlier one is held continues that count. Each once, by
- * id; none while every chat is listed or before the list first answers.
+ * For each held chat with a prompt of this task still waiting on the person,
+ * the first link its walk to its bot or thread misses, as the task list's
+ * count walks it: an archived agent between the prompt's chat and its
+ * conversation, with its level above that chat, so a link found once an
+ * earlier one is held continues that count. Sorted by chat; none while every
+ * chat is listed or before the list first answers.
  */
 export function useTaskPromptAncestors(
   store: StoreApi<OpenEpicState>,
@@ -87,18 +89,23 @@ export function useTaskPromptAncestors(
   );
   return useMemo(() => {
     if (chats === null || census === null) return NO_ANCESTORS;
-    const levels = new Map<string, number>();
+    const found = new Map<string, PromptAncestor>();
     for (const { chatId } of prompts) {
-      if (chatId === null || !Object.hasOwn(chats.byId, chatId)) continue;
+      if (
+        chatId === null ||
+        found.has(chatId) ||
+        !Object.hasOwn(chats.byId, chatId)
+      ) {
+        continue;
+      }
       const { id, links } = conversationLinkOf(chatId, chats.byId, census);
       if (Object.hasOwn(chats.byId, id)) continue;
-      const held = levels.get(id);
-      if (held === undefined || links < held) levels.set(id, links);
+      found.set(chatId, { chatId, ancestorId: id, level: links });
     }
-    if (levels.size === 0) return NO_ANCESTORS;
-    return [...levels]
+    if (found.size === 0) return NO_ANCESTORS;
+    return [...found]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([chatId, level]) => ({ chatId, level }));
+      .map(([, ancestor]) => ancestor);
   }, [census, chats, prompts]);
 }
 
@@ -114,21 +121,24 @@ function subscribeWarmChats(listener: () => void): () => void {
   return CHAT_REGISTRY.subscribe(listener);
 }
 
+/** Only tasks with a session in this window, so it never outgrows the sessions. */
 const warmChatIdsByEpic = new Map<string, readonly string[]>();
 
 /** The chats of `epicId` with a session in this window, the same list while they are unchanged. */
 function warmChatIdsOf(epicId: string): readonly string[] {
+  const handles = CHAT_REGISTRY.listHandles();
+  const warmEpicIds = new Set(handles.map((handle) => handle.epicId));
+  for (const cached of warmChatIdsByEpic.keys()) {
+    if (!warmEpicIds.has(cached)) warmChatIdsByEpic.delete(cached);
+  }
   const ids = [
     ...new Set(
-      CHAT_REGISTRY.listHandles()
+      handles
         .filter((handle) => handle.epicId === epicId)
         .map((handle) => handle.chatId),
     ),
   ].sort();
-  if (ids.length === 0) {
-    warmChatIdsByEpic.delete(epicId);
-    return NO_IDS;
-  }
+  if (ids.length === 0) return NO_IDS;
   const last = warmChatIdsByEpic.get(epicId);
   if (
     last !== undefined &&
@@ -149,7 +159,8 @@ const notifiedByRows = new WeakMap<
 /**
  * The chats each task's notifications name while they still ask for the
  * person, sorted: an unread row, or a prompt not yet answered, read or not.
- * A terminal's row names no chat. Built once per list of rows.
+ * A host or cloud row names its chat on the row, even when this build cannot
+ * read its payload; a terminal's row names none. Built once per list of rows.
  */
 function notifiedChatIdsByEpic(
   rows: readonly MergedNotificationRow[],
@@ -159,8 +170,7 @@ function notifiedChatIdsByEpic(
   const found = new Map<string, Set<string>>();
   for (const row of rows) {
     if (row.readAt !== null && needsYouReasonOf(row) === null) continue;
-    if (row.payload === null || row.payload.kind === "terminal") continue;
-    const entity = notificationEntityFromPayload(row.payload);
+    const entity = notifiedEntityOf(row);
     if (entity?.chatId === undefined) continue;
     const chats = found.get(entity.epicId);
     if (chats === undefined) found.set(entity.epicId, new Set([entity.chatId]));
@@ -170,4 +180,16 @@ function notifiedChatIdsByEpic(
   for (const [epicId, chats] of found) byEpic.set(epicId, [...chats].sort());
   notifiedByRows.set(rows, byEpic);
   return byEpic;
+}
+
+/**
+ * The task and chat `row` is about: a host or cloud row's own, which its
+ * payload cannot override, else its payload's. A terminal's names no chat.
+ */
+function notifiedEntityOf(
+  row: MergedNotificationRow,
+): HostNotificationsEntityRef | null {
+  if (row.entity !== undefined) return row.entity;
+  if (row.payload === null || row.payload.kind === "terminal") return null;
+  return notificationEntityFromPayload(row.payload);
 }

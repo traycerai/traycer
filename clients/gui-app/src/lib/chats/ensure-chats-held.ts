@@ -454,16 +454,18 @@ export function ensureChatParentsHeld(
 }
 
 /**
- * Reads by id each chat a held chain is missing, `level` parent levels above
- * the chat a caller asks for now. The level counts from that chat, as a walk
- * from it does, so a link found later in the same chain continues its count
- * rather than starting one, and past {@link CHAT_LOOKUP_PARENT_DEPTH} nothing
- * is read.
+ * Reads by id the chat each held chain is missing, `level` parent levels
+ * above the held chat a caller asks for now. It is found above that chat, as
+ * a walk from it finds a parent, so the level and the bound keep counting
+ * from that chat, for a link found later in the same chain and for the
+ * parents of the one read, also once the caller stops asking for it; past
+ * {@link CHAT_LOOKUP_PARENT_DEPTH} nothing is read.
  */
 export function ensureChatAncestorsHeld(
   store: StoreApi<OpenEpicState>,
   ancestors: ReadonlyArray<{
     readonly chatId: string;
+    readonly ancestorId: string;
     readonly level: number;
   }>,
 ): void {
@@ -471,10 +473,10 @@ export function ensureChatAncestorsHeld(
   const state = store.getState();
   syncWalkAuthority(reader, state);
   const asks: Array<readonly [string, number]> = [];
-  for (const { chatId, level } of ancestors) {
-    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
-    askFor(reader, state, chatId, level);
-    asks.push([chatId, level]);
+  for (const { chatId, ancestorId, level } of ancestors) {
+    askFor(reader, state, chatId, 0);
+    if (!recordDistance(reader, ancestorId, chatId, level)) continue;
+    asks.push([ancestorId, level]);
   }
   enqueue(reader, [...asks, ...walkAsks(reader)]);
 }

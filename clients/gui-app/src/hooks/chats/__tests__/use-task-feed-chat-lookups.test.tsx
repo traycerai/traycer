@@ -29,6 +29,9 @@ import {
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 import {
   allAbsent,
   createLookupHost,
@@ -57,6 +60,16 @@ function wrapper({ children }: { readonly children: ReactNode }) {
       </EpicSessionHostClientContext.Provider>
     </QueryClientProvider>
   );
+}
+
+function cloudWrapper({ children }: { readonly children: ReactNode }) {
+  return wrapper({
+    children: (
+      <NotificationFeedModeContext.Provider value="cloud">
+        {children}
+      </NotificationFeedModeContext.Provider>
+    ),
+  });
 }
 
 function mountLookups() {
@@ -222,6 +235,7 @@ afterEach(() => {
   disposeAllChatSessions();
   __resetAgentActivityStoreForTests();
   useAppLocalNotificationsStore.getState().resetForTests();
+  useCloudNotificationsStore.getState().reset();
   setNotifications([]);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   session.dispose();
@@ -324,6 +338,67 @@ describe("the chats a task's feeds name", () => {
       expect(heldIds()).toEqual(["x"]);
     });
     expect(host.requests).toEqual([["x"]]);
+  });
+});
+
+describe("a notification whose payload this build cannot read", () => {
+  it("reads the chat an unread host notification names on its own entry", async () => {
+    serveArchived();
+    setNotifications([
+      {
+        ...stoppedEntry("stopped-x", EPIC_ID, "x", null),
+        payload: {
+          kind: "future_shape",
+          epicId: EPIC_ID,
+          chatId: "x",
+          outcome: "errored",
+        },
+      },
+    ]);
+
+    mountLookups();
+
+    await waitFor(() => {
+      expect(heldIds()).toEqual(["x"]);
+    });
+    expect(host.requests).toEqual([["x"]]);
+  });
+
+  it("reads the chat an unread cloud notification names on its own entry", async () => {
+    serveArchived();
+    const row = cloudRow({
+      entryId: "x",
+      at: 10,
+      epicId: EPIC_ID,
+      entry: { kind: "agent.stopped", failed: false },
+    });
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          {
+            ...row,
+            entry: {
+              ...row.entry,
+              payload: {
+                kind: "future_shape",
+                epicId: EPIC_ID,
+                chatId: "chat-x",
+                outcome: "errored",
+              },
+            },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 1,
+      });
+    });
+
+    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper: cloudWrapper });
+
+    await waitFor(() => {
+      expect(heldIds()).toEqual(["chat-x"]);
+    });
+    expect(host.requests).toEqual([["chat-x"]]);
   });
 });
 

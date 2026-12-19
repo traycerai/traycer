@@ -389,4 +389,35 @@ describe("the needs-you count of a task whose prompt's chain passes an archived 
 
     expect(host.requests.slice(before)).toEqual([["y"], ["control"]]);
   });
+
+  it("keeps counting a link's level from the prompt's chat after the list answers again", async () => {
+    const reaches = Array.from(
+      { length: CHAT_LOOKUP_PARENT_DEPTH },
+      (_, i) => `q${String(i)}`,
+    );
+    serve({
+      ...Object.fromEntries(
+        reaches.map((id, i) => [id, agent(reaches[i + 1] ?? "y")]),
+      ),
+      y: { parentChatId: "z", ...ARCHIVED },
+      z: BOT,
+      control: BOT,
+    });
+    await mountList();
+    listed(reaches);
+    const before = host.requests.length;
+    promptFrom(["q0"]);
+    await waitFor(() => {
+      expect(heldIds()).toContain("y");
+    });
+
+    act(() => {
+      session.store
+        .getState()
+        .recordChatPublicationRedirectRevision(null, false, 1, null);
+    });
+    await hold(["control"]);
+
+    expect(host.requests.slice(before)).toEqual([["y"], ["control"]]);
+  });
 });
