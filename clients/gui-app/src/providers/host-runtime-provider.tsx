@@ -46,7 +46,10 @@ import {
   defaultHostRpcRequestId,
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
-import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import {
+  subscribeTaskHostAuthorizationReturn,
+  subscribeTaskHostRefusalReset,
+} from "@/hooks/epic/use-task-hosts-query";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
@@ -541,6 +544,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         requestContextProvider,
         queryClient,
       });
+      // A task-host answer from before cloud authorization lapsed is re-read
+      // once it returns; see `subscribeTaskHostAuthorizationReturn`.
+      const taskHostAuthorizationReturnSubscription =
+        subscribeTaskHostAuthorizationReturn({ queryClient });
       const signInReadsReaskSubscription = subscribeSignInReadsReask({
         auth,
         queryClient,
@@ -663,6 +670,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeMessenger?.dispose();
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
+          taskHostAuthorizationReturnSubscription();
           signInReadsReaskSubscription();
           returnWatch?.dispose();
           rotationSweepSubscription.dispose();
@@ -692,6 +700,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
+        taskHostAuthorizationReturnSubscription();
         signInReadsReaskSubscription();
         returnWatch?.dispose();
         rotationSweepSubscription.dispose();

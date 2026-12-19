@@ -9,6 +9,7 @@ import {
   useTaskPromptAncestors,
   type PromptAncestor,
 } from "@/hooks/chats/use-task-feed-chat-ids";
+import { useTaskIndicatorChatsDiscovery } from "@/hooks/chats/use-task-indicator-chats-discovery";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -59,9 +60,13 @@ const WHOLE_LIST_FACTS: { readonly coverage: "whole" } = Object.freeze({
  * needs-you and notification feeds name, so an archived agent that is
  * working or waits on the person joins the lists built from held chats once
  * read, and the archived agent between a waiting prompt's chat and its bot
- * or thread; and the parent a held chat's role waits on. Mounted while the
- * task's session is, and not while it is parked: a read opens the task on
- * its host.
+ * or thread; the parent a held chat's role waits on; and the chats the
+ * hosts a strip listing the task's live agents asks say light an indicator,
+ * so an archived agent that failed or waits on the person can show there
+ * (`useTaskIndicatorChatsDiscovery`). Mounted with the task's tab surface,
+ * and not while the task is parked, since a read opens the task on its host.
+ * A surface the retention pool unmounts stops these reads while the task's
+ * session stays warm and its strip row still shows.
  */
 export function useTaskChatLookups(tabId: string): void {
   const store = useOpenEpicHandle().store;
@@ -73,8 +78,10 @@ export function useTaskChatLookups(tabId: string): void {
     samePromptAncestor,
   );
   const parentAsks = useUnresolvedParentAsks(store);
+  const litIds = useTaskIndicatorChatsDiscovery(store);
   useAskOnLookupFacts(store, sender, tileIds, ensureChatsHeld);
   useAskOnLookupFacts(store, sender, feedIds, ensureChatsHeld);
+  useAskOnLookupFacts(store, sender, litIds, ensureChatsHeld);
   useAskOnLookupFacts(store, sender, promptAncestors, ensureChatAncestorsHeld);
   useAskOnLookupFacts(store, sender, parentAsks, ensureChatParentsHeld);
 }

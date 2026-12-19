@@ -27,9 +27,11 @@ import {
   useLiveChatHostIdsForEpics,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TASK_ROW_STATE_WORD_CLASS } from "./side-strip-tokens";
 import { FailedIcon } from "./task-list-row";
+import { useStripDiscoveryDemand } from "./use-strip-discovery-demand";
 
 /**
  * The selected task's words while nothing needs the person and nothing runs:
@@ -103,12 +105,16 @@ function BotLine(props: {
  * served from, one batch per host, for the rows below to read their Failed
  * from (`TaskFailedRead`). It adds to the strip's own scope, which asks the
  * tabs' hosts: where a chat's host is its tab's, the two ask the same
- * question once. No row asks for itself.
+ * question once. No row asks for itself. While the rows list live agents, it
+ * registers both kinds of host for each of `tabs`' tasks, so a task's
+ * archived agents are looked for on every host that could light them.
  */
 export function TaskListChatIndicatorScope(props: {
   readonly epicIds: ReadonlyArray<string>;
+  readonly tabs: ReadonlyArray<HeaderTab>;
   readonly children: ReactNode;
 }): ReactNode {
+  useStripDiscoveryDemand(props.tabs, true);
   const chatEpicIds = useLiveChatEpicIdsForEpics(props.epicIds);
   const chatHostIds = useLiveChatHostIdsForEpics(props.epicIds);
   const scopes = useMemo(

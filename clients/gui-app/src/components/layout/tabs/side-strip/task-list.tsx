@@ -287,7 +287,10 @@ export function TaskList(props: {
           "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
         )}
       >
-        <TaskListChatIndicatorScope epicIds={openEpicIds}>
+        <TaskListChatIndicatorScope
+          epicIds={openEpicIds}
+          tabs={controller.tabs}
+        >
           {drawn.map((section, index) => (
             <TaskListSectionBlock
               key={section.key}
