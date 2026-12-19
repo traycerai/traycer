@@ -70,7 +70,6 @@ import {
   alreadyRemovedLine,
   changeFrom,
   customizedTooltipFor,
-  otherChangesLine,
   sourceMark,
   whyLine,
 } from "./skill-dialog-words";
@@ -512,7 +511,9 @@ function CompetingChangeTabs(props: {
         ))}
       </div>
       <p className="px-4 pb-2 text-ui-xs text-muted-foreground">
-        Accepting one drops the other.
+        {props.skill.waiting.length === 2
+          ? "Accepting one drops the other."
+          : "Accepting one drops the others."}
       </p>
     </div>
   );
@@ -540,7 +541,7 @@ function CompetingChangeTab(props: {
       {authorIsAgent(props.change.by) ? (
         <Bot aria-hidden className="size-3 shrink-0" />
       ) : null}
-      <span>{authorName(props.change.by)}</span>
+      <span className="max-w-60 truncate">{authorName(props.change.by)}</span>
       <span className="text-muted-foreground tabular-nums">· {age}</span>
     </button>
   );
@@ -694,13 +695,6 @@ function ChangeSummary(props: {
   readonly onRetryClassification: () => void;
 }): ReactNode {
   const isSource = isSourceUpdate(props.change);
-  const otherSourceUpdate = isSource
-    ? undefined
-    : props.skill.waiting.find((change) => isSourceUpdate(change));
-  const otherPublisher =
-    otherSourceUpdate === undefined
-      ? null
-      : sourceUpdatePublisher(otherSourceUpdate);
   const inUseWhereMade =
     props.skill.mode === "self_evolving" &&
     !isSource &&
@@ -724,21 +718,12 @@ function ChangeSummary(props: {
           onRetry={props.onRetryClassification}
         />
       ) : null}
-      {otherPublisher !== null ? (
-        <p className="text-muted-foreground">
-          {otherPublisher}&apos;s update is also waiting on this skill. Either
-          choice drops it.
-        </p>
-      ) : null}
       {/* What a choice does, before the person makes it. Only the reviewer
           has a choice. Source updates wait even on a skill that is not
           frozen: they are only filed, and in use nowhere until accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
-          otherCount={
-            props.skill.waiting.length - 1 - (otherPublisher !== null ? 1 : 0)
-          }
           inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
           movesFollowsToFrozen={movesFollowsToFrozen}
@@ -894,7 +879,6 @@ function NewSkillReviewSummary(props: {
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
-          otherCount={props.skill.waiting.length - 1}
           inUseWhereMade={props.skill.mode === "self_evolving"}
           restores={false}
           movesFollowsToFrozen={false}
@@ -929,10 +913,9 @@ function NewSkillReviewSummary(props: {
   );
 }
 
-/** A decision settles every change waiting on the skill, not only this one. */
+/** Notes explaining what Accept or Decline does before the reviewer chooses. */
 function DecisionNotes(props: {
   readonly change: WaitingChange;
-  readonly otherCount: number;
   /** The change is already in use where it was made, or already removed there. */
   readonly inUseWhereMade: boolean;
   /** Accepting it brings back a skill that was removed. */
@@ -948,11 +931,6 @@ function DecisionNotes(props: {
           {props.change.gone
             ? alreadyRemovedLine(props.change.environment)
             : alreadyInUseLine(props.change.environment)}
-        </p>
-      ) : null}
-      {props.otherCount > 0 ? (
-        <p className="text-muted-foreground">
-          {otherChangesLine(props.otherCount)}
         </p>
       ) : null}
       {props.restores ? (
@@ -1116,6 +1094,7 @@ function ReviewerFooter(props: {
         <Button
           type="button"
           disabled={acceptUnavailable}
+          className="max-w-full min-w-0"
           onClick={() =>
             choose({
               choice: "accept",
@@ -1127,7 +1106,7 @@ function ReviewerFooter(props: {
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {model.acceptLabel}
+          <span className="max-w-xs truncate">{model.acceptLabel}</span>
         </Button>
       </TooltipWrapper>
     </DialogFooter>

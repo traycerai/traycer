@@ -643,10 +643,9 @@ describe("Traycer's update review", () => {
       const review = await openReview(user, "traycer-review");
 
       expect(
-        within(review).getByText(
-          "Traycer's update is also waiting on this skill. Either choice drops it.",
-        ),
+        within(review).getByText("Accepting one drops the other."),
       ).toBeTruthy();
+      expect(within(review).queryByText(/Either choice drops/)).toBeNull();
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {
         if (choice.hasAttribute("disabled"))

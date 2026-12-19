@@ -122,8 +122,8 @@ export function AddSkillDialog(props: {
   const [scanResult, setScanResult] =
     useState<SkillRepositoryScanAnswer | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
-  // What was given last: a slower read of something given before it is
-  // dropped when it ends.
+  // What was given last: a slower file read or repository scan started before
+  // a later action is dropped when it ends.
   const latestRead = useRef(0);
   const [appliesTo, setAppliesTo] = useState<AppliesTo>(() =>
     appliesToPick(props.pick),
@@ -152,6 +152,7 @@ export function AddSkillDialog(props: {
   const busy = add.isPending || repoImport.isPending;
 
   const show = (reading: Promise<SkillDrop>): void => {
+    if (busy) return;
     latestRead.current += 1;
     const read = latestRead.current;
     void reading.then((next) => {
@@ -165,10 +166,13 @@ export function AddSkillDialog(props: {
 
   const handleFindSkills = (): void => {
     const trimmed = repoInput.trim();
-    if (trimmed.length === 0 || scan.isPending) return;
+    if (trimmed.length === 0 || scan.isPending || busy) return;
+    latestRead.current += 1;
+    const generation = latestRead.current;
     setScanError(null);
     scan.mutate(trimmed, {
       onSuccess: (answer) => {
+        if (generation !== latestRead.current) return;
         setScanResult(answer);
         if (answer.outcome === "ok") {
           setSelectedNames(initialSelectedRepositorySkills(answer.skills));
@@ -177,6 +181,7 @@ export function AddSkillDialog(props: {
         }
       },
       onError: () => {
+        if (generation !== latestRead.current) return;
         setScanResult(null);
         setScanError("Couldn't read this repository. Try again in a moment.");
       },
@@ -196,6 +201,7 @@ export function AddSkillDialog(props: {
         };
 
   const handleAddSkill = (skill: DroppedSkill): void => {
+    latestRead.current += 1;
     add.mutate(
       { skill, appliesTo },
       {
@@ -216,6 +222,7 @@ export function AddSkillDialog(props: {
       .filter((skill) => selectedNames.has(skill.name))
       .map((skill) => skill.name);
     if (skillNames.length === 0) return;
+    latestRead.current += 1;
     const submittedMode: SkillMode = reviewer
       ? (repoMode ?? defaultNewSkillMode)
       : defaultNewSkillMode;
@@ -292,6 +299,7 @@ export function AddSkillDialog(props: {
           }}
           onAddSkill={handleAddSkill}
           onRepoInputChange={(next) => {
+            latestRead.current += 1;
             setRepoInput(next);
             if (scanResult !== null) setScanResult(null);
             if (scanError !== null) setScanError(null);
@@ -306,6 +314,7 @@ export function AddSkillDialog(props: {
           onRepoAppliesTo={setRepoAppliesTo}
           onRepoMode={setRepoMode}
           onChangeSource={() => {
+            latestRead.current += 1;
             setScanResult(null);
             setScanError(null);
           }}
@@ -359,7 +368,7 @@ function AddSkillDialogBody(props: {
         taken={
           !props.adding && props.names !== null && props.names.has(skill.name)
         }
-        pending={props.adding}
+        pending={props.adding || props.importing}
         onAppliesTo={props.onAppliesTo}
         onReplace={props.onReplaceDrop}
         onCancel={props.onCancel}

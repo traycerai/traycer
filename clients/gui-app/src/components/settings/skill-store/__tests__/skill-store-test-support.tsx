@@ -1059,6 +1059,24 @@ export function shippedSkillsHandlers(
   };
 }
 
+function fileTransferItem(file: File) {
+  return {
+    kind: "file",
+    webkitGetAsEntry: () => null,
+    getAsFile: () => file,
+  };
+}
+
+/** Drops `files` on an open Add skill dialog's drop area. */
+export function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
+  const dropText = within(dialog).getByText(
+    "Drop a skill folder, a .zip or a SKILL.md",
+  );
+  fireEvent.drop(dropText, {
+    dataTransfer: { items: files.map(fileTransferItem) },
+  });
+}
+
 /**
  * The words of the tooltip `trigger` opens, closed again before the next one.
  * Keyboard focus opens a tooltip at once, where a hover waits out its delay.

@@ -512,16 +512,10 @@ describe("the notes before a decision", () => {
   });
 
   it.each([
-    {
-      others: 1,
-      line: "Another change is waiting on this skill. Either choice drops it.",
-    },
-    {
-      others: 2,
-      line: "2 other changes are waiting on this skill. Either choice drops them.",
-    },
+    { others: 1, line: "Accepting one drops the other." },
+    { others: 2, line: "Accepting one drops the others." },
   ])(
-    "says before the click that $others other change(s) go with either choice",
+    "says before the click that accepting one drops the $others other change(s)",
     async ({ others, line }) => {
       const changes = Array.from({ length: others + 1 }, (_, index) =>
         waitingChange({
@@ -543,6 +537,7 @@ describe("the notes before a decision", () => {
       const review = await screen.findByRole("dialog");
 
       expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).queryByText(/Either choice drops/)).toBeNull();
     },
   );
 
@@ -553,6 +548,7 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
+    expect(within(review).queryByText(/Accepting one drops/)).toBeNull();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();
   });
 });

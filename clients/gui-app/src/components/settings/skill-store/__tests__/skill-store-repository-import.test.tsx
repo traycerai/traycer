@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -18,6 +18,7 @@ import {
   bySource,
   chooseMode,
   diffLines,
+  dropFiles,
   findListRow,
   findNotice,
   historyVersion,
@@ -169,6 +170,50 @@ function reachPersonalComputer(): void {
     pool: "disabled",
   });
 }
+
+function skillMarkdownFor(name: string): string {
+  return `---\nname: ${name}\ndescription: Dropped by hand.\n---\nSteps.\n`;
+}
+
+/**
+ * A SKILL.md whose bytes arrive only once `release` is called, so a test
+ * decides when its read ends relative to what the person does next. `read` is
+ * what the dialog awaits for those bytes.
+ */
+function slowSkillFile(name: string): {
+  readonly file: File;
+  readonly release: () => void;
+  readonly read: Promise<ArrayBufferLike>;
+} {
+  const markdown = skillMarkdownFor(name);
+  const file = new File([markdown], "SKILL.md");
+  const gate = Promise.withResolvers<void>();
+  const bytes = new TextEncoder().encode(markdown);
+  const read = gate.promise.then(() => bytes.buffer);
+  Object.defineProperty(file, "arrayBuffer", { value: () => read });
+  return {
+    file,
+    read,
+    release: () => {
+      gate.resolve();
+    },
+  };
+}
+
+const SCANNED_DEPLOY_CHECKS = {
+  outcome: "ok",
+  source: BRANCH_SCAN_SOURCE,
+  truncated: false,
+  skills: [
+    {
+      name: "deploy-checks",
+      description: "Check deploy steps.",
+      path: "skills/deploy-checks",
+      alreadyHere: false,
+      reserved: false,
+    },
+  ],
+};
 
 async function openAddSkillDialog(user: UserEvent): Promise<HTMLElement> {
   const button = await screen.findByRole("button", { name: "Add skill" });
@@ -329,6 +374,8 @@ describe("Add skill from a repository", () => {
     // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
     const changes = labeledModeSelectOf(dialog, "Changes");
     expect(modeValue(changes)).toBe("Frozen");
+    // An admin's dropdown is focusable itself, so its wrapper adds no tab stop.
+    expect(changes.parentElement?.hasAttribute("tabindex")).toBe(false);
     await user.click(changes);
     expect(
       await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
@@ -566,6 +613,16 @@ describe("Add skill from a repository", () => {
     if (tip === null) {
       throw new Error("Expected member-only tooltip trigger on Changes.");
     }
+    // The disabled dropdown takes no focus, so its wrapper is how a keyboard
+    // reaches the tooltip.
+    expect(tip.getAttribute("tabindex")).toBe("0");
+    act(() => {
+      tip.focus();
+    });
+    expect(document.activeElement).toBe(tip);
+    act(() => {
+      tip.blur();
+    });
     expect(await tooltipOf(tip)).toBe("Only admins change this.");
 
     await user.click(
@@ -577,6 +634,64 @@ describe("Add skill from a repository", () => {
       mode: "frozen",
     });
     expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
+  });
+
+  it("keeps the scanned repository when a file read that began before Find skills ends after it", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    const slow = slowSkillFile("dropped-notes");
+
+    dropFiles(dialog, [slow.file]);
+    await submitRepoInput(user, dialog, "acme/skills");
+    expect(
+      await within(dialog).findByRole("checkbox", { name: "deploy-checks" }),
+    ).toBeTruthy();
+
+    // Once the bytes arrive the read has only microtasks left, which the
+    // macrotask an async act waits for after its callback has run.
+    await act(async () => {
+      slow.release();
+      await slow.read;
+    });
+
+    expect(
+      within(dialog).getByRole("button", { name: "Import 1 skill" }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("dropped-notes")).toBeNull();
+  });
+
+  it("keeps the file dropped after Find skills when the scan ends later", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+    const releaseScan = shell.hold("repository/scan");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+    dropFiles(dialog, [
+      new File([skillMarkdownFor("dropped-notes")], "SKILL.md"),
+    ]);
+    expect(await within(dialog).findByText("dropped-notes")).toBeTruthy();
+
+    releaseScan();
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+
+    // Find skills is enabled again once the scan has ended. A scan that was
+    // kept would have shown its repository here in place of the drop area.
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Find skills" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      within(dialog).queryByRole("checkbox", { name: "deploy-checks" }),
+    ).toBeNull();
   });
 
   it.each([

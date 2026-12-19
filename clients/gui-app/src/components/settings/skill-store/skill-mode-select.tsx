@@ -52,8 +52,11 @@ export function SkillModeSelect(props: {
           sideOffset={undefined}
           align="end"
         >
-          {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
-          <span className="inline-flex">
+          {/* A span keeps hover and keyboard focus active for the tooltip while the trigger is disabled. */}
+          <span
+            className="inline-flex"
+            tabIndex={props.memberReadOnly ? 0 : undefined}
+          >
             <SelectTrigger
               size="sm"
               aria-label={props.ariaLabel}
