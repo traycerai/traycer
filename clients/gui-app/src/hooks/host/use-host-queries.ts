@@ -11,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
-  toHostRpcError,
   type HostRpcError,
   type RequestOfMethod,
   type RequiredHostMethodVersion,
@@ -19,7 +18,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
-import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import {
+  guardedHostSelect,
+  withHostQueryErrorBoundary,
+} from "@/lib/query/host-query-error-boundary";
 import {
   beginModelCatalogRead,
   shareModelCatalogResult,
@@ -439,20 +441,10 @@ export function hostQueryOptions<
           },
         }
       : {}),
-    // A throw inside a caller-supplied `select` is stored by the observer as
-    // `result.error` - the same `HostRpcError`-typed channel the queryFn
-    // boundary protects - so it must be normalized too. Mirrors
-    // `useHostQueryWithResponseMap` in `use-host-query.ts`.
     select:
       select === undefined
         ? undefined
-        : (data) => {
-            try {
-              return select(data);
-            } catch (error) {
-              throw toHostRpcError(error, request.method);
-            }
-          },
+        : guardedHostSelect(select, request.method),
     queryKey,
     queryFn: fetcher,
     // Reserved key wins over caller meta; the coordinator latches it once.

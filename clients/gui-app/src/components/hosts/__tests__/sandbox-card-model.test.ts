@@ -228,6 +228,28 @@ describe("sandboxHeaderFailureLine", () => {
     );
   });
 
+  it("heads a stopped row whose node was deleted with its own line", () => {
+    const summary = summaryOf({
+      state: "stopped",
+      failureCode: "node-deleted",
+    });
+
+    expect(
+      sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+    ).toBe("Stopped unexpectedly. Start brings it back as it was last saved.");
+  });
+
+  it("heads a stopped row its provider lost with the stop alone, promising nothing about Start", () => {
+    const summary = summaryOf({
+      state: "stopped",
+      failureCode: "provider-lost",
+    });
+
+    expect(
+      sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+    ).toBe("Stopped unexpectedly.");
+  });
+
   it("names the support reference of a start that did not finish on a stopped row", () => {
     expect(lineOf("stopped", { failureCode: "start:x" }, false)).toBe(
       "The last start didn't finish (SBX-0508). Start tries again.",

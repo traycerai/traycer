@@ -117,18 +117,38 @@ const MINUTE_MS = 60_000;
 /**
  * A row of the cloud feed, which the strip reads both for its prompts and for
  * each task's indicator once the fixture runs in the `cloud` feed mode: a task
- * waiting on an approval or a reply, or finished or failed and unread.
+ * waiting on an approval or a reply, or finished or failed and unread. A
+ * `sibling` row is the task's second chat's, so it adds to the first chat's
+ * state rather than replacing it.
  */
-function feedRow(input: {
+function feedRow(input: FeedRowInput): HostNotificationsCloudFeedRowV17 {
+  return feedRowInChat(input, null);
+}
+
+interface FeedRowInput {
   readonly epicId: string;
   readonly minutesAgo: number;
   readonly kind:
     | { readonly prompt: "approval" | "interview"; readonly agentTitle: string }
-    | { readonly stopped: "done" | "failed" };
-}): HostNotificationsCloudFeedRowV17 {
-  const { epicId, kind } = input;
-  const entryId = `${epicId}-row`;
-  const chatId = `${epicId}-chat`;
+    | { readonly stopped: "done" | "failed" }
+    | { readonly sibling: "done" };
+}
+
+/**
+ * `feedRow` in the task's chat named `chat` (its own entry too), so one task
+ * can hold several chats' rows; `null` for the task's first chat.
+ */
+export function feedRowInChat(
+  input: FeedRowInput,
+  chat: string | null,
+): HostNotificationsCloudFeedRowV17 {
+  const { epicId } = input;
+  const sibling = "sibling" in input.kind;
+  const kind =
+    "sibling" in input.kind ? ({ stopped: "done" } as const) : input.kind;
+  const own = chat ?? (sibling ? "sibling" : null);
+  const entryId = own === null ? `${epicId}-row` : `${epicId}-${own}-row`;
+  const chatId = `${epicId}-${own ?? "chat"}`;
   const at = Date.now() - input.minutesAgo * MINUTE_MS;
   const base = {
     id: entryId,
@@ -195,6 +215,35 @@ function feedRow(input: {
 }
 
 /**
+ * The `replies` scene's rows: an approval and a failure, each with an unread
+ * reply in the task's second chat.
+ */
+function replyRows(): HostNotificationsCloudFeedRowV17[] {
+  return [
+    feedRow({
+      epicId: "fixture-react",
+      minutesAgo: 9,
+      kind: { prompt: "approval", agentTitle: "Profiler pass" },
+    }),
+    feedRow({
+      epicId: "fixture-react",
+      minutesAgo: 4,
+      kind: { sibling: "done" },
+    }),
+    feedRow({
+      epicId: "fixture-launch",
+      minutesAgo: 40,
+      kind: { stopped: "failed" },
+    }),
+    feedRow({
+      epicId: "fixture-launch",
+      minutesAgo: 22,
+      kind: { sibling: "done" },
+    }),
+  ];
+}
+
+/**
  * The Activity view with every section: two tasks waiting on the person (an
  * approval and a reply), one finished and one failed and unread, three working
  * (the current one, one with two agents, one with one) and three idle. GUI
@@ -202,9 +251,14 @@ function feedRow(input: {
  * Written through the product's own stores, as `seedSideStripTabs` is: the
  * strip draws all of it, reading the cloud feed, so the fixture mounts it in
  * the `cloud` feed mode. With `longTitles`, Staging's title and the agent its
- * request names are longer than an expanded strip's row.
+ * request names are longer than an expanded strip's row. With `replies`, two
+ * more tasks hold an unread reply in a second chat beside a prompt or a
+ * failure: React UI performance an approval, Launch notes a failure.
  */
-export function seedSideStripSections(longTitles: boolean): void {
+export function seedSideStripSections(
+  longTitles: boolean,
+  replies: boolean,
+): void {
   const staging = epicRef(
     longTitles
       ? "Staging CDP verification across every regional cluster"
@@ -279,8 +333,11 @@ export function seedSideStripSections(longTitles: boolean): void {
         minutesAgo: 31,
         kind: { stopped: "failed" },
       }),
+      ...(replies ? replyRows() : []),
     ],
-    summary: { totalCount: 4, unreadCount: 4, attentionCount: 2 },
+    summary: replies
+      ? { totalCount: 8, unreadCount: 8, attentionCount: 4 }
+      : { totalCount: 4, unreadCount: 4, attentionCount: 2 },
     version: 1,
   });
 }

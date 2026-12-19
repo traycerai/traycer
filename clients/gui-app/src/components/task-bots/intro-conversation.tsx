@@ -2,7 +2,7 @@ import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierBotBubble } from "@/components/courier/courier-cards";
 import { CourierBotColumn } from "@/components/courier/courier-row-author";
-import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
+import { useCourierPointerBubbles } from "@/components/courier/use-courier-touch-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   courierClockLabel,
@@ -96,19 +96,19 @@ function ChatGreetingIntro(props: {
 /**
  * The greeting's bubble, which in a chat more than one person writes in sits
  * beside the bot's mascot, as the bot's first run of bubbles does. It has no
- * actions, but keeps the width the bot's bubbles keep beside theirs, so it is
- * never wider than they are.
+ * actions, but keeps the width cap the bot's bubbles keep, so it is never
+ * wider than they are.
  */
 function ChatGreetingBubble(props: {
   readonly script: IntroScript;
 }): ReactNode {
   const group = useCourierThreadMarks()?.group === true;
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const bubble = (
     <CourierBotBubble
       focusable={false}
       ref={null}
-      besideActions={besideActions}
+      pointerBubbles={pointerBubbles}
       fills={false}
     >
       <IntroGreetingText script={props.script} />

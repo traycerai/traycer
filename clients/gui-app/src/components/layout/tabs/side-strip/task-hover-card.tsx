@@ -45,6 +45,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useMeetThreads,
   useTaskChatFailures,
+  useTaskChatUnreadReplies,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import {
@@ -81,10 +82,8 @@ import {
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
-import {
-  isThreadUnread,
-  useThreadReadStore,
-} from "@/stores/task-bots/thread-read-store";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The most bots the card lists before "N more bots". */
@@ -124,6 +123,8 @@ interface TaskCardTask {
   readonly environmentName: string | null;
   /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
   readonly close: SideTabRowClose | null;
+  /** The row's pings in words (`TaskCountWords`), under the task's name; `null` with none. */
+  readonly counts: ReactNode;
 }
 
 /**
@@ -243,6 +244,8 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         userId: chat.ownerUserId,
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
+        firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;
@@ -394,6 +397,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const activity = useEpicAgentActivity(task.id);
   const needsYouPrompts = useNeedsYouPrompts(task.id);
   const failures = useTaskChatFailures(task.id, props.chats);
+  const unreadReplies = useTaskChatUnreadReplies(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
@@ -424,7 +428,9 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const unread = threadsOf(bots).filter(
     (thread) =>
       startedByViewer(thread.chat, viewerId) &&
-      isThreadUnread(readState, thread.chat),
+      thread.chat.hostId !== null &&
+      unreadReplies.get(chatFailureKey(thread.chat.hostId, thread.chat.id)) ===
+        true,
   ).length;
   const addBot = addBotAction;
   const botsReachable = useTaskPanelViewReachable("bots");
@@ -468,6 +474,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         taskId={task.id}
         environmentName={task.environmentName}
       />
+      {task.counts}
       {bots.length === 0 ? (
         <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}

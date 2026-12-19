@@ -1353,6 +1353,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
           canFocusRow={canFocusArtifactTreeRow}
           revealActive
           arrange={arrangeArtifactTree}
+          regionRef={null}
         />
       </EpicViewTabContext>
     );
@@ -2272,6 +2273,8 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
             ownerUserId: null,
             chatRow: false,
             mentionOnly: false,
+            rowKind: null,
+            title: null,
           },
     [activeHostId, epicId, nodeId, viewTabId],
   );

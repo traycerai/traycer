@@ -24,6 +24,7 @@ import {
   fetchTraycerModelsViaHttp,
   listSandboxesViaHttpWithSignal,
   runSandboxVerbViaHttpWithSignal,
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   type SandboxCreateFetchResult,
@@ -1011,6 +1012,57 @@ describe("readyTaskSandbox", () => {
           );
         });
 
+        it("sends no second wake once the request's own cutoff passed, even when a refused bearer is refreshed after it", async () => {
+          vi.useFakeTimers();
+          const start = Date.now();
+          const refreshedAfterMs = SANDBOX_VERB_FETCH_TIMEOUT_MS + 1_000;
+          verbMock
+            .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
+            .mockResolvedValue({
+              kind: "ok",
+              settled: false,
+              state: "starting",
+            });
+          listMock.mockImplementation(async () => ({
+            kind: "ok",
+            response: {
+              sandboxes: [
+                Date.now() - start <= refreshedAfterMs + 4_000
+                  ? queued
+                  : {
+                      ...supported,
+                      state: "awake",
+                      wakeOperationId: OPERATION_ID,
+                      lastTransitionAt: queued.lastTransitionAt + 1,
+                    },
+              ],
+            },
+          }));
+          // As the task sender does: one resend after a refused bearer is
+          // refreshed, only while the request's signal is live.
+          const cloud = taskCloudWithState(
+            TASK_CLOUD_EMAIL,
+            () => "tok",
+            async () => "valid",
+            () => undefined,
+            async (request) => {
+              const first = await request.send("tok");
+              if (!request.isUnauthorized(first)) return first;
+              await new Promise((resolve) =>
+                setTimeout(resolve, refreshedAfterMs),
+              );
+              request.signal?.throwIfAborted();
+              return request.send("tok-refreshed");
+            },
+          );
+
+          await expect(
+            readyTaskSandbox(cloud, supported.hostId, supported, null),
+          ).resolves.toEqual(CONNECTABLE);
+          expect(Date.now() - start).toBeGreaterThan(refreshedAfterMs);
+          expect(verbMock).toHaveBeenCalledTimes(1);
+        });
+
         it("does not opt in from an agent session that holds only the session capability, since it cannot run cancel-wake", async () => {
           vi.stubEnv("TRAYCER_AGENT_SESSION_CAPABILITY", "capability-fixture");
           verbMock.mockResolvedValue({
@@ -1215,6 +1267,9 @@ describe("readyTaskSandbox", () => {
             expect(error.message).toMatch(/the wait for room was cancelled\.$/);
             expect(error.message).not.toContain(MARKER);
             expect(verbMock).toHaveBeenCalledTimes(1);
+            // The earlier rest, the queue and the new rest: stopping on the
+            // earlier marker would end after the first read.
+            expect(listMock).toHaveBeenCalledTimes(3);
             expect(
               stderrMock.mock.calls.map(([x]) => x).join(""),
             ).not.toContain("Stopped waiting");

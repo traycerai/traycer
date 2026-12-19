@@ -401,11 +401,14 @@ export async function readyTaskSandbox(
           `Waiting for room in this region. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
         );
       },
-      wake: async (sandboxId, verb, timeoutMs, waitForCapacity) => {
+      wake: async (sandboxId, verb, timeoutMs, waitForCapacity, signal) => {
+        // The POST's own cutoff, not the whole wait's: a resend after a
+        // bearer refresh must not go out once the observer stopped waiting
+        // for this request.
         const proxy = await cliIapProxyToken();
-        waiting.signal.throwIfAborted();
+        signal.throwIfAborted();
         const result = await cloud.sendTask({
-          signal: waiting.signal,
+          signal,
           bearer: null,
           send: (token) =>
             runSandboxVerbViaHttpWithSignal(
@@ -416,15 +419,15 @@ export async function readyTaskSandbox(
               verb,
               "send",
               timeoutMs,
-              waiting.signal,
+              signal,
               waitForCapacity,
             ),
           isUnauthorized: isUnauthorized401,
         });
         if (result.kind === "unauthorized") throw signInChanged();
-        waiting.signal.throwIfAborted();
+        signal.throwIfAborted();
         await checkedTaskBearer(cloud);
-        waiting.signal.throwIfAborted();
+        signal.throwIfAborted();
         // The reply can inform Ctrl-C before the first poll. Only a list
         // read can establish that the host is ready to dial.
         if (result.kind === "ok" && result.state !== null)

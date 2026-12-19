@@ -32,12 +32,17 @@ import {
 import {
   SideTabRow,
   type SideTabRowShape,
+  type SideTabRowStatus,
   type SideTabRowVariant,
 } from "./side-tab-row";
 import { SplitPairPreview } from "../split-pair-preview";
 import { SideTabHoverCardBody } from "./side-tab-hover-card";
 import { joinedAttribute, type SheetJoin } from "./side-tab-join";
 import { sideTabTileOf, sideTabTitleIconOf } from "../tab-identity";
+import { useTaskNeedsYouReading } from "./task-needs-you-reading";
+import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
+import { TaskFailedRead } from "./task-summary-bots";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 
 /**
  * One task tab's row over its `useStripTabItem` result, inside the tab's own
@@ -66,6 +71,11 @@ export function SideStripTabRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
   const agents = useSideTabLiveAgents(epicId);
+  // A collapsed tile draws no pills, so it counts nothing.
+  const needsYou = useTaskNeedsYouReading(
+    props.variant === "collapsed" ? null : epicId,
+    item.indicatorState,
+  );
   // The Activity view shows a task's agents and state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
   const titleOnlyCard = useLiveAgentsInStrip();
@@ -74,16 +84,19 @@ export function SideStripTabRow(props: {
   const row = props.section;
   const half = props.shape !== "row";
   const section = row === null ? null : sectionStyleOf(row, half, props.group);
-  const status = taskStatusOf({
-    row,
-    tabId: tab.id,
-    indicator: item.indicatorState,
-    agents,
-    activityStatus,
-    titleGenerating,
-    group: props.group,
-    half,
-  });
+  const statusFor = (failed: TaskFailures | null): SideTabRowStatus | null =>
+    taskStatusOf({
+      row,
+      tabId: tab.id,
+      indicator: item.indicatorState,
+      agents,
+      needsYou,
+      failed,
+      activityStatus,
+      titleGenerating,
+      group: props.group,
+      half,
+    });
   // The rail's tile falls back on the status glyph for a title with no letter.
   const leading = (
     <TabLeadingIcon
@@ -102,7 +115,7 @@ export function SideStripTabRow(props: {
     badge,
     agents,
   });
-  return (
+  const rowFor = (failed: TaskFailures | null): ReactNode => (
     <StripTabContextMenu item={item} input={input}>
       <div className="contents">
         <SideTabRow
@@ -138,8 +151,9 @@ export function SideStripTabRow(props: {
           }
           badge={badge}
           agents={agents}
-          status={status}
+          status={statusFor(failed)}
           section={section}
+          unread={item.indicatorState.unreadDone}
           disclosure={
             groupDisclosure === null
               ? null
@@ -208,12 +222,26 @@ export function SideStripTabRow(props: {
       </div>
     </StripTabContextMenu>
   );
+  const flagged = hasUnreadNonTerminalFailure(item.indicatorState);
+  // One failure reading for the row, as the desktop task row reads it: an
+  // open task counts its failed bots, any other row has the tab's flag. A
+  // collapsed tile draws no pills, so it reads nothing.
+  if (epicId === null || props.variant === "collapsed") {
+    return rowFor(flagged ? FLAGGED_FAILURE : null);
+  }
+  return (
+    <TaskFailedRead taskId={epicId} fallback={flagged}>
+      {rowFor}
+    </TaskFailedRead>
+  );
 }
 
 /**
  * The card body a row or tile opens when it is not showing the title alone. The
  * Activity rail's tile has no second line of its own, so the card of a task
- * that needs the person carries the one its row would.
+ * that needs the person carries the one its row would. An expanded row's card
+ * leaves out an unread reply: the row's bold title says it, and the card is
+ * the row's description, so saying it again would repeat it.
  */
 function fullCardOf(input: {
   readonly tab: HeaderTab;
@@ -243,7 +271,11 @@ function fullCardOf(input: {
     <SideTabHoverCardBody
       title={title}
       epicId={tab.kind === "epic" ? tab.epicId : null}
-      badge={input.badge}
+      badge={
+        input.variant === "expanded" && input.badge === "unread"
+          ? null
+          : input.badge
+      }
       agents={input.agents}
     />
   );

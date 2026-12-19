@@ -138,12 +138,6 @@ describe("stripTaskRowOf", () => {
     ],
     ["a running agent", {}, agents(1, 0), "working"],
     ["background work alone", {}, agents(0, 1), "working"],
-    [
-      "a pending fork, which is the host's business",
-      { pendingFork: true },
-      agents(0, 0),
-      "idle",
-    ],
     ["nothing at all", {}, agents(0, 0), "idle"],
     [
       "nothing on a plane that misses a machine",

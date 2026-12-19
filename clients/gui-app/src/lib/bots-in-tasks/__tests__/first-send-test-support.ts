@@ -83,6 +83,7 @@ export const BOT_TARGET = {
   hostId: HOST,
   thread: null,
   fork: null,
+  anchorTitle: null,
 } as const;
 export const THREAD_TARGET = {
   ...BOT_TARGET,

@@ -17,6 +17,7 @@ import {
   type SandboxControlFailure,
 } from "../../../../shared/host-client/sandbox-control";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
+import { config } from "../../config";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { readTaskCloud } from "../../internal/task-placement";
 import {
@@ -132,11 +133,66 @@ describe("traycer sandbox cancel-wake", () => {
       outcome: "cancelled",
     });
     expect(result.human).toBe(`${SANDBOX_ID} is no longer waiting for room.`);
-    expect(cancelMock).toHaveBeenCalledTimes(1);
-    expect(cancelMock.mock.calls[0]).toEqual(
-      expect.arrayContaining([SANDBOX_ID, OPERATION_ID]),
+    expect(cancelMock).toHaveBeenCalledExactlyOnceWith(
+      config.serverBaseUrl,
+      "tok",
+      "iap-token-fixture",
+      SANDBOX_ID,
+      OPERATION_ID,
+      null,
     );
     expect(verbMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a confirmed cancel as cancelled when the sign-in is lost after the answer", async () => {
+    cloudMock.mockResolvedValue(
+      taskCloudWithState(
+        TASK_CLOUD_EMAIL,
+        () => "tok",
+        async () => (cancelMock.mock.calls.length === 0 ? "valid" : "lost"),
+        () => undefined,
+        undefined,
+      ),
+    );
+    cancelMock.mockResolvedValue({ kind: "ok" });
+
+    const result = await cancelSandboxWakeCommand(
+      SANDBOX_ID,
+      OPERATION_ID,
+    )(makeCtx());
+
+    expect(result).toEqual({
+      data: {
+        sandboxId: SANDBOX_ID,
+        operationId: OPERATION_ID,
+        outcome: "cancelled",
+      },
+      human: `${SANDBOX_ID} is no longer waiting for room.`,
+      exitCode: 0,
+    });
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends AUTH_REJECTED without a reread when the sign-in is lost after a 409", async () => {
+    cloudMock.mockResolvedValue(
+      taskCloudWithState(
+        TASK_CLOUD_EMAIL,
+        () => "tok",
+        async () => (cancelMock.mock.calls.length === 0 ? "valid" : "lost"),
+        () => undefined,
+        undefined,
+      ),
+    );
+    cancelMock.mockResolvedValue(
+      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+
+    const error = await rejection(() =>
+      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(listMock).not.toHaveBeenCalled();
   });
 
   it("reports an exact replay as the same success without a reread or a wake verb", async () => {
@@ -204,6 +260,77 @@ describe("traycer sandbox cancel-wake", () => {
     );
     expect(cancelMock).toHaveBeenCalledTimes(1);
     expect(verbMock).not.toHaveBeenCalled();
+  });
+
+  it("says the wait is still waiting when the 409 reread still lists this wait, and does not retry", async () => {
+    cancelMock.mockResolvedValue(
+      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          row({
+            state: "starting",
+            wakeOperationId: OPERATION_ID,
+            capacityWait: { operationId: OPERATION_ID, since: 2 },
+          }),
+        ],
+      },
+    });
+
+    const error = await rejection(() =>
+      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toBe(
+      "traycer: That wake is still waiting. Repeat the same cancel command.",
+    );
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+    expect(verbMock).not.toHaveBeenCalled();
+  });
+
+  it("says it couldn't check whether the wake is still waiting, and offers the exact repeat, when the 409 reread fails", async () => {
+    cancelMock.mockResolvedValue(
+      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+    listMock.mockResolvedValue({
+      kind: "network-error",
+      detail: "the request timed out",
+    });
+
+    const error = await rejection(() =>
+      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toBe(
+      "traycer: Couldn't check whether that wake is still waiting. Repeat the same cancel command.",
+    );
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the wake is no longer waiting, and offers waits or the exact repeat, when the 409 reread does not list the sandbox", async () => {
+    cancelMock.mockResolvedValue(
+      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [row({ id: "sbx_2", hostId: "host-sbx-2" })] },
+    });
+
+    const error = await rejection(() =>
+      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toBe(
+      "traycer: That wake is no longer waiting. Check `traycer sandbox waits` or repeat the same cancel command.",
+    );
+    expect(cancelMock).toHaveBeenCalledTimes(1);
   });
 
   it("names an inaccessible sandbox on a 404 without a reread", async () => {

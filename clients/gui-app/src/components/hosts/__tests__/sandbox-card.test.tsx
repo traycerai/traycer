@@ -203,7 +203,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 
 const NAME = "build-box";
-const TEAM_AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
+const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
 function renderCard(sandbox: HostScopeSandbox): void {
   renderCardOnHost(sandbox, null, "online");
@@ -1397,7 +1397,9 @@ describe("Automations row", () => {
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
-    renderCard(sandboxOf("awake", false, { kind: "automation" }));
+    renderCard(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
     expect(actionTestIds()).toEqual([]);
     expect(screen.queryByTestId("sandbox-card-stop")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-destroy")).toBeNull();
@@ -1412,6 +1414,32 @@ describe("Automations row", () => {
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
   });
 
+  it("shows a priced personal Automations row's rates and today's cost, never Free", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.getByText("$0.12 an hour", { exact: true })).toBeTruthy();
+    expect(screen.getByText("Storage rate", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-other-rate").textContent).toBe(
+      "$0.04 an hour",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "under $0.01 today",
+    );
+  });
+
   it("shows the listed rate for a team-owned awake Automations row", () => {
     mocks.costs = {
       sandboxes: [costToday(3)],
@@ -1422,7 +1450,7 @@ describe("Automations row", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };
@@ -1457,7 +1485,12 @@ describe("Automations row", () => {
   });
 
   it("guard: keeps a personal Automations row free during a transition", () => {
-    renderCard(sandboxOf("resuming", false, { kind: "automation" }));
+    renderCard(
+      sandboxOf("resuming", false, {
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+    );
 
     expect(screen.getByText("Free", { exact: true })).toBeTruthy();
   });
@@ -2357,7 +2390,7 @@ describe("Overview Costs and Secrets tabs", () => {
       kind: "automation",
       state: "awake",
       createdBy: null,
-      priceMcPerHour: TEAM_AUTOMATION_PRICE,
+      priceMcPerHour: AUTOMATION_PRICE,
     });
     const options = buildHostScopeOptions({
       directory: [],
@@ -2517,17 +2550,33 @@ describe("Overview Costs and Secrets tabs", () => {
   });
 
   it("guard: keeps a personal Automations row free with no storage rate", () => {
-    renderCosts(sandboxOf("awake", false, { kind: "automation" }));
+    renderCosts(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
     expect(screen.getByText("Free")).toBeTruthy();
     expect(screen.queryByText("Storage rate")).toBeNull();
     expect(screen.queryByText(/while suspended or stopped/)).toBeNull();
+  });
+
+  it("shows a priced personal Automations row's awake and storage rates", () => {
+    renderCosts(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    const cost = screen.getByTestId("sandbox-card-cost").textContent;
+    expect(cost).not.toContain("Free");
+    expect(cost).toContain("$0.12 an hour while awake");
+    expect(cost).toContain("$0.04 an hour while suspended or stopped");
   });
 
   it("shows a team Automations row's awake and storage rates", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };

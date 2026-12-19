@@ -7,7 +7,7 @@
 import "@traycer-clients/shared/platform/install-socket-tos-guard";
 import "./net/install-env-proxy";
 import "./store/windows-cli-entry-image";
-import "./sentry";
+import { selectSandboxReportSpool } from "./sentry";
 import * as Sentry from "@sentry/node";
 import {
   Command,
@@ -4263,6 +4263,7 @@ async function executeWindowsHostStopRequest(
       exitCode: 1,
     });
   }
+  selectSandboxReportSpool(config.environment);
   const worker: HostStopWorker = { command: request.command, outcome: null };
   hostStopWorker = worker;
   try {
@@ -4419,6 +4420,9 @@ if (
         await finishAndExit(1);
         return;
       }
+      // Inside a sandbox, reports go to the host's spool from here on: it is
+      // under the data root, and the slot refresh and parsing below can fail.
+      selectSandboxReportSpool(config.environment);
       // A person at a terminal hears about a populated default data folder
       // that is not a known migration backup (Desktop shows its own notice);
       // a service or Desktop-spawned invocation does not repeat it.

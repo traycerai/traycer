@@ -144,6 +144,7 @@ interface TileLeases {
 
 interface RecoveryRig {
   readonly handle: OpenedStoreForTest;
+  readonly sentCommandIds: readonly string[];
   subscriptionCount(): number;
   announceEpoch(): Promise<void>;
   /** Mount a tile: BOTH hooks lease, exactly as `CollabTileBody` does. */
@@ -473,6 +474,7 @@ function createRecoveryRig(input: {
   let subscribes = 0;
   let closes = 0;
   const bodyWrites: BodyWrite[] = [];
+  const sentCommandIds: string[] = [];
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, cbs) => {
     statusCallbacks = cbs;
@@ -520,7 +522,10 @@ function createRecoveryRig(input: {
     factories: {
       laneSelection,
     },
-    writeCommand: null,
+    writeCommand: (commandId) => {
+      sentCommandIds.push(commandId);
+      return Promise.resolve({ hostId: "task-host" });
+    },
   });
   const acquired = __getOpenEpicRegistryForTests().acquire(
     handle.epicId,
@@ -709,6 +714,7 @@ function createRecoveryRig(input: {
 
   return {
     handle,
+    sentCommandIds,
     subscriptionCount: () => subscribes,
     async announceEpoch(): Promise<void> {
       liveStatus().onConnectionStatus("open", null, null, null);
@@ -1519,17 +1525,21 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       await changeBodyText(rig, (text) => text.insert(text.length, " local"));
       expect(bodyText(residentBodyDoc(rig))).toContain("abcd local");
       expect(rig.writes()).toHaveLength(0);
-      expect(await enqueueTitle(rig, "before records")).toBeNull();
-      return { tile, authority };
+      const commandId = await enqueueTitle(rig, "before records");
+      expect(commandId).not.toBeNull();
+      await rig.handle.flush();
+      expect(rig.sentCommandIds).toEqual([]);
+      return { tile, authority, commandId };
     }
 
-    it("keeps local words, sends nothing and refuses task actions until fresh records, then delivers them", async () => {
+    it("holds local words and a task rename until fresh records, then delivers both", async () => {
       const rig = rigUnderTest();
-      const { tile, authority } = await typeWhileRecordsReconnect(rig);
+      const { tile, authority, commandId } =
+        await typeWhileRecordsReconnect(rig);
       try {
         await rig.deliverRecords("cold");
         expect(rig.handle.store.getState().permissionRole).toBe("editor");
-        expect(await enqueueTitle(rig, "after records")).not.toBeNull();
+        expect(rig.sentCommandIds).toEqual([commandId]);
         expect(rig.writes()).toHaveLength(1);
         await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
         expect(bodyText(authority)).toContain("abcd local");
@@ -1553,6 +1563,14 @@ describe("a body whose room leaves ready while a lease is still held", () => {
         });
         expect(rig.writes()).toHaveLength(0);
         expect(await enqueueTitle(rig, "revoked")).toBeNull();
+
+        await rig.changePermission("editor", 1);
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+        expect(rig.handle.store.getState().permissionRole).toBe("editor");
+        expect(bodyText(residentBodyDoc(rig))).toBe(bodyText(authority));
+        expect(rig.writes()).toHaveLength(0);
+        expect(rig.sentCommandIds).toEqual([]);
       } finally {
         tile.release();
         authority.destroy();

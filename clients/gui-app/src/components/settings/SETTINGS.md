@@ -1029,7 +1029,10 @@ today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A resting clock appends
+**created by {agent} for {task}** on an agent sandbox. A personal Automations
+row ends with its rate and **uses your credits** when it has a price, **no
+charge** when the server gives it none, and no cost before its first shell
+starts it. A resting clock appends
 **storage uses your credits** on Personal, or **storage uses {team}'s
 credits** on a team: the team's credits pay for a team sandbox whoever wakes
 it. A frozen team row says **{team}'s credits ran out.**, and its primary is
@@ -6766,13 +6769,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
-  personal sandbox adds "{amount} today", or **Free today** for a personal
-  Automations host, when a ledger row exists. The rate itself reads Free for
-  personal Automations hosts, Not billing, or the hourly rate, and is left out
-  when no price is known. Team Automations hosts show the same rates as team
-  sandboxes. During a transition, the header omits the current rate until the
-  ledger supplies it; personal Automations remain Free and frozen sandboxes
-  show Not billing.
+  personal sandbox adds "{amount} today" when a ledger row exists. The rate
+  itself reads Not billing or the hourly rate, and is left out when no price
+  is known. A personal Automations host reads Free and **Free today** only
+  when the server gives it no price; a priced one reads like any personal
+  sandbox. Team Automations hosts show the same rates as team sandboxes.
+  During a transition, the header omits the current rate until the ledger
+  supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
   The header offers Update now when due. A sandbox also offers Suspend while
@@ -7039,22 +7042,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
       points at its Show installation help), and the page's 30 s floor
       recheck runs for as long as a floor applies, which is only honest while
       the fix it is for is on screen.
-    - **A refused or failed attempt** (`failureDescription`, clearing on the
-      next try) is a red footer under whichever answer shows, or - under a
-      quiet answer or in flight - a destructive card of its own
-      (`data-answer="failed-attempt"`). It is not the
-      answer too: `describeCheckState` lost its failure-first arm, so the
+    - **A refused or failed update attempt** (`attemptFailureDescription`,
+      covering an install refusal the host gave a reason for (a store-format
+      floor, `cli-too-old`, `setup-not-finished`), `forceRefusal`, or
+      `installFailure` and clearing on the next try) is a red footer under
+      whichever answer shows
+      (via `failureDescription`), or - under a quiet answer or in flight - a
+      destructive card of its own (`data-answer="failed-attempt"`). It is not
+      the answer too: `describeCheckState` lost its failure-first arm, so the
       answer beside it is what the catalog still says. It is not held to the
       in-flight rule: a refused Force update… is answered during the very
       park that counts as in flight, and its dialog closes on the refusal
-      expecting this card to say why.
+      expecting this card to say why. A catalog check failure (`check.transient`)
+      is not an update attempt and is withheld with the rest of the catalog
+      answer while an update is in flight (never promoted into a standalone
+      `failed-attempt` card).
     - **A check that settled with no catalog** (the host's CLI failed, or
       answered in a format this app can't read) is "Update check failed" over
-      "Couldn't check for updates on build-box.", with the reason in the
-      footer like any other failure. The footer is never promoted to the
-      card's line: `failureDescription` is the last ATTEMPT's failure
-      (`installFailure ?? check.transient`, or a store-format refusal), so an
-      earlier install's error would read as what the check reported. It never
+      "Couldn't check for updates on build-box." while nothing is in flight,
+      with the reason in the footer like any other failure; while an update is
+      in flight it is withheld with the rest of the catalog answer. The footer
+      is never promoted to the card's line: `failureDescription` is
+      `attemptFailureDescription ?? checkFailureDescription` (a reasoned
+      install refusal, `forceRefusal`, `installFailure`, or
+      `check.transient`), so an earlier install's error would read as what the
+      check reported. It never
       falls through to "Checking for updates…", which is the first load's
       alone and draws no card.
     - **The stranded answer** ends "…Pick it from the versions below to
@@ -7373,8 +7385,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       `host-overview-update-attempt-failed` notice clears on the next try. A
       transient refused Install appears under the list and on the answer
       card, both on Updates, from that one failure state; the version rows
-      unfreeze and the page stays on Updates. A structural refusal (for
-      example, a CLI that disappeared after the list was read) withdraws the
+      unfreeze and the page stays on Updates. An install refused with
+      `cli-failed {setup-not-finished}` (a sandbox whose setup is still
+      running or has failed; the host started nothing) reads "<host name> is
+      still being set up, so the update can't start yet. Try again when it's
+      ready." in those same places. It is kept as a refusal with no
+      store-format evidence, so it withholds no version: Update now, the rows
+      and Force update… stay offered, and it clears on Check now, on the next
+      install dispatch, when the running version changes, or when an update
+      goes in flight after it (the host's own updater starts once setup
+      settles, and "can't start yet" must not sit beside that update). A
+      refusal answered while an update is already in flight (Force update…
+      over a park) stays, since that flight is the one it refused. A
+      structural refusal (for example, a CLI that disappeared after the list
+      was read) withdraws the
       list and the inline refusal with it; the answer card above states the
       not-manageable reason once.
       Connecting or restarting shows a loading shape in the list's place.
@@ -7586,11 +7610,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       second dispatch is never offered beside one already in flight.
       Outcomes (D18): `dispatch-indeterminate` maps `nothing-to-do` →
       "already up to date", `recovered-complete` / `recovered-failed` → what
-      the last run did, every `refused-attempt-gone` /
-      `refused-unverifiable` / `refused-install-changed` → "the host changed
-      while the update was being prepared", anything else → today's
+      the last run did, `refused-attempt-moved` → "The update moved on while
+      you were deciding, so <host name> did not act on it. Re-read the
+      confirmation and confirm again.", every `refused-attempt-gone` /
+      `refused-install-changed` → "The host changed while the update was
+      being prepared. Try again.", `refused-unverifiable` → "<host name> could
+      not verify this request against the update record, so nothing was
+      started.", anything else → today's
       "couldn't confirm" WITH the reason; `cli-failed {cli-too-old}` → "this
-      computer's Traycer CLI is too old to resume the update". All of them
+      computer's Traycer CLI is too old to resume the update";
+      `cli-failed {setup-not-finished}`, which the host sends only on a
+      continue that needs a fresh download while a sandbox's setup is still
+      running or has failed, → "<host name> is still being set up, so the
+      update can't start yet. Try again when it's ready.", the install
+      refusal's sentence from the same function. All of them
       release the accepted latch; only the indeterminate arm re-reads.
     - **The card's controls come from the ATTEMPT when there is one.**
       `waiting-to-activate` renders **Restart**, which opens the activation

@@ -1658,6 +1658,17 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       client.setQueryData(sandboxQueryKeys.list(hostBinding.auth, "user-1"), {
         sandboxes: [queued],
       });
+      mocks.listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: {
+            sandboxes: client.getQueryData<{
+              readonly sandboxes: SandboxSummary[];
+            }>(sandboxQueryKeys.list(hostBinding.auth, "user-1"))
+              ?.sandboxes ?? [queued],
+          },
+        }),
+      );
       mountWith(client, SURFACE, vi.fn());
       return client;
     }
@@ -1732,6 +1743,20 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
           ),
         );
         const client = mountQueued("terminal");
+        if (status === 409) {
+          mocks.listSandboxes.mockResolvedValue({
+            kind: "ok",
+            response: {
+              sandboxes: [
+                sandboxSummaryFixture({
+                  id: "sbx-1",
+                  hostId: NEW_HOST,
+                  state: "awake",
+                }),
+              ],
+            },
+          });
+        }
 
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         await settled(client);

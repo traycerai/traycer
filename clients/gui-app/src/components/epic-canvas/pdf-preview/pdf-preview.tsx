@@ -14,7 +14,9 @@
  */
 import {
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type MouseEvent,
@@ -36,11 +38,14 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { appLogger } from "@/lib/logger";
 import { useOpenLink } from "@/lib/links/open-link";
+import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { usePinchZoom } from "@/hooks/ui/use-pinch-zoom";
 import { useWheelZoom } from "@/hooks/ui/use-wheel-zoom";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import { DocumentSearchBar } from "@/components/epic-canvas/document-preview/document-search-bar";
 import { DocumentPreviewToolbar } from "@/components/epic-canvas/document-preview/document-preview-toolbar";
+import { FileCommentContext } from "../document-preview/file-comment-context";
+import { PdfComments } from "./pdf-comments";
 import { pdfDataFileUrls } from "./pdf-asset-urls";
 import { PdfOutlinePanel, type PdfOutlineEntry } from "./pdf-outline-panel";
 
@@ -98,9 +103,23 @@ export default function PdfPreview(props: PdfPreviewProps): ReactNode {
 /** One document owns its controls, DOM and renderer resources. */
 function PdfDocument(props: PdfPreviewProps): ReactNode {
   const openLink = useOpenLink();
+  const commentScope = useContext(FileCommentContext);
+  const [rotation, setRotation] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bindingRef = useRef<ViewerBinding | null>(null);
   const [documentReady, setDocumentReady] = useState(false);
+  const fallbackId = useId();
+  const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
+    props.scrollInstanceId ?? fallbackId,
+    documentReady && props.scrollInstanceId !== undefined,
+  );
+  const attachContainer = useCallback(
+    (element: HTMLDivElement | null) => {
+      containerRef.current = element;
+      scrollContainerRef(element);
+    },
+    [scrollContainerRef],
+  );
   const [pageCount, setPageCount] = useState(0);
   const [pageNumber, setPageNumber] = useState(1);
   const [scalePercent, setScalePercent] = useState<number | null>(null);
@@ -375,7 +394,9 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
   const handleRotate = useCallback(() => {
     const binding = bindingRef.current;
     if (binding === null) return;
-    binding.viewer.pagesRotation = (binding.viewer.pagesRotation + 90) % 360;
+    const next = (binding.viewer.pagesRotation + 90) % 360;
+    binding.viewer.pagesRotation = next;
+    setRotation(next);
   }, []);
 
   const handleOutlineNavigate = useCallback(
@@ -499,7 +520,20 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
         pageUnit="page"
         fileName={props.fileName}
         compact={props.compact}
-        toolbarActions={props.toolbarActions}
+        toolbarActions={
+          <>
+            {commentScope !== null && (
+              <PdfComments
+                scope={commentScope}
+                containerRef={containerRef}
+                ready={documentReady}
+                rotation={rotation}
+                pageCount={pageCount}
+              />
+            )}
+            {props.toolbarActions}
+          </>
+        }
         documentReady={documentReady}
         pageNumber={pageNumber}
         pageCount={pageCount}
@@ -553,7 +587,10 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
               a `pdfViewer`-classed child it owns wholesale. Pages keep their
               own white paper background in dark mode by design (Q5). */}
           <div
-            ref={containerRef}
+            ref={attachContainer}
+            onScroll={
+              props.scrollInstanceId === undefined ? undefined : onScroll
+            }
             className="absolute inset-0 overflow-auto"
             data-testid="pdf-preview-container"
           >

@@ -32,6 +32,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButton,
   noticeIsShown,
   unmountSkillsPage,
   waitingChange,
@@ -246,12 +247,15 @@ describe("what Remove tells a member, and what the store's answer says afterward
     });
     expect(await findListRow("notes")).toBeTruthy();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: "Review" })).toBeNull();
-    expect(within(strip).getByText("Waiting for an admin")).toBeTruthy();
+    expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
+    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(strip).getByRole("button", { name: "An admin decides." }),
+    ).toBeTruthy();
 
-    await user.click(within(strip).getByRole("button", { name: "View" }));
+    await user.click(needsApprovalRowButton(strip, "notes", false));
     const review = await screen.findByRole("dialog");
+    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
     expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
   });
 
@@ -294,8 +298,10 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByText("notes")).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
+    expect(
+      within(strip).getByRole("button", { name: "An admin decides." }),
+    ).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
 
@@ -455,7 +461,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await findListRow("notes")).toBeTruthy();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
   });
 });
 

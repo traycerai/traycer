@@ -1,0 +1,283 @@
+import { cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  browserScreencastClientFrameSchema,
+  type BrowserScreencastClientFrame,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  FRAME_METADATA,
+  armRequests,
+  mountController,
+  pointerFrames,
+  typeText,
+  type MountedController,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import type { ScreencastInputTransport } from "@/lib/browser-view/sessions/screencast-controller";
+import type { BrowserInputChannelLabel } from "@/lib/browser-view/tiles/webrtc-media-registry";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+/** A phone: a finger's contact is native, and the tile holds no arm yet. */
+function phone(native: boolean): MountedController {
+  const mounted = mountController({
+    readHostIsMac: () => null,
+    readNativeTouch: () => native,
+  });
+  mounted.controller.setVisible(true);
+  const run = mounted.controller.noteFrameArrived(7, FRAME_METADATA);
+  mounted.controller.notePresentedFrame({ sequence: 7, run });
+  return mounted;
+}
+
+function finger(
+  overlay: HTMLElement,
+  type: "pointerDown" | "pointerMove" | "pointerUp",
+  clientY: number,
+): void {
+  fireEvent[type](overlay, {
+    pointerId: 9,
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: 200,
+    clientY,
+    button: 0,
+    buttons: type === "pointerUp" ? 0 : 1,
+  });
+}
+
+/** What reached the socket, in order: the request and the contact's frames. */
+function wire(sent: readonly BrowserScreencastClientFrame[]): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "arm" || frame.kind === "preArm") {
+      return [`${frame.kind} ${frame.armEpoch}`];
+    }
+    if (frame.kind === "pointer") {
+      return [`${frame.type} ${frame.armEpoch}/${frame.seq}`];
+    }
+    if (frame.kind === "insertText") return [`insertText ${frame.text}`];
+    return [];
+  });
+}
+
+describe("a native touch made before the arm is granted", () => {
+  it("goes out behind its arm request at once, under the requested epoch", () => {
+    const { overlay, sent } = phone(true);
+
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerMove", 260);
+    finger(overlay, "pointerUp", 260);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "touchMove 1/1",
+      "touchEnd 1/2",
+    ]);
+  });
+
+  it("is sent once, as seq 0, when the grant arrives", () => {
+    const { controller, overlay, sent } = phone(true);
+
+    finger(overlay, "pointerDown", 300);
+
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0"]);
+
+    controller.noteArmed(1);
+    finger(overlay, "pointerUp", 300);
+
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
+  });
+
+  it("waits for the grant when something made before it is held", () => {
+    const { controller, overlay, imeInput, sent } = phone(true);
+
+    typeText({ imeInput } as MountedController, "held");
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+
+    expect(wire(sent)).toEqual(["arm 1"]);
+
+    controller.noteArmed(1);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "insertText held",
+      "touchStart 1/1",
+      "touchEnd 1/2",
+    ]);
+  });
+
+  it("waits for the grant when it is translated rather than native", () => {
+    const { controller, overlay, sent } = phone(false);
+
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+
+    expect(wire(sent)).toEqual(["arm 1"]);
+
+    controller.noteArmed(1);
+
+    expect(wire(sent)).toEqual(["arm 1", "down 1/0", "up 1/1"]);
+  });
+
+  it("waits for the grant when the stream is not open yet", () => {
+    const { controller, overlay, sent } = phone(true);
+    controller.noteStreamLost(false);
+
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+
+    expect(pointerFrames(sent)).toEqual([]);
+
+    controller.noteStreamOpened(false);
+    const epoch = controller.desiredArmEpoch();
+    expect(epoch).toEqual(expect.any(Number));
+    if (epoch !== null) controller.noteArmed(epoch);
+
+    expect(pointerFrames(sent).map((frame) => frame.type)).toEqual([
+      "touchStart",
+      "touchEnd",
+    ]);
+  });
+
+  describe("when the arm is not granted", () => {
+    function pressThenLose(lose: (mounted: MountedController) => void) {
+      const mounted = phone(true);
+      finger(mounted.overlay, "pointerDown", 300);
+      lose(mounted);
+      finger(mounted.overlay, "pointerMove", 240);
+      finger(mounted.overlay, "pointerUp", 240);
+      return mounted;
+    }
+
+    it.each([
+      [
+        "refused (revoked)",
+        (m: MountedController) => m.controller.noteArmDisplaced(),
+      ],
+      ["cleared", (m: MountedController) => m.controller.clearLocalArm(false)],
+      [
+        "lost with its stream",
+        (m: MountedController) => m.controller.noteStreamLost(false),
+      ],
+    ] as const)(
+      "sends nothing more of that finger once it is %s",
+      (_name, lose) => {
+        const { sent } = pressThenLose(lose);
+
+        expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0"]);
+      },
+    );
+
+    it("treats the press as lost, so text typed after it is dropped", () => {
+      const mounted = pressThenLose((m) => m.controller.noteArmDisplaced());
+
+      expect(wire(mounted.sent)).toEqual(["arm 1", "touchStart 1/0"]);
+      typeText(mounted, "typed after the lost press");
+      mounted.controller.noteArmed(2);
+
+      expect(
+        mounted.sent.filter((frame) => frame.kind === "insertText"),
+      ).toEqual([]);
+    });
+
+    it("sends the next press under a new epoch, from seq 0", () => {
+      const mounted = pressThenLose((m) => m.controller.noteArmDisplaced());
+      const before = mounted.sent.length;
+
+      finger(mounted.overlay, "pointerDown", 300);
+      finger(mounted.overlay, "pointerUp", 300);
+
+      expect(wire(mounted.sent.slice(before))).toEqual([
+        "arm 2",
+        "touchStart 2/0",
+        "touchEnd 2/1",
+      ]);
+    });
+
+    it("sends nothing under the next grant from the finger that lost its arm", () => {
+      const mounted = pressThenLose((m) => m.controller.noteArmDisplaced());
+      mounted.controller.noteArmed(2);
+
+      expect(wire(mounted.sent)).toEqual(["arm 1", "touchStart 1/0"]);
+    });
+  });
+});
+
+describe("a tap's claim", () => {
+  it.each(["mouse", "pen"] as const)(
+    "is pre-armed once on a %s entering",
+    (pointerType) => {
+      const { overlay, sent } = phone(true);
+
+      fireEvent.pointerEnter(overlay, { pointerType });
+      fireEvent.pointerEnter(overlay, { pointerType });
+
+      expect(armRequests(sent)).toEqual([{ kind: "preArm", armEpoch: 1 }]);
+    },
+  );
+
+  it("is its arm alone when a finger enters and presses", () => {
+    const { overlay, sent } = phone(true);
+
+    fireEvent.pointerEnter(overlay, { pointerType: "touch" });
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+
+    expect(armRequests(sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+  });
+});
+
+describe("the input channel after an early press", () => {
+  function onChannels(): MountedController & {
+    readonly sends: Array<{
+      readonly label: BrowserInputChannelLabel;
+      readonly frame: BrowserScreencastClientFrame;
+    }>;
+  } {
+    const mounted = phone(true);
+    const sends: Array<{
+      readonly label: BrowserInputChannelLabel;
+      readonly frame: BrowserScreencastClientFrame;
+    }> = [];
+    const transport: ScreencastInputTransport = (label, payload) => {
+      sends.push({
+        label,
+        frame: browserScreencastClientFrameSchema.parse(JSON.parse(payload)),
+      });
+      return true;
+    };
+    mounted.setVideoPainting(true);
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+    mounted.controller.setInputTransport(transport);
+    return { ...mounted, sends };
+  }
+
+  it("is not used for the press, and is taken up only once the host acknowledges it", () => {
+    const { controller, overlay, imeInput, sent, sends } = onChannels();
+
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
+    expect(sends).toEqual([]);
+
+    controller.noteArmed(1);
+    fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+    fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+
+    expect(sends).toEqual([]);
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
+    expect(sent.map((frame) => frame.kind)).toContain("keyboard");
+
+    controller.noteInputAck(1, 3);
+    fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+    fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+
+    expect(sends.map(({ frame }) => frame.kind)).toContain("keyboard");
+  });
+});

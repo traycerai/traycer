@@ -87,7 +87,6 @@ import {
   flushLandingDraftProjection,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
-  sameNullableChatRunSettings,
 } from "@/stores/home/landing-draft-store";
 import {
   draftRuntimeRegistry,
@@ -1237,11 +1236,6 @@ export function useLandingComposerActions(
           initialMessage !== null,
           userId,
         );
-        const submittedSettings = () =>
-          useLandingDraftStore
-            .getState()
-            .drafts.find((row) => row.id === attempt.draftId)?.settings ?? null;
-        const settingsAtSend = submittedSettings();
         const sameSendingAccount = (): boolean =>
           userId === (useAuthStore.getState().profile?.userId ?? null) &&
           (confirmedAccountId === null ||
@@ -1390,12 +1384,6 @@ export function useLandingComposerActions(
           // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
           // draft.
-          if (
-            !sameNullableChatRunSettings(settingsAtSend, submittedSettings())
-          ) {
-            placeCreatedEpicInBackground(epicId, epicTitle);
-            return;
-          }
           const asSent =
             settlement.kind === "current" &&
             introDraftMarkedAs(attempt.draftId, introAtSend);

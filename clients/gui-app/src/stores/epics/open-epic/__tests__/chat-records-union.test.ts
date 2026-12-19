@@ -5,6 +5,7 @@ import type {
   ChatRecordHeadStamp,
   ChatRecordSummaryV110,
   ChatRecordSummaryV111,
+  ChatRecordSummaryV114,
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV112,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1736,6 +1737,51 @@ describe("a bot's description follows its record", () => {
     const changed = store.getState().chats.byId["chat-1"];
     expect(changed).not.toBe(first);
     expect(changed.description).toBe("Triages issues");
+    session.handle.dispose();
+  });
+});
+
+describe("a chat's first message follows its record", () => {
+  function recordWith(
+    overrides: Partial<ChatRecordSummaryV114 & ListedWatermark>,
+  ): ChatRecordSummaryV114 & ListedWatermark {
+    return {
+      ...record({}),
+      publicId: null,
+      firstMessageAt: null,
+      ...overrides,
+    };
+  }
+
+  it("projects null for a listed chat nobody has written in, and the number once a later stream upsert states one", () => {
+    const session = newLaneSession();
+    const { store } = session.handle;
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 1, firstMessageAt: null })],
+        null,
+      );
+    expect(store.getState().chats.byId["chat-1"].firstMessageAt).toBeNull();
+
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: recordWith({ revision: 2, firstMessageAt: 77 }),
+    });
+
+    expect(store.getState().chats.byId["chat-1"].firstMessageAt).toBe(77);
+    session.handle.dispose();
+  });
+
+  it("projects nothing for a row from a host that does not say", () => {
+    const session = newLaneSession();
+
+    session.handle.store.getState().applyChatRecords([record({})], null);
+
+    expect(
+      session.handle.store.getState().chats.byId["chat-1"].firstMessageAt,
+    ).toBeUndefined();
     session.handle.dispose();
   });
 });

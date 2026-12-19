@@ -438,6 +438,7 @@ function SideFillableMember(
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}
+      unread={false}
       disclosure={null}
       title={label}
       hoverCardBody={label}
