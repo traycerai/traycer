@@ -821,6 +821,7 @@ const CANVAS_REGIONS = [
   "background",
   "sandboxes",
   "todo",
+  "goal",
   "attachImage",
   "access",
   "model",

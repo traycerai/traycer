@@ -64,10 +64,15 @@ import {
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
-import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
+import {
+  censusOf,
+  startFreshThread,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import {
   CHAT_POWERS_ROW_LINE,
   chatPowers,
+  omitsTeamMigrationLine,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowersFacts } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -84,7 +89,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
@@ -123,6 +128,8 @@ interface TaskCardTask {
   readonly environmentName: string | null;
   /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
   readonly close: SideTabRowClose | null;
+  /** The row's pings in words (`TaskCountWords`), under the task's name; `null` with none. */
+  readonly counts: ReactNode;
 }
 
 /**
@@ -156,16 +163,7 @@ function OpenTaskCard(props: {
     props.handle.store,
     (state) => state.chatMigration.result,
   );
-  const artifacts = useStore(props.handle.store, (state) => state.artifacts);
-  const deletedArtifacts = useStore(
-    props.handle.store,
-    (state) => state.deletedArtifacts,
-  );
-  const artifactIds = useMemo(
-    () => taskArtifactIds({ artifacts, deletedArtifacts }),
-    [artifacts, deletedArtifacts],
-  );
-  const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
+  const census = useStore(props.handle.store, taskChatCensus);
   const starters = useStore(
     props.handle.store,
     (state) => state.chatRecordStarters,
@@ -182,8 +180,7 @@ function OpenTaskCard(props: {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={artifactIds}
-      uncheckedChatIds={uncheckedChatIds}
+      census={census}
       loading={false}
       unavailable={false}
       sessionHostId={props.handle.hostId}
@@ -242,10 +239,21 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         userId: chat.ownerUserId,
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
+        firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;
   }, [records.data, viewerId]);
+  const census = useMemo(
+    () =>
+      censusOf({
+        chatIds: rows.map((row) => row.id),
+        artifactIds: null,
+        uncheckedChatIds: NO_UNCHECKED_CHATS,
+      }),
+    [rows],
+  );
   // The viewer is unknown only while the app starts, so the card waits for
   // it. A query that cannot run for want of a computer to ask has nothing on
   // the way, so it reads as unavailable rather than loading.
@@ -261,8 +269,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={null}
-      uncheckedChatIds={NO_UNCHECKED_CHATS}
+      census={census}
       loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
       sessionHostId={hostId ?? ""}
@@ -312,10 +319,7 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
 interface TaskCardViewProps {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task that is not open, whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
-  /** The chats its computer could not check; none for a task that is not open. */
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly loading: boolean;
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
@@ -336,8 +340,10 @@ interface TaskCardViewProps {
 function cardReasonLine(
   powers: ChatPowers,
   result: ChatMigrationResult | null,
+  ordinaryTeamChat: boolean,
 ): string | null {
-  if (powers === "full") return null;
+  if (powers === "full" || omitsTeamMigrationLine(powers, ordinaryTeamChat))
+    return null;
   if (powers === "unknown" && result === null) return null;
   return CHAT_POWERS_ROW_LINE[powers];
 }
@@ -402,21 +408,12 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
     () =>
       summarizeTaskBots({
         chats: props.chats,
-        artifactIds: props.artifactIds,
-        uncheckedChatIds: props.uncheckedChatIds,
+        census: props.census,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
         failures,
       }),
-    [
-      activity,
-      needsYouPrompts,
-      props.artifactIds,
-      props.chats,
-      props.uncheckedChatIds,
-      failures,
-      task.id,
-    ],
+    [activity, needsYouPrompts, props.census, props.chats, failures, task.id],
   );
   useMeetThreads(bots);
   const shown = cardBotsShown(bots);
@@ -470,6 +467,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         taskId={task.id}
         environmentName={task.environmentName}
       />
+      {task.counts}
       {bots.length === 0 ? (
         <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}
@@ -485,14 +483,14 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             bot={bot}
             startsThreads={
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
-              powers === "full"
+              powers === "full" &&
+              bot.ordinaryTeamChat !== true
             }
-            // Read-only or set aside for a reason: the Bots tab's own line, in
-            // place of the state word, working or not.
-            // With no update result yet, "not checked yet" is not known to
-            // be true: a team computer never sorts its chats, and its open
-            // Bots tab shows them open. A reason known without one keeps it.
-            reason={cardReasonLine(powers, props.migrationResult)}
+            reason={cardReasonLine(
+              powers,
+              props.migrationResult,
+              bot.ordinaryTeamChat === true,
+            )}
             activity={botCardActivityParts(bot.state, bot.chat, readState, now)}
             // An action on a task that is not open waits for the task to open
             // and the bot's row to arrive, then runs on the session's own view

@@ -427,6 +427,7 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
   | "storageFileEditSnapshots"
@@ -1430,6 +1431,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     background: true,
     sandboxes: true,
     todo: true,
+    goal: true,
     attachImage: true,
     access: true,
     model: true,
@@ -1568,6 +1570,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
     storageFileEditSnapshots: true,

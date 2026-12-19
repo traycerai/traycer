@@ -549,7 +549,7 @@ function AppFrameTaskRow(props: {
             SIDE_TAB_TWO_LINE_TRAILING_CLASS,
           )}
         >
-          {twoLineStatusOf(SAMPLE_NEEDS_YOU_ROW, null)?.node}
+          {twoLineStatusOf(SAMPLE_NEEDS_YOU_ROW)?.node}
         </span>
       ) : (
         meter

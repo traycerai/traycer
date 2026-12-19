@@ -4,7 +4,7 @@ import type { NotificationIndicatorState } from "@/stores/notifications/notifica
 import { TabLeadingIcon } from "../tab-leading-icon";
 
 /**
- * The shared indicator glyph of a task (running, background, pending fork,
+ * The shared indicator glyph of a task (running, background,
  * done, terminal failure, or the spinner while its title generates), and
  * nothing at all when the task is idle: it collapses, so an idle active row
  * keeps no gap before its close.

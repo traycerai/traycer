@@ -330,6 +330,7 @@ import {
   projectQueueWithPendingCancellations,
   seededWorktreeIntentForDisplay,
   unansweredActionIds,
+  connectionChatAccessVerdict,
   effectiveChatAccessVerdict,
   unconfirmedSendActionIdsOf,
   startedMessageDeliveryId,
@@ -338,6 +339,7 @@ import {
   type ChatSessionStoreHandle,
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
+import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import {
   queueEditWorktreeIntent,
@@ -2072,9 +2074,17 @@ function SandboxEndActionButtons(props: {
 }
 
 function evictedSendAccessDisposition(
-  verdict: ChatAccessVerdict,
+  state: ChatSessionState,
 ): "allow" | "wait" | "refuse" {
-  if (verdict.kind === "allowed") return "allow";
+  const effectiveVerdict = effectiveChatAccessVerdict(state);
+  const verdict =
+    effectiveVerdict.kind === "refused"
+      ? effectiveVerdict
+      : connectionChatAccessVerdict(state);
+  if (verdict.kind === "allowed")
+    return state.snapshotLoaded && state.connectionStatus === "open"
+      ? "allow"
+      : "wait";
   if (
     verdict.kind === "pending" ||
     verdict.kind === "unavailable" ||
@@ -2088,48 +2098,19 @@ function evictedSendAccessDisposition(
 }
 
 interface ChatTileAccessFlags {
-  readonly isOwner: boolean;
   readonly isViewer: boolean;
 }
 
 function chatTileAccessFlags(verdict: ChatAccessVerdict): ChatTileAccessFlags {
-  const isViewer =
-    verdict.kind === "inapplicable" ||
-    (verdict.kind === "refused" &&
-      (verdict.code === "not-owner" ||
-        verdict.code === "task-denied" ||
-        verdict.code === "not-live-owner" ||
-        verdict.code === "read-only-pool"));
   return {
-    isOwner: verdict.kind === "allowed",
-    isViewer,
+    isViewer:
+      verdict.kind === "inapplicable" ||
+      (verdict.kind === "refused" &&
+        (verdict.code === "not-owner" ||
+          verdict.code === "task-denied" ||
+          verdict.code === "not-live-owner" ||
+          verdict.code === "read-only-pool")),
   };
-}
-
-/**
- * Whether the signed-in owner may still stop turns, answer approvals, or
- * cancel/reorder queued items even when person writes (`messageInput`) are
- * closed by the verdict. Ownership refusals, pending, inapplicable, and
- * unavailable states still refuse every owner control.
- */
-function ownerMayControlChat(verdict: ChatAccessVerdict): boolean {
-  if (verdict.kind === "allowed") return true;
-  if (verdict.kind !== "refused") return false;
-  switch (verdict.code) {
-    case "agent":
-    case "updating":
-    case "unchecked-team":
-    case "unchecked-unreachable":
-    case "unchecked-no-evidence":
-    case "set-aside":
-    case "conflict":
-      return true;
-    case "not-owner":
-    case "task-denied":
-    case "not-live-owner":
-    case "read-only-pool":
-      return false;
-  }
 }
 
 interface BackgroundClickTarget {
@@ -3491,6 +3472,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                           queue={view.lower.queue}
                                           composer={view.lower.composer}
                                           todo={view.todo}
+                                          codexGoal={view.lower.codexGoal}
                                           restoreContext={view.restoreContext}
                                           providerFallback={view.lower.fallback}
                                           backgroundItems={
@@ -3543,8 +3525,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   open={view.steerRestart.open}
                   onOpenChange={view.steerRestart.onOpenChange}
                   onRestart={view.steerRestart.onRestart}
+                  onWait={null}
                   reasons={view.steerRestart.reasons}
                   changed={view.steerRestart.changed}
+                  agentSwitch={view.steerRestart.agentSwitch}
                   waiting={view.steerRestart.waiting}
                 />
                 <TeardownCommitDialog
@@ -3773,6 +3757,7 @@ function teardownSendRefusalReason(
  */
 type GatedChatSend = {
   readonly submit: ChatComposerSubmitInput;
+  readonly fromEviction: boolean;
   readonly dispatch: (input: ChatComposerSubmitInput) => boolean;
   readonly refusal: () => string | null;
   readonly folders: GatedSendFolders;
@@ -4027,6 +4012,10 @@ function useChatTileSessionViewModel(
   const laneHostId = useEpicSessionHostId();
   const openEpic = useMaybeOpenEpicHandle();
   const accessVerdict = useStore(handle.store, effectiveChatAccessVerdict);
+  const connectionAccessVerdict = useStore(
+    handle.store,
+    connectionChatAccessVerdict,
+  );
   // A moving task is read-only: the same closed input, with its own reason.
   const taskMoving = useTaskMoveFreeze(currentEpicId) !== null;
   const closedInput = useMemo(
@@ -4244,6 +4233,7 @@ function useChatTileSessionViewModel(
       access: s.access,
       accessVerdict: s.accessVerdict,
       accessVerdictEpoch: s.accessVerdictEpoch,
+      subscriberMayAct: s.subscriberMayAct,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
       runStatus: s.runStatus,
@@ -4267,6 +4257,7 @@ function useChatTileSessionViewModel(
       accumulatedSummaryAssemblyStarted: s.accumulatedSummaryAssemblyStarted,
       accumulatedFileChangeCount: s.accumulatedFileChangeCount,
       backgroundItems: s.backgroundItems,
+      codexGoal: s.codexGoal,
       // Both change only when a traversal transitions - a handful of times per
       // failure, against `backgroundItems`' every background event - so they
       // ride this slice rather than earning a second subscription path.
@@ -4803,6 +4794,8 @@ function useChatTileSessionViewModel(
   );
   const getQueuedSteerRestartConfirmationSupported =
     handle.store.getState().queuedSteerRestartConfirmationSupported;
+  const getSteerWithOtherSettingsEndsTurn =
+    handle.store.getState().steerWithOtherSettingsEndsTurn;
   // Whether this tile's composer takes a person's input now: the chat's write
   // refusal as rendered and as it stands, and no sandbox footer replacing the
   // composer.
@@ -4888,9 +4881,15 @@ function useChatTileSessionViewModel(
   const isPoolAtRest =
     accessVerdict.kind === "refused" && accessVerdict.code === "read-only-pool";
   const accessFlags = chatTileAccessFlags(accessVerdict);
+  // Owner controls (Stop, approvals, question cards, the queue, sandbox
+  // actions) follow the host's answer for this subscriber. `pending` and
+  // `unavailable` close only the message box: the last answer stays in
+  // force, and none before the first one is no right at all.
+  const ownerAnswer = ownerControlAnswer(accessVerdict, state.subscriberMayAct);
+  const servedByPool = handle.servingHostId === POOL_HOST_ID;
   const canAct = chatTileCanAct(
     state.connectionStatus,
-    handle.servingHostId !== POOL_HOST_ID && ownerMayControlChat(accessVerdict),
+    !servedByPool && ownerAnswer === true,
     profile !== null,
   );
   const stopPending = Object.values(state.pendingActions).some(
@@ -5690,8 +5689,14 @@ function useChatTileSessionViewModel(
       // clears its text only once "Send and switch" dispatches the send.
       return submitThroughRebindGate({
         submit: input,
+        fromEviction: onOriginSignIn !== null,
         dispatch: (message) => {
-          if (onOriginSignIn !== null && !onOriginSignIn()) return false;
+          if (
+            onOriginSignIn !== null &&
+            (!onOriginSignIn() ||
+              evictedSendAccessDisposition(handle.store.getState()) !== "allow")
+          )
+            return false;
           const accepted = dispatchUserSend(message);
           // Transfer custody and report at dispatch, before a consent promise
           // continuation or the next parked send can run.
@@ -5706,7 +5711,16 @@ function useChatTileSessionViewModel(
         refusal:
           onOriginSignIn === null
             ? NO_LIVE_SEND_REFUSAL
-            : () => (onOriginSignIn() ? null : EVICTED_SEND_FAILED_MESSAGE),
+            : () => {
+                if (!onOriginSignIn()) return EVICTED_SEND_FAILED_MESSAGE;
+                const disposition = evictedSendAccessDisposition(
+                  handle.store.getState(),
+                );
+                if (disposition === "allow") return null;
+                if (disposition === "refuse")
+                  return EVICTED_SEND_FAILED_MESSAGE;
+                return "Wait for the chat to confirm access, then try sending again.";
+              },
         folders: STAGED_SEND_FOLDERS,
       }).accepted;
     },
@@ -5714,11 +5728,22 @@ function useChatTileSessionViewModel(
       canAct,
       dispatchUserSend,
       submitThroughRebindGate,
+      handle.store,
       currentEpicId,
       activeHostId,
     ],
   );
   const evictedSend = props.evictedSend ?? null;
+  const handBackParked = evictedSend?.handBackParked ?? null;
+  const handBackEvictedSends = useCallback((): void => {
+    const armed = pendingSubmitRef.current;
+    if (armed?.ownerId === node.id && armed.input.send.fromEviction) {
+      pendingSubmitRef.current = null;
+      armed.input.settle(false);
+      setTeardownDialog(null);
+    }
+    handBackParked?.();
+  }, [handBackParked, node.id]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
   const cloudChatClient = useOptionalHostClient();
@@ -5862,6 +5887,7 @@ function useChatTileSessionViewModel(
             return true;
           },
           refusal: NO_LIVE_SEND_REFUSAL,
+          fromEviction: false,
           folders: {
             kind: "queue-edit",
             queueItemId,
@@ -5901,29 +5927,45 @@ function useChatTileSessionViewModel(
       openingChat,
     ],
   );
+  // A terminal refusal retires parked sends even during hydration or when a
+  // grant arrives before React renders the refusal.
+  useLayoutEffect(() => {
+    if (handBackParked === null || servedByPool) return;
+    return handle.store.subscribe((live) => {
+      if (
+        handle.userId === useAuthStore.getState().profile?.userId &&
+        evictedSendAccessDisposition(live) === "refuse"
+      )
+        handBackEvictedSends();
+    });
+  }, [
+    handBackParked,
+    handBackEvictedSends,
+    handle.store,
+    handle.userId,
+    servedByPool,
+  ]);
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
   useEffect(() => {
     if (
       evictedSend === null ||
-      !evictedSend.ready ||
-      evictedSend.served ||
-      !state.snapshotLoaded ||
-      state.connectionStatus !== "open" ||
+      servedByPool ||
       handle.userId !== profile?.userId
     )
       return;
-    const disposition = evictedSendAccessDisposition(accessVerdict);
-    if (disposition === "wait") return;
-    if (disposition === "refuse") {
-      for (;;) {
-        const refused = evictedSend.take().at(0);
-        if (refused === undefined) break;
-        evictedSend.settle(refused, false);
-      }
-      return;
-    }
-    if (!canAct) return;
     for (;;) {
+      const disposition = evictedSendAccessDisposition(handle.store.getState());
+      if (disposition === "refuse") {
+        evictedSend.handBackParked();
+        return;
+      }
+      if (
+        disposition === "wait" ||
+        !evictedSend.ready ||
+        evictedSend.served ||
+        !canAct
+      )
+        return;
       const send = evictedSend.take().at(0);
       if (send === undefined) break;
       const accepted = submitLiveMessage(
@@ -5943,8 +5985,11 @@ function useChatTileSessionViewModel(
   }, [
     evictedSend,
     accessVerdict,
+    connectionAccessVerdict,
     canAct,
     submitLiveMessage,
+    servedByPool,
+    handle.store,
     handle.userId,
     profile?.userId,
     state.snapshotLoaded,
@@ -5955,7 +6000,9 @@ function useChatTileSessionViewModel(
   // chat into a new thread of the bot (`sideConversationOf`). The
   // tile contributes what only it knows about its own chat - owner, title,
   // lineage, workspace, pane - and `startSideChat` owns the create, its
-  // recovery, and the open.
+  // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
+  // someone else's chat can still fork it (the fork dialog allows exactly
+  // that), and the side chat is the viewer's own.
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
   // A side chat whose create is still out. Its question stays in the box until
   // the host answers, so a second submit would ask it twice. Held here, not
@@ -6160,6 +6207,7 @@ function useChatTileSessionViewModel(
         },
         dispatch: dispatchUserSend,
         refusal: nextStepSendRefusal,
+        fromEviction: false,
         folders: STAGED_SEND_FOLDERS,
       });
       return outcome.kind === "dispatched" && outcome.accepted;
@@ -6279,6 +6327,7 @@ function useChatTileSessionViewModel(
       },
       dispatch: dispatchUserSend,
       refusal: nextStepSendRefusal,
+      fromEviction: false,
       folders: STAGED_SEND_FOLDERS,
     });
     return outcome.kind === "dispatched" && outcome.accepted;
@@ -6505,8 +6554,9 @@ function useChatTileSessionViewModel(
     isAtRest &&
     accessVerdict.kind === "pending" &&
     state.snapshotLoaded &&
-    profile !== null;
-  const sandboxesReadOnly = !ownerMayControlChat(accessVerdict);
+    profile !== null &&
+    state.subscriberMayAct !== true;
+  const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
@@ -6578,6 +6628,7 @@ function useChatTileSessionViewModel(
       ultracodeProtocolSupported,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
@@ -6591,6 +6642,7 @@ function useChatTileSessionViewModel(
       ultracodeProtocolSupported,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
@@ -6880,12 +6932,45 @@ function useChatTileSessionViewModel(
     [state.pendingFallback, state.pendingReturn],
   );
 
+  function takeConsentedTeardownSubmit(): ArmedTeardownSubmit<ArmedChatSend> | null {
+    if (
+      pendingSubmitRef.current?.input.send.fromEviction === true &&
+      evictedSendAccessDisposition(handle.store.getState()) === "refuse"
+    ) {
+      handBackEvictedSends();
+      return null;
+    }
+    if (profile === null) {
+      toast("Sign in to send this message.");
+      return null;
+    }
+    // Labelled an agent's chat or closed by a verdict while the dialog sat
+    // open: it takes no person's message and says why.
+    const writeRefusal = personWriteRefusal();
+    if (writeRefusal !== null) {
+      toast(writeRefusal);
+      return null;
+    }
+    if (!canAct) {
+      toast("You don't have permission to send.");
+      return null;
+    }
+    // A blocking approval or a stopping turn can arrive while consent waits.
+    // Check before taking the armed send so a temporary refusal keeps it.
+    const armedRefusal = pendingSubmitRef.current?.input.send.refusal() ?? null;
+    if (armedRefusal !== null) {
+      toast(armedRefusal);
+      return null;
+    }
+    return takeArmedTeardownSubmit(pendingSubmitRef);
+  }
+
   const chatStateTitle = state.chat?.title ?? "";
   return {
     handle,
     node,
     chatHostId,
-    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
+    canUseSandboxSetup: lowerAccess.canAct && !isCopy,
     worktreeBinding: state.worktreeBinding,
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
@@ -6956,6 +7041,7 @@ function useChatTileSessionViewModel(
       queueStages,
       composer: lowerComposer,
       backgroundItems: state.backgroundItems,
+      codexGoal: state.codexGoal,
       backgroundStopPendingTaskIds,
       backgroundStopAllPending:
         state.pendingBackgroundStopAll !== null ||
@@ -6975,34 +7061,7 @@ function useChatTileSessionViewModel(
       immediateDisabled: (!canAct && !inputClosed) || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
       onImmediate: () => {
-        if (profile === null) {
-          toast("Sign in to send this message.");
-          return;
-        }
-        // Labelled an agent's chat or closed by a verdict while the dialog sat
-        // open: it takes no person's message and says why.
-        const writeRefusal = personWriteRefusal();
-        if (writeRefusal !== null) {
-          toast(writeRefusal);
-          return;
-        }
-        if (!canAct) {
-          toast("You don't have permission to send.");
-          return;
-        }
-        // The armed path's OWN eligibility, re-read from live state: a
-        // blocking approval or a stopping turn can arrive while the dialog
-        // sits open, and the click-time check cannot see it. Peeked before
-        // taking the armed submit so a refusal keeps the dialog and its
-        // armed send (and the staged draft — consent was for a send that
-        // did not happen), matching the access refusals above.
-        const armedRefusal =
-          pendingSubmitRef.current?.input.send.refusal() ?? null;
-        if (armedRefusal !== null) {
-          toast(armedRefusal);
-          return;
-        }
-        const armed = takeArmedTeardownSubmit(pendingSubmitRef);
+        const armed = takeConsentedTeardownSubmit();
         if (armed === null) return;
         if (armed.ownerId !== node.id) {
           armed.input.settle(false);

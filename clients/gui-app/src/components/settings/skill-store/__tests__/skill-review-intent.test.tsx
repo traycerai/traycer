@@ -30,6 +30,8 @@ import {
   minutesAgo,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
+  needsApprovalRowButton,
+  needsApprovalRowButtons,
   shippedSkillsHandlers,
   SkillStoreShell,
   unmountSkillsPage,
@@ -322,7 +324,7 @@ async function decideDraftWhileNotesIsConfirmed(
   const mounted = mountSkillsPage(shell, "team", "admin");
   const strip = await screen.findByRole("region", { name: "Needs approval" });
   const releaseWrite = shell.hold("write");
-  await user.click(within(strip).getAllByRole("button", { name: "Review" })[0]);
+  await user.click(needsApprovalRowButton(strip, "draft", false));
   const review = await screen.findByRole("dialog", { name: "draft" });
   await within(review).findByText("Proposed");
   await user.click(within(review).getByRole("button", { name: "Accept" }));
@@ -346,9 +348,7 @@ async function decideDraftWhileNotesIsConfirmed(
   listGeneration = 1;
   releaseWrite();
   await waitFor(() =>
-    expect(
-      within(strip).getAllByRole("button", { name: "Review" }),
-    ).toHaveLength(1),
+    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1),
   );
   await releaseGeneration(0);
   await confirmationRead;
@@ -777,7 +777,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     ).toBeTruthy();
   });
 
-  it("keeps a built-in opened from Needs approval when the bell read returns", async () => {
+  it("keeps a built-in opened from the list when the bell read returns", async () => {
     const user = userEvent.setup();
     const builtInChange = waitingChange({
       version: "built-in-w1",
@@ -820,7 +820,7 @@ describe("a review opened from the bell onto the Skills page", () => {
         ],
       }),
     });
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await screen.findByRole("region", { name: "Needs approval" });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
     const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
@@ -838,9 +838,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       }),
     );
     await requestArrived;
-    await user.click(
-      within(strip).getByRole("button", { name: "traycer-review" }),
-    );
+    await user.click(await findListRow("traycer-review"));
 
     await waitFor(() => {
       expect(
@@ -1147,9 +1145,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     await user.click(within(comparison).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(
-      within(strip).getByRole("button", { name: "traycer-removed" }),
-    );
+    await user.click(needsApprovalRowButton(strip, "traycer-removed", false));
     const fromStrip = await screen.findByRole("dialog", {
       name: "traycer-removed",
     });

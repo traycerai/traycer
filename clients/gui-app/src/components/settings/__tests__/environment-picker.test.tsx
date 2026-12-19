@@ -280,6 +280,7 @@ describe("<EnvironmentPicker />", () => {
       hostId: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: null,
         teamOwned: false,

@@ -151,8 +151,10 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.56 the host half of reactions, with no schema of its own; @1.57
     // external messages and replies; @1.58 connector proposals; @1.59 a send's
     // next steps; @1.60 held records; @1.61 skill changes; @1.62 trigger proposals;
-    // @1.63 access and publication; @1.64 the revisioned chat history fact.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(64);
+    // @1.63 access and publication; @1.64 the revisioned chat history fact;
+    // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
+    // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(67);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -160,10 +162,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation
     // of a thread to chat-record rows; @1.12 states each row's transfer
-    // watermark and has every `remove` name the whole chat identity.
+    // watermark and has every `remove` name the whole chat identity; @1.13
+    // states when each chat's first message was accepted.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(12);
+    ).toBe(13);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,

@@ -10,6 +10,7 @@ import {
 } from "@/components/hosts/sandbox-card-model";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
@@ -119,6 +120,7 @@ function HostRemovalRow(props: {
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
+        hostState={host.sandbox?.registryState ?? null}
         onDestroyed={props.onRemoved}
       />
     );
@@ -138,6 +140,11 @@ function HostRemovalRow(props: {
 
 function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
+  /**
+   * The registry's own state for the sandbox, `null` with no registry answer.
+   * The host row's state, not this, decides that Destroy is offered.
+   */
+  readonly hostState: HostSandboxState | null;
   readonly onDestroyed: () => void;
 }): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -162,6 +169,8 @@ function DestroySandboxRow(props: {
       />
       <SandboxDestroyDialog
         sandbox={props.sandbox}
+        name={props.sandbox.displayName}
+        hostState={props.hostState}
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         onDestroyed={props.onDestroyed}

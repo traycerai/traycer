@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 
@@ -11,6 +12,8 @@ function renderDialog() {
   render(
     <SteerSettingsConflictDialog
       open
+      agentSwitch={null}
+      onWait={null}
       onOpenChange={onOpenChange}
       onRestart={onRestart}
       reasons={["settings"]}
@@ -29,6 +32,8 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
     render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={["harness", "settings", "images", "slash_command", "skills"]}
@@ -44,7 +49,7 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
         "This agent can't take images while its turn is running.",
         "A slash command can't run inside a turn that is already running.",
         "A skill can't be added to a turn that is already running.",
-        "It waits for the current turn to end. Ending the turn now sends it at once.",
+        "It waits for the current turn to end. Ending the turn sends it.",
       ].join(" "),
     );
   });
@@ -59,7 +64,7 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
       screen.getByTestId("steer-settings-conflict-dialog"),
     );
     expect(screen.getByRole("dialog").textContent).toContain(
-      "The current turn uses a different model, so this message waits for it to end. Ending the turn now sends it at once, under the new settings.",
+      "The current turn uses a different model, so this message waits for it to end. Ending the turn sends it under the new settings.",
     );
     expect(
       screen.getByTestId("steer-settings-conflict-confirm").textContent,
@@ -76,6 +81,8 @@ describe("<SteerSettingsConflictDialog /> unnamed settings", () => {
     render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={["settings"]}
@@ -101,6 +108,8 @@ describe("<SteerSettingsConflictDialog /> waiting modes", () => {
     const { rerender } = render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={[]}
@@ -124,6 +133,8 @@ describe("<SteerSettingsConflictDialog /> waiting modes", () => {
     rerender(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={[]}
@@ -145,6 +156,8 @@ describe("<SteerSettingsConflictDialog /> waiting modes", () => {
     const { rerender } = render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={["harness"]}
@@ -163,6 +176,8 @@ describe("<SteerSettingsConflictDialog /> waiting modes", () => {
     rerender(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={[]}
@@ -256,6 +271,8 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
     render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={null}
+        onWait={null}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={["settings"]}
@@ -278,25 +295,71 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
     expect(screen.getByRole("button", { name: /^cancel/i })).toBeDefined();
     expect(screen.queryByRole("button", { name: /^wait/i })).toBeNull();
   });
+});
 
-  it("keeps the end-the-turn wording when the send is not the person's own", () => {
+describe("<SteerSettingsConflictDialog /> for a message that ends the turn", () => {
+  beforeEach(() => {
+    onOpenChange.mockReset();
+    onRestart.mockReset();
+    useSettingsStore.setState({ askBeforeEndingTurn: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  function renderEnding(agentSwitch: { from: string; to: string } | null) {
+    const onWait = vi.fn();
     render(
       <SteerSettingsConflictDialog
         open
+        agentSwitch={agentSwitch}
+        onWait={onWait}
         onOpenChange={onOpenChange}
         onRestart={onRestart}
         reasons={["settings"]}
-        changed={["model"]}
-        runsNext={false}
+        changed={agentSwitch === null ? ["model"] : ["agent"]}
         waiting={null}
       />,
     );
+    return { onWait };
+  }
+
+  it("names the agent the turn would switch to", () => {
+    renderEnding({ from: "claude", to: "codex" });
 
     expect(
-      screen.getByText("End the current turn to send with new settings?"),
+      screen.getByText("End the current turn and switch to Codex?"),
     ).toBeDefined();
-    expect(
-      screen.getByTestId("steer-settings-conflict-confirm").textContent,
-    ).toBe("End turn and send");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "The current turn is running on Claude Code, so this message waits for it to end. Ending the turn sends it on Codex.",
+    );
+  });
+
+  it("names Esc on Wait only where Esc answers as Wait does", () => {
+    renderEnding(null);
+    expect(screen.getByRole("button", { name: /^wait/i }).textContent).toBe(
+      "Wait",
+    );
+    cleanup();
+
+    renderDialog();
+    expect(screen.getByRole("button", { name: /^wait/i }).textContent).toBe(
+      "Wait (esc)",
+    );
+  });
+
+  it("turns the question off only when the person confirms with the box ticked", async () => {
+    const user = userEvent.setup();
+    const { onWait } = renderEnding(null);
+
+    await user.click(screen.getByTestId("steer-settings-conflict-dont-ask"));
+    await user.click(screen.getByRole("button", { name: /^wait/i }));
+    expect(onWait).toHaveBeenCalledTimes(1);
+    expect(useSettingsStore.getState().askBeforeEndingTurn).toBe(true);
+
+    fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(useSettingsStore.getState().askBeforeEndingTurn).toBe(false);
   });
 });

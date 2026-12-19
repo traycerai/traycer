@@ -1,7 +1,17 @@
 import { notificationBody } from "@/lib/notifications/reply-body";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
-import type { KeyboardEvent, ReactNode } from "react";
-import { m, useReducedMotion } from "motion/react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { m, useIsPresent, useReducedMotion } from "motion/react";
 import {
   Bell,
   Check,
@@ -31,6 +41,7 @@ import {
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
+import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostUnavailability,
@@ -40,7 +51,7 @@ import {
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
-import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -69,6 +80,8 @@ interface NotificationRowProps {
   readonly feedId: string;
   /** Briefly identifies a row that just moved from Attention into Recent. */
   readonly highlightRelocation: boolean;
+  /** Suspends layout projection while virtual rows recycle during scroll. */
+  readonly suspendLayout?: boolean;
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   /**
@@ -130,18 +143,15 @@ function originRefusal(input: {
   return hostUnavailability(input.originEntry);
 }
 
-/**
- * The motion props the row's `layout` animation needs, or their inert forms.
- *
- * Extracted rather than inlined as four ternaries because this row now carries
- * both the reduced-motion branches and the pack-attribution presentation, and
- * the union of the two pushed `NotificationRow` past the module's complexity
- * ceiling. The reduced-motion answer is one decision, so it reads better as
- * one function than as the same conditional spelled four times.
- */
+const ROW_CLASS =
+  "relative flex items-start gap-2.5 border-b border-border/60 py-2.5 pr-4 pl-6 outline-none last:border-b-0 hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome";
+
+const DEPARTING_ROW_CLASS = cn(ROW_CLASS, "pointer-events-none");
+
 function rowMotionProps(options: {
   readonly feedId: string;
   readonly shouldReduceMotion: boolean;
+  readonly suspendLayout: boolean;
 }): {
   readonly layout: "position" | false;
   readonly layoutId: string | undefined;
@@ -150,11 +160,112 @@ function rowMotionProps(options: {
   if (options.shouldReduceMotion) {
     return { layout: false, layoutId: undefined, exit: undefined };
   }
+  if (options.suspendLayout) {
+    return { layout: false, layoutId: undefined, exit: { opacity: 0 } };
+  }
   return {
     layout: "position",
     layoutId: `notification-row-${options.feedId}`,
     exit: { opacity: 0 },
   };
+}
+
+function areVirtualPlacementsEqual(
+  prev: NotificationRowVirtualPlacement | undefined,
+  next: NotificationRowVirtualPlacement | undefined,
+): boolean {
+  if (prev === next) return true;
+  if (prev === undefined || next === undefined) return false;
+  return (
+    prev.index === next.index &&
+    prev.measure === next.measure &&
+    prev.posInSet === next.posInSet &&
+    prev.setSize === next.setSize
+  );
+}
+
+function areNotificationRowPropsEqual(
+  prev: NotificationRowProps,
+  next: NotificationRowProps,
+): boolean {
+  return (
+    prev.feedId === next.feedId &&
+    prev.highlightRelocation === next.highlightRelocation &&
+    (prev.suspendLayout ?? false) === (next.suspendLayout ?? false) &&
+    prev.onActivate === next.onActivate &&
+    prev.onAcknowledge === next.onAcknowledge &&
+    areVirtualPlacementsEqual(prev.virtual, next.virtual)
+  );
+}
+
+function blockDepartingClick(event: MouseEvent<HTMLLIElement>): void {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function blockDepartingKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function handleNotificationRowKeyDown(
+  event: KeyboardEvent<HTMLLIElement>,
+  canActivate: boolean,
+  row: MergedNotificationRow,
+  onActivate: (row: MergedNotificationRow) => void,
+): void {
+  if (event.target !== event.currentTarget) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (!canActivate) return;
+  event.preventDefault();
+  onActivate(row);
+}
+
+function notificationRowAttributes(input: {
+  readonly leaving: boolean;
+  readonly isRead: boolean;
+  readonly originUnavailable: boolean;
+}): {
+  readonly className: string;
+  readonly departingAttr: "" | undefined;
+  readonly readAttr: "true" | "false";
+  readonly originStateAttr: "unavailable" | "available";
+} {
+  return {
+    className: input.leaving ? DEPARTING_ROW_CLASS : ROW_CLASS,
+    departingAttr: input.leaving ? "" : undefined,
+    readAttr: input.isRead ? "true" : "false",
+    originStateAttr: input.originUnavailable ? "unavailable" : "available",
+  };
+}
+
+function NotificationRowIndicators(props: {
+  readonly highlightRelocation: boolean;
+  readonly shouldReduceMotion: boolean;
+  readonly isRead: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.highlightRelocation && !props.shouldReduceMotion ? (
+        <m.span
+          aria-hidden
+          data-testid="notification-relocation-highlight"
+          className="pointer-events-none absolute inset-0 bg-primary/15"
+          initial={{ opacity: 1 }}
+          animate={{ opacity: 0 }}
+          transition={{ duration: 0.9, ease: "easeOut" }}
+        />
+      ) : null}
+      {props.isRead ? null : (
+        <span
+          aria-hidden
+          data-testid="notification-unread-rail"
+          className="absolute inset-y-0 left-0 w-0.5 bg-primary"
+        />
+      )}
+    </>
+  );
 }
 
 /**
@@ -174,7 +285,10 @@ function rowMotionProps(options: {
  * `pr-4` reproduce the section inset plus the rail gutter purely as content
  * padding.
  */
-export function NotificationRow(props: NotificationRowProps): ReactNode {
+export const NotificationRow = memo(function NotificationRow(
+  props: NotificationRowProps,
+): ReactNode {
+  const { onAcknowledge } = props;
   const row = useMergedNotificationRow(props.feedId);
   // Hooks must remain unconditional while an exact-removal frame makes this
   // row disappear between renders; the empty-id fallback is what keeps the
@@ -182,11 +296,32 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
   const originHostId = row?.originHostId ?? "";
   const originHost = useHostDirectoryEntry(originHostId);
   const shouldReduceMotion = useReducedMotion() === true;
+  const leaving = !useIsPresent();
+  const rowRef = useRef<HTMLLIElement | null>(null);
+  useHeadingFocusOnRemoval(rowRef);
   // Subscribed, not read at render time: `originRefusal` is ready-session-
   // aware, and a readiness flip changes no value this row otherwise
   // subscribes to. An empty id reads as "no ready session", the right answer
   // for a row with no origin host.
   const originHasReadySession = useRemoteSessionPollReadiness(originHostId);
+  const virtual = props.virtual;
+  const virtualMeasure = virtual?.measure;
+  const bindRow = useCallback(
+    (element: HTMLLIElement | null) => {
+      rowRef.current = element;
+      virtualMeasure?.(element);
+    },
+    [virtualMeasure],
+  );
+  const handleRowAcknowledge = useCallback(
+    (target: MergedNotificationRow) => {
+      if (rowRef.current?.contains(document.activeElement) === true) {
+        rowRef.current.focus({ preventScroll: true });
+      }
+      onAcknowledge(target);
+    },
+    [onAcknowledge],
+  );
   if (row === null) return null;
 
   const isNavigable = row.payload !== null;
@@ -199,25 +334,19 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
   const originUnavailable = originUnavailability !== null;
   const glyph = notificationRowGlyph(row);
   const Icon = glyph.icon;
-
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
+    suspendLayout: props.suspendLayout === true,
   });
-
+  const attrs = notificationRowAttributes({
+    leaving,
+    isRead,
+    originUnavailable,
+  });
   // Same condition the navigable body button renders under, so keyboard
   // activation of a focused row and a click on that button are the same act.
-  const canActivate = isNavigable && originUnavailability === null;
-  // Only the row's OWN key events - a keydown bubbling up from one of its
-  // controls has already been handled by that control (Enter on the trailing
-  // tick acknowledges; it must not also activate the row).
-  const onRowKeyDown = (event: KeyboardEvent<HTMLLIElement>): void => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (!canActivate) return;
-    event.preventDefault();
-    props.onActivate(row);
-  };
+  const canActivate = !leaving && isNavigable && !originUnavailable;
 
   return (
     <m.li
@@ -241,37 +370,28 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
       // (see `notification-feed-keyboard-navigation.ts`) without adding a Tab
       // stop: Tab order still runs through the row's controls only.
       tabIndex={-1}
-      onKeyDown={onRowKeyDown}
-      ref={props.virtual?.measure}
-      data-index={props.virtual?.index}
-      aria-posinset={props.virtual?.posInSet}
-      aria-setsize={props.virtual?.setSize}
-      className="relative flex items-start gap-2.5 border-b border-border/60 py-2.5 pr-4 pl-6 outline-none last:border-b-0 hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
+      onClickCapture={leaving ? blockDepartingClick : undefined}
+      onKeyDownCapture={leaving ? blockDepartingKeyDown : undefined}
+      onKeyDown={(event) =>
+        handleNotificationRowKeyDown(event, canActivate, row, props.onActivate)
+      }
+      ref={bindRow}
+      data-index={virtual?.index}
+      aria-posinset={virtual?.posInSet}
+      aria-setsize={virtual?.setSize}
+      className={attrs.className}
       data-testid="notification-entry"
       data-notification-id={row.feedId}
-      data-notification-read={isRead ? "true" : "false"}
+      data-notification-departing={attrs.departingAttr}
+      data-notification-read={attrs.readAttr}
       data-notification-severity={row.severity}
-      data-notification-origin-state={
-        originUnavailable ? "unavailable" : "available"
-      }
+      data-notification-origin-state={attrs.originStateAttr}
     >
-      {props.highlightRelocation && !shouldReduceMotion ? (
-        <m.span
-          aria-hidden
-          data-testid="notification-relocation-highlight"
-          className="pointer-events-none absolute inset-0 bg-primary/15"
-          initial={{ opacity: 1 }}
-          animate={{ opacity: 0 }}
-          transition={{ duration: 0.9, ease: "easeOut" }}
-        />
-      ) : null}
-      {!isRead ? (
-        <span
-          aria-hidden
-          data-testid="notification-unread-rail"
-          className="absolute inset-y-0 left-0 w-0.5 bg-primary"
-        />
-      ) : null}
+      <NotificationRowIndicators
+        highlightRelocation={props.highlightRelocation}
+        shouldReduceMotion={shouldReduceMotion}
+        isRead={isRead}
+      />
       <span
         aria-hidden
         className="flex size-6 shrink-0 items-center justify-center"
@@ -290,11 +410,13 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
       <NotificationRowWithInlineControls
         row={row}
         originUnavailable={originUnavailable}
+        leaving={leaving}
       >
         <NotificationRowMain
           row={row}
           isRead={isRead}
           isNavigable={isNavigable}
+          leaving={leaving}
           originUnavailability={originUnavailability}
           onActivate={props.onActivate}
         />
@@ -305,12 +427,13 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
           row={row}
           isNavigable={isNavigable}
           isRead={isRead}
-          onAcknowledge={props.onAcknowledge}
+          leaving={leaving}
+          onAcknowledge={handleRowAcknowledge}
         />
       </div>
     </m.li>
   );
-}
+}, areNotificationRowPropsEqual);
 
 /**
  * A row's own controls (a feedback draft's Send) sit
@@ -322,6 +445,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
 function NotificationRowWithInlineControls(props: {
   readonly row: MergedNotificationRow;
   readonly originUnavailable: boolean;
+  readonly leaving: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const controls = notificationRowInlineControls(
@@ -332,7 +456,7 @@ function NotificationRowWithInlineControls(props: {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       {props.children}
-      {controls}
+      <div inert={props.leaving || undefined}>{controls}</div>
     </div>
   );
 }
@@ -364,6 +488,7 @@ function NotificationRowMain(props: {
   readonly row: MergedNotificationRow;
   readonly isRead: boolean;
   readonly isNavigable: boolean;
+  readonly leaving: boolean;
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
@@ -390,7 +515,9 @@ function NotificationRowMain(props: {
     return (
       <button
         type="button"
-        onClick={() => props.onActivate(props.row)}
+        tabIndex={props.leaving ? -1 : undefined}
+        aria-disabled={props.leaving || undefined}
+        onClick={props.leaving ? undefined : () => props.onActivate(props.row)}
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {body}
@@ -417,6 +544,7 @@ interface NotificationRowTrailingControlProps {
   readonly row: MergedNotificationRow;
   readonly isNavigable: boolean;
   readonly isRead: boolean;
+  readonly leaving: boolean;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
 }
 
@@ -438,6 +566,7 @@ function NotificationRowTrailingControl(
       onClick={() => props.onAcknowledge(props.row)}
       // The feed's read mutations keep no pending state per row to show here.
       isPending={false}
+      disabled={props.leaving}
     />
   );
 }
@@ -448,6 +577,7 @@ interface NotificationRowControlButtonProps {
   readonly onClick: () => void;
   /** Its press is on its way: the tick is disabled and shows dots. */
   readonly isPending: boolean;
+  readonly disabled?: boolean;
 }
 
 /** The shared right-edge tick button. Mark-as-read and acknowledge use the
@@ -457,6 +587,7 @@ interface NotificationRowControlButtonProps {
 export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
+  const isDisabled = props.isPending || props.disabled === true;
   return (
     <TooltipWrapper
       label={props.label}
@@ -466,8 +597,9 @@ export function NotificationRowControlButton(
     >
       <button
         type="button"
-        onClick={props.onClick}
-        disabled={props.isPending}
+        onClick={props.disabled === true ? undefined : props.onClick}
+        disabled={isDisabled}
+        tabIndex={props.disabled === true ? -1 : undefined}
         aria-busy={props.isPending}
         aria-label={props.label}
         data-testid={props.testId}
@@ -521,14 +653,47 @@ function ReviewQueueRowBody(props: {
   );
 }
 
+function useTruncatedTitleTooltip(
+  title: string,
+  titleRef: RefObject<HTMLSpanElement | null>,
+): {
+  readonly open: boolean;
+  readonly onOpenChange: (next: boolean) => void;
+} {
+  const [open, setOpen] = useState(false);
+  // Closed titles allocate no ResizeObserver and read no layout during scroll.
+  useLayoutEffect(() => {
+    const element = titleRef.current;
+    if (!open || element === null) return;
+    const closeIfFits = (): void => {
+      if (!isTextTruncated(element)) setOpen(false);
+    };
+    closeIfFits();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(closeIfFits);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [open, title, titleRef]);
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      const element = titleRef.current;
+      setOpen(next && element !== null && isTextTruncated(element));
+    },
+    [titleRef],
+  );
+  return { open, onOpenChange };
+}
+
 function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
   const { title, body, isRead } = props;
-  const { ref: titleRef, isTruncated } =
-    useIsTextTruncated<HTMLSpanElement>(title);
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const tooltip = useTruncatedTitleTooltip(title, titleRef);
   return (
     <>
       <TooltipWrapper
-        label={isTruncated ? title : null}
+        label={title}
+        open={tooltip.open}
+        onOpenChange={tooltip.onOpenChange}
         side="bottom"
         sideOffset={6}
         align="start"

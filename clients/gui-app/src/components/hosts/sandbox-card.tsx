@@ -14,8 +14,17 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { HoverCard } from "@/components/ui/hover-card";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
-import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  SandboxDestroyDialog,
+  SandboxStopDialog,
+} from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
@@ -30,7 +39,9 @@ import {
   sandboxGuestConfigFailure,
   sandboxGuestConfigFailureReason,
   sandboxHostVouches,
+  sandboxCardRestingRetentionLine,
   sandboxIdleLine,
+  sandboxCardIdleKind,
   sandboxOperationalLine,
   sandboxPodRoomLine,
   sandboxSecretsReadiness,
@@ -56,6 +67,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
+  sandboxRetryConfirmation,
   type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -100,7 +112,7 @@ import {
   type SandboxEgressEventLine,
 } from "@/lib/sandboxes/sandbox-egress-event-line";
 import { cn } from "@/lib/utils";
-import { MoreHorizontal } from "lucide-react";
+import { Info, MoreHorizontal } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -137,8 +149,17 @@ export function SandboxInstallationGroup(props: {
       ) : (
         <>
           <SandboxFacts
-            ownerKind={props.sandbox.ownerKind}
             summary={summary}
+            frozen={frozen}
+            idleKnown={
+              !summary.burst ||
+              summary.setupBuild === true ||
+              (state !== null && props.sandbox.cachedListOnly !== true)
+            }
+            summaryStale={
+              props.sandbox.lifecycleFromRegistry === true ||
+              props.sandbox.cachedListOnly === true
+            }
             teamOwned={teamOwned}
             state={state}
             viewerUserId={viewerUserId}
@@ -228,9 +249,27 @@ function sandboxRateNeedsLedger(state: HostSandboxState): boolean {
   );
 }
 
+/**
+ * A person's own Automations host is free while the server leaves it
+ * unpriced, which it does only for a pod it does not meter. A priced one
+ * reads like any personal sandbox.
+ */
+function sandboxIsFreePersonalPod(
+  summary: SandboxSummary,
+  teamOwned: boolean,
+  ownerKind: HostScopeSandbox["ownerKind"],
+): boolean {
+  return (
+    summary.kind === "automation" &&
+    !teamOwned &&
+    ownerKind === "user" &&
+    summary.priceMcPerHour === null
+  );
+}
+
 function formatHeaderRate(props: SandboxHeaderRateProps): string | null {
   const { summary, state, frozen, cost, teamOwned } = props;
-  if (summary.kind === "automation" && !teamOwned && props.ownerKind === "user")
+  if (sandboxIsFreePersonalPod(summary, teamOwned, props.ownerKind))
     return "Free";
   if (cost !== null) {
     if (cost.currentRateMillicreditsPerHour !== 0)
@@ -279,7 +318,7 @@ function SandboxPersonalHeaderCost(props: {
         <>
           <span aria-hidden>·</span>
           <span data-testid="sandbox-card-cost-today">
-            {props.summary.kind === "automation"
+            {sandboxIsFreePersonalPod(props.summary, false, "user")
               ? "Free today"
               : `${formatSandboxCost(sandboxCostTodayMc(cost, now))} today`}
           </span>
@@ -320,6 +359,7 @@ export function SandboxHeaderNotices(props: {
     configurations.complete,
   );
   const failure = sandboxHeaderFailureLine(props.sandbox);
+  const now = useSampledNow();
   return (
     <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs">
       {frozen && credits !== null ? (
@@ -344,6 +384,7 @@ export function SandboxHeaderNotices(props: {
             summary={summary}
             state={state}
             filesOutcomeStated={state === "stopped" && !frozen}
+            now={now}
             testId="sandbox-card-session-notice"
           />
           <SandboxWithdrawalNotice summary={summary} />
@@ -418,8 +459,10 @@ function SandboxDetailsMissing(props: {
 }
 
 function SandboxFacts(props: {
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly summary: SandboxSummary;
+  readonly frozen: boolean;
+  readonly idleKnown: boolean;
+  readonly summaryStale: boolean;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
   readonly viewerUserId: string | null;
@@ -436,6 +479,12 @@ function SandboxFacts(props: {
       ? null
       : sandboxSuspendKeepsLine(provider.suspendFidelity);
   const regionLabel = sandboxRegionLabel(summary);
+  const restingRetention = sandboxCardRestingRetentionLine(
+    summary,
+    props.state,
+    props.frozen,
+    props.summaryStale,
+  );
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs">
       <dt className="text-muted-foreground">Size</dt>
@@ -446,21 +495,26 @@ function SandboxFacts(props: {
           <dd data-testid="sandbox-card-region">{regionLabel}</dd>
         </>
       )}
-      <SandboxOtherRate
-        ownerKind={props.ownerKind}
-        summary={summary}
-        state={props.state}
-        teamOwned={props.teamOwned}
-      />
-      <dt className="text-muted-foreground">Idle policy</dt>
-      <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
-        {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps: an Automations row is never suspended, and a
-            burst row is destroyed instead. */}
-        {keeps === null || summary.burst || summary.kind === "automation"
-          ? null
-          : ` · ${keeps}`}
-      </dd>
+      <SandboxOtherRate summary={summary} state={props.state} />
+      {props.idleKnown ? (
+        <>
+          <dt className="text-muted-foreground">Idle policy</dt>
+          <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
+            {sandboxIdleLine(summary, props.state)}
+            {/* What a suspend keeps, on every sandbox that suspends when idle: an
+            Automations row is never suspended, a failed agent's sandbox is
+            destroyed, and a setup build's goes with its build. */}
+            {keeps === null ||
+            sandboxCardIdleKind(summary, props.state) !== "suspends" ||
+            summary.kind === "automation"
+              ? null
+              : ` · ${keeps}`}
+            {restingRetention === null ? null : (
+              <SandboxRestingRetentionInfo line={restingRetention} />
+            )}
+          </dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Last active</dt>
       <dd data-testid="sandbox-card-last-active">
         {summary.lastActivityAt === null
@@ -476,22 +530,59 @@ function SandboxFacts(props: {
   );
 }
 
+/** Resting removal policy shown on hover, keyboard focus, or tap without inline date clutter. */
+function SandboxRestingRetentionInfo(props: {
+  readonly line: string;
+}): ReactNode {
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const content = <div className="px-3 py-1.5 text-ui-xs">{props.line}</div>;
+  return (
+    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <HoverCard
+        trigger={
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Removal policy"
+              data-testid="sandbox-card-idle-retention-trigger"
+              className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm align-text-bottom text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Info className="size-3.5" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+        }
+        content={content}
+        appearance="tooltip"
+        semantics={{ role: "tooltip" }}
+        enabled={!popoverOpen}
+        open={null}
+        onOpenChange={null}
+        side="top"
+        align="center"
+        sideOffset={4}
+        testId={null}
+        className={null}
+      />
+      <PopoverContent
+        appearance="tooltip"
+        layout="bare"
+        side="top"
+        align="center"
+        className="w-auto"
+      >
+        {content}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /** The header states the current rate; these facts retain the other rate. */
 function SandboxOtherRate(props: {
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly summary: SandboxSummary;
-  readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
 }): ReactNode {
   const price = props.summary.priceMcPerHour;
-  if (
-    price === null ||
-    (props.summary.kind === "automation" &&
-      !props.teamOwned &&
-      props.ownerKind === "user")
-  ) {
-    return null;
-  }
+  if (price === null) return null;
   const state = props.state ?? props.summary.state;
   if (sandboxRateNeedsLedger(state) || state === "destroyed") return null;
   const field = sandboxBilledPriceField(state);
@@ -656,9 +747,7 @@ function SandboxCostRates(props: {
   readonly teamOwned: boolean;
 }): ReactNode {
   if (
-    props.summary.kind === "automation" &&
-    !props.teamOwned &&
-    props.ownerKind === "user"
+    sandboxIsFreePersonalPod(props.summary, props.teamOwned, props.ownerKind)
   ) {
     return (
       <dl className="col-span-full grid grid-cols-subgrid gap-y-1">
@@ -1131,6 +1220,7 @@ export function SandboxHeaderActions(props: {
   }
   return (
     <SandboxHeaderActionSet
+      key={summary.id}
       summary={summary}
       sandbox={props.sandbox}
       onDestroyed={props.onDestroyed}
@@ -1147,6 +1237,21 @@ function headerPendingVerb(
   return pendingVerb === "resume" && !actions.includes("resume")
     ? null
     : pendingVerb;
+}
+
+type HeaderDialog = "stop" | "destroy";
+
+/**
+ * The header's open confirmation. It closes once the header stops offering
+ * what it confirms, as the Settings row's does. Cleared during render, not
+ * masked, so an action that comes back never reopens it.
+ */
+function useHeaderDialog(
+  actions: readonly SandboxCardAction[],
+): readonly [HeaderDialog | null, (dialog: HeaderDialog | null) => void] {
+  const [dialog, setDialog] = useState<HeaderDialog | null>(null);
+  if (dialog !== null && !actions.includes(dialog)) setDialog(null);
+  return [dialog, setDialog];
 }
 
 function SandboxHeaderActionSet(props: {
@@ -1166,6 +1271,7 @@ function SandboxHeaderActionSet(props: {
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(
+    summary.kind,
     useSandboxOperation(summary.id),
     (action) => actions.includes(action),
   );
@@ -1173,7 +1279,7 @@ function SandboxHeaderActionSet(props: {
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [dialog, setDialog] = useHeaderDialog(actions);
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1186,8 +1292,12 @@ function SandboxHeaderActionSet(props: {
   );
   const primary = repair ? null : sandboxHeaderPrimaryAction(actions);
   const run = (action: SandboxCardAction): void => {
-    if (action === "destroy") {
-      setConfirmOpen(true);
+    // A pod's Stop ends its running shells, so it asks first.
+    if (
+      action === "destroy" ||
+      (action === "stop" && summary.kind === "automation")
+    ) {
+      setDialog(action);
       return;
     }
     verb.mutate(action, {
@@ -1284,7 +1394,9 @@ function SandboxHeaderActionSet(props: {
         operation={operation}
         busy={pendingVerb !== null}
         onRetry={(pressed) => {
-          if (pressed === "destroy")
+          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
+          if (confirmation !== null) setDialog(confirmation);
+          else if (pressed === "destroy")
             destroy.mutate(
               operation?.kind === "failed"
                 ? operation.destroyRequest
@@ -1302,10 +1414,20 @@ function SandboxHeaderActionSet(props: {
             });
         }}
       />
+      {dialog === "stop" ? (
+        <SandboxStopDialog
+          sandbox={summary}
+          name={summary.displayName}
+          open
+          onOpenChange={(open) => setDialog(open ? "stop" : null)}
+        />
+      ) : null}
       <SandboxDestroyDialog
         sandbox={summary}
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
+        name={summary.displayName}
+        hostState={sandbox.registryState}
+        open={dialog === "destroy"}
+        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={props.onDestroyed}
       />
     </>

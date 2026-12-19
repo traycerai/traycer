@@ -1,0 +1,847 @@
+import "../../../../../__tests__/test-browser-apis";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { setMobileApp } from "@/lib/mobile-app";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import {
+  BY_TRAYCER,
+  SkillStoreShell,
+  WHOLE_ENVIRONMENT,
+  byBot,
+  byPerson,
+  findListRow,
+  listedSkill,
+  minutesAgo,
+  mountSkillsPage,
+  needsApprovalRowButton,
+  tooltipOf,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+} from "./skill-store-test-support";
+
+const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
+const routerNavigation = vi.hoisted(() => ({
+  navigate: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => routerNavigation.navigate,
+  useRouter: () => ({
+    navigate: routerNavigation.navigate,
+    history: { back: vi.fn() },
+    state: { location: { state: undefined } },
+  }),
+  useRouterState: () => false,
+}));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    return {
+      ...actual,
+      usePersonalHostScope: () => ({ hosts: personalHost.hosts }),
+    };
+  },
+);
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+const NO_PERSONAL_TOOLTIP =
+  "Connect one of your own computers to review with an agent.";
+
+beforeEach(() => {
+  __resetTabNavigationControllerForTesting();
+  routerNavigation.navigate.mockClear();
+  window.localStorage.clear();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useWorkspaceFoldersStore.setState({ byHost: {} });
+  personalHost.hosts = [];
+  setMobileApp(false);
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  __resetTabNavigationControllerForTesting();
+  window.localStorage.clear();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useWorkspaceFoldersStore.setState({ byHost: {} });
+  personalHost.hosts = [];
+  setMobileApp(false);
+});
+
+function rememberFolderOn(hostId: string): void {
+  useWorkspaceFoldersStore.getState().addResolvedFolders(hostId, [
+    {
+      path: `/work/${hostId}`,
+      name: hostId,
+      repoIdentifier: null,
+      hostId,
+    },
+  ]);
+}
+
+function seedMixedFleet(options: {
+  readonly activePersonalOnline: boolean;
+  readonly backupPersonalOnline: boolean;
+}): void {
+  const hosts: HostScopeOption[] = [
+    hostScopeOptionFixture({
+      hostId: "team-sandbox",
+      name: "Team sandbox",
+      kind: "sandbox",
+      isActive: true,
+      connectable: true,
+    }),
+    hostScopeOptionFixture({
+      hostId: "team-machine",
+      name: "Team runner",
+      kind: "machine",
+      isActive: false,
+      connectable: true,
+    }),
+    hostScopeOptionFixture({
+      hostId: "personal-backup",
+      name: "Backup Mac",
+      kind: "personal",
+      isActive: false,
+      connectable: options.backupPersonalOnline,
+    }),
+    hostScopeOptionFixture({
+      hostId: "personal-active",
+      name: "Active Mac",
+      kind: "personal",
+      isActive: true,
+      connectable: options.activePersonalOnline,
+    }),
+  ];
+  personalHost.hosts = hosts;
+  const readyComputers = [
+    "team-sandbox",
+    "team-machine",
+    ...(options.backupPersonalOnline ? ["personal-backup"] : []),
+    ...(options.activePersonalOnline ? ["personal-active"] : []),
+  ];
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "team-sandbox",
+        kind: "remote",
+        teamOwned: true,
+        route: "relay",
+      },
+      {
+        hostId: "team-machine",
+        kind: "remote",
+        teamOwned: true,
+        route: "relay",
+      },
+      {
+        hostId: "personal-backup",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: "personal-active",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
+    localHostId: options.activePersonalOnline ? "personal-active" : null,
+    readyComputers,
+    pool: "disabled",
+  });
+  rememberFolderOn("personal-active");
+  rememberFolderOn("personal-backup");
+}
+
+function waitingSkillsSet(): ListedSkill[] {
+  return [
+    listedSkill({
+      skillId: "deploy",
+      shared: null,
+      frozen: true,
+      inUse: null,
+      waiting: [
+        waitingChange({
+          version: "deploy-w1",
+          name: "deploy",
+          description: "Deploy safely.",
+          places: [WHOLE_ENVIRONMENT],
+          by: byBot("Scribe"),
+          at: minutesAgo(90),
+        }),
+      ],
+    }),
+    listedSkill({
+      skillId: "triage",
+      shared: "triage-v1",
+      frozen: true,
+      inUse: {
+        version: "triage-v1",
+        name: "triage",
+        description: "Sort incoming reports.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "triage-w1",
+          name: "triage",
+          by: byPerson("Dana"),
+          at: minutesAgo(60),
+          changes: { text: true, places: false },
+        }),
+      ],
+    }),
+    listedSkill({
+      skillId: "copy-review",
+      builtIn: { name: "traycer-review", settled: "review-settled" },
+      shared: "review-ours",
+      frozen: true,
+      inUse: {
+        version: "review-ours",
+        name: "traycer-review",
+        description: "Team review rules.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "review-agent-w1",
+          name: "traycer-review",
+          by: byBot("Release bot"),
+          at: minutesAgo(25),
+        }),
+        waitingChange({
+          version: "review-traycer-w2",
+          name: "traycer-review",
+          by: BY_TRAYCER,
+          reason: "",
+          at: minutesAgo(40),
+        }),
+      ],
+    }),
+    listedSkill({
+      skillId: "copy-changed",
+      builtIn: { name: "traycer-changed", settled: "changed-settled" },
+      shared: "changed-ours",
+      frozen: true,
+      inUse: {
+        version: "changed-ours",
+        name: "traycer-changed",
+        description: "Customized built-in copy.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "changed-traycer-v2",
+          name: "traycer-changed",
+          by: BY_TRAYCER,
+          reason: "",
+          at: minutesAgo(15),
+        }),
+      ],
+    }),
+  ];
+}
+
+function buildShell(skills: readonly ListedSkill[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = [...skills];
+  for (const skill of skills) {
+    if (skill.shared !== null) {
+      shell.addVersion(
+        skill.shared,
+        { "SKILL.md": `Current text for ${skill.skillId}.\n` },
+        { name: skill.inUse?.name ?? skill.skillId },
+      );
+    }
+    for (const change of skill.waiting) {
+      shell.addVersion(
+        change.version,
+        { "SKILL.md": `Proposed ${change.version}.\n` },
+        { name: change.name },
+      );
+    }
+  }
+  return shell;
+}
+
+function expectFolderlessDraft(hostId: string, prompt: string): void {
+  const drafts = useLandingDraftStore.getState().drafts;
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({
+    namedHostId: hostId,
+    closed: false,
+    workspace: {
+      folders: [],
+      folderInfoByPath: {},
+      primaryPath: null,
+    },
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: prompt }],
+        },
+      ],
+    },
+  });
+  expect(useLandingDraftStore.getState().activeDraftId).toBe(drafts[0].id);
+}
+
+async function tickSkill(
+  user: UserEvent,
+  strip: HTMLElement,
+  skillName: string,
+): Promise<void> {
+  await user.click(
+    within(strip).getByRole("checkbox", { name: `Select ${skillName}` }),
+  );
+}
+
+describe("Review with an agent and Merge with an agent", () => {
+  it("picks the active online personal computer, never a team sandbox or team machine, and opens a folderless whole-list chat", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: true,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("falls back to the first online personal computer when the active personal computer is offline, never a team sandbox or team machine", async () => {
+    seedMixedFleet({
+      activePersonalOnline: false,
+      backupPersonalOnline: true,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "deploy");
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-review");
+    await user.click(
+      within(strip).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expectFolderlessDraft(
+      "personal-backup",
+      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("launches the same folderless selected-skills prompt from the bulk confirmation dialog", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "deploy");
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-review");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Accept selected changes?",
+    });
+    await user.click(
+      within(confirm).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("opens a folderless chat with the single-skill prompt from an ordinary review footer", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "triage", false));
+    const dialog = await screen.findByRole("dialog", { name: "triage" });
+    await within(dialog).findByTestId("diff-patch");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through these skill changes waiting in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("opens a folderless chat with the (2 changes) prompt from a competing dialog's Merge with an agent", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    await within(dialog).findByTestId("diff-patch");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Merge with an agent" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through these skill changes waiting in Acme with me: traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("opens a folderless chat with the customized built-in merge prompt from Merge with an agent", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "traycer-changed", false));
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    await within(dialog).findByTestId("diff-patch");
+    const merge = within(dialog).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => expect(merge.hasAttribute("disabled")).toBe(false));
+    await user.click(merge);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Traycer updated traycer-changed, which we changed. Merge Traycer's update into ours and show me the result before you save it.",
+    );
+  });
+
+  it("disables Review with an agent and Merge with an agent with a tooltip when only a team sandbox and team machine are online", async () => {
+    seedMixedFleet({
+      activePersonalOnline: false,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    // Header button: aria-disabled="true", tooltip shown, clicking starts no draft.
+    const headerReview = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(headerReview.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(headerReview)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(headerReview);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+
+    // Single-change ordinary review footer button.
+    await user.click(needsApprovalRowButton(strip, "triage", false));
+    const singleDialog = await screen.findByRole("dialog", { name: "triage" });
+    await within(singleDialog).findByTestId("diff-patch");
+    const singleReview = within(singleDialog).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(singleReview.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(singleReview)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(singleReview);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    await user.click(
+      within(singleDialog).getByRole("button", { name: "Close" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // 2 changes dialog Merge with an agent button.
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const competingDialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    await within(competingDialog).findByTestId("diff-patch");
+    const competingMerge = within(competingDialog).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    expect(competingMerge.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(competingMerge)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(competingMerge);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it("hides Review with an agent and Merge with an agent on phone even when a personal computer is online", async () => {
+    setMobileApp(true);
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    expect(
+      within(strip).queryByRole("button", { name: "Review with an agent" }),
+    ).toBeNull();
+
+    // Bulk confirmation dialog hides it too.
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-review");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Accept selected changes?",
+    });
+    expect(
+      within(confirm).queryByRole("button", { name: "Review with an agent" }),
+    ).toBeNull();
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Single-change ordinary review footer hides it.
+    await user.click(needsApprovalRowButton(strip, "triage", false));
+    const singleDialog = await screen.findByRole("dialog", { name: "triage" });
+    await within(singleDialog).findByTestId("diff-patch");
+    expect(
+      within(singleDialog).queryByRole("button", {
+        name: "Review with an agent",
+      }),
+    ).toBeNull();
+    await user.click(
+      within(singleDialog).getByRole("button", { name: "Close" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // 2 changes dialog footer hides Merge with an agent.
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const competingDialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    await within(competingDialog).findByTestId("diff-patch");
+    expect(
+      within(competingDialog).queryByRole("button", {
+        name: "Merge with an agent",
+      }),
+    ).toBeNull();
+  });
+
+  it("never picks a physical computer moved into a team even when it has kind personal and is online", async () => {
+    const teamMovedItem: HostListItem = {
+      hostId: "team-moved-mac",
+      displayName: "Team moved Mac",
+      platform: "darwin-arm64",
+      kind: "personal",
+      publicKey: "pk",
+      createdAt: new Date(0).toISOString(),
+      updatePolicy: "manual",
+      owner: { kind: "team", id: "team-acme", name: "Acme" },
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.4.2",
+        lastSeenAt: new Date(0).toISOString(),
+      },
+    };
+    personalHost.hosts = [
+      hostScopeOptionFixture({
+        hostId: "team-moved-mac",
+        name: "Team moved Mac",
+        kind: "personal",
+        isActive: true,
+        connectable: true,
+        item: teamMovedItem,
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-offline",
+        name: "Personal Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: false,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+    ];
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "team-moved-mac",
+          kind: "local",
+          teamOwned: true,
+          route: "direct",
+        },
+        {
+          hostId: "personal-offline",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: "team-moved-mac",
+      readyComputers: ["team-moved-mac"],
+      pool: "disabled",
+    });
+
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const reviewButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(reviewButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  function seedUnavailablePersonalFleet(
+    includeReportedReachable: boolean,
+  ): void {
+    const hosts: HostScopeOption[] = [
+      hostScopeOptionFixture({
+        hostId: "personal-stopped",
+        name: "Stopped Mac",
+        kind: "personal",
+        isActive: true,
+        connectable: true,
+        health: {
+          state: "stopped",
+          label: "Stopped",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-offline-grace",
+        name: "Grace Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: true,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-setting-up",
+        name: "New Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: true,
+        settingUp: true,
+      }),
+      ...(includeReportedReachable
+        ? [
+            hostScopeOptionFixture({
+              hostId: "personal-reported",
+              name: "Reported Mac",
+              kind: "personal",
+              isActive: false,
+              connectable: true,
+              health: {
+                state: "reported-reachable",
+                label: "Reachable",
+                detail: null,
+                tone: "live",
+              },
+            }),
+          ]
+        : []),
+    ];
+    personalHost.hosts = hosts;
+    const fleet = [
+      {
+        hostId: "personal-stopped",
+        kind: "local" as const,
+        teamOwned: false,
+        route: "direct" as const,
+      },
+      {
+        hostId: "personal-offline-grace",
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      },
+      {
+        hostId: "personal-setting-up",
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      },
+      ...(includeReportedReachable
+        ? [
+            {
+              hostId: "personal-reported",
+              kind: "remote" as const,
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ]
+        : []),
+    ];
+    mountTestSelectionAuthority({
+      hosts: fleet,
+      localHostId: "personal-stopped",
+      readyComputers: fleet.map((entry) => entry.hostId),
+      pool: "disabled",
+    });
+    if (includeReportedReachable) {
+      rememberFolderOn("personal-reported");
+    }
+  }
+
+  it("disables Review with an agent when personal hosts are stopped, offline, or setting up even if connectable", async () => {
+    seedUnavailablePersonalFleet(false);
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const disabledButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(disabledButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(disabledButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(disabledButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a reported-reachable personal host when other personal hosts are stopped, offline, or setting up", async () => {
+    seedUnavailablePersonalFleet(true);
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const enabledButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(enabledButton.getAttribute("aria-disabled")).toBeNull();
+    await user.click(enabledButton);
+
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expectFolderlessDraft(
+      "personal-reported",
+      "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("prefills the team's environment name when reviewing a team Everywhere skill from Personal", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    const teamEverywhere = listedSkill({
+      skillId: "team-shared",
+      owner: { kind: "team", name: "Acme" },
+      reviewer: true,
+      frozen: true,
+      shared: "team-shared-v1",
+      inUse: {
+        version: "team-shared-v1",
+        name: "team-shared",
+        description: "Team-wide style rules.",
+        places: [{ kind: "all_users" }],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "team-shared-w1",
+          name: "team-shared",
+          by: byPerson("Dana"),
+          at: minutesAgo(20),
+          places: [{ kind: "all_users" }],
+          changes: { text: true, places: false },
+        }),
+      ],
+    });
+    mountSkillsPage(buildShell([teamEverywhere]), "personal", "owner");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("team-shared"));
+    const detail = await screen.findByRole("dialog", { name: "team-shared" });
+    await user.click(within(detail).getByRole("button", { name: "Review" }));
+
+    const review = await screen.findByRole("dialog", { name: "team-shared" });
+    await within(review).findByTestId("diff-patch");
+    await user.click(
+      within(review).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through these skill changes waiting in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+});

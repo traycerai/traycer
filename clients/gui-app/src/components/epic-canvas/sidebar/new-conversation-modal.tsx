@@ -329,10 +329,7 @@ import {
   tileIntent,
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
-import {
-  sameNullableChatRunSettings,
-  type LandingDraftWorkspaceSnapshot,
-} from "@/stores/home/landing-draft-store";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import {
   selectEpicRunSettingsEntry,
   selectGlobalLastRunSettings,
@@ -1253,6 +1250,12 @@ function useNewConversationSandboxPlacement(
   };
 }
 
+interface SubmitReentry {
+  readonly account: ComposerSubmitAccount;
+  readonly draftId: string | null;
+  readonly press: WritePress;
+}
+
 interface NewConversationModalBodyProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -1384,6 +1387,16 @@ function ComputerNewConversationModalBody(
   // a second Enter from starting a second create for the same draft.
   const draftImagePrepFlight = useRef(false);
   const captureImagePrepFlight = useRef(false);
+  // Retry preparation once if the draft changed. Further edits keep the
+  // draft intact until the person presses Send again.
+  const submitReentryRequested = useRef(false);
+  const submitReentryAttempt = useRef(0);
+  // Consume each tick once in a layout effect so the retry uses the current
+  // host and draft before another press of Send can interleave.
+  const [submitReentryTick, setSubmitReentryTick] = useState(0);
+  const handledSubmitReentryTick = useRef(0);
+  const queuedSubmitReentry = useRef<SubmitReentry | null>(null);
+  const startingReentry = useRef<SubmitReentry | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -2215,8 +2228,13 @@ function ComputerNewConversationModalBody(
   /**
    * The create itself, over the document that is actually going to be sent.
    *
-   * The document and settings belong to a single press. Preparation can
-   * fill in image bytes, but an edit requires a new press.
+   * `liveContent` is a parameter rather than a read off `editorRef` because
+   * the byte-resolution branch below re-reads the live document AFTER its
+   * await and hands that re-read in - so every guard from here down, the
+   * §54 placement re-validation included, runs against the same document the
+   * create carries, and a keystroke typed during resolution rides along
+   * instead of being cleared unsent. Its ids are minted here, so the request
+   * the host is asked to freeze is the one actually sent.
    */
   const submitPreparedDraft = useCallback(
     async (
@@ -2681,6 +2699,39 @@ function ComputerNewConversationModalBody(
     (press: WritePress): void => {
       const lifetime = captureAccountWriteLifetime();
       if (draftImagePrepFlight.current) return;
+      // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
+      // rather than on the way out.
+      //
+      // `attempt` is decremented by nothing and cleared only by the latch owner,
+      // which runs exclusively when the async arm ran. Every other way out of
+      // this function - `canSubmit` false, no editor, and the synchronous fast
+      // path below - leaves it standing. A re-entry that lands on any of those
+      // therefore left `attempt` at 1 for the life of this component, and the
+      // NEXT submit that genuinely needed a re-entry was refused one and
+      // abandoned: no create, no toast, nothing to see.
+      //
+      // Reset at the single ENTRY instead of at each of those three exits: the
+      // exits are a set that grows, and a guard placed on today's members is one
+      // the next early return is added beside rather than into. ("The modal
+      // unmounts between uses" would also bound it, but that is a fact about a
+      // Dialog someone can make persistent without ever reading this file.)
+      const reentry = startingReentry.current;
+      startingReentry.current = null;
+      if (reentry === null) submitReentryAttempt.current = 0;
+      const readDraftId = (): string | null =>
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.draftId ?? null;
+      const pressedDraftId = readDraftId();
+      const refuseImagePrep = (message: string): void => {
+        raiseHostNotice({ kind: "refused", message, action: null });
+      };
+      const draftChangedNotice = "The draft changed. Review it and send again.";
+      const accountChangedNotice =
+        "Your account changed while images were being prepared. Review it, then press Send again. The draft is kept.";
+      if (reentry !== null && reentry.draftId !== pressedDraftId) {
+        refuseImagePrep(draftChangedNotice);
+        return;
+      }
       // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
       // live at the end, which is the check that matters for a condition that
       // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
@@ -2694,9 +2745,13 @@ function ComputerNewConversationModalBody(
         ...toolbarStore.getState().selection,
         hostId: resolvedHostId,
       };
-      const pressedSettings = buildChatRunSettings(toolbarStore.getState());
-      const pressedDraft =
-        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+      if (
+        reentry !== null &&
+        submitAccountChangedOnHost(reentry.account, submittedAccount)
+      ) {
+        refuseImagePrep(accountChangedNotice);
+        return;
+      }
       if (sandboxAgentRefusal !== null) {
         raiseSendRefusal();
         return;
@@ -2755,6 +2810,7 @@ function ComputerNewConversationModalBody(
           : NO_CONFIRMED_HASHES;
       const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
       const readRequiredHashes = (): ReadonlyArray<string> => {
+        if (readDraftId() !== pressedDraftId) return [];
         const live = editorRef.current;
         if (live === null) return [];
         return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
@@ -2849,57 +2905,33 @@ function ComputerNewConversationModalBody(
             // arrive between that check and this send.
             commit: (base64ByHash) => {
               if (writePressEnded(press)) return;
+              if (readDraftId() !== pressedDraftId) {
+                refuseImagePrep(draftChangedNotice);
+                return;
+              }
               const live = editorRef.current;
               if (live === null) return;
-              const current =
-                useNewConversationModalStore.getState().draftPatchesByEpicId[
-                  epicId
-                ];
+              // Within the same draft, re-plan from the current editor once
+              // so the attachment checks and the text sent agree.
               if (
                 live.getEditorIncarnation() !== incarnation ||
-                !generation.stillCurrent() ||
-                current?.draftId !== pressedDraft?.draftId ||
-                !sameNullableChatRunSettings(
-                  pressedSettings,
-                  buildChatRunSettings(toolbarStore.getState()),
-                ) ||
-                submitTargetRef.current.resolvedHostId !== flightHostId
+                !generation.stillCurrent()
               ) {
-                raiseHostNotice({
-                  kind: "refused",
-                  message: "The draft changed. Review it and send again.",
-                  action: null,
-                });
+                if (submitReentryAttempt.current === 0) {
+                  submitReentryRequested.current = true;
+                } else {
+                  refuseImagePrep(
+                    "Your text changed while images were being prepared. Review it, then press Send again. The draft is kept.",
+                  );
+                }
                 return;
               }
               const inlined = inlineHashOnlyImageBytes(
-                editorContent,
+                live.getJSON(),
                 base64ByHash,
               );
-              // NO refusal for a node this window could not resolve, and that is
-              // a deliberate difference from the landing composer rather than an
-              // omission.
-              //
-              // The pre-merge upstream arm refused here, on the premise that "a
-              // leg that missed leaves its node hash-only with nothing able to
-              // resolve it". That premise does not hold on THIS surface: the epic
-              // already exists, and a chat document routinely carries hashes whose
-              // bytes were never in this window's store at all - an image copied
-              // out of a rendered message, a quote seed - which address the epic's
-              // own attachment store and are resolved there first, before the host
-              // looks at the staging tier. Refusing them breaks creates that work
-              // today, and the client cannot tell that population apart from a
-              // genuinely lost byte. `epic.create` (landing) is the surface where
-              // refusing IS right, because no epic exists yet to resolve against.
-              //
-              // It is also the rule `draft-image-inlining.ts` states for every
-              // caller: a node whose bytes resolve nowhere is left hash-only and
-              // the host's dangling-hash guard decides. The client never refuses a
-              // send because its own replica came up empty.
-              //
-              // What the request will actually carry as bare hashes - host-held,
-              // epic-store and unresolved alike, because the host's cap counts
-              // them all the same way.
+              // A copied image may live only in the task's attachment store.
+              // Keep its hash for the host to resolve and count toward the cap.
               const wireHashes = hashOnlyImageHashes(inlined);
               // The cap is the HOST's, counted over the whole request, so it is
               // decided here rather than on the eligible set: a single uploaded
@@ -2922,8 +2954,10 @@ function ComputerNewConversationModalBody(
                   ...toolbarStore.getState().selection,
                   hostId: submitTargetRef.current.resolvedHostId,
                 })
-              )
+              ) {
+                refuseImagePrep(accountChangedNotice);
                 return;
+              }
               void submitPreparedDraftRef.current(
                 inlined,
                 wireHashes.length > 0,
@@ -2934,7 +2968,37 @@ function ComputerNewConversationModalBody(
           });
         },
         () => {
+          // The single exit. The latch is released FIRST so the re-entry below is
+          // not turned away by its own predecessor's flight, and the re-entry runs
+          // from here rather than from `commit` for exactly that reason: `commit`
+          // is still inside the preparation, and the helper's own release would
+          // land after a nested flight had claimed the latch.
           draftImagePrepFlight.current = false;
+          if (!submitReentryRequested.current) {
+            // Only when nothing is QUEUED. The tick below is delivered on a
+            // macrotask, so between it and the layout effect a second chain can
+            // start and settle here - and resetting the count then would wipe the
+            // bound belonging to a re-entry that has not run yet. Unreachable
+            // today (a second chain with images cannot settle first, and one
+            // without sends and empties the draft, so the queued re-entry dies on
+            // the empty-draft guard), which is exactly why it is written down: it
+            // holds by ARGUMENT about today's control flow, not by construction,
+            // and the argument dies the day someone adds an await to the fast
+            // path.
+            if (queuedSubmitReentry.current === null)
+              submitReentryAttempt.current = 0;
+            return;
+          }
+          submitReentryRequested.current = false;
+          submitReentryAttempt.current += 1;
+          // The scheduled render can yield to another explicit Send. Only the
+          // layout effect consumes this automatic retry's account.
+          queuedSubmitReentry.current = {
+            account: submittedAccount,
+            draftId: pressedDraftId,
+            press,
+          };
+          setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
         if (writePressEnded(press)) return;
@@ -2973,12 +3037,40 @@ function ComputerNewConversationModalBody(
       // the machine the chip stopped showing are bytes the create's host never
       // received.
       submitTarget,
+      setSubmitReentryTick,
       submitStagedSandbox,
       submitPreparedDraft,
       toolbarStore,
     ],
   );
+  // The re-entry itself. Declared AFTER `handleSubmit` so it can name it
+  // directly - that is the whole point of routing through state instead of a
+  // ref.
+  //
+  // RECORDING THE TICK BEFORE CALLING IS WHAT MAKES THIS STRICTMODE-SAFE, and
+  // it is not a stylistic ordering. Dev double-invokes effects on the same
+  // component instance, and refs survive that simulated remount - so the second
+  // invoke reads its own write and early-returns. The naive
+  // `useLayoutEffect(() => handleSubmit(), [tick])` would submit TWICE in dev
+  // and once in prod, which is the worst shape that bug can take.
+  //
+  // LAYOUT-timed so the re-entry lands before paint, ahead of any input the
+  // macrotask window queued. Unlike the composer's copy there is no
+  // intermediate visible frame to suppress here: this surface's flight flag is
+  // a ref (`draftImagePrepFlight`), so clearing it commits nothing, and
+  // `isSubmitting` tracks the create mutation rather than the preparation.
+  useLayoutEffect(() => {
+    if (submitReentryTick === handledSubmitReentryTick.current) return;
+    handledSubmitReentryTick.current = submitReentryTick;
+    const reentry = queuedSubmitReentry.current;
+    queuedSubmitReentry.current = null;
+    if (reentry === null) return;
+    if (writePressEnded(reentry.press)) return;
+    startingReentry.current = reentry;
+    handleSubmit(reentry.press);
+  }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
+    queuedSubmitReentry.current = null;
     handleSubmit(takeWritePress());
   }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);

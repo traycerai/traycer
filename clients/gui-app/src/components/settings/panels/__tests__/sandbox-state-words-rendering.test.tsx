@@ -10,6 +10,7 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 
 const fixtures = vi.hoisted(() => ({ rows: [] as readonly SandboxSummary[] }));
 
@@ -112,6 +113,14 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ close: vi.fn() }),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+// The signed-in person's account read, as an answered read gives it.
+vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+  useAuthUser: () => ({
+    data: createAuthenticatedUserFixture(undefined),
+    isPending: false,
+    isError: false,
+  }),
+}));
 
 function row(
   state: (typeof HOST_SANDBOX_STATES)[number],

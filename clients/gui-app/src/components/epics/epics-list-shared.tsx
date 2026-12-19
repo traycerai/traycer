@@ -21,6 +21,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
+import { withoutPillStates } from "@/components/layout/tabs/side-strip/pill-owned-states";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -66,14 +67,22 @@ export function HistoryRowStatusIcon(props: {
   readonly testIdPrefix: string;
   readonly className: string | undefined;
   readonly defaultIcon: ReactNode;
+  /**
+   * The row draws the task's needs-you and failed pills, so the icon leaves
+   * a waiting request and an unread failure to them.
+   */
+  readonly withPills: boolean;
 }): ReactNode {
   const activityStatus = useEpicActivityStatus(
     props.item.taskType === "epic" ? props.item.epicId : null,
   );
-  const indicatorState = useSurfaceNotificationIndicatorState(
+  const surfaceState = useSurfaceNotificationIndicatorState(
     { epicId: props.item.epicId },
     null,
   );
+  const indicatorState = props.withPills
+    ? withoutPillStates(surfaceState)
+    : surfaceState;
   const provenance = historyRowProvenance(props.item);
   return (
     <NotificationIndicatorIcon
@@ -185,6 +194,7 @@ export function HistoryRowLeadingIcon(props: {
           testIdPrefix="epics-list-row"
           className="text-muted-foreground group-hover/list-row:text-foreground"
           defaultIcon={null}
+          withPills={false}
         />
         <FactoryBadge
           color={props.item.badgeColor ?? null}
@@ -201,6 +211,7 @@ export function HistoryRowLeadingIcon(props: {
       defaultIcon={
         <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
       }
+      withPills={false}
     />
   );
 }

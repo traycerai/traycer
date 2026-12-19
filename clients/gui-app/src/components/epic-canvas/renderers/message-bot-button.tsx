@@ -30,6 +30,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
@@ -125,6 +127,16 @@ export function MessageBotButton(props: {
   useEffect(() => {
     runPickRef.current = message;
   }, [message]);
+  // The menu lists the other bots in the person's Bots order; the main button
+  // still names the bot the chat belongs to.
+  const order = useTaskBotOrder(epicId);
+  const others = useMemo(
+    () =>
+      targets === null
+        ? []
+        : ownBotsInOrder(targets.others, (bot) => bot.id, order),
+    [order, targets],
+  );
   if (targets === null) return null;
   return (
     // On a phone, or in a bar narrower than 36rem (a split pane), the
@@ -150,7 +162,7 @@ export function MessageBotButton(props: {
             {messageLabel(targets.primary)}
           </span>
         </Button>
-        {targets.others.length === 0 ? null : (
+        {others.length === 0 ? null : (
           <DropdownMenu
             onOpenChange={(open) => {
               if (!open) return;
@@ -183,7 +195,7 @@ export function MessageBotButton(props: {
               }}
             >
               <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
-              {targets.others.map((bot) => (
+              {others.map((bot) => (
                 <DropdownMenuItem
                   key={bot.id}
                   data-testid="message-bot-menu-item"

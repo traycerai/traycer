@@ -129,6 +129,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
             kind: "sandbox",
             sandbox: {
               state: "awake",
+              registryState: "awake",
               frozen: false,
               ownerKind: "user",
               teamOwned: false,

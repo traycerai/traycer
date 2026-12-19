@@ -5,6 +5,10 @@ import type { ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
+  SANDBOX_LIST_READ_LIMIT_MS,
+  type SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -448,6 +452,307 @@ describe("useSandboxWakeForOpenedTile", () => {
     expect(mocks.toastError.mock.calls[0][0]).toBe(
       "Couldn't wake this sandbox",
     );
+  });
+
+  describe("beside another wake's capacity wait", () => {
+    const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+    const resting = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: HOST_ID,
+      state: "stopped",
+      capacityWaitSupported: true,
+    });
+    const waiting: SandboxSummary = {
+      ...resting,
+      state: "starting",
+      lastTransitionAt: resting.lastTransitionAt + 1,
+      wakeOperationId: operationId,
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+    };
+    /** The start, once the wait has ended, with no wait listed. */
+    const launching: SandboxSummary = {
+      ...resting,
+      state: "starting",
+      lastTransitionAt: resting.lastTransitionAt + 2,
+      wakeOperationId: operationId,
+    };
+    const listed = (row: SandboxSummary): SandboxListFetchResult => ({
+      kind: "ok",
+      response: { sandboxes: [row] },
+    });
+    /** A list read that answers `answer`, `ms` after it started. */
+    const late = (
+      answer: SandboxListFetchResult,
+      ms: number,
+    ): Promise<SandboxListFetchResult> =>
+      ms === 0
+        ? Promise.resolve(answer)
+        : new Promise((resolve) => {
+            setTimeout(() => {
+              resolve(answer);
+            }, ms);
+          });
+
+    /**
+     * A tab opens on the stopped sandbox and its request answers starting.
+     * Each list read answers what `list.answer` holds then; the first one
+     * has been read when this returns.
+     */
+    async function openTab(list: { answer: SandboxListFetchResult }) {
+      mocks.entry = entryFor("sandbox", "stopped", false);
+      const auth = mocks.binding?.auth;
+      if (auth === undefined) throw new Error("Expected a sandbox binding");
+      auth.listSandboxes.mockImplementation(() => Promise.resolve(list.answer));
+      auth.runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: "starting",
+      });
+      const { unmount } = renderHook(
+        () => useSandboxWakeForOpenedTile(HOST_ID, "open-terminal"),
+        { wrapper: wrapper() },
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      return { auth, unmount };
+    }
+
+    it("says nothing when its wake ends while the wait is listed", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(130_000);
+      });
+
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      expect(mocks.toastWarning).not.toHaveBeenCalled();
+    });
+
+    // Each poll is a real request, so a read is out for part of every cycle,
+    // and which latencies have one out at the end depends on the cycle.
+    it.each([0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1500])(
+      "says nothing when every list read takes %i ms and shows the wait",
+      async (latencyMs) => {
+        mocks.entry = entryFor("sandbox", "stopped", false);
+        const auth = mocks.binding?.auth;
+        if (auth === undefined) throw new Error("Expected a sandbox binding");
+        let reads = 0;
+        auth.listSandboxes.mockImplementation(() => {
+          reads += 1;
+          return late(listed(reads === 1 ? resting : waiting), latencyMs);
+        });
+        auth.runSandboxVerb.mockResolvedValue({
+          kind: "ok",
+          settled: false,
+          state: "starting",
+        });
+        renderHook(
+          () => useSandboxWakeForOpenedTile(HOST_ID, "open-terminal"),
+          { wrapper: wrapper() },
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(140_000);
+        });
+
+        expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+        expect(mocks.toastError).not.toHaveBeenCalled();
+      },
+    );
+
+    it("reports no room once the wait has ended and the start found none", async () => {
+      const list = { answer: listed(resting) };
+      await openTab(list);
+      list.answer = listed(waiting);
+      await settleWake();
+      await settleWake();
+      list.answer = listed({
+        ...resting,
+        lastTransitionAt: resting.lastTransitionAt + 2,
+        wakeOperationId: operationId,
+        failureCode: "start:firecracker-node-slot-unavailable",
+      });
+      await settleWake();
+      await settleWake();
+
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "No room to start this sandbox right now. Try again in a few minutes.",
+        ],
+      ]);
+    });
+
+    it("reports a timeout once the wait has ended and the start hangs", async () => {
+      const list = { answer: listed(resting) };
+      await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      list.answer = listed(launching);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(130_000);
+      });
+
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
+
+    it("reports a timeout when the list stopped answering after it listed the wait", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      list.answer = { kind: "network-error", detail: "offline" };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(130_000);
+      });
+
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
+
+    /**
+     * The list shows the wait until 113 s. Every later read answers `answer`
+     * `ms` after it starts, so one is still out when the wake's time ends at
+     * 120 s; `atEnd` runs then, before that read answers.
+     */
+    async function endWithReadOut(
+      answer: SandboxListFetchResult,
+      ms: number,
+      atEnd: (unmount: () => void) => void,
+    ) {
+      const list = { answer: listed(resting) };
+      const { auth, unmount } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      auth.listSandboxes.mockImplementation(() => late(answer, ms));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      atEnd(unmount);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    }
+
+    // A tab open's wake belongs to the sandbox, not to its tile.
+    it.each(["stays mounted", "unmounts"])(
+      "reports a timeout once when the read still out at its end fails at its own limit, while its tile %s",
+      async (tile) => {
+        await endWithReadOut(
+          { kind: "network-error", detail: "offline" },
+          10_000,
+          (unmount) => {
+            // The end waits on that read, so nothing is shown yet.
+            expect(mocks.toastError).not.toHaveBeenCalled();
+            if (tile === "unmounts") unmount();
+          },
+        );
+
+        expect(mocks.toastError.mock.calls).toEqual([
+          [
+            "Couldn't wake this sandbox",
+            { description: "Try again in a moment." },
+          ],
+        ]);
+      },
+    );
+
+    it("says nothing when the read still out at its end then answers with the wait", async () => {
+      await endWithReadOut(listed(waiting), 9_000, () => undefined);
+
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("reports a timeout when the read still out at its end then answers without the wait", async () => {
+      await endWithReadOut(listed(launching), 9_000, () => undefined);
+
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
+
+    it("reports a timeout once, at the longest a list read can take, when the read still out at its end never answers", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      auth.listSandboxes.mockImplementation(
+        () => new Promise<SandboxListFetchResult>(() => undefined),
+      );
+      // The wake's time ends at 120 s with that read out.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SANDBOX_LIST_READ_LIMIT_MS - 1);
+      });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
+
+    it("reports a timeout once when the read still out at its end rejects", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      const held = Promise.withResolvers<SandboxListFetchResult>();
+      auth.listSandboxes.mockImplementation(() => held.promise);
+      // The wake's time ends at 120 s with that read out.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      expect(auth.signInCurrent(auth.chosenSignIn())).toBe(true);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+
+      await act(async () => {
+        held.reject(new Error("ipc transport rejected"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(auth.signInCurrent(auth.chosenSignIn())).toBe(true);
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
   });
 });
 

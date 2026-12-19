@@ -1702,10 +1702,10 @@ function useNotificationReadDispatch() {
   // notification host: its rows live in that host's store alone. Each write
   // re-projects that host's stream, whose next delta carries the change; the
   // local write below only shows it before then.
-  // That host's dots read its own `indicatorState` again once it leaves the
-  // fork-only set (`useCloudIndicatorRows`), so each write through it
-  // re-asks that cache, as the notification host's writes do, whether or not
-  // the local write lands.
+  // A surface that asks that host for its dots (local mode, or the serving
+  // host while the cloud feed is not live) holds a cached `indicatorState`, so
+  // each write through it re-asks that cache, as the notification host's
+  // writes do, whether or not the local write lands.
   const invalidateOriginIndicators = (hostId: string): void => {
     invalidateNotificationIndicators(
       queryClient,

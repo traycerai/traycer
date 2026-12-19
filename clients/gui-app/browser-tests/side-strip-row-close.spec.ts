@@ -60,7 +60,7 @@ test("a row's mark gives way to the close in the same trailing cell, both fading
 }) => {
   await openStrip(page);
   const delta = row(page, "delta");
-  const chip = delta.getByTestId("side-tab-failed-chip");
+  const chip = delta.getByTestId("task-row-failed-ping");
   const close = closeWrapper(page, "delta");
   const markCell = close.locator("xpath=preceding-sibling::*[1]");
   const title = delta.getByText("Delta migration", { exact: true });

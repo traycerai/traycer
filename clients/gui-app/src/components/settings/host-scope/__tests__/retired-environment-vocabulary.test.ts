@@ -169,11 +169,15 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: [
       "Frozen",
       "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
+      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
+      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+      "Accepting moves this skill to Frozen so future changes wait for your approval.",
+      "Accepting moves this skill to Frozen so future changes wait for approval.",
     ],
   },
   {
     file: "components/settings/skill-store/skill-list-tab.tsx",
-    texts: ["Frozen"],
+    texts: ["Frozen", "start Frozen, so new ones wait here."],
   },
   // This single-row badge identifies the physical computer, not an environment scope.
   {
@@ -181,11 +185,7 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: ["Local"],
   },
   {
-    file: "components/settings/skill-store/built-in-following-dialog.tsx",
-    texts: ["Frozen"],
-  },
-  {
-    file: "components/settings/skill-store/new-skills-menu-section.tsx",
+    file: "components/settings/skill-store/new-skills-control.tsx",
     texts: ["Frozen"],
   },
 ];

@@ -616,6 +616,42 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "up")).toHaveLength(0);
   });
 
+  it("loses a native press sent behind its arm when another viewer takes control before the grant", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    const finger = {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      isPrimary: true,
+    };
+    fireEvent.pointerDown(overlay, finger);
+
+    expect(pointerFrames(stream, "touchStart")).toMatchObject([
+      { armEpoch: 1, seq: 0 },
+    ]);
+
+    emitRevoked(stream, 1, "stolen");
+    fireEvent.pointerMove(overlay, { ...finger, clientY: 360 });
+    fireEvent.pointerUp(overlay, { ...finger, buttons: 0, clientY: 360 });
+    fireEvent(imeInput(), insertTextEvent("typed after the lost press"));
+    emitArmedAt(stream, 2);
+
+    expect(
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual(["touchStart"]);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "insertText"),
+    ).toEqual([]);
+
+    fireEvent.pointerDown(overlay, finger);
+
+    expect(pointerFrames(stream, "touchStart")).toMatchObject([
+      { armEpoch: 1, seq: 0 },
+      { armEpoch: 2, seq: 0 },
+    ]);
+  });
+
   it("sends no move for a native lift that lands behind the finger's last move", () => {
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
     const overlay = overlayButton();

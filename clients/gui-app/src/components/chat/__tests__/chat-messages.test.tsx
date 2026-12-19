@@ -3417,6 +3417,69 @@ describe("ChatMessages scroll policy", () => {
       );
     });
 
+    it("reissues a minimap landing that was blocked before its row hydrated", async () => {
+      const messages = [
+        ...makeTranscript(12),
+        ...Array.from({ length: 16 }, (_, i) =>
+          makeMessage(i + 12, "assistant"),
+        ),
+      ];
+      renderChatMessages({
+        messages,
+        scrollStateKey: "h3-minimap-anchor-blocked-hydration",
+      });
+      await settleLegendList();
+      await enterFreeScrollingAwayFromEnd();
+      await waitForPillVisible();
+
+      const list = requireList();
+      const scrollNode = getScrollNode();
+      const originalGetState = list.getState.bind(list);
+      const originalScrollToIndex = list.scrollToIndex.bind(list);
+      const targetIndex = 10;
+      const position = originalGetState().positionAtIndex(targetIndex);
+      if (position === undefined) throw new Error("Missing minimap target");
+      // The stale estimate agrees with the first write, but cannot yet be
+      // captured. Let the next command read and place the real row.
+      const estimate = position - 213;
+      let blocked = true;
+      const getState = vi.spyOn(list, "getState").mockImplementation(() => {
+        const state = originalGetState();
+        if (!blocked) return state;
+        return {
+          ...state,
+          readerAnchorCaptureBlocked: true,
+          positionAtIndex: (index: number) =>
+            index === targetIndex ? estimate : state.positionAtIndex(index),
+        };
+      });
+      const scrollToIndex = vi
+        .spyOn(list, "scrollToIndex")
+        .mockImplementationOnce((options) => {
+          scrollNode.scrollTop =
+            estimate + LEGEND_LIST_HEADER_PX - (options.viewOffset ?? 0);
+          return Promise.resolve();
+        })
+        .mockImplementation((options) => {
+          blocked = false;
+          return originalScrollToIndex(options);
+        });
+      try {
+        await selectLastChatTurnMinimapItem();
+        await settleLegendList();
+
+        expect(position + LEGEND_LIST_HEADER_PX - scrollNode.scrollTop).toBe(
+          48,
+        );
+        expect(
+          scrollToIndex.mock.calls.map(([command]) => command.index),
+        ).toEqual([targetIndex, targetIndex]);
+      } finally {
+        scrollToIndex.mockRestore();
+        getState.mockRestore();
+      }
+    });
+
     it("a real gesture mid-operation clears suppression immediately, pre-empting the in-flight scroll", async () => {
       const messages = makeTranscript(24);
       renderChatMessages({
@@ -4298,6 +4361,61 @@ describe("ChatMessages scroll policy", () => {
         CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX
       );
     }
+
+    it.each([-2, -1, 1, 2] as const)(
+      "settles a message jump after an initial %s px placement error",
+      async (landingErrorPx) => {
+        const messages = makeCompletedTranscript(30);
+        const targetIndex = 10;
+        const expected = expectedRowScrollTop(targetIndex);
+        const atSettle: number[] = [];
+        const settled = vi.fn(() => {
+          atSettle.push(getScrollNode().scrollTop);
+        });
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          scrollStateKey: `jump-boundary-${landingErrorPx}`,
+          onScrollRequestSettled: settled,
+        });
+        await settleLegendList();
+
+        const held = holdScrollToOffsetWrites(requireList());
+        try {
+          rerenderWith({
+            scrollRequest: {
+              kind: "message",
+              messageId: messages[targetIndex].id,
+              blockId: null,
+              requestId: 701,
+            },
+          });
+          expect(held.callCount()).toBe(1);
+          expect(getScrollNode().scrollTop).toBe(expected);
+          fireScrollTopWithoutFlush(expected + landingErrorPx);
+          expect(getScrollNode().scrollTop).toBe(expected + landingErrorPx);
+          act(() => held.settleOldest());
+
+          // A visible row can also report landed after exhausting every
+          // correction. Hold the next command so that path cannot pass.
+          const shouldCorrect = Math.abs(landingErrorPx) > 1;
+          if (shouldCorrect) {
+            await waitFor(() => expect(held.callCount()).toBe(2));
+            expect(settled).not.toHaveBeenCalled();
+            expect(getScrollNode().scrollTop).toBe(expected);
+            act(() => held.settleOldest());
+          }
+          await waitFor(() =>
+            expect(settled).toHaveBeenCalledWith(701, "landed"),
+          );
+          expect(held.callCount()).toBe(shouldCorrect ? 2 : 1);
+          expect(atSettle).toEqual([
+            expected + (shouldCorrect ? 0 : landingErrorPx),
+          ]);
+        } finally {
+          held.spy.mockRestore();
+        }
+      },
+    );
 
     it("reports landed for a message request once its row is mounted at the offset", async () => {
       const messages = makeCompletedTranscript(30);

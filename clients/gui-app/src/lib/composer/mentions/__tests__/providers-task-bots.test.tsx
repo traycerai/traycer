@@ -33,6 +33,7 @@ function context(
     epicEntries: [],
     currentEpicId: "epic-1",
     botEntries: [],
+    botPageEntries: null,
     threadEntries: [],
     unlistedChatEntries: [],
     workerEntries: [],

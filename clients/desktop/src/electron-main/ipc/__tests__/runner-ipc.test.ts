@@ -2017,19 +2017,27 @@ describe("RunnerIpcBridge", () => {
       null,
     );
 
-    for (const operationId of ["", "not-a-uuid", "../unsafe"]) {
+    for (const operationId of ["", "not-a-uuid", "../unsafe", 42]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", operationId),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "invalid wake operation id",
+      });
     }
-    await expect(
-      handler(
-        bareEvent(),
-        "bearer-1",
-        "..",
-        "550e8400-e29b-41d4-a716-446655440000",
-      ),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
+    for (const sandboxId of ["..", 42]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          sandboxId,
+          "550e8400-e29b-41d4-a716-446655440000",
+        ),
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "the sandbox id is not one the control plane mints",
+      });
+    }
     expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });

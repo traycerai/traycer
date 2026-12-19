@@ -616,6 +616,14 @@ export function createEpicReplicaRuntime(
         // Rooms first, then the root: the root's publish recomputes divergence,
         // and it has to see rooms that are already clear.
         tier.clearAllPending("permission-loss");
+        if (!onPool) {
+          // Resolving the head pumps its successor. Retire the unsent tail
+          // first and leave any write already handed to a host to reconcile.
+          for (const { commandId } of commandQueue.pending().toReversed()) {
+            if (!attemptedHostByCommandId.has(commandId))
+              commandQueue.resolve(commandId, { kind: "abandoned" });
+          }
+        }
         records.clearLocalWritePaths();
       },
       drainWritePathsAfterReconnect: () => drainWritePathsAfterReconnect(),
@@ -1260,6 +1268,8 @@ export function createEpicReplicaRuntime(
             applyControlEvent(event);
             return;
           }
+          // A demotion the status lane states applies before the join.
+          if (statusRole !== null) control.lowerConfirmedRole(statusRole);
           reconcileLaneRole();
           return;
         }
@@ -1387,17 +1397,32 @@ export function createEpicReplicaRuntime(
         statusRole = null;
       }
       applyControlEvent({ kind: "control-snapshot", role: null });
+      // A reconnect keeps the last confirmed role in force; a lane the
+      // computer refuses for good does not.
+      if (onPool && laneAccessRefused(event)) control.lowerConfirmedRole(null);
     }
     applyControlEvent(event);
     if (onPool) applyPoolLaneStatus(event);
-    else if (
-      event.status === "closed" &&
-      event.reason?.kind === "fatalError" &&
-      event.reason.details.retryable !== true &&
-      (event.reason.details.code === "FORBIDDEN" ||
-        event.reason.details.code === "NOT_FOUND")
-    )
+    else if (laneAccessRefused(event))
       applyControlEvent({ kind: "permission-changed", role: null });
+  }
+
+  function laneAccessRefused(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): boolean {
+    if (
+      event.status !== "closed" ||
+      event.reason?.kind !== "fatalError" ||
+      event.reason.details.retryable === true
+    )
+      return false;
+    const code = event.reason.details.code;
+    return (
+      code === "EPIC_ACCESS_DENIED" ||
+      code === "EPIC_NOT_FOUND" ||
+      code === "FORBIDDEN" ||
+      code === "NOT_FOUND"
+    );
   }
 
   function resetLaneRole(securityReset: boolean): void {

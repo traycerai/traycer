@@ -15,6 +15,7 @@ import {
   RUNNING_AGENTS_REGION,
   SANDBOXES_REGION,
   TODO_REGION,
+  GOAL_REGION,
 } from "@/components/layout-editor/regions/composer-regions";
 import {
   RAIL_ARTIFACTS_REGION,
@@ -70,6 +71,7 @@ export const LAYOUT_REGIONS: {
   background: BACKGROUND_REGION,
   sandboxes: SANDBOXES_REGION,
   todo: TODO_REGION,
+  goal: GOAL_REGION,
   attachImage: ATTACH_IMAGE_REGION,
   access: ACCESS_REGION,
   model: MODEL_REGION,

@@ -9,11 +9,13 @@ import {
 import {
   BOT_ID,
   TASK_ID,
+  THREAD_ID,
   chatRow,
   boot,
   installStartThreadLifecycle,
   type App,
   OTHER_HOST_ID,
+  OWNER_ID,
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
@@ -28,6 +30,31 @@ async function errorToasts(): Promise<string[]> {
 async function clearToasts(): Promise<void> {
   const { toast } = await import("sonner");
   vi.mocked(toast.error).mockClear();
+}
+
+/** Types `text` into the stored draft `id`, as its tile's editor saves it. */
+async function typeInto(app: App, id: string, text: string): Promise<void> {
+  const { editChatDraft } = await import("@/stores/task-bots/chat-draft-store");
+  const draft = await app.storedDraft(id);
+  if (draft === undefined) throw new Error("expected the draft to be stored");
+  await editChatDraft(draft, {
+    content: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    },
+  });
+}
+
+/** The instance id of the tab the task's focused pane shows. */
+async function focusedInstanceId(app: App): Promise<string | null> {
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
+  if (canvas === undefined || canvas.root === null) return null;
+  const pane = collectPanes(canvas.root).find(
+    (candidate) => candidate.id === canvas.activePaneId,
+  );
+  return pane?.activeTabId ?? null;
 }
 
 describe("Add a bot", () => {
@@ -59,27 +86,55 @@ describe("Add a bot", () => {
     });
   });
 
-  it("opens a draft of its own for each press, reusing none", async () => {
+  it("focuses the unused new-bot tab instead of opening another, even after another pane took focus", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.createTaskBot();
+    const [bot] = await app.draftTabsOpen(1);
+    app.startFreshThread();
+    await app.draftTabsOpen(2);
+    expect(await focusedInstanceId(app)).not.toBe(bot.ref.instanceId);
+
+    app.createTaskBot();
+
+    await vi.waitFor(async () => {
+      expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
+    });
+    expect(app.draftTabs()).toHaveLength(2);
+  });
+
+  it("creates one draft for two presses made before the first tab is open", async () => {
+    const app = await boot();
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+
+    app.createTaskBot();
+    app.createTaskBot();
+    await app.draftTabsOpen(1);
+
+    expect(createChatDraft).toHaveBeenCalledTimes(1);
+    expect(app.draftTabs()).toHaveLength(1);
+  });
+
+  it("opens a draft of its own once the first has anything typed in it", async () => {
     const app = await boot();
 
     app.createTaskBot();
+    const [first] = await app.draftTabsOpen(1);
+    await typeInto(app, first.ref.id, "a bot for the nightly export");
     app.createTaskBot();
     const tabs = await app.draftTabsOpen(2);
 
     expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
     expect(new Set(tabs.map(({ ref }) => ref.instanceId)).size).toBe(2);
-    const [first, second] = await Promise.all(
+    const [stored1, stored2] = await Promise.all(
       tabs.map(({ ref }) => app.storedDraft(ref.id)),
     );
-    if (!first || !second) {
+    if (!stored1 || !stored2) {
       throw new Error("expected both drafts to be stored");
     }
-    expect(first.chatId).toBeTruthy();
-    expect(first.messageId).toBeTruthy();
-    expect(second.chatId).toBeTruthy();
-    expect(second.messageId).toBeTruthy();
-    expect(first.chatId).not.toBe(second.chatId);
-    expect(first.messageId).not.toBe(second.messageId);
+    expect(stored1.chatId).not.toBe(stored2.chatId);
+    expect(stored1.messageId).not.toBe(stored2.messageId);
   });
 
   it("opens even where the task's computer runs an older Traycer: that is said when the draft is sent", async () => {
@@ -166,15 +221,53 @@ describe("the thread plus", () => {
     });
   });
 
-  it("two quick clicks open two drafts, as no thread is reused or deduplicated before Send", async () => {
+  it("a second plus focuses the unused fresh thread of the same bot instead of opening another", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [thread] = await app.draftTabsOpen(1);
+    app.createTaskBot();
+    await app.draftTabsOpen(2);
+    expect(await focusedInstanceId(app)).not.toBe(thread.ref.instanceId);
 
     app.startFreshThread();
+
+    await vi.waitFor(async () => {
+      expect(await focusedInstanceId(app)).toBe(thread.ref.instanceId);
+    });
+    expect(app.draftTabs()).toHaveLength(2);
+  });
+
+  it("opens another fresh thread once the first has anything typed in it", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [first] = await app.draftTabsOpen(1);
+    await typeInto(app, first.ref.id, "why is the export slow?");
+
     app.startFreshThread();
     const tabs = await app.draftTabsOpen(2);
 
     expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
+  });
+
+  it("does not reuse an unused fresh thread of another bot, nor a fresh thread for a new bot", async () => {
+    const app = await boot();
+    const { startFreshThread } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) => chatRow("bot-b", {}, hostId),
+    ]);
+    app.startFreshThread();
+    await app.draftTabsOpen(1);
+
+    startFreshThread(TASK_ID, "bot-b");
+    await app.draftTabsOpen(2);
+    app.createTaskBot();
+    const tabs = await app.draftTabsOpen(3);
+
+    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(3);
   });
 
   it("opens a new draft after the last one is closed unused, and that one is deleted", async () => {
@@ -192,21 +285,60 @@ describe("the thread plus", () => {
     const [second] = await app.draftTabsOpen(1);
     expect(second.ref.id).not.toBe(first.ref.id);
   });
+
+  it("opens a fresh draft, not the closed one, when its tile closes while the uncached draft is looked up", async () => {
+    const app = await boot();
+    const { readChatDraft, useChatDrafts } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { closeTaskTile } =
+      await import("@/lib/bots-in-tasks/open-task-pane");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [first] = await app.draftTabsOpen(1);
+    const prior = await app.storedDraft(first.ref.id);
+    expect(prior).toBeDefined();
+    useChatDrafts.setState(new Map(), true);
+    const lookup = Promise.withResolvers<void>();
+    vi.mocked(readChatDraft).mockClear();
+    vi.mocked(readChatDraft).mockImplementationOnce(() =>
+      lookup.promise.then(() => prior),
+    );
+
+    app.startFreshThread();
+    expect(vi.mocked(readChatDraft)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(readChatDraft)).toHaveBeenCalledWith(
+      OWNER_ID,
+      first.ref.id,
+    );
+    closeTaskTile(TASK_ID, app.tabId, first.ref.instanceId);
+    expect(app.draftTabs()).toEqual([]);
+    lookup.resolve();
+
+    const [second] = await app.draftTabsOpen(1);
+    expect(second.ref.id).not.toBe(first.ref.id);
+    expect(second.ref.instanceId).not.toBe(first.ref.instanceId);
+    expect(await app.storedDraft(first.ref.id)).toBeUndefined();
+    expect(await app.storedDraft(second.ref.id)).toMatchObject({
+      thread: { botChatId: BOT_ID, anchorMessageId: null },
+    });
+    expect(app.draftTabs()).toHaveLength(1);
+  });
 });
 
 describe("a thread's name", () => {
-  it("is never taken from the message it branches from: the draft carries the anchor and the tab reads New thread", async () => {
+  it("is the name the message gives it: its first sentence of three words or more, cut to five words, capitalised, and kept on the draft", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startThreadFrom(
       "bot-message-1",
-      "The export fails on Sundays. I traced it to the cron window.",
+      "**the** nightly export fails on Sundays because the cron window overlaps. A second sentence follows.",
     );
     const [tab] = await app.draftTabsOpen(1);
 
-    expect(tab.ref.name).toBe("New thread");
+    expect(tab.ref.name).toBe("The nightly export fails on\u2026");
     expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      anchorTitle: "The nightly export fails on\u2026",
       thread: {
         botChatId: BOT_ID,
         anchorMessageId: "bot-message-1",
@@ -215,7 +347,20 @@ describe("a thread's name", () => {
     });
   });
 
-  it("reads New thread for a message with no text too", async () => {
+  it("is untitled for a fresh thread, which the host names by its first message", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startFreshThread();
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.name).toBe("New thread");
+    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      anchorTitle: null,
+    });
+  });
+
+  it("reads New thread for a message with no text", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
@@ -368,6 +513,171 @@ describe("a thread forked from its bot or from a thread of it", () => {
     );
     expect(drafts.map((draft) => draft?.fork)).toEqual([null, null]);
   });
+
+  const EXISTING_ANCHORED_ROWS = [
+    (hostId: string) => chatRow(BOT_ID, {}, hostId),
+    (hostId: string) =>
+      chatRow(
+        THREAD_ID,
+        {
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          parentChatId: BOT_ID,
+          anchorMessageId: "block-1",
+        },
+        hostId,
+      ),
+  ];
+
+  const ADMITTED_TEAM_THREAD_ID = "env-team-thread";
+  const admittedTeamThreadAtBlock1 = (hostId: string) =>
+    chatRow(
+      ADMITTED_TEAM_THREAD_ID,
+      {
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        ownerUserId: "env_team",
+        origin: "own",
+        parentChatId: BOT_ID,
+        anchorMessageId: "block-1",
+        createdAt: 5,
+      },
+      hostId,
+    );
+
+  it("opens an existing viewer thread for a plain anchored open and creates no draft", async () => {
+    const app = await boot();
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    app.putRows(EXISTING_ANCHORED_ROWS);
+    vi.mocked(createChatDraft).mockClear();
+
+    app.startThreadFrom("block-1", "Enable caching?");
+
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[app.tabId]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual([expect.objectContaining({ type: "chat", id: THREAD_ID })]);
+  });
+
+  it("opens a draft instead of an admitted team thread at the anchor when no viewer thread exists", async () => {
+    const app = await boot();
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      admittedTeamThreadAtBlock1,
+    ]);
+    expect(
+      __getOpenEpicRegistryForTests().peek(TASK_ID)?.store.getState().chats
+        .byId[ADMITTED_TEAM_THREAD_ID]?.ownedByViewer,
+    ).toBe(true);
+
+    app.startThreadFrom("block-1", "Enable caching?");
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(app.hasChatTab()).toBe(false);
+    expect((await app.storedDraft(tab.ref.id))?.thread).toEqual({
+      botChatId: BOT_ID,
+      anchorMessageId: "block-1",
+      anchorAt: 1_000,
+    });
+  });
+
+  it("opens the viewer's later thread at the anchor rather than an earlier admitted team thread", async () => {
+    const app = await boot();
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      admittedTeamThreadAtBlock1,
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+            anchorMessageId: "block-1",
+            createdAt: 20,
+          },
+          hostId,
+        ),
+    ]);
+    expect(
+      __getOpenEpicRegistryForTests().peek(TASK_ID)?.store.getState().chats
+        .byId[ADMITTED_TEAM_THREAD_ID]?.ownedByViewer,
+    ).toBe(true);
+    vi.mocked(createChatDraft).mockClear();
+
+    app.startThreadFrom("block-1", "Enable caching?");
+
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[app.tabId]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual([expect.objectContaining({ type: "chat", id: THREAD_ID })]);
+  });
+
+  const ANCHORED_QUOTE = buildQuoteBlockquote({
+    text: "Enable caching?",
+    fenceLanguage: null,
+  });
+
+  it.each([
+    {
+      label: "a fork and a draft",
+      fork: BOT_FORK,
+      draft: ANCHORED_QUOTE,
+    },
+    {
+      label: "a fork without a draft",
+      fork: BOT_FORK,
+      draft: null,
+    },
+    {
+      label: "a draft without a fork",
+      fork: null,
+      draft: ANCHORED_QUOTE,
+    },
+  ])(
+    "opens a draft tab instead of the existing anchored thread when given $label",
+    async ({ fork, draft }) => {
+      const app = await boot();
+      app.putRows(EXISTING_ANCHORED_ROWS);
+
+      app.startThreadWithDraft(
+        { messageId: "block-1", text: "Enable caching?" },
+        { draft, fork },
+      );
+      const [tab] = await app.draftTabsOpen(1);
+
+      expect(app.hasChatTab()).toBe(false);
+      const stored = await app.storedDraft(tab.ref.id);
+      expect(stored).toMatchObject({
+        thread: {
+          botChatId: BOT_ID,
+          anchorMessageId: "block-1",
+          anchorAt: 1_000,
+        },
+        fork,
+      });
+      expect(stored?.content.content).toEqual(
+        draft === null
+          ? [expect.objectContaining({ type: "paragraph" })]
+          : [draft, expect.objectContaining({ type: "paragraph" })],
+      );
+    },
+  );
 });
 
 describe("a thread preview's cut", () => {
@@ -453,6 +763,31 @@ describe("a thread asked for under a bot that cannot take it", () => {
 
     await app.draftTabsOpen(1);
     expect(await errorToasts()).toEqual([]);
+  });
+
+  it("refuses to start a thread from someone else's thread of your bot", async () => {
+    const app = await boot();
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            // An admitted team thread has a different owner key but still
+            // reaches the editable projection. Foreign rows are filtered out.
+            ownerUserId: "env_team",
+            parentChatId: BOT_ID,
+          },
+          hostId,
+        ),
+    ]);
+
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "refused",
+      message: "You can only start a thread on your own bot.",
+    });
   });
 
   it("on the bot's own host, not the task's, opens the draft on the bot's host", async () => {

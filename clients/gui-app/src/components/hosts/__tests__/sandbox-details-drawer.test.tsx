@@ -14,11 +14,16 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
 import type {
   SandboxCost,
+  SandboxHistoryEntry,
   SandboxSummary,
   SandboxListResponse,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import type {
   SandboxControlFailure,
@@ -194,6 +199,218 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(await within(history).findByText(/Resumed/)).toBeTruthy();
     expect(history.textContent).toContain("awake from then");
     expect(mocks.getSandboxCost).toHaveBeenCalledWith(summary.id);
+  });
+
+  describe("the History a ledger reads as", () => {
+    // Local times, so the dates read the same in any zone.
+    const local = (hours: number, minutes: number): number =>
+      new Date(2026, 9, 25, hours, minutes).getTime();
+    const date = (hours: number, minutes: number): string =>
+      formatSandboxDate(local(hours, minutes), true);
+    const entry = (
+      from: [number, number],
+      until: [number, number] | null,
+      overrides: Partial<SandboxHistoryEntry>,
+    ): SandboxHistoryEntry => ({
+      ...sandboxOperationFixture({ at: local(...from), state: "awake" }),
+      untilAt: until === null ? null : local(...until),
+      millicredits: 0,
+      ...overrides,
+    });
+
+    /** The drawer's History lines for an awake sandbox once `history` is read. */
+    async function ledgerLines(
+      sandboxId: string,
+      history: readonly SandboxHistoryEntry[],
+    ): Promise<(string | null)[]> {
+      const summary = sandboxSummaryFixture({ id: sandboxId, state: "awake" });
+      mocks.getSandboxCost.mockResolvedValue({
+        kind: "ok",
+        cost: sandboxCostFixture(sandboxId, { history }),
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u-me", username: "me" },
+      });
+      list.data = { sandboxes: [summary] };
+      setEmptyListCostRow(sandboxId);
+      render(<SandboxDetailsDrawerHost />);
+
+      act(() => {
+        openSandboxDetails(sandboxId);
+      });
+
+      const region = screen.getByRole("region", { name: "History" });
+      // Only the ledger's lines say "from then" here: the drawer has read it.
+      await within(region).findByText(/awake from then/);
+      return within(region)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    }
+
+    it("shows the History a person saw: a refused Suspend is no Resumed line", async () => {
+      expect(
+        await ledgerLines("sbx-refused-suspend", [
+          entry([12, 33], [12, 40], {
+            fromState: "creating",
+            millicredits: 20,
+          }),
+          entry([12, 40], [12, 48], {
+            outcomeDetail: "busy",
+            millicredits: 10,
+          }),
+          entry([12, 48], [12, 50], { state: "suspended", millicredits: 3 }),
+          entry([12, 50], [12, 54], {
+            fromState: "suspended",
+            cause: "wake",
+            outcomeCause: "wake",
+            millicredits: 4,
+          }),
+          entry([12, 54], null, { outcomeDetail: "busy", millicredits: 2 }),
+        ]),
+      ).toEqual([
+        `${date(12, 33)} · Created by you · awake until ${date(12, 48)} · $0.03`,
+        `${date(12, 48)} · Suspended by you until ${date(12, 50)} · under $0.01`,
+        `${date(12, 50)} · Resumed by you · awake from then`,
+      ]);
+    });
+
+    it.each([
+      { rest: "suspended", word: "Suspended", woke: "Resumed" },
+      { rest: "stopped", word: "Stopped", woke: "Started" },
+      // History names any wake from released, as from suspended, "Resumed".
+      { rest: "released", word: "Released", woke: "Resumed" },
+    ] as const)(
+      "says $word after a failed wake for a wake that failed back to $rest, with no actor or charge, and one $word span",
+      async ({ rest, word, woke }) => {
+        expect(
+          await ledgerLines(`sbx-failed-wake-${rest}`, [
+            entry([12, 33], [12, 40], {
+              fromState: "creating",
+              millicredits: 20,
+            }),
+            entry([12, 40], [12, 54], { state: rest, millicredits: 5 }),
+            entry([12, 54], [12, 58], {
+              fromState: rest,
+              state: rest,
+              cause: "wake",
+              outcomeCause: "failure",
+              millicredits: 5,
+            }),
+            entry([12, 58], null, {
+              fromState: rest,
+              cause: "wake",
+              outcomeCause: "wake",
+            }),
+          ]),
+        ).toEqual([
+          `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
+          `${date(12, 40)} · ${word} by you until ${date(12, 58)} · $0.01`,
+          `${date(12, 54)} · ${word} after a failed wake`,
+          `${date(12, 58)} · ${woke} by you · awake from then`,
+        ]);
+      },
+    );
+
+    it.each([
+      { name: "the provider lost it", detail: "provider-lost" },
+      { name: "guard: its node was deleted", detail: "node-deleted" },
+    ])(
+      "says Stopped unexpectedly, with its own span and cost, when $name",
+      async ({ detail }) => {
+        expect(
+          await ledgerLines(`sbx-stopped-${detail}`, [
+            entry([12, 33], [12, 40], {
+              fromState: "creating",
+              millicredits: 20,
+            }),
+            entry([12, 40], [12, 54], { state: "suspended", millicredits: 5 }),
+            entry([12, 54], [12, 58], {
+              fromState: "suspended",
+              state: "stopped",
+              cause: "failure",
+              outcomeCause: "failure",
+              outcomeDetail: detail,
+              actor: null,
+              millicredits: 5,
+            }),
+            entry([12, 58], null, {
+              fromState: "stopped",
+              cause: "wake",
+              outcomeCause: "wake",
+            }),
+          ]),
+        ).toEqual([
+          `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
+          `${date(12, 40)} · Suspended by you until ${date(12, 54)} · under $0.01`,
+          `${date(12, 54)} · Stopped unexpectedly until ${date(12, 58)} · under $0.01`,
+          `${date(12, 58)} · Started by you · awake from then`,
+        ]);
+      },
+    );
+  });
+
+  it("names a pressed Suspend, never idle, before and after the ledger answers", async () => {
+    const restedAt = new Date(2026, 9, 25, 12, 48).getTime();
+    const pressed = sandboxOperationFixture({
+      at: restedAt,
+      fromState: "awake",
+      state: "suspended",
+      cause: "verb",
+      outcomeCause: "verb",
+      actor: { userId: "u-me", displayName: "Me" },
+    });
+    const summary = sandboxSummaryFixture({
+      id: "sbx-pressed-suspend",
+      state: "suspended",
+      restingSince: restedAt,
+      operation: pressed,
+    });
+    let answer: (result: SandboxCostFetchResult) => void = () => {};
+    mocks.getSandboxCost.mockReturnValue(
+      new Promise<SandboxCostFetchResult>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    list.data = { sandboxes: [summary] };
+    costs.current = null;
+    render(<SandboxDetailsDrawerHost />);
+
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    const history = screen.getByRole("region", { name: "History" });
+    const suspended = `${formatSandboxDate(restedAt, true)} · Suspended by you · resting from then`;
+    expect(history.textContent).toContain(suspended);
+    expect(history.textContent).not.toMatch(/idle/i);
+
+    answer({
+      kind: "ok",
+      cost: sandboxCostFixture(summary.id, {
+        state: "suspended",
+        history: [
+          {
+            ...sandboxOperationFixture({
+              at: restedAt - 600_000,
+              fromState: "creating",
+              state: "awake",
+            }),
+            untilAt: restedAt,
+            millicredits: 20,
+          },
+          { ...pressed, untilAt: null, millicredits: 0 },
+        ],
+      }),
+    });
+    // Only the ledger's Created line says until when it was awake.
+    await within(history).findByText(/Created by you · awake until/);
+    expect(history.textContent).toContain(suspended);
+    expect(history.textContent).not.toMatch(/idle/i);
   });
 
   it("prefers ledger segments when its History is empty like the list row", async () => {
@@ -520,9 +737,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(status).getByText("An agent")).toBeTruthy();
     expect(within(status).getByText("State")).toBeTruthy();
     expect(within(status).getByText("Awake")).toBeTruthy();
-    expect(
-      within(status).getByText("destroys itself after 10 idle min"),
-    ).toBeTruthy();
+    expect(within(status).getByText("suspends after 10 idle min")).toBeTruthy();
     const history = screen.getByTestId("sandbox-details-history");
     expect(history.textContent).toContain("Created");
     expect(history.textContent).toContain("by an agent");
@@ -542,6 +757,102 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(kept).queryByText("For task")).toBeNull();
     expect(within(kept).queryByText("Created by")).toBeNull();
   });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      const ordinary = { ...build, id: "sbx-ordinary", setupBuild: false };
+      list.data = { sandboxes: [build, ordinary] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails(build.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "removed when the setup build ends",
+        ),
+      ).toBeTruthy();
+      act(() => {
+        openSandboxDetails(ordinary.id);
+      });
+      expect(
+        within(screen.getByTestId("sandbox-details-status")).getByText(
+          "destroys itself after 10 idle min",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    {
+      kind: "a setup build's",
+      overrides: { setupBuild: true, destroyAfterRestingMinutes: null },
+      idle: "removed when the setup build ends",
+      resting: null,
+    },
+    {
+      kind: "a kept setup build's",
+      overrides: {
+        burst: false,
+        setupBuild: true,
+        destroyAfterRestingMinutes: null,
+      },
+      idle: "removed when the setup build ends",
+      resting: null,
+    },
+    {
+      kind: "an agent's with no resting period",
+      overrides: { setupBuild: false, destroyAfterRestingMinutes: null },
+      idle: "suspends after 10 idle min",
+      resting: "kept until you destroy it",
+    },
+    {
+      kind: "an agent's with a resting period",
+      overrides: { setupBuild: false, destroyAfterRestingMinutes: 7 * 24 * 60 },
+      idle: "suspends after 10 idle min",
+      resting: "destroyed after 7 days",
+    },
+    {
+      kind: "an agent's whose server reports neither",
+      overrides: { destroyAfterRestingMinutes: null },
+      idle: "suspends after 10 idle min",
+      resting: null,
+    },
+  ] as const)(
+    "shows $kind sandbox's Idle and Suspended or stopped rows",
+    ({ overrides, idle, resting }) => {
+      const summary = sandboxSummaryFixture({
+        state: "awake",
+        burst: true,
+        ...overrides,
+      });
+      list.data = { sandboxes: [summary] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails(summary.id);
+      });
+
+      const status = screen.getByTestId("sandbox-details-status");
+      expect(within(status).getByText(idle)).toBeTruthy();
+      if (resting === null) {
+        expect(
+          within(status).queryByText("Suspended or stopped for"),
+        ).toBeNull();
+      } else {
+        expect(
+          within(status).getByText("Suspended or stopped for"),
+        ).toBeTruthy();
+        expect(within(status).getByText(resting)).toBeTruthy();
+      }
+    },
+  );
 
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
     "shows the %s failure reason in Details",
