@@ -1,3 +1,4 @@
+import { moveComposerEntries } from "@traycer-clients/shared/draft-entry-operations";
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
@@ -98,6 +99,7 @@ import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
+  type CanvasDraftAnnotations,
   desktopCanvasAnnotationImageHashes,
   nativeWindowId,
   persistWindowCanvasAnnotations,
@@ -723,35 +725,104 @@ function canvasRowsForStorage(
   return rows;
 }
 
+function withTombstoneCanvas(
+  claim: DraftState["openingSendClaim"],
+  saved: {
+    readonly draftId: string;
+    readonly revision: number;
+    readonly annotations: readonly BrowserAnnotationRecord[];
+  } | null,
+): DraftState["openingSendClaim"] {
+  if (claim === undefined || claim.tombstone === null || saved === null)
+    return claim;
+  const { tombstone } = claim;
+  if (claim.draftId !== saved.draftId || tombstone.revision !== saved.revision)
+    return claim;
+  const browserAnnotations = mergeBrowserAnnotationRecords(
+    tombstone.browserAnnotations,
+    saved.annotations,
+  );
+  return browserAnnotations === tombstone.browserAnnotations
+    ? claim
+    : { ...claim, tombstone: { ...tombstone, browserAnnotations } };
+}
+
+function withWindowComposerCanvas(
+  row: DraftState,
+  canvas: CanvasDraftAnnotations,
+): DraftState {
+  const browserAnnotations = mergeBrowserAnnotationRecords(
+    row.browserAnnotations,
+    canvas.live,
+  );
+  const openingSendClaim = withTombstoneCanvas(
+    row.openingSendClaim,
+    canvas.tombstone,
+  );
+  return browserAnnotations === row.browserAnnotations &&
+    openingSendClaim === row.openingSendClaim
+    ? row
+    : compactOptionalDraftFields({
+        ...row,
+        browserAnnotations,
+        openingSendClaim,
+      });
+}
+
+function scopedWindowComposerAnnotations(
+  annotations: CanvasAnnotationsByDraft,
+  held: ComposerDraftStore["drafts"],
+  canonicalOwners: ReadonlyMap<string, string | null>,
+): CanvasAnnotationsByDraft {
+  const moves = new Map<string, string>();
+  for (const [key, owner] of canonicalOwners) {
+    if (owner !== null && held[key] === undefined)
+      moves.set(key, scopedComposerDraftKey(owner, key));
+  }
+  return moves.size === 0
+    ? annotations
+    : moveComposerEntries(annotations, moves);
+}
+
 function mergeWindowComposerAnnotations(
   drafts: ComposerDraftStore["drafts"],
   annotationsByKey: CanvasAnnotationsByDraft,
   held: ComposerDraftStore["drafts"],
-  inactiveOwnedKeys: ReadonlySet<string>,
+  canonicalOwners: ReadonlyMap<string, string | null>,
 ): void {
-  for (const [rawKey, annotations] of Object.entries(annotationsByKey)) {
-    if (!annotations?.length || held[rawKey] !== undefined) continue;
+  const scoped = scopedWindowComposerAnnotations(
+    annotationsByKey,
+    held,
+    canonicalOwners,
+  );
+  for (const [rawKey, canvas] of Object.entries(scoped)) {
+    if (canvas === undefined || held[rawKey] !== undefined) continue;
     const parsed = parsePersistedDraftEntryKey(rawKey);
     if (parsed === null) continue;
-    const { key, parkedOwner } = parsed;
-    if (parkedOwner !== null && parkedOwner !== activeAccountId) {
-      const bucket = inactiveDraftsByAccount.get(parkedOwner);
+    const { key, parkedOwner: owner } = parsed;
+    if (owner === null && !canonicalOwners.has(key) && inactiveDraftAt(key))
+      continue;
+    if (owner !== null && owner !== activeAccountId) {
+      const bucket = inactiveDraftsByAccount.get(owner);
       const row = bucket?.[key];
       if (bucket !== undefined && row !== undefined)
-        bucket[key] = {
-          ...row,
-          browserAnnotations: [...row.browserAnnotations, ...annotations],
-        };
+        bucket[key] = withWindowComposerCanvas(row, canvas);
       continue;
     }
-    if (drafts[key] === undefined && inactiveOwnedKeys.has(key)) continue;
-    const row = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
-    drafts[key] = compactOptionalDraftFields({
-      ...row,
-      accountId: activeAccountId,
-      browserAnnotations: [...row.browserAnnotations, ...annotations],
-    });
+    const row = drafts[key];
+    if (row === undefined && canvas.live.length === 0) continue;
+    drafts[key] = withWindowComposerCanvas(
+      row ?? withDraftAccount(EMPTY_COMPOSER_DRAFT, activeAccountId),
+      canvas,
+    );
   }
+}
+
+function inactiveDraftAt(key: string): boolean {
+  for (const bucket of inactiveDraftsByAccount.values()) {
+    if (bucket[key] !== undefined) return true;
+  }
+  return false;
 }
 
 function savedComposerFences(
@@ -788,7 +859,7 @@ function savedComposerFences(
 interface ComposerRowsByAccount {
   readonly drafts: ComposerDraftStore["drafts"];
   readonly inactive: Map<string, ComposerDraftStore["drafts"]>;
-  readonly inactiveOwnedKeys: Set<string>;
+  readonly canonicalOwners: Map<string, string | null>;
 }
 
 function placeComposerRow(
@@ -805,7 +876,6 @@ function placeComposerRow(
     const bucket = rows.inactive.get(owner) ?? {};
     bucket[key] = draft;
     rows.inactive.set(owner, bucket);
-    rows.inactiveOwnedKeys.add(key);
   }
 }
 
@@ -820,7 +890,7 @@ function partitionComposerRows(
   const rows: ComposerRowsByAccount = {
     drafts: {},
     inactive: new Map(),
-    inactiveOwnedKeys: new Set(),
+    canonicalOwners: new Map(),
   };
   let needsMigration = false;
   for (const rawKey of hasDraftMap(persistedState)
@@ -833,6 +903,7 @@ function partitionComposerRows(
     const draft = heldRow ?? decodedEntries[rawKey]?.draft;
     if (draft === undefined) continue;
     const rowOwner = draft.accountId ?? null;
+    if (rawKey === key) rows.canonicalOwners.set(key, rowOwner);
     if (heldRow === undefined) decodedForCache[rawKey] = draft;
     if (rowOwner !== null) {
       const scoped = scopedComposerDraftKey(rowOwner, key);
@@ -1236,7 +1307,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           persistedState,
           currentState.drafts,
         );
-        const { drafts, inactiveOwnedKeys } = partitionComposerRows(
+        const { drafts, canonicalOwners } = partitionComposerRows(
           persistedState,
           held,
         );
@@ -1244,7 +1315,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           windowAnnotations,
           held,
-          inactiveOwnedKeys,
+          canonicalOwners,
         );
         Object.assign(
           drafts,
@@ -2427,11 +2498,25 @@ export function refreshComposerRecoverySource(
   )
     return null;
   const key = chatDraftKey(address);
+  const sourceClaim = source.openingSendClaim;
+  const sourceTombstone = sourceClaim?.tombstone ?? null;
   const row =
     stored === null
       ? undefined
       : {
           ...stored,
+          openingSendClaim: withTombstoneCanvas(
+            stored.openingSendClaim,
+            sourceClaim !== undefined && sourceTombstone !== null
+              ? {
+                  draftId: sourceClaim.draftId,
+                  revision: sourceTombstone.revision,
+                  annotations: sourceTombstone.browserAnnotations.filter(
+                    (record) => record.source.kind === "canvas",
+                  ),
+                }
+              : null,
+          ),
           browserAnnotations:
             source.draftId === stored.draftId
               ? mergeBrowserAnnotationRecords(

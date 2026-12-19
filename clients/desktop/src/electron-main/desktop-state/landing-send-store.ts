@@ -1,4 +1,5 @@
 import {
+  chatDraftAddressFromKey,
   chatDraftKey,
   scopedComposerDraftKey,
   splitComposerDraftStorageKey,
@@ -4180,10 +4181,12 @@ function readRestoreReceipts(
   return value.flatMap((entry: unknown) => {
     const parsed = restoreReceiptSchema.safeParse(entry);
     if (!parsed.success) return [];
-    const legacy = legacyComposerRows[`restore:${parsed.data.editId}`];
+    const receipt = scopeComposerRestoreReceipt(parsed.data);
+    if (receipt === null) return [];
+    const legacy = legacyComposerRows[`restore:${receipt.editId}`];
     return [
       {
-        ...parsed.data,
+        ...receipt,
         ...(typeof legacy === "string" ? { legacyComposerRow: legacy } : {}),
         ...(discardedRestoreEdits.has(parsed.data.editId)
           ? { discarded: true as const }
@@ -4191,6 +4194,38 @@ function readRestoreReceipts(
       },
     ];
   });
+}
+
+/** Older ledgers saved the renderer's canonical key and an unowned row. */
+function scopeComposerRestoreReceipt(
+  receipt: RestoreReceipt,
+): RestoreReceipt | null {
+  if (receipt.address.kind !== "chat-composer") return receipt;
+  const { accountId } = receipt.claim;
+  const { accountId: storedOwner, key } = splitComposerDraftStorageKey(
+    receipt.address.key,
+  );
+  const row = parseMirroredDraftRow(receipt.row);
+  if (
+    chatDraftAddressFromKey(key) === null ||
+    (storedOwner !== null && storedOwner !== accountId) ||
+    row === null ||
+    (row.accountId !== undefined &&
+      row.accountId !== null &&
+      row.accountId !== accountId)
+  )
+    return null;
+  return {
+    ...receipt,
+    address: {
+      kind: "chat-composer",
+      key: scopedComposerDraftKey(accountId, key),
+    },
+    row:
+      row.accountId === accountId
+        ? receipt.row
+        : JSON.stringify({ ...row, accountId }),
+  };
 }
 
 /** The row a restore was written to: its slot and the draft it holds. */

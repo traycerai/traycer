@@ -32,6 +32,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   currentComposerAccountId,
+  pendingComposerDraftRecord,
   readComposerDraftSnapshot,
   seedOpeningComposerDraft,
   useComposerDraftStore,
@@ -206,6 +207,9 @@ async function openOrCreateDraft(
     if (thread === null) openInBotsPaneOnLeft(epicId, ref);
     else openInSidePane(epicId, ref);
   };
+  const pending = reuse ? pendingComposerDraftRecord() : undefined;
+  if (pending !== undefined) await pending;
+  if (!stillOpen()) return;
   const candidate = reuse ? await unusedDraftTab(target) : null;
   if (!stillOpen()) return;
   const live =

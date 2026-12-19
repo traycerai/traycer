@@ -17,10 +17,82 @@ import {
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import { moveComposerEntries } from "@traycer-clients/shared/draft-entry-operations";
 
-/** Keyed by `chatDraftKey`, like the drafts they belong to. */
+interface CanvasDraftTombstone {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly annotations: readonly CanvasAnnotationRecord[];
+}
+
+export interface CanvasDraftAnnotations {
+  readonly live: readonly CanvasAnnotationRecord[];
+  readonly tombstone: CanvasDraftTombstone | null;
+}
+
+/** Keyed by the same storage address as the owning composer row. */
 export type CanvasAnnotationsByDraft = Partial<
-  Record<string, ReadonlyArray<CanvasAnnotationRecord>>
+  Record<string, CanvasDraftAnnotations>
 >;
+
+interface ComposerCanvasSource {
+  readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+  readonly openingSendClaim?:
+    | {
+        readonly draftId: string;
+        readonly tombstone: {
+          readonly revision: number;
+          readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+        } | null;
+      }
+    | undefined;
+}
+
+function composerCanvasEntries(
+  drafts: Partial<Record<string, ComposerCanvasSource>>,
+): ReadonlyArray<readonly [string, CanvasDraftAnnotations]> {
+  return Object.entries(drafts).flatMap(([key, draft]) => {
+    if (draft === undefined) return [];
+    const live = canvasAnnotations(draft.browserAnnotations);
+    const claim = draft.openingSendClaim;
+    const tombstone = claim?.tombstone ?? null;
+    const annotations = canvasAnnotations(tombstone?.browserAnnotations ?? []);
+    return live.length === 0 && annotations.length === 0
+      ? []
+      : [
+          [
+            key,
+            {
+              live,
+              tombstone:
+                claim !== undefined &&
+                tombstone !== null &&
+                annotations.length > 0
+                  ? {
+                      draftId: claim.draftId,
+                      revision: tombstone.revision,
+                      annotations,
+                    }
+                  : null,
+            },
+          ],
+        ];
+  });
+}
+
+function encodeCanvasEntry(
+  entry: CanvasDraftAnnotations,
+): CanvasDraftAnnotations | readonly CanvasAnnotationRecord[] {
+  return entry.tombstone === null ? entry.live : entry;
+}
+
+function canvasImageRecords(
+  entries: CanvasAnnotationsByDraft,
+): readonly CanvasAnnotationRecord[] {
+  return Object.values(entries).flatMap((entry) =>
+    entry === undefined
+      ? []
+      : [...entry.live, ...(entry.tombstone?.annotations ?? [])],
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -53,21 +125,13 @@ export function nativeWindowId(): string | null {
  * of them never names another window's.
  */
 export function windowCanvasAnnotationsProjection(
-  drafts: Partial<
-    Record<
-      string,
-      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
-    >
-  >,
+  drafts: Partial<Record<string, ComposerCanvasSource>>,
   windowId: string,
 ): Record<string, Record<string, string>> {
-  const entries: Record<string, string> = {};
-  for (const [key, draft] of Object.entries(drafts)) {
-    const records =
-      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    if (records.length > 0) entries[key] = JSON.stringify(records);
-  }
-  return { [windowId]: entries };
+  const entries = composerCanvasEntries(drafts).map(
+    ([key, entry]) => [key, JSON.stringify(encodeCanvasEntry(entry))] as const,
+  );
+  return { [windowId]: Object.fromEntries(entries) };
 }
 
 /** One window's annotations from the desktop composer record's `canvasByWindow`. */
@@ -91,9 +155,7 @@ export function desktopCanvasAnnotationImageHashes(
   if (!isRecord(canvasByWindow)) return [];
   return collectAnnotationImageHashes(
     Object.values(canvasByWindow).flatMap((annotations) =>
-      Object.values(
-        canvasAnnotationsOf(deserializedEntries(annotations)),
-      ).flatMap((records) => records ?? []),
+      canvasImageRecords(canvasAnnotationsOf(deserializedEntries(annotations))),
     ),
   );
 }
@@ -137,35 +199,53 @@ function parseCanvasAnnotations(raw: string | null): CanvasAnnotationsByDraft {
 function canvasAnnotationsOf(value: unknown): CanvasAnnotationsByDraft {
   if (!isRecord(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).map(([key, records]) => [
-      key,
-      canvasAnnotations(parseBrowserAnnotationRecords(records)),
-    ]),
+    Object.entries(value).map(([key, records]) => {
+      const live = canvasAnnotations(
+        parseBrowserAnnotationRecords(
+          isRecord(records) ? records.live : records,
+        ),
+      );
+      const saved = isRecord(records) ? records.tombstone : null;
+      const tombstone =
+        isRecord(saved) &&
+        typeof saved.draftId === "string" &&
+        typeof saved.revision === "number"
+          ? {
+              draftId: saved.draftId,
+              revision: saved.revision,
+              annotations: canvasAnnotations(
+                parseBrowserAnnotationRecords(saved.annotations),
+              ),
+            }
+          : null;
+      return [key, { live, tombstone }];
+    }),
+  );
+}
+
+function encodedWindowCanvas(entries: CanvasAnnotationsByDraft): string {
+  return JSON.stringify(
+    Object.fromEntries(
+      Object.entries(entries).flatMap(([key, value]) =>
+        value === undefined ? [] : [[key, encodeCanvasEntry(value)]],
+      ),
+    ),
   );
 }
 
 /** Complete sidecars stay local to their native window, including across reload. */
 export function persistWindowCanvasAnnotations(
-  drafts: Partial<
-    Record<
-      string,
-      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
-    >
-  >,
+  drafts: Partial<Record<string, ComposerCanvasSource>>,
 ): void {
   const target = windowStorage();
   if (target === null) return;
-  const entries = Object.entries(drafts).flatMap(([key, draft]) => {
-    const records =
-      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    return records.length === 0 ? [] : [[key, records]];
-  });
+  const entries = composerCanvasEntries(drafts);
   try {
     if (entries.length === 0) target.storage.removeItem(target.key);
     else
       target.storage.setItem(
         target.key,
-        JSON.stringify(Object.fromEntries(entries)),
+        encodedWindowCanvas(Object.fromEntries(entries)),
       );
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
@@ -191,7 +271,7 @@ export function scopeWindowCanvasAnnotations(
   if ([...moves.keys()].some((key) => Object.hasOwn(entries, key))) {
     target.storage.setItem(
       target.key,
-      JSON.stringify(moveComposerEntries(entries, moves)),
+      encodedWindowCanvas(moveComposerEntries(entries, moves)),
     );
   }
 }
@@ -216,13 +296,17 @@ function moveRetiredCanvasAnnotations(
   for (const [draftKey, records] of Object.entries(
     parseCanvasAnnotations(storage.getItem(key)),
   )) {
-    if (records !== undefined && records.length > 0) moved[draftKey] = records;
+    if (
+      records !== undefined &&
+      (records.live.length > 0 || records.tombstone !== null)
+    )
+      moved[draftKey] = records;
   }
   let changed = false;
   for (const [chatId, records] of Object.entries(
     parseCanvasAnnotations(retired),
   )) {
-    if (records === undefined || records.length === 0) continue;
+    if (records === undefined || records.live.length === 0) continue;
     const address = movedByChatId.get(chatId);
     if (address === undefined) continue;
     const draftKey = chatDraftKey(address);
@@ -230,7 +314,7 @@ function moveRetiredCanvasAnnotations(
     moved[draftKey] = records;
     changed = true;
   }
-  if (changed) storage.setItem(key, JSON.stringify(moved));
+  if (changed) storage.setItem(key, encodedWindowCanvas(moved));
   storage.removeItem(retiredKey);
 }
 
@@ -324,9 +408,7 @@ export function persistedCanvasAnnotationImageHashes(): ReadonlyArray<string> {
         )
           continue;
         records.push(
-          ...Object.values(
-            parseCanvasAnnotations(storage.getItem(key)),
-          ).flatMap((annotations) => annotations ?? []),
+          ...canvasImageRecords(parseCanvasAnnotations(storage.getItem(key))),
         );
       }
     }

@@ -115,11 +115,60 @@ function toolbarRecordingInto(
   return toolbar;
 }
 
+/** The tab layer the Drafts list navigates through, ready as it is once the app has hydrated it. */
+async function installTabNavigation(): Promise<void> {
+  const { useTabsStore } = await import("@/stores/tabs/store");
+  const { __resetTabNavigationControllerForTesting } =
+    await import("@/lib/tab-navigation");
+  const { __resetTabSyncCoordinatorForTesting, installTabSyncCoordinator } =
+    await import("@/lib/tab-sync/tab-sync-coordinator");
+  useTabsStore.setState({
+    version: 2,
+    items: [],
+    activeItemId: null,
+    stripOrder: [],
+    systemTabs: { history: null, settings: null },
+  });
+  __resetTabSyncCoordinatorForTesting();
+  __resetTabNavigationControllerForTesting();
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+}
+
+/** Whether the device's canvas holds a tab for the draft of `chatId`. */
+function tabOpenFor(on: Device, chatId: string): boolean {
+  return Object.values(
+    on.canvas.useEpicCanvasStore.getState().canvasByTabId,
+  ).some((canvas) =>
+    Object.values(canvas?.tilesByInstanceId ?? {}).some(
+      (tile) =>
+        tile?.type === "chat-draft" && tile.id === `chat-draft:${chatId}`,
+    ),
+  );
+}
+
+/** Settles once the reopening has put the draft's tab in the canvas. */
+function tabOpened(on: Device, chatId: string): Promise<void> {
+  if (tabOpenFor(on, chatId)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const unsubscribe = on.canvas.useEpicCanvasStore.subscribe(() => {
+      if (!tabOpenFor(on, chatId)) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 /** Opens the row for `chatId` as its tab, the way the Drafts list does. */
 async function openRow(on: Device, chatId: string): Promise<ChatDraft> {
   const row = on.listed().find((r) => r.kind === "chat" && r.chatId === chatId);
   if (row?.kind !== "chat") throw new Error("the row is not listed here");
   if (row.opening === null) throw new Error("the row has no opening to reopen");
+  // Closing the tab kept the draft's custody; only the reopening opens a tab.
+  expect(on.store.useChatDrafts.getState().has(`chat-draft:${chatId}`)).toBe(
+    true,
+  );
+  expect(tabOpenFor(on, chatId)).toBe(false);
+  const reopened = tabOpened(on, chatId);
   on.actions.openOpeningDraftRow(() => Promise.resolve(), {
     accountId: row.accountId,
     chatId: row.chatId,
@@ -129,12 +178,10 @@ async function openRow(on: Device, chatId: string): Promise<ChatDraft> {
     ownerHostId: row.ownerHostId,
     opening: row.opening,
   });
-  let opened: ChatDraft | undefined;
-  await until(() => {
-    opened = on.store.useChatDrafts.getState().get(`chat-draft:${chatId}`);
-    return opened !== undefined;
-  });
-  if (opened === undefined) throw new Error("no tab was opened");
+  await reopened;
+  const opened = on.store.useChatDrafts.getState().get(`chat-draft:${chatId}`);
+  if (opened === undefined)
+    throw new Error("the tab's draft is not in custody");
   await on.mount(opened);
   return opened;
 }
@@ -152,6 +199,7 @@ afterEach(() => {
 describe("a New thread's picks across closing its tab", () => {
   it("are still sent, with their override mask, after the row is reopened from Drafts", async () => {
     const on = await device(computer);
+    await installTabNavigation();
     const draft = await on.press(NEW_THREAD);
     const recorded: Promise<void>[] = [];
     const toolbar = toolbarRecordingInto(on, draft, recorded);

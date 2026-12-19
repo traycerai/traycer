@@ -5,6 +5,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import {
+  canvasAnnotation,
   launchMain,
   openDraftWindow,
   openDraftWindowLateAttach,
@@ -181,58 +182,78 @@ describe("claiming a Send before desktop preferences attach", () => {
 });
 
 describe("a recorded receipt in a window whose composer record is not served yet", () => {
-  it("recovers later typing from a competing tombstone when the restored window is served its composer record", async () => {
-    globalThis.indexedDB = new IDBFactory();
-    const main = await launchMain();
-    main.setSignedIn(USER, `${USER}@test.dev`);
-    // The first window has its record. Its Send is out when a competing
-    // send's delete tombstones the claimed row, which holds newer words.
-    await openDraftWindow(main, "w1");
-    const first = await currentGraph();
-    signIn(first);
-    const draft = await typed(first, THREAD_TARGET, "sent words");
-    const address = bodyAddress(draft);
-    const claimedId = first.composer.readComposerDraftSnapshot(address).draftId;
-    if (claimedId === null) throw new Error("the opening has no draft ID");
-    const { dispatch, started, answer } = held();
-    const sending = sendOf(first, draft, dispatch);
-    await started;
-    editBody(first, draft, "sent words, then newer words");
-    expect(
-      first.composer.applyComposerHostDeleteAtAddress(address, claimedId),
-    ).toBe(true);
-    await main.flush();
-    // The owner signs out before the answer: the receipt is recorded and its
-    // settlement is left pending.
-    first.auth.useAuthStore.getState().setSignedOut();
-    answer({ chatId: draft.chatId, resolution: "created" });
-    await sending;
-    await main.flush();
+  it.each([
+    ["w1", true],
+    ["w2", false],
+  ] as const)(
+    "recovers a competing tombstone after serving composer data in %s",
+    async (windowId, sameWindow) => {
+      globalThis.indexedDB = new IDBFactory();
+      const main = await launchMain();
+      main.setSignedIn(USER, `${USER}@test.dev`);
+      // The first window has its record. Its Send is out when a competing
+      // send's delete tombstones the claimed row, which holds newer words.
+      await openDraftWindow(main, "w1");
+      const first = await currentGraph();
+      signIn(first);
+      const draft = await typed(first, THREAD_TARGET, "sent words");
+      const address = bodyAddress(draft);
+      const claimedId =
+        first.composer.readComposerDraftSnapshot(address).draftId;
+      if (claimedId === null) throw new Error("the opening has no draft ID");
+      const { dispatch, started, answer } = held();
+      const sending = sendOf(first, draft, dispatch);
+      await started;
+      editBody(first, draft, "sent words, then newer words");
+      const capture = canvasAnnotation("later-canvas", null);
+      first.composer.useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(address, capture);
+      expect(
+        first.composer.applyComposerHostDeleteAtAddress(address, claimedId),
+      ).toBe(true);
+      await main.flush();
+      // The owner signs out before the answer: the receipt is recorded and its
+      // settlement is left pending.
+      first.auth.useAuthStore.getState().setSignedOut();
+      answer({ chatId: draft.chatId, resolution: "created" });
+      await sending;
+      await main.flush();
 
-    // The next window has not been served its composer record.
-    const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
-    const next = await currentGraph();
-    signIn(next);
-    const receipt = await stored(next, draft);
-    expect(receipt.pendingBodySettlement).toBeDefined();
-    expect(bodyText(next, draft)).toEqual(EMPTY_BODY);
-    const settled = publication(
-      next,
-      draft,
-      (published) => published.pendingBodySettlement === undefined,
-    );
-    const finishing = next.send.finishRecordedReceipt(receipt);
+      // The next window has not been served its composer record.
+      const late = await openDraftWindowLateAttach(
+        main,
+        windowId,
+        () => undefined,
+      );
+      const next = await currentGraph();
+      signIn(next);
+      const receipt = await stored(next, draft);
+      expect(receipt.pendingBodySettlement).toBeDefined();
+      expect(bodyText(next, draft)).toEqual(EMPTY_BODY);
+      const settled = publication(
+        next,
+        draft,
+        (published) => published.pendingBodySettlement === undefined,
+      );
+      const finishing = next.send.finishRecordedReceipt(receipt);
 
-    // Without the readiness gate, finish has already queued its write ahead
-    // of this read on the same IndexedDB store.
-    expect((await stored(next, draft)).pendingBodySettlement).toBeDefined();
-    await late.attach();
-    await finishing;
-    await settled;
+      // Without the readiness gate, finish has already queued its write ahead
+      // of this read on the same IndexedDB store.
+      expect((await stored(next, draft)).pendingBodySettlement).toBeDefined();
+      await late.attach();
+      await finishing;
+      await settled;
 
-    expect((await stored(next, draft)).pendingBodySettlement).toBeUndefined();
-    expect(bodyText(next, draft)).toEqual(doc("sent words, then newer words"));
-    expect(next.composer.readComposerDraftSnapshot(address).opening).toBeNull();
-    expect(dispatch).toHaveBeenCalledTimes(1);
-  });
+      expect((await stored(next, draft)).pendingBodySettlement).toBeUndefined();
+      expect(bodyText(next, draft)).toEqual(
+        doc("sent words, then newer words"),
+      );
+      expect(next.composer.readComposerDraftSnapshot(address)).toMatchObject({
+        opening: null,
+        browserAnnotations: sameWindow ? [capture] : [],
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    },
+  );
 });

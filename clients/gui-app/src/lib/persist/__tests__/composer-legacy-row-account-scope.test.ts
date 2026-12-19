@@ -332,3 +332,87 @@ it("moves a legacy row's lease and window canvas annotation with it on the claim
     expect(contentAt(reloaded, ADDRESS)).not.toEqual(doc("edited as A"));
   }
 });
+
+const ownedRow = (text: string, draftId: string, accountId: string) =>
+  JSON.stringify({
+    ...(JSON.parse(savedLegacyRow(text, draftId)) as object),
+    accountId,
+  });
+
+type SavedCanvasEntry =
+  | { annotationId: string }[]
+  | { live: { annotationId: string }[] };
+
+const annotationIdsOf = (entry: SavedCanvasEntry) =>
+  Array.isArray(entry) ? entry : entry.live;
+
+/** The annotation ids main's saved record holds for window `windowId`, by the draft key they ride under. */
+async function savedCanvasIds(main: DesktopStateTestMain, windowId: string) {
+  const byKey = (await savedSidecars(main)).canvasByWindow[windowId] ?? {};
+  return Object.fromEntries(
+    Object.entries(byKey).map(([key, value]) => [
+      key,
+      annotationIdsOf(JSON.parse(value) as SavedCanvasEntry).map(
+        (annotation) => annotation.annotationId,
+      ),
+    ]),
+  );
+}
+
+it("keeps a canonical canvas annotation with the account that owns the canonical row when another account's scoped row holds the same address", async () => {
+  const main = await launchMain();
+  const canonical = chatDraftKey(ADDRESS);
+  const scopedA = scopedComposerDraftKey(ACCOUNT_A, canonical);
+  const scopedB = scopedComposerDraftKey(ACCOUNT_B, canonical);
+  await main.service.setItem({
+    requestId: "seed-canonical-owned-and-scoped-rows",
+    id: { key: COMPOSER_KEY, accountId: null },
+    value: {
+      version: 1,
+      state: {
+        drafts: {
+          [canonical]: ownedRow("A canonical row", "draft-a", ACCOUNT_A),
+          [scopedB]: ownedRow("B scoped row", "draft-b", ACCOUNT_B),
+        },
+        pendingSubmittedDraftDeletes: {},
+        canvasByWindow: {
+          w1: { [canonical]: JSON.stringify([canvasAnnotation("c1", null)]) },
+        },
+      },
+    },
+  });
+  await main.flush();
+
+  const asB = await openAs(main, "w1", ACCOUNT_B);
+  expect(contentAt(asB, ADDRESS)).toEqual(doc("B scoped row"));
+  expect(asB.composer.readComposerDraftSnapshot(ADDRESS)).toMatchObject({
+    draftId: "draft-b",
+    browserAnnotations: [],
+  });
+  const afterB = await savedCanvasIds(main, "w1");
+  expect(Object.keys(afterB)).not.toContain(scopedB);
+  expect(Object.values(afterB).flat()).toEqual(["c1"]);
+  expect(
+    Object.keys(afterB).every((key) => key === canonical || key === scopedA),
+  ).toBe(true);
+  const rowsAfterB = (await savedKeys(main)).rows;
+  expect(JSON.parse(rowsAfterB[scopedB] ?? "{}")).toMatchObject({
+    draftId: "draft-b",
+    browserAnnotations: [],
+  });
+
+  const asA = await openAs(main, "w1", ACCOUNT_A);
+  expect(contentAt(asA, ADDRESS)).toEqual(doc("A canonical row"));
+  expect(asA.composer.readComposerDraftSnapshot(ADDRESS)).toMatchObject({
+    draftId: "draft-a",
+    browserAnnotations: [{ annotationId: "c1" }],
+  });
+  const afterA = await savedCanvasIds(main, "w1");
+  expect(Object.keys(afterA)).not.toContain(scopedB);
+  expect(Object.values(afterA).flat()).toEqual(["c1"]);
+  expect(
+    (await savedKeys(main)).keys
+      .filter((key) => key.endsWith(canonical))
+      .sort(),
+  ).toEqual([scopedA, scopedB].sort());
+});

@@ -36,8 +36,12 @@ const quiet = {
   warn: () => undefined,
   error: () => undefined,
 };
-const ADDRESS = { kind: "chat-composer" as const, key: "epic:chat" };
+const CANONICAL_KEY = "epic:chat";
 const ACCOUNT = "account-a";
+const ADDRESS = {
+  kind: "chat-composer" as const,
+  key: scopedComposerDraftKey(ACCOUNT, CANONICAL_KEY),
+};
 const CLAIM: ChatDraftRestoreClaim = {
   accountId: ACCOUNT,
   hostId: "host",
@@ -207,7 +211,11 @@ function restoreRequest(
       editorId: "editor-1",
       sequence: 1,
       clearRevision: 0,
-      row: JSON.stringify({ draftId, content: "restored prompt" }),
+      row: JSON.stringify({
+        draftId,
+        content: "restored prompt",
+        accountId: ACCOUNT,
+      }),
     },
     expected: EMPTY_SLOT,
     ...(claim === null ? {} : { claim }),
@@ -243,10 +251,7 @@ it("finds a transfer receipt on restart without putting back its consumed draft"
     kind: "first-send-transfer",
     id: "transfer-1",
   };
-  const address = {
-    ...ADDRESS,
-    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-  };
+  const address = ADDRESS;
   const lookup = { kind: "read-draft-restore-claim", claim } as const;
   expect(answer(first.store, lookup)).toEqual({
     kind: "draft-restore-unclaimed",
@@ -285,10 +290,7 @@ it("finds a transfer receipt on restart without putting back its consumed draft"
 it("keeps the next slot when an acknowledged ordinary restore was sent before account retirement", async () => {
   const { service, store } = await startProcess();
   const claim = { ...CLAIM, kind: "setup-interruption" } as const;
-  const address = {
-    ...ADDRESS,
-    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-  };
+  const address = ADDRESS;
   const draftId = allocateDraft(store);
   const row = editOf(draftId, "editor-1", 1, "restored prompt");
   const restored = answer(store, {
@@ -343,10 +345,7 @@ it("keeps the next slot when an acknowledged ordinary restore was sent before ac
 it("replays a transfer whose preference write was lost and restores its lease", async () => {
   const first = await startProcess();
   const claim = { ...CLAIM, kind: "first-send-transfer" } as const;
-  const address = {
-    ...ADDRESS,
-    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-  };
+  const address = ADDRESS;
   const draftId = allocateDraft(first.store);
   expect(
     answer(first.store, {
@@ -378,10 +377,7 @@ it("replays a transfer whose preference write was lost and restores its lease", 
 it("replays a transfer skipped during retirement when its owner returns in the same process", async () => {
   const first = await startProcess();
   const claim = { ...CLAIM, kind: "first-send-transfer" } as const;
-  const address = {
-    ...ADDRESS,
-    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-  };
+  const address = ADDRESS;
   const draftId = allocateDraft(first.store);
   const lookup = { kind: "read-draft-restore-claim", claim } as const;
   const acknowledge = { kind: "acknowledge-draft-restore", claim } as const;
@@ -441,10 +437,7 @@ it("replays a transfer skipped during retirement when its owner returns in the s
 it("retains a transfer receipt when acknowledging it fails, then releases it on retry", async () => {
   const { store } = await startProcess();
   const claim = { ...CLAIM, kind: "first-send-transfer" } as const;
-  const address = {
-    ...ADDRESS,
-    key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-  };
+  const address = ADDRESS;
   const draftId = allocateDraft(store);
   expect(
     answer(store, {
@@ -492,10 +485,7 @@ it.each([0, 128, 256])(
       }),
     );
     const draftId = "draft-at-capacity";
-    const address = {
-      ...ADDRESS,
-      key: scopedComposerDraftKey(ACCOUNT, ADDRESS.key),
-    };
+    const address = ADDRESS;
     const restoreReceipts = claims.map((claim, index) => ({
       claim,
       address,
@@ -669,6 +659,87 @@ it("after a restart the saved receipt is still claimed, still owed, and its row 
   });
 });
 
+it.each(["empty", "edited", "consumed"] as const)(
+  "replays an unscoped receipt only into its owner's %s slot",
+  async (slot) => {
+    const first = await startProcess();
+    const draftId = allocateDraft(first.store);
+    const original = editOf(draftId, "editor", 1, "old prompt");
+    let expectedId = draftId;
+    if (slot === "edited") {
+      expect(
+        first.service.admitDraftAuthorEdit(
+          editOf(draftId, "newer", 1, "newer prompt"),
+        ),
+      ).not.toBeNull();
+    }
+    if (slot === "consumed") {
+      const admitted = first.service.admitDraftAuthorEdit(original);
+      if (admitted?.row == null) throw new Error("expected draft");
+      const take = first.service.prepareChatDraftTake({
+        address: ADDRESS,
+        draftId,
+        clearRevision: 0,
+        observedEditId: admitted.editId,
+        row: admitted.row,
+      });
+      if (take === null) throw new Error("expected take");
+      first.service.applyChatDraftTake(take);
+      expectedId = take.freshId;
+    }
+    first.store.dispose();
+    await first.service.flush();
+    fs.writeFile(
+      join(directory, LANDING_SENDS_FILE_NAME),
+      JSON.stringify({
+        formatVersion: 2,
+        generation: 0,
+        body: {
+          chatSends: [],
+          deliveries: [],
+          deliveryRevision: 0,
+          retirements: { entries: {}, sequence: 0, hardCapActive: false },
+          restoreReceipts: [
+            {
+              claim: CLAIM,
+              address: { ...ADDRESS, key: CANONICAL_KEY },
+              draftId,
+              editId: "editor:1",
+              row: JSON.stringify({ draftId, content: "old prompt" }),
+              clearGeneration: 0,
+              acknowledged: false,
+            },
+          ],
+        },
+      }),
+    );
+
+    const { service, store } = await startProcess();
+    expect(
+      answer(store, { kind: "read-draft-restore-claim", claim: CLAIM }),
+    ).toMatchObject({
+      kind: "draft-restore-claimed",
+    });
+    expect(service.currentDraftSlotId(ADDRESS)).toBe(expectedId);
+    const row = service.composerRecoverySource(ADDRESS.key, 0);
+    if (slot === "consumed") {
+      expect(row).toBeNull();
+    } else {
+      expect(row).toEqual(expect.any(String));
+      expect(JSON.parse(row ?? "")).toMatchObject({
+        content: slot === "edited" ? "newer prompt" : "old prompt",
+        accountId: ACCOUNT,
+      });
+    }
+    expect(
+      service.currentDraftSlotId({
+        ...ADDRESS,
+        key: scopedComposerDraftKey("account-b", CANONICAL_KEY),
+      }),
+    ).toBeNull();
+  },
+);
+
 it("an acknowledged receipt whose row the preference file holds is forgotten at restart, so the claim is no longer answered as claimed", async () => {
   const first = await startProcess();
   answer(first.store, restoreRequest(first.store, CLAIM));
@@ -696,7 +767,7 @@ function editOf(
     editorId,
     sequence,
     clearRevision: 0,
-    row: JSON.stringify({ draftId, content }),
+    row: JSON.stringify({ draftId, content, accountId: ACCOUNT }),
   };
 }
 
@@ -737,18 +808,34 @@ function slotOf({ service, store }: Process) {
   return conflict;
 }
 
-it("puts back the latest of two restores of one row over the earlier one after a restart", async () => {
-  const draftId = await restoreRowTwice();
+it.each(["scoped", "legacy"] as const)(
+  "puts back the latest restore over an earlier %s receipt for the same draft",
+  async (earlier) => {
+    const draftId = await restoreRowTwice();
+    if (earlier === "legacy") {
+      const file = join(directory, LANDING_SENDS_FILE_NAME);
+      const envelope: {
+        body: {
+          restoreReceipts: {
+            address: { key: string };
+          }[];
+        };
+      } = JSON.parse(await readFile(file, "utf8"));
+      const first = envelope.body.restoreReceipts[0];
+      if (first === undefined) throw new Error("missing earlier receipt");
+      first.address.key = CANONICAL_KEY;
+      fs.writeFile(file, JSON.stringify(envelope));
+    }
+    const second = await startProcessSeeded((service) => {
+      service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
+    }, true);
 
-  const second = await startProcessSeeded((service) => {
-    service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
-  }, true);
-
-  expect(slotOf(second)).toMatchObject({
-    editId: "editor-1:2",
-    row: expect.stringContaining("second"),
-  });
-});
+    expect(slotOf(second)).toMatchObject({
+      editId: "editor-1:2",
+      row: expect.stringContaining("second"),
+    });
+  },
+);
 
 it("puts back the latest restore of a row again after a restart that stopped before its preference write landed", async () => {
   const draftId = await restoreRowTwice();
@@ -805,7 +892,11 @@ it("keeps a retired account's restore receipts and drops its non-sandbox chat se
     accountId: other,
     edit: {
       ...editOf(draftId, "editor-1", 1, "kept"),
-      address: { kind: "chat-composer", key: "epic:other" },
+      address: {
+        kind: "chat-composer",
+        key: scopedComposerDraftKey(other, "epic:other"),
+      },
+      row: JSON.stringify({ draftId, content: "kept", accountId: other }),
     },
     expected: EMPTY_SLOT,
     claim: otherClaim,

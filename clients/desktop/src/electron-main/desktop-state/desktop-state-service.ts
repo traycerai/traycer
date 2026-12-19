@@ -3995,9 +3995,24 @@ export class DesktopStateService {
     readonly applied: DesktopStateEditOutcome;
     readonly published: DesktopStateRecord | null;
   } {
-    const result: RecordEditResult = unit.blocked
+    const proposed: RecordEditResult = unit.blocked
       ? { kind: "refused", refusal: NEWER_FORMAT_REFUSAL }
       : edit(unit.current.value);
+    // A take or authored edit already holds the exact legacy predecessor.
+    // Keep it intact until the queued installation can move its sidecars.
+    const result: RecordEditResult =
+      proposed.kind === "set" &&
+      unit.route.file === "composer-drafts-by-task" &&
+      [...this.pendingLegacyComposerClaims.values()].some(
+        ({ scopedKey, expected }) =>
+          unownedLegacyComposerRow(proposed.value, scopedKey) !== expected,
+      )
+        ? {
+            kind: "refused",
+            refusal: "draft-claim-pending",
+            draftProjection: true,
+          }
+        : proposed;
     let applied: DesktopStateEditOutcome;
     switch (result.kind) {
       case "set": {

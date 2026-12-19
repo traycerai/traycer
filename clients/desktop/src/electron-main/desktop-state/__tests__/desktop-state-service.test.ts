@@ -1,3 +1,5 @@
+import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import { scopedComposerDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import { createHash } from "node:crypto";
 import {
   mkdtemp,
@@ -1149,6 +1151,77 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(fs.layoutRenames).toBe(1);
+  });
+
+  it("preserves an admitted composer claim over a queued canonical delete", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, SEEN_KEY));
+    const { clock, service } = startWithRoutes(
+      dir,
+      control,
+      DESKTOP_STATE_ROUTES,
+    );
+    await service.load();
+    await scanEmpty(service);
+    const canonical = "epic:chat";
+    const scoped = scopedComposerDraftKey("account-a", canonical);
+    const id = {
+      key: "traycer-gui-app:composer-drafts-by-task",
+      accountId: null,
+    };
+    const legacy = JSON.stringify({
+      draftId: "legacy",
+      content: "legacy prompt",
+    });
+    await service.setItem({
+      requestId: "seed-composer",
+      id,
+      value: { version: 1, state: { drafts: { [canonical]: legacy } } },
+    });
+    await service.setItem({
+      requestId: "hold-seen",
+      id: { ...seenId, key: `traycer-gui-app:${SEEN_KEY}` },
+      value: themeRecord("held"),
+    });
+    clock.advance(100);
+    const held = await hold.wait();
+    const deletion = service.setItem({
+      requestId: "queue-canonical-delete",
+      id,
+      edit: {
+        version: 1,
+        fields: [{ kind: "delete", path: ["drafts", canonical] }],
+      },
+    });
+    const admitted = service.admitDraftAuthorEdit({
+      address: { kind: "chat-composer", key: scoped },
+      editorId: "editor",
+      sequence: 1,
+      draftId: "legacy",
+      row: JSON.stringify({
+        draftId: "legacy",
+        content: "edited prompt",
+        accountId: "account-a",
+      }),
+      legacyComposerRow: legacy,
+      clearRevision: 0,
+    });
+    held.finish(null);
+    expect(admitted?.editId).toBe("editor:1");
+    expect(await deletion).toMatchObject({
+      outcome: "refused",
+      refusal: "draft-claim-pending",
+    });
+    await service.flush();
+    expect(
+      (await readEnvelope(join(dir, "composer-drafts-by-task.json"))).body,
+    ).toMatchObject({
+      state: { drafts: { [scoped]: expect.stringContaining("edited prompt") } },
+    });
+    expect(
+      service.currentDraftSlotId({ kind: "chat-composer", key: canonical }),
+    ).toBeNull();
   });
 
   it("a write after removeItem lands even when an older write was queued", async () => {

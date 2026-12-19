@@ -889,7 +889,8 @@ it("persists an unowned legacy composer row with the scoped take across a store 
     kind: "chat-composer" as const,
     key: scopedComposerDraftKey("account-a", "epic:chat"),
   };
-  await service?.setItem({
+  if (service === null) throw new Error("service missing");
+  await service.setItem({
     requestId: "seed-legacy-composer",
     id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
     value: {
@@ -897,6 +898,9 @@ it("persists an unowned legacy composer row with the scoped take across a store 
       state: { drafts: { "epic:chat": legacyComposerRow } },
     },
   });
+  const composerFile = join(directory, "composer-drafts-by-task.json");
+  await service.flush();
+  const predecessor = await readFile(composerFile, "utf8");
   const tracked = store.call(
     {
       kind: "track-chat-draft-send",
@@ -928,12 +932,23 @@ it("persists an unowned legacy composer row with the scoped take across a store 
   expect(tracked.kind).toBe("chat-draft-send-tracked");
   store.dispose();
 
-  if (service === null) throw new Error("service missing");
+  await service.flush();
+  await writeFile(composerFile, predecessor);
+  const clock = new FakeClock(10_000);
+  service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  });
+  await service.load();
+  expect(service.currentDraftSlotId(address)).toBe("legacy-draft");
   store = new LandingSendStore({
     directory,
     fs: nodeUndeliveredSendsFs,
     ledger: service,
-    clock: new FakeClock(10_000),
+    clock,
     logger: new LinesLogger(),
   });
   store.load();
@@ -942,28 +957,17 @@ it("persists an unowned legacy composer row with the scoped take across a store 
     "w2",
     NO_COPIES,
   ).response;
-  const saved = JSON.parse(
-    await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
-  ) as {
-    body: {
-      chatSends: { drafts: { take: { freshId: string } }[] }[];
-      legacyComposerRows: Record<string, string>;
-    };
-  };
-  const [savedTake] = saved.body.chatSends[0]?.drafts ?? [];
-
   expect(read).toMatchObject({
     kind: "chat-draft-takes",
-    takes: [
-      {
-        messageId: "message-legacy",
-      },
-    ],
+    takes: [{ messageId: "message-legacy" }],
   });
-  expect(savedTake?.take.freshId).toEqual(expect.any(String));
-  expect(saved.body.legacyComposerRows[`take:${savedTake?.take.freshId}`]).toBe(
-    legacyComposerRow,
-  );
+  const successor = service.currentDraftSlotId(address);
+  expect(successor).toEqual(expect.any(String));
+  expect(successor).not.toBe("legacy-draft");
+  await service.flush();
+  expect(
+    service.currentDraftSlotId({ ...address, key: "epic:chat" }),
+  ).toBeNull();
   store.dispose();
 });
 
