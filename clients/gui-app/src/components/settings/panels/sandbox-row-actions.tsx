@@ -179,10 +179,22 @@ function AutomationsLifecycleRowActions(
     teamEnvironmentId:
       configuration.kind === "team" ? summary.environmentId : null,
   });
+  // Another client may start this pod and see it fail again before we
+  // ever see it awake. Only a Retry during this failure owns an alert.
+  const failedPod = summary.state === "failed" ? summary.id : null;
+  const [retriedPod, setRetriedPod] = useState<string | null>(null);
+  if (retriedPod !== null && retriedPod !== failedPod) setRetriedPod(null);
   return (
     <SandboxLifecycleRowActions
       {...props}
-      automationTerminal={automationTerminal}
+      automationTerminal={{
+        ...automationTerminal,
+        retry: () => {
+          automationTerminal.retry();
+          setRetriedPod(failedPod);
+        },
+        failure: retriedPod === null ? null : automationTerminal.failure,
+      }}
     />
   );
 }

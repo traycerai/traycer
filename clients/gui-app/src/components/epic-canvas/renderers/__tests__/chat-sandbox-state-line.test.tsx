@@ -693,6 +693,50 @@ describe("one Retry per failed pod across surfaces", () => {
     expect(alertIn("Settings row")).toBeNull();
   });
 
+  it("retires a Settings lookup error if the same pod starts and fails without reaching awake", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    client.setDefaultOptions({
+      ...client.getDefaultOptions(),
+      queries: { retry: false },
+    });
+    binding.auth.getSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    const view = render(
+      slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
+    );
+    fireEvent.click(retryIn("Settings row"));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't look up this host. Try again.",
+    );
+
+    view.rerender(
+      slotAndSettingsTree({
+        chat: false,
+        settings: { ...FAILED_POD, state: "starting" },
+      }),
+    );
+    expect(screen.getByTestId("sandbox-row-open-terminal")).toBeTruthy();
+    expect(alertIn("Settings row")).toBeNull();
+
+    view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
+    expect(alertIn("Settings row")).toBeNull();
+    expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
+
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    fireEvent.click(retryIn("Settings row"));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+    expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the Settings row's ended Try again hidden after the chat that started the pod unmounts and its attempt is collected", async () => {
     vi.useFakeTimers();
     const binding = mocks.binding;
