@@ -28,10 +28,11 @@ export type ConnectorReturnProvider = z.infer<
 export function isFixedMcpCatalogueId(catalogueId: string): boolean {
   // GitHub tools come from the managed App link even on older fixed-client catalogues.
   if (catalogueId === "github") return false;
-  return CONNECTOR_CATALOGUE.some(
-    (entry) =>
-      entry.id === catalogueId && entry.signIn === "browser_fixed_client",
-  );
+  for (const entry of CONNECTOR_CATALOGUE) {
+    if (entry.id === catalogueId && entry.signIn === "browser_fixed_client")
+      return true;
+  }
+  return false;
 }
 
 export const connectorReturnCapabilitiesSchema = lazySchema(() =>
@@ -344,6 +345,7 @@ function resultSchema(reader: boolean) {
 export const connectorReturnResultSchema = lazySchema(() =>
   resultSchema(false),
 );
+const connectorReturnResultReaderSchema = lazySchema(() => resultSchema(true));
 export type ConnectorReturnResult = z.infer<typeof connectorReturnResultSchema>;
 export const connectorReturnEnvelopeSchema = lazySchema(() =>
   z.strictObject({
@@ -355,7 +357,7 @@ export const connectorReturnEnvelopeSchema = lazySchema(() =>
 );
 export const connectorReturnEnvelopeReaderSchema = lazySchema(() =>
   connectorReturnEnvelopeSchema.strip().extend({
-    result: resultSchema(true).transform((result) => {
+    result: connectorReturnResultReaderSchema.transform((result) => {
       if (result.kind !== "refused") return result;
       const { linkedLogin, accountLogin, ...refusal } = result;
       if (result.code === "github_identity_mismatch" && linkedLogin)
