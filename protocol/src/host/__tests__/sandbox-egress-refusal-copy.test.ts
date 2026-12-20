@@ -85,6 +85,53 @@ describe("sandboxEgressRefusalCopyFor", () => {
     });
   });
 
+  it("tells the user to move a placeholder to a header on placeholder_not_replaced", () => {
+    expect(
+      sandboxEgressRefusalCopyFor("placeholder_not_replaced", FULL_SUBJECT),
+    ).toEqual({
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret PROD_DB in its body or in a message, where it is never replaced, so it was not sent. Put the placeholder in a request header, or in the body only if the secret allows it.",
+      asksForGrant: false,
+    });
+  });
+
+  it("reads as a sentence on placeholder_not_replaced with no secret", () => {
+    expect(
+      sandboxEgressRefusalCopyFor(
+        "placeholder_not_replaced",
+        NO_EGRESS_REFUSAL_SUBJECT,
+      )?.description,
+    ).toBe(
+      "This request had the placeholder for the secret in its body or in a message, where it is never replaced, so it was not sent. Put the placeholder in a request header, or in the body only if the secret allows it.",
+    );
+  });
+
+  it("names an encoded or altered header placeholder on placeholder_not_replaced_in_header", () => {
+    expect(
+      sandboxEgressRefusalCopyFor(
+        "placeholder_not_replaced_in_header",
+        FULL_SUBJECT,
+      ),
+    ).toEqual({
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret PROD_DB in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+      asksForGrant: false,
+    });
+  });
+
+  it("uses the secret fallback on placeholder_not_replaced_in_header with no subject", () => {
+    expect(
+      sandboxEgressRefusalCopyFor(
+        "placeholder_not_replaced_in_header",
+        NO_EGRESS_REFUSAL_SUBJECT,
+      )?.description,
+    ).toBe(
+      "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+    );
+  });
+
   it("returns null for a code this build has no copy for", () => {
     expect(
       sandboxEgressRefusalCopyFor("ssh_flow_unknown", FULL_SUBJECT),
