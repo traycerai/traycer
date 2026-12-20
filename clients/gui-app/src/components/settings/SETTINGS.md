@@ -760,7 +760,10 @@ name, endpoint route and active byte counters inline with wrapping rows.
 - `settings-layout.tsx` Owns the two-column shell for the settings route.
 - `settings-sidebar.tsx` Renders navigation from `settings-sections.ts`.
 - `settings-panel-shell.tsx` Shared width, header, and panel spacing - density-
-  aware (see below).
+  aware (see below). Every page sits in a 1024px (`max-w-5xl`) column; `wide`
+  lets a two-pane page grow to 1536px in the relaxed density only, and only
+  the Hosts page (`hosts/hosts-page-layout.tsx`) passes it, so its detail's
+  tab row fits beside the list on a wide window.
 - `settings-touch-targets.css` Coarse-pointer hit-area rules for the route
   shell (see below).
 - `settings-row-description.ts` The `SettingsRow` description-id context and
