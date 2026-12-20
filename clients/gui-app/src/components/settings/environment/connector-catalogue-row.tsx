@@ -23,7 +23,7 @@ import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { ConnectorMark } from "./connector-mark";
 
 export function ConnectorCatalogueList(props: {
-  readonly loading?: boolean;
+  readonly loading: boolean;
   readonly search: string;
   readonly onSearch: (value: string) => void;
   readonly rows: readonly {

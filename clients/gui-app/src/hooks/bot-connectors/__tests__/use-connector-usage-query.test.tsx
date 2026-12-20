@@ -122,7 +122,7 @@ afterEach(() => {
   signOut();
 });
 
-function mountHook(environmentId: string | null) {
+function mountHook(environmentId: string | null, servicesFetching: boolean) {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={client}>
@@ -130,27 +130,40 @@ function mountHook(environmentId: string | null) {
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
-  return renderHook(() => useConnectorUsageQuery(environmentId), { wrapper });
+  return renderHook(
+    () => useConnectorUsageQuery(environmentId, servicesFetching),
+    { wrapper },
+  );
 }
 
 describe("useConnectorUsageQuery", () => {
   it("returns loading only while an enabled usage read is fetching", async () => {
     const gate = deferred();
     client.gate = gate;
-    const { result } = mountHook(ENVIRONMENT_ID);
+    const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(client.requests).toHaveLength(1));
     expect(result.current).toBe("loading");
 
     gate.resolve();
     await waitFor(() => expect(result.current).toEqual(FIRST_USAGE));
 
-    const disabled = mountHook(null);
+    const disabled = mountHook(null, false);
     expect(disabled.result.current).toBeUndefined();
+    const servicesPending = mountHook(null, true);
+    expect(servicesPending.result.current).toBe("loading");
     expect(client.requests).toHaveLength(1);
   });
 
+  it("does not show loading while the viewer is not ready", () => {
+    signOut();
+    const { result } = mountHook(null, true);
+
+    expect(result.current).toBeUndefined();
+    expect(client.requests).toHaveLength(0);
+  });
+
   it("drops cached task usage when access is lost and ignores a delayed stale answer", async () => {
-    const { result } = mountHook(ENVIRONMENT_ID);
+    const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(result.current).toEqual(FIRST_USAGE));
 
     const gate = deferred();
@@ -180,7 +193,7 @@ describe("useConnectorUsageQuery", () => {
   it("rejects a late usage answer after sign-in access is revoked", async () => {
     const gate = deferred();
     client.gate = gate;
-    const { result } = mountHook(ENVIRONMENT_ID);
+    const { result } = mountHook(ENVIRONMENT_ID, false);
     await waitFor(() => expect(client.requests).toHaveLength(1));
 
     act(() => {

@@ -1118,8 +1118,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usageRead = useConnectorUsageQuery(usageEnvId);
-  const usage = services.isFetching ? "loading" : usageRead;
+  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
   const startNextStep = useCallback(
     (
       step: ConnectorNextStep,
