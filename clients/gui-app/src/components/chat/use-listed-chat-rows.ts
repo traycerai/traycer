@@ -17,21 +17,37 @@ import {
 
 /**
  * The open task's chats as the agent-reference chip matches them, one row per
- * owner and chat: every row the record list serves (`chatRecordRefs`), then
- * each chat of the task's own projection the list does not hold under its
- * owner (a document chat, a pending one, or every chat of a host without the
- * list). A projection chat with no owner joins only when the list holds no
- * row under its id.
+ * owner and chat: every row the record list serves or a read by id brought
+ * (`chatRecordRefs`, the viewer's own once projected), then each chat of the
+ * task's own projection the list does not hold under its owner (a document
+ * chat, a pending one, or every chat of a host without the list). A
+ * projection chat with no owner joins only when the list holds no row under
+ * its id.
  */
 export function listedChatRows(
   refs: Readonly<Record<string, ChatRecordRef>>,
   chatsById: Readonly<Record<string, ChatProjection>>,
   treeRecords: ReadonlyArray<EpicTreeRecord>,
 ): ReadonlyArray<ListedChatRow> {
+  return chatRows(refs, chatsById, treeRecords, false);
+}
+
+/**
+ * {@link listedChatRows}, less, when `leaveOutReadRows`, each row a read by
+ * id wrote and the projection's chat that row holds under its owner.
+ */
+function chatRows(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+  treeRecords: ReadonlyArray<EpicTreeRecord>,
+  leaveOutReadRows: boolean,
+): ReadonlyArray<ListedChatRow> {
   const listedChatIds = new Set<string>();
   const rows: ListedChatRow[] = [];
   for (const ref of Object.values(refs)) {
+    if (!refLanded(ref, chatsById)) continue;
     listedChatIds.add(ref.chatId);
+    if (leaveOutReadRows && ref.readById !== null) continue;
     rows.push({
       record: {
         id: ref.chatId,
@@ -72,6 +88,18 @@ export function listedChatRows(
 }
 
 /**
+ * Whether a reference row counts yet: a row a read by id wrote for the
+ * viewer's own or team's chat counts once the projection holds the chat, as
+ * the task holds it only then, and every other row at once.
+ */
+function refLanded(
+  ref: ChatRecordRef,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+): boolean {
+  return ref.readById !== "projected" || Object.hasOwn(chatsById, ref.chatId);
+}
+
+/**
  * The tile reads the projection's flag, so a chat either the list or the
  * projection states as converting opens from no chip.
  */
@@ -82,12 +110,18 @@ function projectionPendingMove(
   return Object.hasOwn(chatsById, chatId) && chatsById[chatId].pendingMove;
 }
 
+/**
+ * The rows chips are drawn from: {@link listedChatRows} without a chat only a
+ * read by id brought, neither its row nor the projection's copy of it, so
+ * the read a click starts never redraws, and so cancels, the chip it was
+ * made on. The click and its checks read every row ({@link listedChatRowsIn}).
+ */
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   const treeRecords = useEpicArtifactRecords();
   const chatsById = useEpicStore((state) => state.chats.byId);
   const refs = useEpicStore((state) => state.chatRecordRefs.byKey);
   return useMemo(
-    () => listedChatRows(refs, chatsById, treeRecords),
+    () => chatRows(refs, chatsById, treeRecords, true),
     [refs, chatsById, treeRecords],
   );
 }
@@ -194,20 +228,25 @@ export function listedChipStillNamedAt(input: {
   readonly chatId: string;
   readonly ownerUserId: string | null;
 }): boolean {
-  const { state } = input;
-  const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    chats: listedChatRows(
-      state.chatRecordRefs.byKey,
-      state.chats.byId,
-      records,
-    ),
+    chats: listedChatRowsIn(input.state),
   });
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
     resolution.chat.ownerUserId === input.ownerUserId
+  );
+}
+
+/** {@link listedChatRows} of the task as its store stands now. */
+export function listedChatRowsIn(
+  state: OpenEpicState,
+): ReadonlyArray<ListedChatRow> {
+  return listedChatRows(
+    state.chatRecordRefs.byKey,
+    state.chats.byId,
+    chatTreeRecordsOf(state),
   );
 }
 
@@ -240,7 +279,7 @@ export function listedOwnersOf(
 ): ReadonlyArray<ListedOwner> {
   const rows: ListedOwner[] = [];
   for (const ref of Object.values(state.chatRecordRefs.byKey)) {
-    if (ref.chatId !== chatId) continue;
+    if (ref.chatId !== chatId || !refLanded(ref, state.chats.byId)) continue;
     rows.push({
       ownerUserId: ref.ownerUserId,
       hostId: ref.hostId,

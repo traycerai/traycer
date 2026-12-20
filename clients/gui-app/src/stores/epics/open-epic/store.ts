@@ -89,14 +89,17 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  applyChatRecordRefPointReads,
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
+  withoutChatRecordRefPointReads,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "./chat-record-refs";
+import { isChatVisibleToUser } from "./projection-helpers";
 import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
@@ -701,6 +704,12 @@ export interface OpenEpicState {
     generation: number,
   ) => void;
   /**
+   * Withdraws the reference rows reads by id wrote for `ids`, which a newer
+   * read answered names no chat (`absent` or not a chat), leaving out any id
+   * now held. Rows the list wrote stay. Nothing for no such id.
+   */
+  readonly withdrawReadChatRecordRefs: (ids: readonly string[]) => void;
+  /**
    * Deletes this app made and the owning host confirmed, by record identity.
    * Main-thread: recorded where the confirmation is handed to the worker,
    * whose own set of them it cannot read.
@@ -1097,7 +1106,10 @@ export interface OpenEpicState {
    * current visible winner, archived ones included. They do not answer the
    * list, and the worker drops them once the viewer has changed.
    * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
-   * the read left: a row written after it is not replaced.
+   * the read left: a row written after it is not replaced. Each row also
+   * joins {@link OpenEpicState.chatRecordRefs} with its owner, host and public
+   * id, as a reference reads it; the reader passes no row of an id whose
+   * references moved while the read was out.
    */
   applyLookedUpChatRows: (
     records: readonly CompatibleChatRecordSummary[],
@@ -6148,6 +6160,20 @@ export function createOpenEpicStore(
             if (added.length === 0) return;
             set({ absentIds: new Set([...current.absentIds, ...added]) });
           },
+          withdrawReadChatRecordRefs: (ids) => {
+            const current = get();
+            const unheld = ids.filter(
+              (id) => !Object.hasOwn(current.chats.byId, id),
+            );
+            if (unheld.length === 0) return;
+            const chatRecordRefs = withoutChatRecordRefPointReads(
+              current.chatRecordRefs,
+              new Set(unheld),
+            );
+            if (chatRecordRefs !== current.chatRecordRefs) {
+              set({ chatRecordRefs });
+            }
+          },
           confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
           forgetAbsentChatIds: () => {
             set({
@@ -6606,6 +6632,26 @@ export function createOpenEpicStore(
           },
           applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
             if (records.length === 0) return;
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
+            if (viewer === answeredForViewer) {
+              const held = get().chatRecordRefs;
+              const next = applyChatRecordRefPointReads(
+                held,
+                records.map((row) => ({
+                  row,
+                  readById: isChatVisibleToUser(
+                    row.origin,
+                    row.ownerUserId,
+                    viewer,
+                    answeredForViewer,
+                  )
+                    ? "projected"
+                    : "unprojected",
+                })),
+              );
+              if (next !== held) set({ chatRecordRefs: next });
+            }
             runtime.command({
               kind: "apply-looked-up-chat-rows",
               payload: { records, answeredForViewer, issuedAtSeq },

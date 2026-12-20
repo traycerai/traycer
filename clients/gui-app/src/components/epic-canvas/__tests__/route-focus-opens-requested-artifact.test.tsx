@@ -1542,7 +1542,7 @@ describe("route focus opens the requested artifact", () => {
   // provenance the auto-open effect's own commit uses), then a first Back
   // lands on the nearer automatic tile (retiring the request) and a second
   // Back lands on the request's OWN entry (restoring it). The artifact must
-  // open once restored: `lastAutoOpenKey` is the real ref inside the mounted
+  // open once restored: `lastAutoOpenSpend` is the real ref inside the mounted
   // hook, never a stand-in, so this is the one case that can actually tell
   // "restored but the key was already burned on the way to retirement" apart
   // from "restored and genuinely still openable".
@@ -1682,6 +1682,97 @@ describe("route focus opens the requested artifact", () => {
     });
     expect(openArtifactIds(TAB_ID)).toContain(PENDING_ID);
   });
+
+  // A request's placement is spent per visit. Request X opens its tile and
+  // spends its key; the notification for Y then arrives with Y's prepared
+  // nested target, which the nested route applies while the legacy auto-open
+  // stands down and spends nothing. A real observed Back to bare X is a new
+  // visit of the same key, and its stamp lands before the route shows X, so
+  // X's earlier spend is the only thing that could still block it.
+  it.each([
+    [
+      "partial",
+      "focuses the earlier request's open tile",
+      "unarchived",
+      "chat-visit-x",
+    ],
+    [
+      "whole",
+      "leaves the other request's tile focused",
+      "whole",
+      "chat-visit-y",
+    ],
+  ] as const)(
+    "on a %s chat list, a Back to an earlier request after another request's nested target governed the route %s (nested history ON)",
+    async (_name, _outcome, coverage, focusedAfterBack) => {
+      openEpicHandleState.chatListCoverage = coverage;
+      onTestFinished(() => {
+        openEpicHandleState.chatListCoverage = "whole";
+      });
+      persistentHistoryState.controller = {} as PersistentHistoryController;
+      const X_ID = "chat-visit-x";
+      const Y_ID = "chat-visit-y";
+      const X_FOCUSED_AT = 2400;
+      recordsStore.set([
+        record({ id: X_ID, type: "chat", name: "X" }),
+        record({ id: Y_ID, type: "chat", name: "Y" }),
+      ]);
+      useEpicCanvasStore.getState().openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: Y_ID,
+          instanceId: "inst-visit-y",
+          type: "chat",
+          name: "Y",
+          hostId: HOST_ID,
+        }),
+      );
+      const hook = mountHook(
+        baseIntent({ focusArtifactId: X_ID, focusedAt: X_FOCUSED_AT }),
+      );
+      await waitFor(() => {
+        expect(activeArtifactId(TAB_ID)).toBe(X_ID);
+      });
+      expect(openArtifactIds(TAB_ID)).toContain(Y_ID);
+
+      // Y's notification, as production routes it: Y's tile is open, so the
+      // search names the request and that tile as the nested target.
+      const ySearch = routeNotification(
+        { kind: "chat", epicId: EPIC_ID, chatId: Y_ID, hostId: HOST_ID },
+        9_000,
+      );
+      expect(ySearch.focusArtifactId).toBe(Y_ID);
+      const yTarget = committedNestedFocus(ySearch);
+      hook.rerender(routeFocusIntentFromSearch(ySearch));
+      await waitFor(() => {
+        expect(activeArtifactId(TAB_ID)).toBe(Y_ID);
+      });
+
+      const requestHref = `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${X_ID}&focusedAt=${X_FOCUSED_AT}`;
+      const history = createMemoryHistory({
+        initialEntries: [
+          requestHref,
+          `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${Y_ID}&focusedAt=9000&focusPaneId=${yTarget.focusPaneId}&focusTileInstanceId=${yTarget.focusTileInstanceId}`,
+        ],
+        initialIndex: 1,
+      });
+      const unsubscribe = observeNestedFocusTraversals(history);
+      act(() => {
+        history.back();
+      });
+      unsubscribe();
+      hook.rerender(
+        baseIntent({ focusArtifactId: X_ID, focusedAt: X_FOCUSED_AT }),
+      );
+
+      await waitFor(() => {
+        expect(activeArtifactId(TAB_ID)).toBe(focusedAfterBack);
+      });
+      expect(openArtifactIds(TAB_ID)).toEqual(
+        expect.arrayContaining([X_ID, Y_ID]),
+      );
+    },
+  );
 
   // Drives the REAL close hook, which serves a close button and a lifecycle
   // effect alike. A shell exiting by itself commits a close through the same

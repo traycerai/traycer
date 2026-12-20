@@ -27,7 +27,17 @@ export interface ChatRecordRef {
   readonly pendingMove: boolean;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
+  /**
+   * `null` for a row the list wrote. A row a read by id wrote answers clicks
+   * and matches, but no chip is drawn from it: `projected` when the task's
+   * projection takes the chat in as well (the viewer's own, or the viewer's
+   * team's), so the task holds it only once that lands; `unprojected` for
+   * another person's chat, which the projection never holds.
+   */
+  readonly readById: ChatRecordRefReadById | null;
 }
+
+export type ChatRecordRefReadById = "projected" | "unprojected";
 
 export interface ChatRecordRefs {
   readonly byKey: Readonly<Record<string, ChatRecordRef>>;
@@ -62,6 +72,7 @@ function refOf(
   row: ChatRecordRefRow,
   publicIdStated: boolean,
   deltaSeq: number | null,
+  readById: ChatRecordRefReadById | null,
 ): ChatRecordRef {
   return {
     chatId: row.chatId,
@@ -71,6 +82,7 @@ function refOf(
     publicId: publicIdStated ? row.publicId : undefined,
     pendingMove: row.pendingMove,
     deltaSeq,
+    readById,
   };
 }
 
@@ -82,7 +94,8 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.title === b.title &&
     a.publicId === b.publicId &&
     a.pendingMove === b.pendingMove &&
-    a.deltaSeq === b.deltaSeq
+    a.deltaSeq === b.deltaSeq &&
+    a.readById === b.readById
   );
 }
 
@@ -115,7 +128,7 @@ export function chatRecordRefsFromSnapshot(
     if (Object.hasOwn(byKey, key) || Object.hasOwn(removedAt, row.chatId)) {
       continue;
     }
-    byKey[key] = refOf(row, publicIdStated, null);
+    byKey[key] = refOf(row, publicIdStated, null, null);
   }
   const next: ChatRecordRefs = {
     byKey,
@@ -138,9 +151,81 @@ export function applyChatRecordRefUpsert(
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
   return {
-    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq) },
+    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq, null) },
     removedAt: held.removedAt,
     seq,
+    viewerGeneration: held.viewerGeneration,
+  };
+}
+
+/** A row a read by id answered, and whether the task's projection takes it in as well. */
+export interface ChatRecordRefPointRead {
+  readonly row: ChatRecordRefRow;
+  readonly readById: ChatRecordRefReadById;
+}
+
+/**
+ * Rows a read by id answered, each its id's visible winner, written as stream
+ * upserts of their own rows, with their public id when the row states one,
+ * and marked {@link ChatRecordRef.readById}. A row the list wrote keeps its
+ * provenance, so a read never takes a listed chat off the chips. The reader
+ * keeps no row of an id whose entries or removal moved while its read was
+ * out, so none is older than what it replaces. A row already held as
+ * answered changes nothing. A later snapshot that omits such a row drops it,
+ * as it drops any.
+ */
+export function applyChatRecordRefPointReads(
+  held: ChatRecordRefs,
+  reads: Iterable<ChatRecordRefPointRead>,
+): ChatRecordRefs {
+  let byKey: Record<string, ChatRecordRef> | null = null;
+  let seq = held.seq;
+  for (const { row, readById } of reads) {
+    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    const entries = byKey ?? held.byKey;
+    const current = Object.hasOwn(entries, key) ? entries[key] : null;
+    const ref = refOf(
+      row,
+      Object.hasOwn(row, "publicId"),
+      seq + 1,
+      current !== null && current.readById === null ? null : readById,
+    );
+    if (
+      current !== null &&
+      sameRef(current, { ...ref, deltaSeq: current.deltaSeq })
+    ) {
+      continue;
+    }
+    byKey ??= { ...held.byKey };
+    byKey[key] = ref;
+    seq += 1;
+  }
+  if (byKey === null) return held;
+  return {
+    byKey,
+    removedAt: held.removedAt,
+    seq,
+    viewerGeneration: held.viewerGeneration,
+  };
+}
+
+/**
+ * `chatIds` a read by id answered have no chat to show: the rows earlier
+ * reads wrote for them are withdrawn, as the newer answer says. Rows the list
+ * wrote stay. Identity-preserving when there are none.
+ */
+export function withoutChatRecordRefPointReads(
+  held: ChatRecordRefs,
+  chatIds: ReadonlySet<string>,
+): ChatRecordRefs {
+  const kept = Object.entries(held.byKey).filter(
+    ([, ref]) => ref.readById === null || !chatIds.has(ref.chatId),
+  );
+  if (kept.length === Object.keys(held.byKey).length) return held;
+  return {
+    byKey: Object.fromEntries(kept),
+    removedAt: held.removedAt,
+    seq: held.seq,
     viewerGeneration: held.viewerGeneration,
   };
 }

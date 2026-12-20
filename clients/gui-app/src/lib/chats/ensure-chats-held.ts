@@ -23,7 +23,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import type {
   ChatRecordRef,
   ChatRecordRefs,
@@ -190,6 +193,11 @@ interface ChatLookupReader {
   >;
   inFlight: InFlightRead | null;
   pumpScheduled: boolean;
+  /**
+   * Told when a read finds an id names no chat, fails, or cannot be sent:
+   * verdicts the store does not hold.
+   */
+  readonly verdictListeners: Set<() => void>;
 }
 
 const readersByStore = new WeakMap<StoreApi<OpenEpicState>, ChatLookupReader>();
@@ -210,6 +218,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     refsIndexes: new WeakMap(),
     inFlight: null,
     pumpScheduled: false,
+    verdictListeners: new Set(),
   };
   store.subscribe((state, previous) => {
     noteMoved(reader, state, previous);
@@ -489,6 +498,146 @@ export function ensureChatAncestorsHeld(
 }
 
 /**
+ * What the task knows of a chat id a reader may not hold: `held`, a row of it
+ * is held or listed; `gone`, with no chat of the id to show (under `whole`
+ * the answered list does not hold it, otherwise an `absent` answer or a
+ * retraction); `notChat`, a read found the id names no chat, such as a
+ * terminal agent, which is neither absence nor removal; `failed`, its read
+ * failed or the host cannot read by id, until the list next answers or the
+ * host changes; or `unknown` until the list or a read says.
+ */
+export type ChatLookupVerdict =
+  | "held"
+  | "gone"
+  | "notChat"
+  | "failed"
+  | "unknown";
+
+export function chatLookupVerdict(
+  store: StoreApi<OpenEpicState>,
+  chatId: string,
+): ChatLookupVerdict {
+  const state = store.getState();
+  if (Object.hasOwn(state.chats.byId, chatId)) return "held";
+  if (state.chatListCoverage === "whole") {
+    return state.chatRecordListAuthoritative ? "gone" : "unknown";
+  }
+  // A listed row is held, and so is another person's row a read answered,
+  // which the projection never takes in; the viewer's own row a read
+  // answered is held once the projection has it.
+  const reader = readerOf(store);
+  const refs =
+    refsIndexOf(reader, state.chatRecordRefs.byKey).get(chatId) ?? [];
+  if (refs.some(([, ref]) => ref.readById !== "projected")) return "held";
+  if (
+    state.absentIds.has(chatId) ||
+    Object.hasOwn(state.chatRetractions, chatId)
+  ) {
+    return "gone";
+  }
+  const settlement = reader.settled.get(chatId);
+  if (
+    settlement === undefined ||
+    !settlementHolds(reader, settlement, state, chatId)
+  ) {
+    return "unknown";
+  }
+  switch (settlement.kind) {
+    case "notChat":
+      return "notChat";
+    case "failed":
+    case "refused":
+      return "failed";
+    case "row":
+      return "unknown";
+  }
+}
+
+/**
+ * {@link chatLookupVerdict} of a chat a request names on `boundHostId`, when
+ * it names one. A retraction names a bare id from one host's stream, so while
+ * the task lists only unarchived chats it settles nothing for a named host:
+ * only an `absent` answer makes such a chat `gone`, and it is `unknown` until
+ * a read says.
+ */
+export function chatLookupVerdictOnHost(
+  store: StoreApi<OpenEpicState>,
+  chatId: string,
+  boundHostId: string | null,
+): ChatLookupVerdict {
+  const verdict = chatLookupVerdict(store, chatId);
+  const state = store.getState();
+  if (
+    boundHostId === null ||
+    verdict !== "gone" ||
+    state.chatListCoverage === "whole"
+  ) {
+    return verdict;
+  }
+  return state.absentIds.has(chatId) ? "gone" : "unknown";
+}
+
+/**
+ * The most a click or a request waits for a read by id it needs, counted from
+ * when it asks. Past it, it acts as on a read that failed: it opens nothing.
+ */
+export const CHAT_READ_WAIT_MS = 5_000;
+
+/**
+ * Reads `chatId` by id in `store`'s task, asking again as the store moves,
+ * and resolves with {@link chatLookupVerdict} once it is no longer `unknown`,
+ * every chat is listed, or `decidable` holds (the caller no longer needs the
+ * read); `null` when `signal` aborts first. A failed read ends the wait: it
+ * is not asked again here. No time limit of its own; `signal` bounds it.
+ */
+export function whenChatLookupSettles(
+  store: StoreApi<OpenEpicState>,
+  chatId: string,
+  decidable: () => boolean,
+  signal: AbortSignal,
+): Promise<ChatLookupVerdict | null> {
+  return new Promise((resolve) => {
+    const unsubscribes: Array<() => void> = [];
+    let ended = false;
+    const check = (): void => {
+      if (ended) return;
+      let answer: ChatLookupVerdict | null = null;
+      if (!signal.aborted) {
+        const done =
+          store.getState().chatListCoverage === "whole" || decidable();
+        if (!done) ensureChatsHeld(store, [chatId]);
+        answer = chatLookupVerdict(store, chatId);
+        if (!done && answer === "unknown") return;
+      }
+      ended = true;
+      for (const unsubscribe of unsubscribes) unsubscribe();
+      signal.removeEventListener("abort", check);
+      resolve(answer);
+    };
+    unsubscribes.push(
+      subscribeChatLookupVerdicts(store, check),
+      subscribeViewerGeneration(check),
+    );
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
+/** Calls `listener` whenever {@link chatLookupVerdict} may answer anew. */
+export function subscribeChatLookupVerdicts(
+  store: StoreApi<OpenEpicState>,
+  listener: () => void,
+): () => void {
+  const reader = readerOf(store);
+  reader.verdictListeners.add(listener);
+  const unsubscribe = store.subscribe(listener);
+  return () => {
+    reader.verdictListeners.delete(listener);
+    unsubscribe();
+  };
+}
+
+/**
  * Starts the reader's asks afresh once the viewer or the list's epoch has
  * changed: the ids queued, asked for and found under the last are dropped,
  * and a read still out under it is cancelled rather than waited on, so an
@@ -730,8 +879,20 @@ function pump(reader: ChatLookupReader): void {
   const served = servesLookups(readiness);
   // Not negotiated yet: the mount asks again once it is.
   if (served === null) return;
+  // A host that cannot read by id refuses each id for good, as a lasting
+  // failure would, so nothing waits on a read that never leaves.
   if (!served) {
+    const refused: Settlement = {
+      kind: "refused",
+      authority: authorityOf(state),
+      sender: senderKeyOf(reader),
+    };
+    const waiting = [...reader.queued];
     reader.queued.clear();
+    for (const id of waiting) {
+      if (needsLookup(reader, state, id)) reader.settled.set(id, refused);
+    }
+    tellVerdicts(reader);
     return;
   }
   // Each queued id again, as the task stands now: one held or settled since
@@ -926,18 +1087,21 @@ function settle(
     reader.walkDemand.delete(row.chatId);
   }
   state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
-  state.recordAbsentChatIds(
-    answer.absent.filter((id) => !unknown.has(id)),
-    sent.absentIdsGeneration,
-  );
-  for (const id of answer.notChat ?? []) {
-    if (unknown.has(id)) continue;
+  const absent = answer.absent.filter((id) => !unknown.has(id));
+  state.recordAbsentChatIds(absent, sent.absentIdsGeneration);
+  const notChat = (answer.notChat ?? []).filter((id) => !unknown.has(id));
+  // A newer answer that an id names no chat withdraws the rows earlier
+  // reads wrote for it, before its evidence is taken.
+  state.withdrawReadChatRecordRefs([...absent, ...notChat]);
+  const answered = reader.store.getState();
+  for (const id of notChat) {
     reader.settled.set(id, {
       kind: "notChat",
-      evidence: notChatEvidence(reader, state, id),
+      evidence: notChatEvidence(reader, answered, id),
     });
     reader.walkDemand.delete(id);
   }
+  if (notChat.length > 0) tellVerdicts(reader);
   walkParents(reader, rows);
   requeue(
     reader,
@@ -1037,6 +1201,11 @@ function markUnanswered(
     reader,
     unknown.filter((id) => sent.askedAgain.has(id)),
   );
+  tellVerdicts(reader);
+}
+
+function tellVerdicts(reader: ChatLookupReader): void {
+  for (const listener of [...reader.verdictListeners]) listener();
 }
 
 /**

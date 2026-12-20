@@ -87,6 +87,7 @@ import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
 import {
   listedAgentMatch,
+  listedRefusesNewOpen,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import {
@@ -186,6 +187,8 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { useRequestChatRead } from "@/hooks/chats/use-read-chats-by-id";
+import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -397,6 +400,7 @@ export function useEpicRouteSynchronization(
     agentTarget,
     agentAnswer,
     requestedArtifactId: routeRequestedArtifactId,
+    routeRequestId,
     requestKeyId,
     activeSatisfiesRequest,
     asking: agentRequestAsking,
@@ -470,13 +474,20 @@ export function useEpicRouteSynchronization(
     nestedRouteTarget === null ||
     (nestedRouteTargetApplied && activeSatisfiesRequest);
 
+  const chatRemovalFacts = useStore(
+    handle.store,
+    useShallow(selectChatRemovalFacts),
+  );
+  const partialChatList = chatRemovalFacts.chatListCoverage === "unarchived";
   // A pending artifact-focus request and whether the person has since retired
   // it. See `markExplicitNestedFocusIntent` for why the signal is a stamp taken
   // at the navigation boundary rather than anything read off the canvas.
+  // In a partial list, a changing answer must leave the URL's visit intact.
+  const visitRequestId = partialChatList ? routeRequestId : requestKeyId;
   const focusRequestKey =
-    requestKeyId === undefined
+    visitRequestId === undefined
       ? null
-      : `${epicId}|${requestKeyId}|${focusedAt ?? ""}`;
+      : `${epicId}|${visitRequestId}|${focusedAt ?? ""}`;
   // Subscribed rather than read imperatively, because one gesture this has to
   // catch moves nothing else: re-selecting the already-focused tile leaves the
   // canvas byte-identical, so a consumer watching canvas state would never
@@ -527,10 +538,31 @@ export function useEpicRouteSynchronization(
   } = readFocusRequestState(focusRequestBaseline, focusRequestKey, {
     lastIntentSeq,
     lastReturnSeq,
+    requestLive: requestKeyId !== undefined,
   });
 
-  // The bare id or the public id's answer, less an optional request the
-  // answered list does not hold. A public-id request is never optional.
+  // While the task lists only its unarchived chats, a requested id its answered
+  // list does not hold may name an archived chat: it is read by id, once per
+  // visit (the request, or a return to its own entry: `focusReadVisitKey`),
+  // and an optional request waits for that read to settle.
+  const focusLookupId = useStore(handle.store, (state) =>
+    routeRequestedArtifactId === undefined ||
+    focusRequestRetired ||
+    state.chatListCoverage === "whole" ||
+    !state.chatRecordListAuthoritative ||
+    Object.hasOwn(state.chats.byId, routeRequestedArtifactId) ||
+    Object.hasOwn(state.artifacts.byId, routeRequestedArtifactId)
+      ? null
+      : routeRequestedArtifactId,
+  );
+  const focusRead = useRequestChatRead(
+    handle.store,
+    focusReadVisitKey(focusRequestKey, focusRequestRestored, lastReturnSeq),
+    focusLookupId,
+    boundHostOfRequest(epicId, routeRequestedArtifactId, focusedAt),
+  );
+  // The bare id or the public id's answer, less an optional request the task
+  // has no chat for. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({
     epicId,
     focusArtifactId: routeRequestedArtifactId,
@@ -538,6 +570,8 @@ export function useEpicRouteSynchronization(
     requestRetired: focusRequestRetired,
     chatRecordsAnswered: chatRecordListAuthoritative,
     records,
+    lookupId: focusLookupId,
+    lookup: focusRead,
   });
   const requestedBoundHostId = boundHostOfRequest(
     epicId,
@@ -762,7 +796,7 @@ export function useEpicRouteSynchronization(
     records,
   ]);
 
-  const lastAutoOpenKey = useRef<string | null>(null);
+  const lastAutoOpenSpend = useRef<AutoOpenSpend>(UNSPENT_AUTO_OPEN);
   /** The most recent return this effect has already released a key for. */
   const honouredReturnSeq = useRef(0);
   const agentRequest = useMemo(
@@ -793,6 +827,9 @@ export function useEpicRouteSynchronization(
     const autoOpenRequestId =
       agentAnswer === null ? routeRequestedArtifactId : requestKeyId;
     const key = `${epicId}|${autoOpenRequestId ?? ""}|${focusedAt ?? ""}`;
+    const spendKey = (): void => {
+      lastAutoOpenSpend.current = { key, visit: focusRequestBaseline };
+    };
     const hasExplicitFocus = requestedArtifactId !== undefined;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
@@ -802,22 +839,20 @@ export function useEpicRouteSynchronization(
     // reopen the artifact endlessly.
     if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
       honouredReturnSeq.current = lastReturnSeq;
-      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
+      if (lastAutoOpenSpend.current.key === key) {
+        lastAutoOpenSpend.current = UNSPENT_AUTO_OPEN;
+      }
       setAgentFocusRequestApplied(agentRequest, false);
     }
     const gate = gateLegacyAutoOpen({
       hasExplicitFocus,
       canvasHoldsTiles,
-      keyAlreadySpent: lastAutoOpenKey.current === key,
-      anyKeySpent: lastAutoOpenKey.current !== null,
+      partialChatList,
+      key,
+      visit: focusRequestBaseline,
+      spent: lastAutoOpenSpend.current,
     });
-    if (
-      autoOpenGateStops(gate, () => {
-        lastAutoOpenKey.current = key;
-      })
-    ) {
-      return;
-    }
+    if (autoOpenGateStops(gate, spendKey)) return;
 
     // A task with no saved layout opens one tab per bot chat, before the
     // single-target opener, so the two cannot both fire. `true` means this
@@ -833,9 +868,7 @@ export function useEpicRouteSynchronization(
         tabId,
         handle,
         session: { epicId, sessionHostId, servingWitnessPresent },
-        spendKey: () => {
-          lastAutoOpenKey.current = key;
-        },
+        spendKey,
       })
     ) {
       return;
@@ -884,7 +917,7 @@ export function useEpicRouteSynchronization(
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
-      lastAutoOpenKey.current = key;
+      spendKey();
       return;
     }
     if (target === null) {
@@ -894,7 +927,7 @@ export function useEpicRouteSynchronization(
       // created on another device moments before the click - and it arrives on
       // this effect's own `records` dependency, so the next run resolves it.
       // Spending the key here would drop the request for good: every later run
-      // returns at `lastAutoOpenKey.current === key`.
+      // stops at the spent key for this visit.
       //
       // Nothing is retried on a schedule: there is no timer and no poll, only
       // the re-evaluation this effect already did. A request naming a record
@@ -911,7 +944,7 @@ export function useEpicRouteSynchronization(
           landingChatsAnswered,
         })
       ) {
-        lastAutoOpenKey.current = key;
+        spendKey();
       }
       return;
     }
@@ -964,7 +997,7 @@ export function useEpicRouteSynchronization(
       alreadyActive,
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
       spend: (applied) => {
-        lastAutoOpenKey.current = key;
+        spendKey();
         if (applied) setAgentFocusRequestApplied(agentRequest, true);
       },
       open: (authorizedIntent) =>
@@ -1039,10 +1072,12 @@ export function useEpicRouteSynchronization(
     tabId,
     nestedFocusEnabled,
     nestedRouteTarget,
+    focusRequestBaseline,
     focusRequestRetired,
     focusRequestRestored,
     lastReturnSeq,
     focusRequestOutrunsNestedRoute,
+    partialChatList,
     landingAwaitsFirstRecords,
     chatRecordListAuthoritative,
     chatRecordListFailed,
@@ -1107,10 +1142,6 @@ export function useEpicRouteSynchronization(
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
-  );
-  const chatRemovalFacts = useStore(
-    handle.store,
-    useShallow(selectChatRemovalFacts),
   );
   // Under `unarchived` coverage an open confirmed later can name the owner a
   // held own delete matches, so while one is held a change to the held opens
@@ -1632,7 +1663,7 @@ function useCanvasAwaitsLanding(
  *
  * Extracted from the effect because it is the one part of that decision which
  * is pure bookkeeping over the key - a LANDING fires once per epic and an
- * explicit REQUEST once per key - and reading it as four flags here keeps the
+ * explicit REQUEST once per visit under partial coverage - and keeps the
  * effect itself about what to open.
  */
 type LegacyAutoOpenGate = "skip" | "spend-key" | "resolve";
@@ -1653,25 +1684,40 @@ function autoOpenGateStops(
 function gateLegacyAutoOpen(args: {
   readonly hasExplicitFocus: boolean;
   readonly canvasHoldsTiles: boolean;
-  readonly keyAlreadySpent: boolean;
-  readonly anyKeySpent: boolean;
+  readonly partialChatList: boolean;
+  readonly key: string;
+  readonly visit: FocusRequestBaseline | null;
+  readonly spent: AutoOpenSpend;
 }): LegacyAutoOpenGate {
-  const { hasExplicitFocus, canvasHoldsTiles, keyAlreadySpent, anyKeySpent } =
-    args;
+  const {
+    hasExplicitFocus,
+    canvasHoldsTiles,
+    partialChatList,
+    key,
+    visit,
+    spent,
+  } = args;
   if (hasExplicitFocus) {
-    return keyAlreadySpent ? "skip" : "resolve";
+    // A nested target can handle an intervening visit without spending its key.
+    return spent.key === key && (!partialChatList || spent.visit === visit)
+      ? "skip"
+      : "resolve";
   }
   // A canvas with tiles already shows what the person left open, so a landing
   // records its key and chooses nothing. Empty seeded panes are still openers.
   if (canvasHoldsTiles) return "spend-key";
-  return anyKeySpent ? "skip" : "resolve";
+  return spent.key === null ? "resolve" : "skip";
 }
 
 /**
  * The artifact the route still asks for. An optional request whose record the
  * answered chat list does not hold, on the host the request names when it
- * names one, is over, and the tab lands as it would have without it. One the
- * person has retired stays a request, so it spends its key.
+ * names one, is over, and the tab lands as it would have without it; while
+ * the list holds only unarchived chats, only once its visit's one read by id
+ * (`lookup`, `null` while out; `lookupId` while it is still wanted) has
+ * settled without bringing the chat, and until then it waits. That visit
+ * stays over even if the chat lands later. One the person has retired stays
+ * a request, so it spends its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -1683,6 +1729,8 @@ function awaitedFocusArtifactId(args: {
     readonly id: string;
     readonly hostId: string;
   }>;
+  readonly lookupId: string | null;
+  readonly lookup: ChatLookupVerdict | null;
 }): string | undefined {
   const { focusArtifactId } = args;
   if (focusArtifactId === undefined) return undefined;
@@ -1693,12 +1741,31 @@ function awaitedFocusArtifactId(args: {
     focusedAt: args.focusedAt,
   });
   if (mark === null) return focusArtifactId;
+  // The visit's read ended without the chat: a row that read brings later
+  // does not revive the request, also while the landing cannot act yet.
+  if (args.lookup !== null && args.lookup !== "held") return undefined;
   const held = args.records.some(
     (record) =>
       record.id === focusArtifactId &&
       (mark.boundHostId === null || record.hostId === mark.boundHostId),
   );
-  return held ? focusArtifactId : undefined;
+  const readOut = args.lookupId !== null && args.lookup === null;
+  return held || readOut ? focusArtifactId : undefined;
+}
+
+/**
+ * The visit a route request's read by id belongs to: the request itself, and,
+ * once the person has come back to its own entry, that return, which is owed
+ * a read of its own rather than the answer of the visit it returns to.
+ */
+function focusReadVisitKey(
+  requestKey: string | null,
+  restored: boolean,
+  lastReturnSeq: number,
+): string | null {
+  return requestKey === null || !restored
+    ? requestKey
+    : `${requestKey}|${String(lastReturnSeq)}`;
 }
 
 /**
@@ -1863,6 +1930,13 @@ function nullResolveSpendsKey(args: {
   );
 }
 
+interface AutoOpenSpend {
+  readonly key: string | null;
+  readonly visit: FocusRequestBaseline | null;
+}
+
+const UNSPENT_AUTO_OPEN: AutoOpenSpend = { key: null, visit: null };
+
 interface FocusRequestBaseline {
   readonly key: string;
   readonly lastIntentSeq: number;
@@ -1893,7 +1967,7 @@ interface FocusRequestState {
    *
    * Needed because retirement is otherwise permanent for the life of the key,
    * in two reinforcing ways: the baseline it is measured against is never
-   * recut, and {@link lastAutoOpenKey} is SPENT on retirement so a late record
+   * recut, and the visit's placement key is SPENT on retirement so a late record
    * cannot revive it. Together those mean a person who asks for an artifact,
    * has tiles open automatically over it, and presses Back twice to get back to
    * it would find their own first Back had cancelled it for good.
@@ -1939,23 +2013,30 @@ interface FocusRequestState {
 function readFocusRequestState(
   baseline: FocusRequestBaseline | null,
   key: string | null,
-  signals: { readonly lastIntentSeq: number; readonly lastReturnSeq: number },
+  signals: {
+    readonly lastIntentSeq: number;
+    readonly lastReturnSeq: number;
+    readonly requestLive: boolean;
+  },
 ): FocusRequestState {
   if (baseline === null || baseline.key !== key) {
     return { retired: false, restored: false, outranksNestedRoute: false };
   }
-  const { lastIntentSeq, lastReturnSeq } = signals;
+  const { lastIntentSeq, lastReturnSeq, requestLive } = signals;
   // Newer than the baseline AND newer than the other signal: the first asks
   // whether it happened during this request's wait, the second which of the two
   // happened last.
   const retired =
     lastIntentSeq > baseline.lastIntentSeq && lastIntentSeq > lastReturnSeq;
   const restored =
-    lastReturnSeq > baseline.lastReturnSeq && lastReturnSeq > lastIntentSeq;
+    requestLive &&
+    lastReturnSeq > baseline.lastReturnSeq &&
+    lastReturnSeq > lastIntentSeq;
   return {
     retired,
     restored,
-    outranksNestedRoute: !baseline.nestedTargetPresent && !retired,
+    outranksNestedRoute:
+      requestLive && !baseline.nestedTargetPresent && !retired,
   };
 }
 
@@ -2127,7 +2208,8 @@ function installAnswerExpectation(
   if (answer.expected === null) {
     return checkRouteFocusReuse(address, answer, intent, readListed);
   }
-  if (readListed(answer) === "collides") return CHAT_OPEN_EXPECTATION_REFUSED;
+  if (listedRefusesNewOpen(readListed(answer)))
+    return CHAT_OPEN_EXPECTATION_REFUSED;
   return (
     deferOccupiedChatOpenExpectation(
       address,
@@ -2268,7 +2350,7 @@ function withRoutePlacementAuthority(
         const listed = readListed(answer);
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
-        if (placement.kind === "created") return listed !== "collides";
+        if (placement.kind === "created") return !listedRefusesNewOpen(listed);
         const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&

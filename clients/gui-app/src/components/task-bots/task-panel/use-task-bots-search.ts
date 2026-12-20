@@ -1,4 +1,5 @@
 import { use, useMemo } from "react";
+import { shallow } from "zustand/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageMatch,
@@ -18,6 +19,9 @@ import type {
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useReadChatsById } from "@/hooks/chats/use-read-chats-by-id";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -122,6 +126,14 @@ export function useTaskBotsSearch(input: {
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
   const ownMatches = readyMatches(ownWords.status);
+  // A hit in a chat the task does not hold, such as one in an archived
+  // thread, is read by id, and draws once held, as a held chat's hit does.
+  const unheldHitIds = useStableValue(
+    unheldHitChatIds(ownMatches, chatsSlice.byId),
+    shallow,
+  );
+  const { store } = useOpenEpicHandle();
+  useReadChatsById(store, unheldHitIds);
   // What the task holds, read once for every keystroke over it.
   const index = useMemo(
     () =>
@@ -174,6 +186,18 @@ function readyMatches(
   status: ChatSearchMessageHitsStatus,
 ): ReadonlyArray<ChatSearchMessageMatch> {
   return status.kind === "ready" ? status.messages : NO_MESSAGES;
+}
+
+/** The chats of `matches` the task does not hold, each once, in hit order. */
+function unheldHitChatIds(
+  matches: ReadonlyArray<ChatSearchMessageMatch>,
+  held: ChatsSlice["byId"],
+): string[] {
+  const ids = new Set<string>();
+  for (const match of matches) {
+    if (!Object.hasOwn(held, match.chatId)) ids.add(match.chatId);
+  }
+  return [...ids];
 }
 
 function expansionBaseOf(

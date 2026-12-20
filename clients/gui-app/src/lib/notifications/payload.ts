@@ -44,6 +44,13 @@ import {
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { StoreApi } from "zustand";
+import {
+  chatLookupVerdict,
+  chatLookupVerdictOnHost,
+  type ChatLookupVerdict,
+} from "@/lib/chats/ensure-chats-held";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
@@ -1019,20 +1026,45 @@ function routeTerminalNotification(
 
 /**
  * The content a terminal row asks its landing to open. A row recorded for a
- * terminal agent names the chat it became by the same id. Until the epic's
- * chat list has answered, a missing row says nothing about that id, so the
- * landing asks for it and waits; once it has, an absent chat is not asked for.
+ * terminal agent names the chat it became by the same id. Until the epic says
+ * there is no chat of that id, the landing asks for it and waits: a missing
+ * row says nothing before its chat list has answered, nor, while it lists
+ * only unarchived chats, before a read by id finds none.
  */
 function convertedChatFocus(
   payload: TerminalNotificationPayload,
 ): string | undefined {
   const session = getOpenEpicRegistry().peek(payload.epicId);
   if (session === null) return payload.terminalId;
-  const { chats, chatRecordListAuthoritative } = session.store.getState();
-  return !chatRecordListAuthoritative ||
-    Object.hasOwn(chats.byId, payload.terminalId)
-    ? payload.terminalId
-    : undefined;
+  return noChatOf(chatLookupVerdict(session.store, payload.terminalId))
+    ? undefined
+    : payload.terminalId;
+}
+
+/** Whether the epic knows it has no chat of the id it was asked about. */
+function noChatOf(verdict: ChatLookupVerdict): boolean {
+  return verdict === "gone" || verdict === "notChat";
+}
+
+/**
+ * Whether the task has yet to say there is no chat of `chatId` on the host a
+ * notification names, where it holds none: until its chat list answers, and,
+ * while that list holds only unarchived chats, until it knows it has no chat
+ * of the id. A chat of the id held on another host says nothing of that host,
+ * and nor, for a notification bound to a host, does a retraction, which
+ * names a bare id from one host's stream.
+ */
+function convertedChatUnsettled(
+  store: StoreApi<OpenEpicState>,
+  chatId: string,
+  boundHostId: string | null,
+): boolean {
+  const state = store.getState();
+  if (!state.chatRecordListAuthoritative) return true;
+  return (
+    state.chatListCoverage !== "whole" &&
+    !noChatOf(chatLookupVerdictOnHost(store, chatId, boundHostId))
+  );
 }
 
 interface ChatNotificationRouteContext {
@@ -1124,10 +1156,10 @@ function routeChatNotification(
  * - the chat, when the open task's chat list holds the id on that host: the
  *   chat route, with no probe for a same-id terminal tile, which is stale;
  * - else its terminal tile open on that host, focused;
- * - else the source task, opened explicitly. A conversion the chat list has
- *   not answered yet is asked for as an optional focus bound to that host, as
- *   a terminal row's is ({@link convertedChatFocus}), and lands on the task if
- *   no such chat appears there.
+ * - else the source task, opened explicitly. A conversion the task has not
+ *   yet said it has no chat for is asked for as an optional focus bound to
+ *   that host, as a terminal row's is ({@link convertedChatFocus}), and lands
+ *   on the task if no such chat appears there.
  *
  * Never a chat tile for an id no chat holds: a closed terminal, or one on
  * another device, is not a chat. The task fallback is hostless, so it reports
@@ -1165,7 +1197,8 @@ function routeTerminalAgentNotification(
     return true;
   }
   const focusArtifactId =
-    chatList === null || !chatList.chatRecordListAuthoritative
+    session === null ||
+    convertedChatUnsettled(session.store, agentId, context.targetHostId)
       ? agentId
       : undefined;
   if (focusArtifactId !== undefined) {

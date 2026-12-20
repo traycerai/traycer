@@ -13,6 +13,7 @@ import {
   decideAgentChipClick,
   decideOfflineAgentChipClick,
   listedAgentMatch,
+  listedRefusesNewOpen,
   sameAgentAddress,
   type AgentChipSource,
   type AgentOpenVerdict,
@@ -27,7 +28,10 @@ import {
   listedRefRow,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -486,6 +490,39 @@ describe("decideAgentOpen when the task's list collides with the agent", () => {
   });
 });
 
+describe("decideAgentOpen when the task has not said what holds the agent's chat id", () => {
+  it("is not checked whatever the public id, source or open tile", () => {
+    for (const source of ["list", "host"] as const) {
+      for (const publicId of ["agt-public-1", null]) {
+        for (const tileOpen of [true, false]) {
+          expect(
+            decideAgentOpen({
+              source,
+              legacyWinner: true,
+              agent: agent({ publicId }),
+              openTask: openTask("pending", tileOpen),
+              servingChatSubscribeVersion: null,
+            }),
+          ).toEqual({ kind: "not-checked" });
+        }
+      }
+    }
+  });
+});
+
+describe("listedRefusesNewOpen", () => {
+  it("refuses a new tile for a collision and for a chat id the task has not answered", () => {
+    expect(listedRefusesNewOpen("collides")).toBe(true);
+    expect(listedRefusesNewOpen("pending")).toBe(true);
+  });
+
+  it("allows one where the task lists nothing, the same agent, or the agent under another public id", () => {
+    expect(listedRefusesNewOpen("absent")).toBe(false);
+    expect(listedRefusesNewOpen("same")).toBe(false);
+    expect(listedRefusesNewOpen("public-id-changed")).toBe(false);
+  });
+});
+
 describe("decideAgentOpen when the open's tab holds a tile of another owner at the agent's address", () => {
   const held: OpenTaskView = {
     ...openTask(LISTED_SAME, false),
@@ -798,6 +835,100 @@ describe("listedAgentMatch", () => {
     expect(
       listedAgentMatch(handle.store.getState(), served, "fallback-host"),
     ).toBe("collides");
+  });
+
+  describe("while the task lists only unarchived chats", () => {
+    function unarchivedStore(facts: Partial<OpenEpicState>): OpenEpicState {
+      const handle = emptyStore();
+      handle.store.setState({ chatListCoverage: "unarchived", ...facts });
+      return handle.store.getState();
+    }
+
+    it("is pending for a chat id with no row and no removal fact", () => {
+      expect(
+        listedAgentMatch(unarchivedStore({}), served, "fallback-host"),
+      ).toBe("pending");
+    });
+
+    it("is absent once a read answered the id absent", () => {
+      expect(
+        listedAgentMatch(
+          unarchivedStore({ absentIds: new Set(["chat-1"]) }),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("absent");
+    });
+
+    it("stays pending when the stream only retracted the bare id, which another owner or host can share", () => {
+      expect(
+        listedAgentMatch(
+          unarchivedStore({ chatRetractions: { "chat-1": "deleted" } }),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("pending");
+    });
+
+    it("is absent once a read answered the id absent, retracted or not", () => {
+      expect(
+        listedAgentMatch(
+          unarchivedStore({
+            chatRetractions: { "chat-1": "deleted" },
+            absentIds: new Set(["chat-1"]),
+          }),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("absent");
+    });
+
+    it("is absent once this app's confirmed delete of the same owner and host was made", () => {
+      expect(
+        listedAgentMatch(
+          unarchivedStore({
+            confirmedChatDeletions: [
+              {
+                chatId: "chat-1",
+                ownerUserId: "owner-1",
+                originHostId: HOST_ID,
+              },
+            ],
+          }),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("absent");
+    });
+
+    it("stays pending for another owner's confirmed delete, or another host's", () => {
+      const deleted = (ownerUserId: string, originHostId: string) =>
+        unarchivedStore({
+          confirmedChatDeletions: [
+            { chatId: "chat-1", ownerUserId, originHostId },
+          ],
+        });
+
+      expect(
+        listedAgentMatch(deleted("owner-2", HOST_ID), served, "fallback-host"),
+      ).toBe("pending");
+      expect(
+        listedAgentMatch(
+          deleted("owner-1", "host-other"),
+          served,
+          "fallback-host",
+        ),
+      ).toBe("pending");
+    });
+
+    it("is the same for a row the task lists, whatever else it lacks", () => {
+      const handle = listing([row("owner-1")]);
+      handle.store.setState({ chatListCoverage: "unarchived" });
+
+      expect(
+        listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+      ).toBe("same");
+    });
   });
 
   describe("a projection chat the list does not hold", () => {

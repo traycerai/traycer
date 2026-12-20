@@ -139,6 +139,7 @@ const VISIBLE_A = "worker-visible-on-a";
 const DEFAULT_X = "worker-fork";
 let X = DEFAULT_X;
 const Y = "worker-y";
+const W = "worker-w";
 
 const TAB: HeaderTab = {
   ...epicTab(DISCOVERY_EPIC),
@@ -926,6 +927,33 @@ describe("the fix: a host's discovery is asked again when its listed chats chang
     expect(again.taskIndicatorChats).toEqual([]);
     expect(again.readById).toEqual([]);
     expect(again.indicatorState).toEqual({});
+  });
+
+  it("F3b: a row the read of X wrote is not one of the task's listed chats, so a later membership change on B costs exactly one more discovery read", async () => {
+    const fork = oneChunk("unarchived");
+    const rec = recorder(fork.ready);
+    await rec.after("mount", false);
+    openFork(fork);
+    upsert(fork.ready.session, DISCOVERY_EPIC, worker(Y, HOST_B, BOT_B, 4));
+    await holding(Y, true);
+    const first = await rec.after("Y arrives on B", true);
+    expect(readsOf(first, HOST_B)).toBe(1);
+    expect(first.readById).toEqual([[X]]);
+    const readRows = Object.values(
+      fork.ready.session.store.getState().chatRecordRefs.byKey,
+    ).filter((ref) => ref.chatId === X && ref.readById !== null);
+    expect(readRows).toHaveLength(1);
+    const again = await rec.after("settled again", true);
+    expect(again.taskIndicatorChats).toEqual([]);
+    expect(again.readById).toEqual([]);
+
+    upsert(fork.ready.session, DISCOVERY_EPIC, worker(W, HOST_B, BOT_B, 5));
+    await holding(W, true);
+    const changed = await rec.after("W arrives on B", true);
+    expect(readsOf(changed, HOST_B)).toBe(1);
+    expect(readsOf(changed, HOST_A)).toBe(0);
+    const last = await rec.after("settled once more", true);
+    expect(last.taskIndicatorChats).toEqual([]);
   });
 
   it("F4: a change of content only costs no discovery read", async () => {
