@@ -79,10 +79,12 @@ import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/b
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
+import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
@@ -141,6 +143,7 @@ interface ToolSegmentProps {
   // Absent for every other call and from an older host.
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
+  deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // The sandbox of a block the host wrote for one (null otherwise). Routes
   // the block to the sandbox card.
   sandbox: ToolCallSandboxCreated | null;
@@ -310,7 +313,15 @@ function renderToolStreamingFooter(props: {
   return <StreamingActivityFooter progress={progress} />;
 }
 
-export function ToolSegment(props: ToolSegmentProps) {
+function renderTriggerProposal(props: ToolSegmentProps) {
+  if (props.deferredTriggerProposal !== undefined) {
+    return (
+      <DeferredTriggerProposal
+        blockId={props.id}
+        proposal={props.deferredTriggerProposal}
+      />
+    );
+  }
   if (props.triggerProposal !== undefined) {
     return (
       <TriggerProposalLive
@@ -319,6 +330,12 @@ export function ToolSegment(props: ToolSegmentProps) {
       />
     );
   }
+  return null;
+}
+
+export function ToolSegment(props: ToolSegmentProps) {
+  const proposal = renderTriggerProposal(props);
+  if (proposal !== null) return proposal;
   if (props.connectorProposal !== undefined) {
     return (
       <ConnectorProposalLive

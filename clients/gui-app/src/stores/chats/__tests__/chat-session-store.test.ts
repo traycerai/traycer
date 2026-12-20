@@ -314,11 +314,10 @@ const PENDING_CLAUDE_WAKE: ClaudePendingWake = {
 
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
-  /** Every outbound frame but `attention` and `retryHistoryBackfill`, which carry no action id. */
   readonly sent: Array<
-    Exclude<
+    Extract<
       ChatSubscribeClientFrame,
-      { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
+      { readonly clientActionId: string } | { readonly kind: "ping" }
     >
   >;
   /** What each `attention` frame said, in order. */
@@ -464,7 +463,8 @@ function createHarness(): Harness {
       return {
         sendAction: (frame) => {
           if (frame.kind === "attention") attention.push(frame.attending);
-          else if (frame.kind !== "retryHistoryBackfill") sent.push(frame);
+          else if ("clientActionId" in frame || frame.kind === "ping")
+            sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,

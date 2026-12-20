@@ -42,6 +42,7 @@ import type {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { WaitingTriggers } from "./waiting-triggers";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -550,6 +551,7 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
@@ -896,18 +898,22 @@ function openConnectionProtocolFlags(
   ChatSessionState,
   | "draftBlobBridgeSupported"
   | "ultracodeProtocolSupported"
+  | "deferredTriggerProtocolSupported"
   | "queuedWorktreeIntentProtocolSupported"
 > {
   if (status !== "open") {
     return {
       draftBlobBridgeSupported: false,
       ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
     };
   }
   return {
     draftBlobBridgeSupported: client?.draftBlobBridgeSupported() ?? false,
     ultracodeProtocolSupported: client?.ultracodeProtocolSupported?.() === true,
+    deferredTriggerProtocolSupported:
+      client?.deferredTriggerProtocolSupported?.() === true,
     queuedWorktreeIntentProtocolSupported:
       client?.queuedWorktreeIntentProtocolSupported?.() ?? null,
   };
@@ -1998,6 +2004,7 @@ export interface ChatSessionState {
    */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
+  readonly deferredTriggerProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
    * (`chat.subscribe@1.54`). `false` until `open` and on any other status: it
@@ -3247,6 +3254,7 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly waitingTriggers?: WaitingTriggers;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4726,6 +4734,24 @@ export function createChatSessionStoreWithNotificationDependencies(
   // connection last sent: `null` until it sends one, so each connection is told.
   const attendingSurfaces = new Set<string>();
   let attendingSent: boolean | null = null;
+  // Owner controls retain some past answers. Trigger reads require a grant
+  // on this subscription, from its snapshot or a later access publication.
+  const triggerGrant = (state: ChatSessionState): boolean =>
+    state.chatRole.kind === "bot" &&
+    connectionChatAccessVerdict(state).kind === "allowed";
+  let triggerMayAct = false;
+  const waitingTriggers = new WaitingTriggers(
+    { hostId: options.hostId, epicId: options.epicId, chatId: options.chatId },
+    attendingSurfaces,
+    () =>
+      !disposed &&
+      namedOwner &&
+      attendingSent !== null &&
+      store.getState().deferredTriggerProtocolSupported &&
+      triggerMayAct
+        ? streamClient
+        : null,
+  );
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -4931,6 +4957,8 @@ export function createChatSessionStoreWithNotificationDependencies(
    * `store` instead of simply counting.
    */
   const bumpConnectionEpoch = (): void => {
+    triggerMayAct = false;
+    waitingTriggers.reset();
     connectionEpoch += 1;
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
@@ -5104,11 +5132,17 @@ export function createChatSessionStoreWithNotificationDependencies(
 
   // A new connection is told the current attention once it opens.
   const noteAttentionConnection = (
-    status: StreamConnectionStatus,
+    { status, continuity }: ChatStreamStatus,
     get: () => ChatSessionState,
   ): void => {
-    if (status === "open") flushAttention(get);
-    else attendingSent = null;
+    if (status === "open") {
+      flushAttention(get);
+      waitingTriggers.open(continuity === "continued");
+    } else {
+      attendingSent = null;
+      if (continuity === "held") waitingTriggers.hold();
+      else waitingTriggers.reset();
+    }
   };
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
@@ -11203,6 +11237,52 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    function setTriggerAccess(allowed: boolean): void {
+      triggerMayAct = allowed;
+      if (!allowed) waitingTriggers.clear();
+    }
+
+    function noteTriggerSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      if (epoch !== connectionEpoch) return;
+      const { chat, access } = snapshot;
+      const owner =
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId
+          ? access.ownerUserId
+          : null;
+      const allowed = access.canAct && triggerGrant(get());
+      if (accepted) {
+        setTriggerAccess(allowed);
+        // A previously observed proposal can settle while its editor is away.
+        const trackRows =
+          snapshot.chatRole?.kind === "bot" ||
+          waitingTriggers.hasObservedProposals;
+        waitingTriggers.accept(owner, trackRows ? snapshot.tail.messages : []);
+      } else if (
+        !allowed &&
+        owner !== null &&
+        owner === waitingTriggers.ownerUserId
+      ) {
+        // Index revisions order the transcript only. The host can publish
+        // a denial here without sending another access change.
+        setTriggerAccess(false);
+      }
+    }
+
+    function noteTriggerCompletion(event: OpenRuntimeEvent): void {
+      if (
+        event.type === "tool_call.completed" &&
+        event.deferredTriggerProposal?.state === "waiting"
+      ) {
+        waitingTriggers.completed(event.blockId);
+      }
+    }
+
     function noteAcceptedWindowedSnapshot(
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
       accepted: boolean,
@@ -12782,6 +12862,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             state.subscriberMayAct,
           ),
         }));
+        setTriggerAccess(triggerGrant(get()));
+        waitingTriggers.refresh();
       },
       onChatHistoryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -12856,6 +12938,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // settles on that peer's minor and the legacy handlers above serve the
       // session instead.
       onWindowedSnapshot: (frame) => {
+        const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
@@ -13061,6 +13144,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
+        noteTriggerSnapshot(
+          frame.snapshot,
+          snapshotConnectionEpoch,
+          snapshotAccepted,
+        );
         commitChatWindowBudget(window);
         // An aux-only re-broadcast - a queue change, an approval - clears the
         // resnapshot latch and `invalidated` while sending no chunks at all
@@ -13351,6 +13439,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
+          waitingTriggers.observe(frame.range.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
@@ -13593,6 +13682,14 @@ export function createChatSessionStoreWithNotificationDependencies(
        */
       onActionAck: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        if (frame.action === "dismissWaitingTrigger") {
+          waitingTriggers.acknowledge(
+            frame.clientActionId,
+            frame.status === "accepted",
+            frame.code,
+          );
           return;
         }
         noteSendAck(
@@ -14356,6 +14453,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        noteTriggerCompletion(frame.event);
         // The chat stream is the only source that can prove a success happened
         // after a renderer-local transport failure. Notification-feed rows
         // arrive on an independent replicated stream, so their arrival order
@@ -15037,7 +15135,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (status === "closed") {
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
-        noteAttentionConnection(status, get);
+        noteAttentionConnection(event, get);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -15227,6 +15325,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             fatalCloseTurnId = null;
           }
         },
+        onWaitingTriggerStatus: guarded((frame) =>
+          waitingTriggers.status(frame),
+        ),
         onBlockDelta: guarded(callbacks.onBlockDelta),
         onApprovalRequested: guarded(callbacks.onApprovalRequested),
         onApprovalResolved: guarded(callbacks.onApprovalResolved),
@@ -15338,6 +15439,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: keepTranscript
@@ -15508,6 +15610,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
@@ -17718,6 +17821,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
@@ -17872,6 +17976,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     readServingHostVersion,
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
+    waitingTriggers,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
@@ -17900,6 +18005,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (attending) attendingSurfaces.add(surfaceId);
       else attendingSurfaces.delete(surfaceId);
       flushAttention(store.getState);
+      waitingTriggers.refresh();
     },
     clearSurfaceVisibility: (surfaceId) => {
       if (!surfaceVisibility.delete(surfaceId)) return;

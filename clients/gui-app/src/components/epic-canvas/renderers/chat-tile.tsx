@@ -295,6 +295,7 @@ import {
 } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
@@ -1260,23 +1261,39 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
-function triggerSession(
-  chat: ChatProjection | null,
-  session: ChatTileSessionValue | null,
-  canEditTask: boolean,
-  readOnlyNotice: string | null,
-) {
+function useTriggerSession({
+  chat,
+  session,
+  handle,
+  chatKind,
+  canEditTask,
+  readOnlyNotice,
+}: {
+  chat: ChatProjection | null;
+  session: ChatTileSessionValue | null;
+  handle: ChatSessionStoreHandle | null;
+  chatKind: ChatTitleKind;
+  canEditTask: boolean;
+  readOnlyNotice: string | null;
+}) {
+  const bot =
+    chat === null || session === null
+      ? null
+      : connectorBotKeyOf(session.epicId, chat);
+  const canEdit =
+    canEditTask &&
+    chat?.ownedByViewer === true &&
+    !chat.pendingMove &&
+    chat.archivedAt === null &&
+    readOnlyNotice === null;
+  const eligible = useWaitingTriggerEditor(
+    bot,
+    canEdit && chatKind === "bot" && chat.hostId === session?.hostId,
+  );
   return {
-    bot:
-      chat === null || session === null
-        ? null
-        : connectorBotKeyOf(session.epicId, chat),
-    canEdit:
-      canEditTask &&
-      chat?.ownedByViewer === true &&
-      !chat.pendingMove &&
-      chat.archivedAt === null &&
-      readOnlyNotice === null,
+    bot,
+    canEdit,
+    waitingTriggers: eligible ? handle?.waitingTriggers : undefined,
   };
 }
 
@@ -1382,6 +1399,14 @@ function LiveChatTile(props: ChatTileProps) {
       tabHostId,
       projectedOwnerUserId: chatRecord?.userId,
     });
+  const proposals = useTriggerSession({
+    chat: chatRecord,
+    session: tileSession,
+    handle,
+    chatKind,
+    canEditTask,
+    readOnlyNotice,
+  });
   const lease = useHostLease(servingHostId);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
   const ownerRetryAction = useChatOriginalComputerRetryAction(
@@ -1622,12 +1647,8 @@ function LiveChatTile(props: ChatTileProps) {
                   <ChatTileSessionContext value={tileSession}>
                     <TriggerProposalProvider
                       hostId={tabHostId}
-                      {...triggerSession(
-                        chatRecord,
-                        tileSession,
-                        canEditTask,
-                        readOnlyNotice,
-                      )}
+                      surfaceId={viewTabId}
+                      {...proposals}
                     >
                       <ChatTileCompositionContext value={composition}>
                         <ChatTileSessionView

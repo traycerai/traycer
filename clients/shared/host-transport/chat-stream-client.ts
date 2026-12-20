@@ -10,7 +10,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
-import { CHAT_SUBSCRIBE_HISTORY_FACT_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
   type ChatSubscribeAccessPublicationChangedServerFrame,
@@ -88,6 +91,12 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "turnStateChanged" }
+    >,
+  ) => void;
+  readonly onWaitingTriggerStatus?: (
+    frame: Extract<
+      OpenChatSubscribeWindowedServerFrame,
+      { kind: "waitingTriggerStatus" }
     >,
   ) => void;
   readonly onBlockDelta: (
@@ -633,6 +642,15 @@ export class ChatStreamClient {
     );
   }
 
+  deferredTriggerProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR
+    );
+  }
+
   /**
    * The negotiated minor when THIS session's line carries held records
    * (`chat.subscribe@1.60`), or `null` below it. A caller keeps the records it
@@ -893,6 +911,11 @@ export class ChatStreamClient {
       }
       case "turnStateChanged": {
         this.callbacks.onTurnStateChanged(frame);
+        return;
+      }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
         return;
       }
       case "blockDelta": {
@@ -1175,6 +1198,11 @@ export class ChatStreamClient {
       }
       case "turnStateChanged": {
         this.callbacks.onTurnStateChanged(frame);
+        return;
+      }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
         return;
       }
       case "blockDelta": {

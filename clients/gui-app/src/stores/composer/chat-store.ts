@@ -68,6 +68,7 @@ import type {
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
@@ -245,6 +246,7 @@ export interface ToolSegment {
   // and from an older host. The card reads the catalogue id and dismissal.
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
+  readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.

@@ -364,6 +364,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    deferredTriggerProtocolSupported: false,
     requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,
     // Not a claim about a protocol line - a copy has none - but this read-only
