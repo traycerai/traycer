@@ -27,7 +27,10 @@ import type {
   CredentialVersion,
   SpendScopeKey,
 } from "@traycer/protocol/host/provider-credential-home-schemas";
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_CONNECT_CAPABILITY,
+  type ConnectorServiceActionSnapshot,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
@@ -274,12 +277,43 @@ export type ConfigurationItemWrite =
       readonly request: EnvironmentConfigurationItemDeleteRequest;
     };
 
-function sendItemWrite(
+async function sendItemWrite(
   cloud: EnvironmentCloud,
   { method, request }: ConfigurationItemWrite,
   hostId: string | null,
 ): Promise<EnvironmentAnswer> {
   const { environmentId, kind, ...body } = request;
+  // People control tool and provider switches on the existing managed item.
+  // Only the GitHub connection can move the item or change its server.
+  if (kind === "mcp_server") {
+    const servers = await readMcpServers(cloud, environmentId);
+    const from = method === "PUT" ? request.from?.key : undefined;
+    const serverId =
+      method === "PUT"
+        ? authnMcpServerItemValueSchema.safeParse(request.value).data
+            ?.mcpServerId
+        : undefined;
+    for (const server of servers) {
+      if (server.managedGithub === undefined) continue;
+      const { nativeKey } = server.managedGithub;
+      if (
+        method === "PUT" &&
+        request.from === null &&
+        request.key === nativeKey &&
+        serverId === server.id
+      )
+        continue;
+      if (
+        request.key === nativeKey ||
+        from === nativeKey ||
+        request.key === server.name ||
+        from === server.name ||
+        serverId === server.id
+      ) {
+        throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+      }
+    }
+  }
   const path = `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
   // Only a rename names `from`: an authn from before renames refuses a body
   // that carries it, and a plain put must still reach that one.
@@ -506,9 +540,36 @@ function mcpServerItemValue(
 export type ConfigurationConnectorServer =
   EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
+    managedGithub?: AuthnMcpServer["managedGithub"];
     oauthConnected: boolean;
     oauthPresent: boolean;
   };
+
+async function readMcpServers(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<AuthnMcpServer[]> {
+  const answer = await readSettings(
+    cloud,
+    `${environmentPath(environmentId)}/mcp-servers`,
+    [GITHUB_CONNECT_CAPABILITY],
+    null,
+  );
+  return parseSettings(answer, authnMcpServersResponseSchema).servers;
+}
+
+// Item rows don't carry ownership. Check the server before any generic write,
+// including a delete that would otherwise retire its item first.
+async function editableMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<AuthnMcpServer | undefined> {
+  const servers = await readMcpServers(cloud, environmentId);
+  return servers.find(
+    (server) => server.id === serverId && server.managedGithub === undefined,
+  );
+}
 
 export async function listConfigurationMcpServers(
   cloud: EnvironmentCloud,
@@ -516,9 +577,7 @@ export async function listConfigurationMcpServers(
 ): Promise<{ servers: ConfigurationConnectorServer[] }> {
   const path = environmentPath(environmentId);
   const [listed, items, secrets] = await Promise.all([
-    sendSettings(cloud, "GET", `${path}/mcp-servers`, null).then((answer) =>
-      parseSettings(answer, authnMcpServersResponseSchema),
-    ),
+    readMcpServers(cloud, environmentId),
     readMcpServerItems(cloud, environmentId),
     sendSettings(cloud, "GET", `${path}/secrets`, null).then((answer) =>
       parseSettings(answer, authnSecretsListSchema),
@@ -531,7 +590,7 @@ export async function listConfigurationMcpServers(
     ]),
   );
   return {
-    servers: listed.servers.map((server) => {
+    servers: listed.map((server) => {
       const item = items.find((row) => row.mcpServerId === server.id);
       return {
         serverId: server.id,
@@ -542,6 +601,9 @@ export async function listConfigurationMcpServers(
         args: server.args,
         env: server.env,
         authType: server.authType ?? null,
+        ...(server.managedGithub === undefined
+          ? {}
+          : { managedGithub: server.managedGithub }),
         oauthPresent: server.credentials.oauth.present,
         oauthConnected:
           server.status === "CONNECTED" &&
@@ -598,6 +660,15 @@ export async function putConfigurationMcpServer(
     return { outcome: "refused", reason: "revision_conflict", serverId: null };
   }
   if (serverId !== null) {
+    if (
+      (await editableMcpServer(cloud, environmentId, serverId)) === undefined
+    ) {
+      return {
+        outcome: "refused",
+        reason: "mcp_server_not_found",
+        serverId: null,
+      };
+    }
     // One request: authn writes the row, its item and a rename's old key in one commit.
     // A server switched off has no item and stays off: only its row is written.
     const { toolToggles, ...definition } = body;
@@ -707,6 +778,9 @@ export async function connectConfigurationMcpServer(
   serverId: string,
   fence: RenderedMcpServerFence | null,
 ): Promise<{ authorizationUrl: string | null; reason: string | null }> {
+  if ((await editableMcpServer(cloud, environmentId, serverId)) === undefined) {
+    return { authorizationUrl: null, reason: "mcp_server_not_found" };
+  }
   const answer = await sendSettings(
     cloud,
     "POST",
@@ -790,6 +864,9 @@ export async function disconnectConfigurationMcpServer(
   serverId: string,
   fence: RenderedMcpServerFence | null,
 ): Promise<void> {
+  if ((await editableMcpServer(cloud, environmentId, serverId)) === undefined) {
+    throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
+  }
   parseSettings(
     await sendSettings(
       cloud,
@@ -812,6 +889,14 @@ export async function deleteConfigurationMcpServer(
   fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
+  const server = await editableMcpServer(
+    cloud,
+    request.environmentId,
+    request.serverId,
+  );
+  if (server === undefined) {
+    return { outcome: "refused", reason: "mcp_server_not_found" };
+  }
   if (fence !== null) {
     const guarded = await sendSettings(
       cloud,
@@ -869,6 +954,14 @@ export async function setConfigurationMcpServerEnabled(
   fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
+  const server = await editableMcpServer(
+    cloud,
+    request.environmentId,
+    request.serverId,
+  );
+  if (server === undefined) {
+    return { outcome: "refused", reason: "mcp_server_not_found" };
+  }
   const items = await readMcpServerItems(cloud, request.environmentId);
   const held = items.find((row) => row.mcpServerId === request.serverId);
   if (!request.enabled) {
@@ -909,13 +1002,6 @@ export async function setConfigurationMcpServerEnabled(
     );
   }
   if (held !== undefined) return { outcome: "saved", reason: null };
-  const server = parseSettings(
-    await sendSettings(cloud, "GET", `${path}/mcp-servers`, null),
-    authnMcpServersResponseSchema,
-  ).servers.find((row) => row.id === request.serverId);
-  if (server === undefined) {
-    return { outcome: "refused", reason: "mcp_server_not_found" };
-  }
   if (items.some((row) => row.key === server.name)) {
     return { outcome: "refused", reason: "name_taken" };
   }

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
+export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+
 const connectorActionToolsSchema = lazySchema(() =>
   z.strictObject({
     serverId: z.string().uuid(),
@@ -78,6 +80,70 @@ function hasOrigin(value: string, origin: string): boolean {
     return false;
   }
 }
+
+const githubUrl = lazySchema(() =>
+  authorizationUrl.refine((value) => hasOrigin(value, "https://github.com")),
+);
+const githubSelectionVersion = lazySchema(() =>
+  z.string().regex(/^[a-f0-9]{64}$/),
+);
+const githubInstallKey = lazySchema(() =>
+  z.string().regex(/^github:[a-f0-9]{64}$/),
+);
+const githubSnapshotSchema = lazySchema(() =>
+  z.strictObject({ tools: z.null(), install: z.null() }),
+);
+export const githubPressIdSchema = lazySchema(() => z.uuidv4());
+export const githubPressStatusBodySchema = lazySchema(() => z.strictObject({}));
+// Cancellation can reach the server before the start that records the purpose.
+export const githubPressCancelBodySchema = lazySchema(() =>
+  z.strictObject({ purpose: z.enum(["install", "person-link"]) }),
+);
+const githubAppStart = lazySchema(() =>
+  z.strictObject({
+    origin: z.literal("app"),
+    selectionVersion: githubSelectionVersion,
+    pressId: githubPressIdSchema,
+  }),
+);
+const githubDashboardStart = lazySchema(() =>
+  z.strictObject({
+    origin: z.literal("dashboard"),
+    selectionVersion: githubSelectionVersion,
+  }),
+);
+export const githubConnectorInstallStartBodySchema = lazySchema(() =>
+  z.discriminatedUnion("origin", [
+    githubAppStart.extend({ actionSnapshot: githubSnapshotSchema }),
+    githubDashboardStart.extend({ actionSnapshot: githubSnapshotSchema }),
+  ]),
+);
+export const githubPersonLinkStartBodySchema = lazySchema(() =>
+  z.discriminatedUnion("origin", [githubAppStart, githubDashboardStart]),
+);
+const githubAppStartResponse = lazySchema(() =>
+  z.strictObject({
+    url: githubUrl,
+    pressId: githubPressIdSchema,
+    expiresAtMs: z.number().int().positive(),
+  }),
+);
+export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
+  z.union([githubAppStartResponse, z.strictObject({ url: githubUrl })]),
+);
+export const githubAppStartResponseReaderSchema = lazySchema(() =>
+  githubAppStartResponse.strip(),
+);
+export type GithubAppStartResponse = z.infer<typeof githubAppStartResponse>;
+export const githubPersonUnlinkBodySchema = lazySchema(() =>
+  z.strictObject({ selectionVersion: githubSelectionVersion }),
+);
+export const githubPersonUnlinkResponseSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("unlinked") }),
+);
+export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
+  githubPersonUnlinkResponseSchema.strip(),
+);
 
 export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
   z.strictObject({
@@ -241,6 +307,19 @@ export const connectorServiceDisconnectResponseReaderSchema = lazySchema(() =>
 export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
+
+export const githubConnectorDisconnectBodySchema = lazySchema(() =>
+  z.strictObject({
+    ownershipGeneration: z.string().uuid(),
+    revision: z.number().int().positive(),
+  }),
+);
+export const githubConnectorDisconnectResponseSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("disconnected") }),
+);
+export const githubConnectorDisconnectResponseReaderSchema = lazySchema(() =>
+  githubConnectorDisconnectResponseSchema.strip(),
+);
 
 export const connectorInstallStatusSchema = lazySchema(() =>
   z.enum(["connected", "awaiting_approval", "disconnected"]),
@@ -408,19 +487,155 @@ function hasConsistentConnector(connector: {
   );
 }
 
+export const githubConnectorAccountSchema = lazySchema(() =>
+  githubConnectorDisconnectBodySchema.extend({
+    linkId: z.string().uuid(),
+    installKey: githubInstallKey.nullable(),
+    accountLogin: z.string().min(1).nullable(),
+    accountType: z.string().min(1).nullable(),
+    status: connectorInstallStatusSchema,
+    statusReason: z.string().nullable(),
+    repositorySelection: z.enum(["all", "selected"]).nullable(),
+    repositoryCount: z.number().int().nonnegative().nullable(),
+    manageUrl: githubUrl.nullable(),
+    toolsServerId: z.string().uuid().nullable(),
+  }),
+);
+export type GithubConnectorAccount = z.infer<
+  typeof githubConnectorAccountSchema
+>;
+// A browser return for one press cannot be inferred from another account
+// already being connected, or from a colleague changing the same environment.
+const githubCommittedLink = lazySchema(() =>
+  githubConnectorDisconnectBodySchema.extend({
+    kind: z.literal("connected"),
+    linkId: z.string().uuid(),
+    installKey: githubInstallKey,
+  }),
+);
+const githubPressState = lazySchema(() =>
+  z.strictObject({
+    kind: z.enum(["pending", "denied", "cancelled", "expired"]),
+  }),
+);
+const githubPressRefusal = lazySchema(() =>
+  z.strictObject({ kind: z.literal("refused"), code: z.string().min(1) }),
+);
+const githubPressWait = lazySchema(() =>
+  z.strictObject({ kind: z.literal("awaiting_approval") }),
+);
+const githubPersonLinked = lazySchema(() =>
+  z.strictObject({ kind: z.literal("linked") }),
+);
+const githubInstallPress = lazySchema(() =>
+  z.strictObject({
+    pressId: githubPressIdSchema,
+    purpose: z.literal("install"),
+    result: z.discriminatedUnion("kind", [
+      githubPressState,
+      githubPressRefusal,
+      githubPressWait,
+      githubCommittedLink,
+    ]),
+  }),
+);
+const githubPersonPress = lazySchema(() =>
+  z.strictObject({
+    pressId: githubPressIdSchema,
+    purpose: z.literal("person-link"),
+    result: z.discriminatedUnion("kind", [
+      githubPressState,
+      githubPressRefusal,
+      githubPersonLinked,
+    ]),
+  }),
+);
+export const githubPressResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("purpose", [githubInstallPress, githubPersonPress]),
+);
+export const githubPressResponseReaderSchema = lazySchema(() =>
+  z.discriminatedUnion("purpose", [
+    githubInstallPress.strip().extend({
+      result: z.discriminatedUnion("kind", [
+        githubPressState.strip(),
+        githubPressRefusal.strip(),
+        githubPressWait.strip(),
+        githubCommittedLink.strip(),
+      ]),
+    }),
+    githubPersonPress.strip().extend({
+      result: z.discriminatedUnion("kind", [
+        githubPressState.strip(),
+        githubPressRefusal.strip(),
+        githubPersonLinked.strip(),
+      ]),
+    }),
+  ]),
+);
+export type GithubPressResponse = z.infer<typeof githubPressResponseSchema>;
+
+const githubAccountsSchema = lazySchema(() =>
+  z.strictObject({
+    selectionVersion: githubSelectionVersion,
+    personLinked: z.boolean(),
+    accounts: z.array(githubConnectorAccountSchema),
+  }),
+);
+const githubEventsSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("github_accounts"),
+    status: connectorInstallStatusSchema,
+    installs: z.array(environmentInstallSchema).length(0),
+  }),
+);
+const githubSummarySchema = lazySchema(() =>
+  z.strictObject({
+    catalogueId: z.literal("github"),
+    tools: z.null(),
+    events: githubEventsSchema,
+    actionSnapshot: githubSnapshotSchema,
+    github: githubAccountsSchema,
+  }),
+);
+export type GithubConnectorSummary = z.infer<typeof githubSummarySchema>;
+function hasConsistentGithubStatus(row: GithubConnectorSummary): boolean {
+  const accounts = row.github.accounts;
+  const status = accounts.some((account) => account.status === "connected")
+    ? "connected"
+    : accounts.some((account) => account.status === "awaiting_approval")
+      ? "awaiting_approval"
+      : "disconnected";
+  return row.events.status === status;
+}
+
 /** Credential-free combined status; existing MCP server reads remain unchanged. */
 export const environmentConnectorSummarySchema = lazySchema(() =>
-  connectorBaseSchema.refine(hasConsistentConnector),
+  z.union([
+    connectorBaseSchema.refine(hasConsistentConnector),
+    githubSummarySchema.refine(hasConsistentGithubStatus),
+  ]),
 );
 const environmentConnectorSummaryReaderSchema = lazySchema(() =>
-  connectorBaseSchema
-    .strip()
-    .extend({
-      tools: toolsReaderSchema.nullable(),
-      events: eventsReaderSchema.nullable(),
-      actionSnapshot: connectorServiceActionSnapshotReaderSchema,
-    })
-    .refine(hasConsistentConnector),
+  z.union([
+    connectorBaseSchema
+      .strip()
+      .extend({
+        tools: toolsReaderSchema.nullable(),
+        events: eventsReaderSchema.nullable(),
+        actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+      })
+      .refine(hasConsistentConnector),
+    githubSummarySchema
+      .strip()
+      .extend({
+        events: githubEventsSchema.strip(),
+        actionSnapshot: githubSnapshotSchema.strip(),
+        github: githubAccountsSchema.strip().extend({
+          accounts: z.array(githubConnectorAccountSchema.strip()),
+        }),
+      })
+      .refine(hasConsistentGithubStatus),
+  ]),
 );
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema

@@ -842,7 +842,23 @@ describe("MobileRunnerHost", () => {
     );
     vi.stubGlobal("fetch", sandboxFetch);
 
+    const mcpServer = {
+      id: "mcp-test-server",
+      name: "docs",
+      transport: "http",
+      url: "https://docs.example.test/mcp",
+      command: null,
+      args: [],
+      env: [],
+      toolToggles: {},
+      credentials: {
+        pat: { present: false, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
     nativeMocks.httpAnswers.push(
+      { status: 200, data: { servers: [mcpServer] } },
       { status: 200, data: { items: [] } },
       { status: 200, data: { deleted: true } },
     );
@@ -896,7 +912,15 @@ describe("MobileRunnerHost", () => {
         message: "This sandbox is already changing.",
       });
     }
-    expect(nativeMocks.httpRequests[1]).toMatchObject({
+    expect(nativeMocks.httpRequests[0]).toMatchObject({
+      url: "http://localhost:32350/api/v3/environments/env-1/mcp-servers",
+      method: "GET",
+      headers: {
+        Authorization: "Bearer fake-bearer",
+        "x-traycer-host-capabilities": "github-connect",
+      },
+    });
+    expect(nativeMocks.httpRequests[2]).toMatchObject({
       url: "http://localhost:32350/api/v3/environments/env-1/mcp-servers/mcp-test-server",
       method: "DELETE",
       data: {},

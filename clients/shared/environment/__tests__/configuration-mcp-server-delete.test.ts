@@ -9,17 +9,23 @@ import {
 import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   createEnvironmentCloud,
+  MANAGED_GITHUB_SERVER,
   MCP_SERVER_BODY,
 } from "./environment-cloud-test-support";
 
 const ENVIRONMENT_ID = "env-1";
 const ENVIRONMENT_URL = `https://authn.example.test/api/v3/environments/${ENVIRONMENT_ID}`;
 const SERVER_URL = `${ENVIRONMENT_URL}/mcp-servers/${MCP_SERVER_BODY.server.id}`;
+const MCP_SERVERS_URL = `${ENVIRONMENT_URL}/mcp-servers`;
 
 /** An authn with no `mcp_server` item, which refuses every item write. */
-function stubAuthn(): Mock<typeof fetch> {
+function stubAuthn(servers: readonly unknown[]): Mock<typeof fetch> {
   const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
-    if (init?.method === "GET") return Response.json({ items: [] });
+    if (init?.method === "GET") {
+      return String(_input) === MCP_SERVERS_URL
+        ? Response.json({ servers })
+        : Response.json({ items: [] });
+    }
     if (init?.method === "POST") return Response.json(MCP_SERVER_BODY);
     if (init?.method === "DELETE") return Response.json({ deleted: true });
     return Response.json(
@@ -29,6 +35,17 @@ function stubAuthn(): Mock<typeof fetch> {
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+function expectMcpServerPreflight(fetchMock: Mock<typeof fetch>): void {
+  const call = fetchMock.mock.calls.find(
+    ([input, init]) =>
+      String(input) === MCP_SERVERS_URL && init?.method === "GET",
+  );
+  expect(call).toBeDefined();
+  expect(
+    new Headers(call?.[1]?.headers).get("x-traycer-host-capabilities"),
+  ).toBe("github-connect");
 }
 
 function expectServerRowDelete(fetchMock: Mock<typeof fetch>): void {
@@ -62,7 +79,7 @@ afterEach(() => {
 
 describe("an MCP server row's DELETE", () => {
   it("carries an empty JSON object when the server is deleted", async () => {
-    const fetchMock = stubAuthn();
+    const fetchMock = stubAuthn([MCP_SERVER_BODY.server]);
 
     await deleteConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -74,10 +91,15 @@ describe("an MCP server row's DELETE", () => {
     );
 
     expectServerRowDelete(fetchMock);
+    expectMcpServerPreflight(fetchMock);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(MCP_SERVERS_URL);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+    );
   });
 
   it("carries an empty JSON object when a new server's item write is refused", async () => {
-    const fetchMock = stubAuthn();
+    const fetchMock = stubAuthn([MCP_SERVER_BODY.server]);
 
     const result = await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -110,7 +132,7 @@ describe("an MCP server row's DELETE", () => {
   });
 
   it("sends the rendered catalogue snapshot and does not walk items", async () => {
-    const fetchMock = stubAuthn();
+    const fetchMock = stubAuthn([MCP_SERVER_BODY.server]);
     const actionSnapshot = {
       tools: {
         serverId: MCP_SERVER_BODY.server.id,
@@ -128,7 +150,8 @@ describe("an MCP server row's DELETE", () => {
       { catalogueId: "github", actionSnapshot },
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expectMcpServerPreflight(fetchMock);
     const [url, init] = fetchMock.mock.lastCall ?? [];
     expect(url).toBe(SERVER_URL);
     expect(init?.method).toBe("DELETE");
@@ -137,6 +160,38 @@ describe("an MCP server row's DELETE", () => {
       actionSnapshot,
     });
   });
+
+  it.each([
+    { label: "without a fence", fence: null },
+    {
+      label: "with a fence",
+      fence: {
+        catalogueId: "github",
+        actionSnapshot: { tools: null, install: null },
+      },
+    },
+  ] as const)(
+    "refuses a managed GitHub row before DELETE $label",
+    async ({ fence }) => {
+      const fetchMock = stubAuthn([MANAGED_GITHUB_SERVER]);
+
+      await expect(
+        deleteConfigurationMcpServer(
+          createEnvironmentCloud("bearer"),
+          {
+            environmentId: ENVIRONMENT_ID,
+            serverId: MCP_SERVER_BODY.server.id,
+          },
+          fence,
+        ),
+      ).resolves.toEqual({
+        outcome: "refused",
+        reason: "mcp_server_not_found",
+      });
+      expectMcpServerPreflight(fetchMock);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("a write without a rendered snapshot", () => {
@@ -160,17 +215,29 @@ describe("a write without a rendered snapshot", () => {
     writtenBy: { source: "user", hostId: null, hostName: null },
   };
 
-  function jsonFetch(body: unknown): Mock<typeof fetch> {
-    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(body));
+  function jsonFetch(
+    body: unknown,
+    servers: readonly unknown[],
+  ): Mock<typeof fetch> {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
+      init?.method === "GET" && String(_input) === MCP_SERVERS_URL
+        ? Response.json({ servers })
+        : Response.json(body),
+    );
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
 
   /** authn holding `items` as `mcp_server` items; every write succeeds. */
-  function itemsFetch(items: readonly unknown[]): Mock<typeof fetch> {
+  function itemsFetch(
+    items: readonly unknown[],
+    servers: readonly unknown[],
+  ): Mock<typeof fetch> {
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
       init?.method === "GET"
-        ? Response.json({ items })
+        ? String(_input) === MCP_SERVERS_URL
+          ? Response.json({ servers })
+          : Response.json({ items })
         : Response.json(MCP_SERVER_BODY),
     );
     vi.stubGlobal("fetch", fetchMock);
@@ -197,7 +264,7 @@ describe("a write without a rendered snapshot", () => {
   }
 
   it("sends the released OAuth create body with the catalogue alone", async () => {
-    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+    const fetchMock = jsonFetch(MCP_SERVER_BODY, [MCP_SERVER_BODY.server]);
 
     await createConfigurationOAuthMcpServer(
       createEnvironmentCloud("bearer"),
@@ -214,7 +281,7 @@ describe("a write without a rendered snapshot", () => {
   });
 
   it("sends the released create body when a new server has no fence", async () => {
-    const fetchMock = itemsFetch([]);
+    const fetchMock = itemsFetch([], [MCP_SERVER_BODY.server]);
 
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -229,7 +296,7 @@ describe("a write without a rendered snapshot", () => {
   });
 
   it("sends the released edit body when the server holds no item", async () => {
-    const fetchMock = itemsFetch([]);
+    const fetchMock = itemsFetch([], [MCP_SERVER_BODY.server]);
 
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -241,10 +308,11 @@ describe("a write without a rendered snapshot", () => {
     expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
       '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[]}',
     );
+    expectMcpServerPreflight(fetchMock);
   });
 
   it("sends the released edit body when the server holds an item", async () => {
-    const fetchMock = itemsFetch([HELD_ITEM]);
+    const fetchMock = itemsFetch([HELD_ITEM], [MCP_SERVER_BODY.server]);
 
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -256,10 +324,69 @@ describe("a write without a rendered snapshot", () => {
     expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
       '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{"claude":{"search":true}},"item":{"key":"docs","value":{"mcpServerId":"server-1","toolToggles":{"claude":{"search":true}}},"revision":3,"retire":null}}',
     );
+    expectMcpServerPreflight(fetchMock);
+  });
+
+  it("refuses an edit of a managed GitHub row after reading the existing item and before PATCH", async () => {
+    const fetchMock = itemsFetch([HELD_ITEM], [MANAGED_GITHUB_SERVER]);
+
+    await expect(
+      putConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+        HELD_ITEM.revision,
+        null,
+      ),
+    ).resolves.toEqual({
+      outcome: "refused",
+      reason: "mcp_server_not_found",
+      serverId: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+    );
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(MCP_SERVERS_URL);
+    expectMcpServerPreflight(fetchMock);
+  });
+
+  it("refuses OAuth connect and disconnect for a managed GitHub row before POST", async () => {
+    const connectFetch = jsonFetch(
+      { server: MCP_SERVER_BODY.server, authorizationUrl: null },
+      [MANAGED_GITHUB_SERVER],
+    );
+    await expect(
+      connectConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        ENVIRONMENT_ID,
+        MCP_SERVER_BODY.server.id,
+        null,
+      ),
+    ).resolves.toEqual({
+      authorizationUrl: null,
+      reason: "mcp_server_not_found",
+    });
+    expect(connectFetch).toHaveBeenCalledTimes(1);
+    expectMcpServerPreflight(connectFetch);
+
+    const disconnectFetch = jsonFetch(MCP_SERVER_BODY, [MANAGED_GITHUB_SERVER]);
+    await expect(
+      disconnectConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        ENVIRONMENT_ID,
+        MCP_SERVER_BODY.server.id,
+        null,
+      ),
+    ).rejects.toMatchObject({
+      kind: "invalid",
+      message: "The settings request was refused.",
+    });
+    expect(disconnectFetch).toHaveBeenCalledTimes(1);
+    expectMcpServerPreflight(disconnectFetch);
   });
 
   it("sends the released token body when a pat is saved without a fence", async () => {
-    const fetchMock = itemsFetch([]);
+    const fetchMock = itemsFetch([], [MCP_SERVER_BODY.server]);
 
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -274,10 +401,10 @@ describe("a write without a rendered snapshot", () => {
   });
 
   it("sends an empty JSON object when connect has no snapshot", async () => {
-    const fetchMock = jsonFetch({
-      server: MCP_SERVER_BODY.server,
-      authorizationUrl: null,
-    });
+    const fetchMock = jsonFetch(
+      { server: MCP_SERVER_BODY.server, authorizationUrl: null },
+      [MCP_SERVER_BODY.server],
+    );
 
     await connectConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -287,13 +414,14 @@ describe("a write without a rendered snapshot", () => {
     );
 
     expect(sentBody(fetchMock, "POST", `${SERVER_URL}/connect`)).toBe("{}");
+    expectMcpServerPreflight(fetchMock);
   });
 
   it("sends the rendered snapshot when connect has one", async () => {
-    const fetchMock = jsonFetch({
-      server: MCP_SERVER_BODY.server,
-      authorizationUrl: null,
-    });
+    const fetchMock = jsonFetch(
+      { server: MCP_SERVER_BODY.server, authorizationUrl: null },
+      [MCP_SERVER_BODY.server],
+    );
 
     await connectConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -305,10 +433,11 @@ describe("a write without a rendered snapshot", () => {
     expect(
       JSON.parse(String(sentBody(fetchMock, "POST", `${SERVER_URL}/connect`))),
     ).toEqual({ catalogueId: "linear", actionSnapshot });
+    expectMcpServerPreflight(fetchMock);
   });
 
   it("sends an empty JSON object when disconnect has no snapshot", async () => {
-    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+    const fetchMock = jsonFetch(MCP_SERVER_BODY, [MCP_SERVER_BODY.server]);
 
     await disconnectConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -318,10 +447,11 @@ describe("a write without a rendered snapshot", () => {
     );
 
     expect(sentBody(fetchMock, "POST", `${SERVER_URL}/disconnect`)).toBe("{}");
+    expectMcpServerPreflight(fetchMock);
   });
 
   it("sends the rendered snapshot when disconnect has one", async () => {
-    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+    const fetchMock = jsonFetch(MCP_SERVER_BODY, [MCP_SERVER_BODY.server]);
 
     await disconnectConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
@@ -335,5 +465,6 @@ describe("a write without a rendered snapshot", () => {
         String(sentBody(fetchMock, "POST", `${SERVER_URL}/disconnect`)),
       ),
     ).toEqual({ catalogueId: "linear", actionSnapshot });
+    expectMcpServerPreflight(fetchMock);
   });
 });

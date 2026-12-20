@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  ConnectorStartRefusal,
   ConnectorRevisionConflictError,
+  configurationGithubPressResult,
+  disconnectConfigurationGithubAccount,
   disconnectConfigurationConnectorService,
+  isDirectStartProvider,
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
+  startConfigurationGithubConnect,
   startConfigurationConnectorInstall,
+  unlinkConfigurationGithubPerson,
 } from "../configuration-connectors";
+import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
+  SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentTransportRequest,
 } from "../environment-cloud";
@@ -18,6 +26,9 @@ const ENVIRONMENT_ID = "team-a";
 const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
 const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const GITHUB_LINK_ID = "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3";
+const GITHUB_PRESS_ID = "b7ef6b57-a84b-4c89-9b97-05a08e01b01a";
+const SELECTION_VERSION = "a".repeat(64);
 const UPDATED_AT = "2026-12-12T08:30:00.000Z";
 const toolsSnapshot = {
   serverId: MCP_SERVER_ID,
@@ -31,6 +42,32 @@ const installSnapshot = {
 const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
 const noSnapshot = { tools: null, install: null } as const;
 const githubSnapshot = { tools: toolsSnapshot, install: null } as const;
+const githubAccount = {
+  linkId: GITHUB_LINK_ID,
+  installKey: `github:${"b".repeat(64)}`,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  revision: 4,
+  accountLogin: "traycerai",
+  accountType: "Organization",
+  status: "connected",
+  statusReason: null,
+  repositorySelection: "selected",
+  repositoryCount: 3,
+  manageUrl:
+    "https://github.com/organizations/traycerai/settings/installations/1",
+  toolsServerId: null,
+} as const;
+const githubConnector: GithubConnectorSummary = {
+  catalogueId: "github",
+  tools: null,
+  events: { kind: "github_accounts", status: "connected", installs: [] },
+  actionSnapshot: { tools: null, install: null },
+  github: {
+    selectionVersion: SELECTION_VERSION,
+    personLinked: true,
+    accounts: [githubAccount],
+  },
+} as const;
 const install = {
   id: "github:installation:opaque-7f4c",
   environmentId: ENVIRONMENT_ID,
@@ -265,7 +302,34 @@ describe("listConfigurationConnectors", () => {
     expect(new URL(requests[0]?.url ?? "https://invalid").pathname).toBe(
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-services`,
     );
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
     expect(requests[0]?.body).toBeNull();
+  });
+
+  it("reads account-list summaries and strips additive response fields", async () => {
+    const { cloud, requests } = cloudReturning({
+      futurePage: true,
+      connectors: [
+        {
+          ...githubConnector,
+          futureConnectorFact: true,
+          github: {
+            ...githubConnector.github,
+            futureGithubFact: true,
+            accounts: [{ ...githubAccount, futureAccountFact: true }],
+          },
+        },
+      ],
+    });
+
+    await expect(
+      listConfigurationConnectors(cloud, ENVIRONMENT_ID),
+    ).resolves.toEqual({ connectors: [githubConnector] });
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
   });
 
   it("refuses a direct Slack install from another environment after reading its matching snapshot", async () => {
@@ -418,6 +482,386 @@ describe("listConfigurationConnectors", () => {
       expect(requests).toHaveLength(1);
     },
   );
+});
+
+const githubInstallStartUrl =
+  "https://github.com/apps/traycer/installations/new?state=opaque";
+const githubPersonLinkUrl =
+  "https://github.com/login/oauth/authorize?state=opaque";
+
+describe("GitHub account actions", () => {
+  it("posts the install press with its app origin, press id, and rendered selection version", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: githubInstallStartUrl,
+      pressId: GITHUB_PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+
+    await expect(
+      startConfigurationGithubConnect(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose: "install" },
+        githubConnector,
+      ),
+    ).resolves.toEqual({
+      url: githubInstallStartUrl,
+      pressId: GITHUB_PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/start`,
+    );
+    expect(requests[0]?.body).toEqual({
+      origin: "app",
+      selectionVersion: SELECTION_VERSION,
+      pressId: GITHUB_PRESS_ID,
+      actionSnapshot: { tools: null, install: null },
+    });
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
+  });
+
+  it("posts person-link as a distinct app purpose with exact press correlation", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: githubPersonLinkUrl,
+      pressId: GITHUB_PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+
+    await expect(
+      startConfigurationGithubConnect(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose: "person-link" },
+        githubConnector,
+      ),
+    ).resolves.toMatchObject({
+      pressId: GITHUB_PRESS_ID,
+      url: githubPersonLinkUrl,
+    });
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/person-link/start`,
+    );
+    expect(requests[0]?.body).toEqual({
+      origin: "app",
+      selectionVersion: SELECTION_VERSION,
+      pressId: GITHUB_PRESS_ID,
+    });
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
+  });
+
+  it("rejects a non-GitHub destination from the dedicated start route", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: "https://github.com.attacker.test/apps/install",
+      pressId: GITHUB_PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+    const failure = await startConfigurationGithubConnect(
+      cloud,
+      ENVIRONMENT_ID,
+      { pressId: GITHUB_PRESS_ID, purpose: "install" },
+      githubConnector,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "unavailable" });
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/start`,
+    );
+  });
+
+  it("surfaces a stale selection version as the revision conflict code", async () => {
+    const { cloud, requests } = cloudAnswering(409, {
+      code: "revision_conflict",
+    });
+    const failure = await startConfigurationGithubConnect(
+      cloud,
+      ENVIRONMENT_ID,
+      { pressId: GITHUB_PRESS_ID, purpose: "install" },
+      githubConnector,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body).toMatchObject({
+      selectionVersion: SELECTION_VERSION,
+      pressId: GITHUB_PRESS_ID,
+    });
+  });
+
+  it.each([
+    { purpose: "install", route: "start" },
+    { purpose: "person-link", route: "person-link/start" },
+  ] as const)(
+    "preserves connector_app_update_required for the $purpose start",
+    async ({ purpose, route }) => {
+      const { cloud, requests } = cloudAnswering(409, {
+        code: "connector_app_update_required",
+      });
+      const failure = await startConfigurationGithubConnect(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose },
+        githubConnector,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(ConnectorStartRefusal);
+      expect(failure).toMatchObject({
+        code: "connector_app_update_required",
+      });
+      expect(requests).toHaveLength(1);
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/${route}`,
+      );
+    },
+  );
+
+  it("reads status and cancellation by exact press id and purpose", async () => {
+    const personLinkPressId = "ad7c18b0-4db3-41a3-aebd-88ac3b7a9168";
+    const requests: EnvironmentTransportRequest[] = [];
+    const origin = createEnvironmentCloud("fixture bearer");
+    const cloud: EnvironmentCloud = {
+      ...origin,
+      transport: async (request) => {
+        requests.push(request);
+        const operation = new URL(request.url).pathname.split("/").at(-1);
+        return {
+          status: 200,
+          text: JSON.stringify(
+            operation === "status"
+              ? {
+                  pressId: GITHUB_PRESS_ID,
+                  purpose: "install",
+                  result: { kind: "pending" },
+                }
+              : {
+                  pressId: personLinkPressId,
+                  purpose: "person-link",
+                  result: { kind: "cancelled" },
+                },
+          ),
+        };
+      },
+    };
+
+    await expect(
+      configurationGithubPressResult(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose: "install" },
+        "status",
+      ),
+    ).resolves.toEqual({ kind: "pending" });
+    await expect(
+      configurationGithubPressResult(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: personLinkPressId, purpose: "person-link" },
+        "cancel",
+      ),
+    ).resolves.toEqual({ kind: "cancelled" });
+
+    expect(requests.map((request) => requestPath(request.url))).toEqual([
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/presses/${GITHUB_PRESS_ID}/status`,
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/presses/${personLinkPressId}/cancel`,
+    ]);
+    expect(requests.map((request) => request.body)).toEqual([
+      {},
+      { purpose: "person-link" },
+    ]);
+  });
+
+  it("returns the exact committed tuple for an install press status", async () => {
+    const committed = {
+      kind: "connected",
+      linkId: GITHUB_LINK_ID,
+      installKey: `github:${"c".repeat(64)}`,
+      ownershipGeneration: OWNERSHIP_GENERATION,
+      revision: 5,
+    } as const;
+    const { cloud, requests } = cloudReturning({
+      pressId: GITHUB_PRESS_ID,
+      purpose: "install",
+      result: committed,
+    });
+
+    await expect(
+      configurationGithubPressResult(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose: "install" },
+        "status",
+      ),
+    ).resolves.toEqual(committed);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/presses/${GITHUB_PRESS_ID}/status`,
+    );
+    expect(requests[0]?.body).toEqual({});
+  });
+
+  it("refuses a press result belonging to the other purpose", async () => {
+    const { cloud, requests } = cloudReturning({
+      pressId: GITHUB_PRESS_ID,
+      purpose: "person-link",
+      result: { kind: "linked" },
+    });
+    const failure = await configurationGithubPressResult(
+      cloud,
+      ENVIRONMENT_ID,
+      { pressId: GITHUB_PRESS_ID, purpose: "install" },
+      "status",
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "invalid" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("refuses a press result belonging to another press id", async () => {
+    const { cloud, requests } = cloudReturning({
+      pressId: "ad7c18b0-4db3-41a3-aebd-88ac3b7a9168",
+      purpose: "install",
+      result: { kind: "pending" },
+    });
+    const failure = await configurationGithubPressResult(
+      cloud,
+      ENVIRONMENT_ID,
+      { pressId: GITHUB_PRESS_ID, purpose: "install" },
+      "status",
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "invalid" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("disconnects one account with its link id, generation, and revision", async () => {
+    const { cloud, requests } = cloudReturning({ status: "disconnected" });
+
+    await expect(
+      disconnectConfigurationGithubAccount(
+        cloud,
+        ENVIRONMENT_ID,
+        githubAccount,
+      ),
+    ).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/links/${GITHUB_LINK_ID}/disconnect`,
+    );
+    expect(requests[0]?.body).toEqual({
+      ownershipGeneration: OWNERSHIP_GENERATION,
+      revision: 4,
+    });
+  });
+
+  it("reports a per-account disconnect revision conflict without retrying", async () => {
+    const { cloud, requests } = cloudAnswering(409, {
+      code: "revision_conflict",
+    });
+    const failure = await disconnectConfigurationGithubAccount(
+      cloud,
+      ENVIRONMENT_ID,
+      githubAccount,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/links/${GITHUB_LINK_ID}/disconnect`,
+    );
+    expect(requests[0]?.body).toEqual({
+      ownershipGeneration: OWNERSHIP_GENERATION,
+      revision: 4,
+    });
+  });
+
+  it("unlinks the viewer's identity with the rendered selection version", async () => {
+    const { cloud, requests } = cloudReturning({ status: "unlinked" });
+
+    await expect(
+      unlinkConfigurationGithubPerson(cloud, ENVIRONMENT_ID, SELECTION_VERSION),
+    ).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/person-link/unlink`,
+    );
+    expect(requests[0]?.body).toEqual({ selectionVersion: SELECTION_VERSION });
+  });
+
+  it("uses the settings refusal message for a stale unlink", async () => {
+    const { cloud, requests } = cloudAnswering(409, {
+      code: "revision_conflict",
+    });
+    const failure = await unlinkConfigurationGithubPerson(
+      cloud,
+      ENVIRONMENT_ID,
+      SELECTION_VERSION,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
+    expect(failure).toMatchObject({ message: SETTINGS_REFUSED_MESSAGE });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("uses the settings refusal message when sign-in changes during unlink", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    let signedIn = true;
+    const origin = createEnvironmentCloud("fixture bearer");
+    const cloud: EnvironmentCloud = {
+      ...origin,
+      onOriginSignIn: () => signedIn,
+      transport: async (request) => {
+        requests.push(request);
+        signedIn = false;
+        return { status: 200, text: JSON.stringify({ status: "unlinked" }) };
+      },
+    };
+    const failure = await unlinkConfigurationGithubPerson(
+      cloud,
+      ENVIRONMENT_ID,
+      SELECTION_VERSION,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({
+      kind: "no_response",
+      message: SETTINGS_REFUSED_MESSAGE,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/person-link/unlink`,
+    );
+  });
 });
 
 const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
@@ -666,6 +1110,10 @@ const directStartCases = [
 ] as const;
 
 describe("direct connector starts", () => {
+  it("does not offer GitHub through the released generic direct-start path", () => {
+    expect(isDirectStartProvider("github")).toBe(false);
+  });
+
   it.each(directStartCases)(
     "posts the rendered snapshot to $provider and accepts its pinned origin",
     async ({ provider, url }) => {
