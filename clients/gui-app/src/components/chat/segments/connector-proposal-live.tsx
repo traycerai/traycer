@@ -1,4 +1,5 @@
-import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCanEditProposals } from "./trigger-proposal-context";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -12,7 +13,6 @@ import type {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
   type ChatTileSessionValue,
@@ -46,6 +46,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
@@ -302,6 +303,7 @@ async function runConnectPress(
 }
 
 export function ConnectorProposalLive(props: {
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly catalogueId: string;
   readonly dismissed: boolean;
@@ -312,7 +314,7 @@ export function ConnectorProposalLive(props: {
     | undefined;
 }) {
   const session = useChatTileSession();
-  const readOnly = use(ChatStatusReadOnlyContext);
+  const readOnly = !useCanEditProposals() || session === null;
   const binding = useHostBinding();
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
@@ -488,9 +490,15 @@ export function ConnectorProposalLive(props: {
     connectPress.mutate(undefined);
   }
 
-  if (view.kind === "hidden") return null;
+  if (view.kind === "hidden") {
+    return dismissed
+      ? dismissedConnector(catalogueId, props.renderRequest)
+      : null;
+  }
   return (
     <ConnectorProposalCard
+      readOnly={readOnly}
+      renderRequest={props.renderRequest}
       name={view.name}
       connected={view.kind === "connected"}
       dismissed={false}
@@ -501,4 +509,20 @@ export function ConnectorProposalLive(props: {
       onDismiss={onDismiss}
     />
   );
+}
+
+function dismissedConnector(
+  catalogueId: string,
+  renderRequest: RenderProposalRequest | undefined,
+) {
+  const name = connectorCatalogueName(catalogueId);
+  if (name === null || renderRequest === undefined) return null;
+  return renderRequest({
+    kind: "Connector",
+    readOnly: true,
+    subject: name,
+    verdict: "Dismissed",
+    body: <span data-testid="connector-proposal">{name}</span>,
+    footer: null,
+  });
 }

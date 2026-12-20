@@ -1,4 +1,6 @@
 import { Plug, X } from "lucide-react";
+import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import type { RenderProposalRequest } from "./request-shell";
 import { Button } from "@/components/ui/button";
 
 const COPY = {
@@ -7,7 +9,9 @@ const COPY = {
   dismiss: "Dismiss",
 } as const;
 
-export function ConnectorProposalCard(props: {
+interface ConnectorProposalCardProps {
+  readonly readOnly?: boolean;
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly name: string;
   readonly connected: boolean;
   readonly dismissed: boolean;
@@ -16,8 +20,29 @@ export function ConnectorProposalCard(props: {
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
   readonly onDismiss: () => void;
-}) {
+}
+
+export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   if (props.dismissed) return null;
+  const actions =
+    props.connected || props.readOnly ? null : <ConnectorActions {...props} />;
+  if (props.renderRequest !== undefined) {
+    return props.renderRequest({
+      kind: "Connector",
+      readOnly: props.readOnly === true,
+      subject: props.name,
+      verdict: props.connected ? "Connected" : null,
+      body: (
+        <span
+          data-testid="connector-proposal"
+          className="wrap-anywhere font-medium"
+        >
+          {props.name}
+        </span>
+      ),
+      footer: actions,
+    });
+  }
   return (
     <div
       data-testid="connector-proposal"
@@ -36,37 +61,46 @@ export function ConnectorProposalCard(props: {
         {props.connected ? (
           <span className="text-muted-foreground">{COPY.connected}</span>
         ) : (
-          <>
-            {props.showConnect ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={props.connectDisabled}
-                onClick={() => {
-                  if (props.connectDisabled) return;
-                  props.onConnect();
-                }}
-              >
-                {COPY.connect}
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label={COPY.dismiss}
-              disabled={props.dismissDisabled}
-              onClick={() => {
-                if (props.dismissDisabled) return;
-                props.onDismiss();
-              }}
-            >
-              <X aria-hidden="true" />
-            </Button>
-          </>
+          actions
         )}
       </div>
     </div>
+  );
+}
+
+function ConnectorActions(props: ConnectorProposalCardProps) {
+  const focused = props.renderRequest !== undefined;
+  return (
+    <>
+      {props.showConnect ? (
+        <Button
+          type="button"
+          variant={focused ? "default" : "outline"}
+          className={focused ? REQUEST_PRIMARY_TARGET : undefined}
+          size="sm"
+          disabled={props.connectDisabled}
+          onClick={() => {
+            if (props.connectDisabled) return;
+            props.onConnect();
+          }}
+        >
+          {COPY.connect}
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant={focused ? "ghost" : "muted"}
+        className={focused ? REQUEST_END_TARGET : undefined}
+        size={focused ? "sm" : "icon-sm"}
+        aria-label={COPY.dismiss}
+        disabled={props.dismissDisabled}
+        onClick={() => {
+          if (props.dismissDisabled) return;
+          props.onDismiss();
+        }}
+      >
+        {focused ? COPY.dismiss : <X aria-hidden="true" />}
+      </Button>
+    </>
   );
 }

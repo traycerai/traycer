@@ -2,7 +2,6 @@ import { useContext, useId, useMemo, useState, type ReactNode } from "react";
 import {
   ChatStatusExtraRowsContext,
   ChatStatusFreshContext,
-  ChatStatusReadOnlyContext,
 } from "@/components/chat/chat-status-capabilities";
 import { useDraggable } from "@dnd-kit/core";
 import { ChevronDown, PauseCircle, Square } from "lucide-react";
@@ -92,15 +91,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 const NO_MANAGED_COMMANDS: readonly ChatManagedCommand[] = [];
 const NO_HELD_COMMANDS: readonly HeldManagedCommandUpdate[] = [];
 const NO_PORT_FORWARDS: readonly ChatPortForward[] = [];
-
-function sessionStatusControls(
-  canAct: boolean,
-  readOnly: boolean,
-  statusReadOnly: boolean,
-) {
-  const managed = !readOnly && !statusReadOnly;
-  return { stoppable: canAct && managed, managed };
-}
 
 function statusSummary(
   fresh: boolean,
@@ -372,7 +362,6 @@ function HeldManagedCommandRow(props: {
   const { held, command, onOpen } = props;
   const noun = chatNoun(useTileChatTitleKind());
   const shellHostId = command?.hostId ?? null;
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const content = (
     <>
       {command !== null && command.status.state === "running" ? (
@@ -410,17 +399,6 @@ function HeldManagedCommandRow(props: {
       </span>
     </>
   );
-  if (readOnly)
-    return (
-      <li className="m-0">
-        <div
-          className={CHAT_DOCK_PANEL_ROW}
-          style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
-        >
-          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-        </div>
-      </li>
-    );
   return (
     <li className="m-0">
       <div
@@ -522,7 +500,6 @@ function ManagedCommandRow(props: {
   const shellHostId = command.hostId ?? null;
   const effectiveHostId = shellHostId ?? hostId;
   const isStarting = command.starting === true;
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const title = managedCommandTitle(command);
   const tile = useMemo(
     () =>
@@ -553,7 +530,7 @@ function ManagedCommandRow(props: {
       getManagedCommandOutputDragId(`${command.id}:${occurrenceId}`),
     ),
     data: dragData,
-    disabled: dragDisabled || readOnly,
+    disabled: dragDisabled,
   });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
 
@@ -580,21 +557,6 @@ function ManagedCommandRow(props: {
       <ManagedCommandRowState command={command} />
     </>
   );
-  if (readOnly)
-    return (
-      <li
-        className="m-0"
-        data-testid={`managed-command-background-row-${command.id}`}
-      >
-        <div
-          className={CHAT_DOCK_PANEL_ROW}
-          style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
-        >
-          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-        </div>
-      </li>
-    );
-
   return (
     <li className="m-0">
       <div
@@ -646,6 +608,7 @@ function ManagedCommandRow(props: {
 }
 
 function BackgroundTreeRows(props: {
+  readonly stopHidden: boolean;
   readonly nodes: ReadonlyArray<BackgroundTreeNode>;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -657,6 +620,7 @@ function BackgroundTreeRows(props: {
     <>
       {props.nodes.map((node) => (
         <BackgroundTreeRow
+          stopHidden={props.stopHidden}
           key={node.taskId}
           node={node}
           depth={props.depth}
@@ -671,6 +635,7 @@ function BackgroundTreeRows(props: {
 }
 
 function BackgroundTreeRow(props: {
+  readonly stopHidden: boolean;
   readonly node: BackgroundTreeNode;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -678,7 +643,6 @@ function BackgroundTreeRow(props: {
   readonly onItemClick: (item: BackgroundItem) => void;
   readonly onStopItem: (taskId: string) => string | null;
 }) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const { node } = props;
   const item = node.item;
   // `now` matters only on the `fallback-wait` branch of
@@ -776,8 +740,9 @@ function BackgroundTreeRow(props: {
               sideOffset={undefined}
               align={undefined}
             >
-              <BackgroundItemTarget
-                readOnly={readOnly}
+              <button
+                type="button"
+                className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, "cursor-pointer")}
                 onClick={() => props.onItemClick(item)}
               >
                 <BackgroundKindIcon kind={item.kind} />
@@ -800,9 +765,9 @@ function BackgroundTreeRow(props: {
                 >
                   {backgroundKindLabel(item.kind)}
                 </span>
-              </BackgroundItemTarget>
+              </button>
             </TooltipWrapper>
-            <BackgroundTreeStop readOnly={readOnly}>
+            <BackgroundTreeStop stopHidden={props.stopHidden}>
               <BackgroundStopButton
                 label={
                   individualStopUnavailableLabel(item) ??
@@ -825,6 +790,7 @@ function BackgroundTreeRow(props: {
         <ul role="group" className="relative space-y-0.5">
           <TreeGroupGuide parentDepth={props.depth} />
           <BackgroundTreeRows
+            stopHidden={props.stopHidden}
             nodes={node.children}
             depth={props.depth + 1}
             stoppable={props.stoppable}
@@ -838,29 +804,11 @@ function BackgroundTreeRow(props: {
   );
 }
 
-function BackgroundItemTarget(props: {
-  readonly readOnly: boolean;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  if (props.readOnly)
-    return <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{props.children}</div>;
-  return (
-    <button
-      type="button"
-      className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, "cursor-pointer")}
-      onClick={props.onClick}
-    >
-      {props.children}
-    </button>
-  );
-}
-
 function BackgroundTreeStop(props: {
-  readonly readOnly: boolean;
+  readonly stopHidden: boolean;
   readonly children: ReactNode;
 }) {
-  if (props.readOnly) return null;
+  if (props.stopHidden) return null;
   return (
     <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       {props.children}
@@ -994,7 +942,6 @@ export function BackgroundItemsPanel(props: {
   readonly onStopAll: () => string | null;
   readonly onStopSession: () => string | null;
 }) {
-  const statusReadOnly = useContext(ChatStatusReadOnlyContext);
   const extraRows = useContext(ChatStatusExtraRowsContext);
   const fresh = useContext(ChatStatusFreshContext);
   // Attached above the composer because its pill is the open one (L-142).
@@ -1007,11 +954,8 @@ export function BackgroundItemsPanel(props: {
   // host, which a reconnecting chat has no bearing on - gating it on `canAct`
   // too left a reconnecting chat with no way to stop a runaway shell. Read-only
   // views must still suppress both actions.
-  const { stoppable, managed: managedStoppable } = sessionStatusControls(
-    props.canAct,
-    props.readOnly,
-    statusReadOnly,
-  );
+  const managedStoppable = !props.readOnly;
+  const stoppable = props.canAct && managedStoppable;
   // Deliver takes `managedStoppable`'s rule and not `stoppable`'s, for the
   // reason written above it: it is an RPC to the shell's own host, so a
   // reconnecting chat stream has no bearing on it. A viewer is a different
@@ -1184,7 +1128,7 @@ export function BackgroundItemsPanel(props: {
 
   const actions = (
     <BackgroundPanelActions
-      readOnly={statusReadOnly}
+      readOnly={props.readOnly}
       heldCount={heldManagedCommands.length}
       managedDeliverable={managedDeliverable}
       deliverHeldPending={deliverHeldPending}
@@ -1251,6 +1195,7 @@ export function BackgroundItemsPanel(props: {
         />
       ))}
       <BackgroundTreeRows
+        stopHidden={props.readOnly}
         nodes={tree}
         depth={0}
         stoppable={stoppable}

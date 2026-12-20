@@ -10,6 +10,7 @@ import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   TriggerProposalContext,
+  ProposalEditContext,
   type ConnectRequest,
 } from "./trigger-proposal-context";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
@@ -118,7 +119,7 @@ export function TriggerProposalProvider(props: {
         };
   return (
     <TriggerProposalContext value={session}>
-      {children}
+      <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
       {current !== null ? (
         <Suspense fallback={null}>
           <ConnectVisit
