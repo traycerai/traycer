@@ -301,6 +301,7 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (
     chatAppearanceKey(a.appearance) === chatAppearanceKey(b.appearance) &&
     a.threadOf === b.threadOf &&
+    a.originThreadId === b.originThreadId &&
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
@@ -467,16 +468,38 @@ export function isChatVisibleToUser(
  * lack detail. `archived` is the rendering-authoritative field per the
  * contract; the timestamp is display detail, and `updatedAt` stands in when the
  * plane that answered never carried one.
+ *
+ * ## A thread's `parentId` is its bot; where it started is `originThreadId`
+ *
+ * A row is a thread here when its `threadOf` is a non-empty string; the field
+ * is optional, so a worker's row carries none rather than `null`. For a
+ * thread, the record's `parentChatId` is what it was started from: its bot, or
+ * a thread it was forked from. `threadOf` is its bot, and the projection's
+ * `parentId` is its OPERATIONAL parent, the bot. Every reader of the slice
+ * (the tree, delete, Home's Stop all, fork, the comm graph, Office) therefore
+ * treats a thread as its bot's, never as the thread it came from, so stopping
+ * or deleting that thread neither takes this one along nor answers for it.
+ *
+ * The start is kept apart as `originThreadId` when it is a chat other than the
+ * bot, and `null` otherwise. Only the Bots list reads it, and whether it names
+ * a thread of the same bot is that list's to decide. Every other row keeps its
+ * stored parent and has no origin: a worker's parent is the chat that started
+ * it, and a row whose kind says thread but names no `threadOf` has no bot to
+ * put in its place.
  */
 export function chatProjectionFromRecord(
   record: HeldChatRecordRow,
   currentUserId: string | null,
   answeredForViewer: string | null,
 ): ChatProjection {
+  const botId =
+    record.threadOf !== undefined && record.threadOf.length > 0
+      ? record.threadOf
+      : null;
   return {
     id: record.chatId,
     title: record.title,
-    parentId: record.parentChatId,
+    parentId: botId ?? record.parentChatId,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     userId: record.ownerUserId,
@@ -506,6 +529,10 @@ export function chatProjectionFromRecord(
     pendingMove: record.pendingMove,
     appearance: record.appearance,
     threadOf: record.threadOf,
+    originThreadId:
+      botId !== null && record.parentChatId !== botId
+        ? record.parentChatId
+        : null,
     external: record.external,
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,

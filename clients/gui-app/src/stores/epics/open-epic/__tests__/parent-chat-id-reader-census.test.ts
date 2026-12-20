@@ -1,0 +1,93 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * The projection is the one place that splits a thread's raw stored parent
+ * (its origin) from its operational parent (its bot). The session record's
+ * parent is read only where a thread is routed to its bot. A subscribed record
+ * read that aliases `state.chat` to a variable before accessing `parentId` is
+ * outside the session scan's deliberate pattern.
+ */
+const guiAppSrc = path.resolve(import.meta.dirname, "../../../..");
+
+type ParentReaderClass =
+  | "projection"
+  | "sync"
+  | "merge"
+  | "pending"
+  | "teammate"
+  | "worker-only"
+  | "routed";
+
+const classMeaning: Record<ParentReaderClass, string> = {
+  projection: "splits the raw origin from the operational parent",
+  sync: "copies the raw row into the cloud summary unchanged",
+  merge: "compares raw rows and keeps the stored parent",
+  pending: "carries the parent submitted by an in-flight creation",
+  teammate: "classifies a cloud row using its own facts",
+  "worker-only": "reads the parent only to place workers",
+  routed: "routes a thread fork under its bot; other chats use session parent",
+};
+const classGuide = Object.entries(classMeaning)
+  .map(([readerClass, meaning]) => `${readerClass}: ${meaning}`)
+  .join("; ");
+
+const expectedReaders: Record<string, ParentReaderClass> = {
+  "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
+  "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
+  "hooks/chats/use-epic-chat-records.ts": "sync",
+  "hooks/epic/use-epic-chat-mutations.ts": "pending",
+  "lib/chats/unified-chat-list.ts": "teammate",
+  "stores/epics/open-epic/pending-chat-creations.ts": "pending",
+  "stores/epics/open-epic/projection-helpers.ts": "projection",
+  "stores/epics/open-epic/runtime/chat-record-table.ts": "merge",
+  "stores/epics/open-epic/runtime/worker/epic-runtime-core-ports.ts": "pending",
+} as const;
+
+const productionFiles = (
+  readdirSync(guiAppSrc, {
+    recursive: true,
+  }) as string[]
+)
+  .filter((entry) => /\.tsx?$/.test(entry))
+  .filter((entry) => !entry.split(path.sep).includes("__tests__"))
+  .filter((entry) => !entry.split(path.sep).includes("test-support"))
+  .filter((entry) => !/\.test\.[^.]+$/.test(entry));
+
+const actualReaders = productionFiles
+  .filter((entry) =>
+    readFileSync(path.join(guiAppSrc, entry), "utf8").includes("parentChatId"),
+  )
+  .map((entry) => entry.split(path.sep).join("/"))
+  .sort();
+
+const expectedSessionParentReaders: Record<string, ParentReaderClass> = {
+  "components/epic-canvas/renderers/chat-tile.tsx": "routed",
+} as const;
+
+const sessionParentPattern = /\.chat\??\.parentId\b/;
+const actualSessionParentReaders = productionFiles
+  .filter((entry) =>
+    sessionParentPattern.test(
+      readFileSync(path.join(guiAppSrc, entry), "utf8"),
+    ),
+  )
+  .map((entry) => entry.split(path.sep).join("/"))
+  .sort();
+
+describe("raw parentChatId readers", () => {
+  it("keeps every reader explicitly classified", () => {
+    expect(
+      actualReaders,
+      `Classify the new parentChatId reader in expectedReaders. Classes: ${classGuide}.`,
+    ).toEqual(Object.keys(expectedReaders).sort());
+  });
+
+  it("keeps every direct subscribed-record parent read classified", () => {
+    expect(
+      actualSessionParentReaders,
+      `Classify the new subscribed-record parent read in expectedSessionParentReaders. Classes: ${classGuide}.`,
+    ).toEqual(Object.keys(expectedSessionParentReaders).sort());
+  });
+});

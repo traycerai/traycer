@@ -147,7 +147,9 @@ function resolveTeamDirectoryPerson(userId: string): SenderTestPerson | null {
 }
 
 interface ForkCreateRequest {
+  readonly parentId: string | null;
   readonly forkSource: {
+    readonly sourceChatId: string;
     readonly interviewBlockId: string | null;
   };
 }
@@ -2019,6 +2021,8 @@ function runStatusForActiveTurn(
 
 function emitChatSnapshotWithMessages(input: {
   readonly callbacks: ChatStreamCallbacks;
+  readonly chatId?: string;
+  readonly chatParentId?: string | null;
   readonly access: "owner" | "viewer";
   readonly accessOwnerUserId?: string;
   readonly queueItems: ReadonlyArray<ChatQueuedItem>;
@@ -2042,11 +2046,11 @@ function emitChatSnapshotWithMessages(input: {
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: CHAT_ARTIFACT.id,
+    chatId: input.chatId ?? CHAT_ARTIFACT.id,
     snapshot: {
       chat: {
-        id: CHAT_ARTIFACT.id,
-        parentId: null,
+        id: input.chatId ?? CHAT_ARTIFACT.id,
+        parentId: input.chatParentId ?? null,
         userId: "owner-1",
         hostId: HOST_ID,
         title: CHAT_ARTIFACT.name,
@@ -12585,6 +12589,73 @@ describe("<ChatTile />", () => {
     }
     expect(titleInput.value).toBe("Fork - Latest title");
   });
+
+  it.each([
+    { chatId: "thread-Y", parentChatId: "thread-X", threadOf: "bot-B" },
+    { chatId: "worker-Y", parentChatId: "thread-Y", threadOf: undefined },
+  ])(
+    "forks $chatId under its projected operational parent and keeps itself as the source",
+    async ({ chatId, parentChatId, threadOf }) => {
+      setCourierDetailedView(chatId, true);
+      harness.teardown();
+      harness.install(
+        {
+          ...SEED,
+          chats: [
+            ...SEED.chats,
+            {
+              ...listedChatRecord({
+                chatId,
+                title: chatId,
+                parentChatId,
+                ownerUserId: "owner-1",
+                originHostId: HOST_ID,
+                docResident: true,
+              }),
+              threadOf,
+              chatKind: threadOf === undefined ? "agent" : "thread",
+            },
+          ],
+        },
+        "editor",
+      );
+      renderChatTileWithNode({
+        ...CHAT_ARTIFACT,
+        id: chatId,
+        name: chatId,
+      });
+
+      await waitFor(() =>
+        expect(chatHarness.streamCreations()).toBeGreaterThan(0),
+      );
+
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          chatId,
+          chatParentId: parentChatId,
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+
+      await screen.findByText("Implementation is complete.");
+      fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+      const forkButton = await screen.findByRole("button", { name: "Fork" });
+      fireEvent.click(forkButton);
+
+      await waitFor(() => {
+        expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1);
+      });
+      expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+        parentId: threadOf ?? parentChatId,
+        forkSource: { sourceChatId: chatId },
+      });
+    },
+  );
 
   it("keeps permission editable while approval is pending", async () => {
     renderChatTile();

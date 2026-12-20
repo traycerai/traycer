@@ -104,7 +104,16 @@ export interface DeletedArtifactsSlice {
 export interface ChatProjection {
   readonly id: string;
   readonly title: string;
+  /**
+   * The operational parent: a thread's bot, every other chat's stored parent
+   * (see `chatProjectionFromRecord`).
+   */
   readonly parentId: string | null;
+  /**
+   * The chat a thread was started from when that is not its bot; `null` or
+   * absent otherwise. Display only: the Bots list reads it, nothing else.
+   */
+  readonly originThreadId?: string | null | undefined;
   /**
    * Bot facts the chat-record summary carries. Absent on a row whose plane
    * predates them, which reads as "not a thread, no chosen look, no stated

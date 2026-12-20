@@ -137,6 +137,7 @@ describe("chats.byId projects the host's listed records", () => {
       id: "swept",
       title: "Swept chat",
       parentId: "parent",
+      originThreadId: null,
       createdAt: 1,
       updatedAt: 2,
       userId: "user-a",

@@ -505,6 +505,7 @@ import {
   useCloneSourceProjection,
   verifiedPublishedCloneSource,
 } from "@/hooks/chats/use-clone-source-listing";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   selectOpeningHandoff,
   useInitialChatHandoffStore,
@@ -4003,6 +4004,18 @@ function useChatTileSessionViewModel(
   );
   const qualifiedKind = useChatTitleKindForProjection(qualifiedRecord);
   const chatKind = sourceOwnerUserId === null ? unqualifiedKind : qualifiedKind;
+  // A thread forks under its bot, its operational parent. The session record's
+  // `parentId` names the chat the thread was started from and the record has
+  // no `threadOf`, so the bot comes from the row `chatKind` reads.
+  const byIdThreadOf = useMaybeEpicStore<string | undefined>(
+    (s) =>
+      sourceOwnerUserId === null && Object.hasOwn(s.chats.byId, node.id)
+        ? s.chats.byId[node.id].threadOf
+        : undefined,
+    undefined,
+  );
+  const threadOf =
+    sourceOwnerUserId === null ? byIdThreadOf : qualifiedRecord?.threadOf;
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
@@ -5357,7 +5370,10 @@ function useChatTileSessionViewModel(
       currentEpicId,
       node,
       chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
-      chatParentId: state.chat?.parentId ?? null,
+      chatParentId:
+        threadOf !== undefined && threadOf.length > 0
+          ? threadOf
+          : (state.chat?.parentId ?? null),
       messages: transcript.messages,
       messageDelivery: state.messageDelivery,
       setupCardShown,
