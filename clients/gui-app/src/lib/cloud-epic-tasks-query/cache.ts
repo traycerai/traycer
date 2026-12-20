@@ -735,7 +735,14 @@ export function followUpUncoveredHistoryInvalidation(
   const query = queryClient.getQueryCache().find({ queryKey, exact: true });
   if (query === undefined || !query.isActive()) return;
   if (cloudEpicTasksHasPendingResetReopen(identity)) {
-    void queryClient.invalidateQueries({ queryKey, exact: true });
+    // Another continuation on the settled fetch (such as
+    // `epic-access-coordinator`'s `pendingHistoryRechecks`) may already have
+    // dispatched the post-reset refetch; do not cancel or duplicate it.
+    if (query.state.fetchStatus !== "idle") return;
+    void queryClient.invalidateQueries(
+      { queryKey, exact: true },
+      { cancelRefetch: false },
+    );
     return;
   }
   enlistQueryInHistoryInvalidationRefresh(queryClient, query);
