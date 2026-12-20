@@ -398,7 +398,7 @@ export async function readyTaskSandbox(
       onCapacityWait: (sandboxId, operationId) => {
         if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
         reportBoundedWait(
-          `Waiting for capacity. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
+          `Waiting for room in this region. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
         );
       },
       wake: async (sandboxId, verb, timeoutMs, waitForCapacity, signal) => {
@@ -490,7 +490,7 @@ export async function readyTaskSandbox(
       return waitForTaskHost(cloud, hostId);
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
-        throw sandboxError("the wait for sandbox capacity was cancelled.");
+        throw sandboxError("the wait for room was cancelled.");
       }
       writeStderr(`${stoppedWaitingLine(last.displayName, lastState)}\n`);
       throw new CommandCancelled(stoppedBy.signal ?? "SIGINT");

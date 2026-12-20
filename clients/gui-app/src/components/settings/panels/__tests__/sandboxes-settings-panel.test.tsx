@@ -1285,7 +1285,10 @@ describe("<SandboxesSettingsPanel />", () => {
     });
     mocks.sessionFailed = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
-    const sandbox = row("setup-unreachable", { state: "awake" });
+    const sandbox = row("setup-unreachable", {
+      environmentId: PERSONAL_ENV,
+      state: "awake",
+    });
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     // The row's own check re-reads the list; that read still lists it awake.
@@ -1303,9 +1306,7 @@ describe("<SandboxesSettingsPanel />", () => {
     );
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
     const failed = within(rowOf(sandbox.id));
-    expect(
-      failed.getAllByText("Compute is charged while it is awake."),
-    ).toHaveLength(1);
+    expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
   });
 
@@ -1323,6 +1324,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ? [{ kind: "setup_script", status: "failed" }]
         : [];
       const sandbox = row("setup-failed", {
+        environmentId: PERSONAL_ENV,
         state: "awake",
         guestConfigured,
         failureCode: null,
@@ -1335,9 +1337,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
         "Personal's settings didn't apply · SBX-0520",
       );
-      expect(
-        failed.getAllByText("Compute is charged while it is awake."),
-      ).toHaveLength(1);
+      expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
       for (const name of [
         "Retry applying",
         "Open terminal",
@@ -1358,6 +1358,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
   it("puts an agent sandbox's creator on the shape line and keeps the setup evidence", () => {
     const sandbox = row("burst-setup", {
+      environmentId: PERSONAL_ENV,
       state: "awake",
       burst: true,
       guestConfigured: false,
@@ -1378,18 +1379,34 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(burst.getByTestId("sandboxes-row-clock").textContent).toBe(
       "Personal's settings didn't apply · SBX-0520",
     );
-    expect(
-      burst.getByText("Compute is charged while it is awake."),
-    ).toBeTruthy();
+    expect(burst.getByText("You pay while it is awake.")).toBeTruthy();
     expect(burst.getByText("Sandbox setup did not apply.")).toBeTruthy();
   });
 
+  it("keeps setup evidence without a personal charge claim when ownership is unknown", () => {
+    const sandbox = row("setup-unknown", {
+      state: "awake",
+      environmentId: null,
+      guestConfigured: false,
+    });
+    renderPanel([sandbox]);
+
+    const failed = within(rowOf(sandbox.id));
+    expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+    expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+  });
+
   it("does not show the setup charge notice for healthy or frozen sandboxes", () => {
-    const healthy = row("healthy", { state: "awake", guestConfigured: true });
+    const healthy = row("healthy", {
+      state: "awake",
+      guestConfigured: true,
+      environmentId: PERSONAL_ENV,
+    });
     const frozen = row("frozen", {
       state: "suspended",
       frozen: true,
       frozenAt: 1,
+      environmentId: PERSONAL_ENV,
     });
     mocks.sandboxes = [healthy, frozen];
 
@@ -1397,9 +1414,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
     for (const sandbox of [healthy, frozen]) {
       expect(
-        within(rowOf(sandbox.id)).queryByText(
-          "Compute is charged while it is awake.",
-        ),
+        within(rowOf(sandbox.id)).queryByText("You pay while it is awake."),
       ).toBeNull();
     }
   });
@@ -3132,6 +3147,22 @@ describe("<SandboxesSettingsPanel />", () => {
         "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses Acme's credits",
       );
       expect(within(rowOf(awake.id)).queryByText(/a member/)).toBeNull();
+    });
+
+    it("keeps team credits and setup evidence without a personal charge claim when another member woke the sandbox", () => {
+      viewAs("user-other");
+      const sandbox = row("team-setup-failed", {
+        state: "awake",
+        environmentId: TEAM_ENV,
+        guestConfigured: false,
+        wakePayer: PAYER,
+      });
+      renderPanel([sandbox]);
+
+      const failed = within(rowOf(sandbox.id));
+      expect(shapeOf(sandbox.id)).toContain("uses Acme's credits");
+      expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+      expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
     });
 
     it("shows no Paid by badge on a personal row, a resting row, or an unnamed payer", () => {

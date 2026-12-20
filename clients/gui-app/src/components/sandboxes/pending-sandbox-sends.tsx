@@ -1,3 +1,4 @@
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
@@ -14,7 +15,6 @@ import { appLogger } from "@/lib/logger";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
@@ -252,6 +252,9 @@ import {
   STOP,
   DETAILS,
   teamCreditsRanOutLine,
+  configurationLabel,
+  sandboxAwakeChargeSentence,
+  type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
   SANDBOX_CAPACITY_WAIT_CANCELLED,
@@ -319,6 +322,7 @@ import {
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
+  stagedWaitWithdrawal,
   useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
@@ -3964,10 +3968,11 @@ function PendingDispatchItem(props: {
     );
   if (stage !== null && (line === "waiting" || line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
+  const principal = settings.data?.principal;
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
   else if (line === "settings")
-    title = pendingSettingsTitle(row.row, settings.data, settings.failure);
+    title = pendingSettingsTitle(row.row, principal, settings.failure);
   else
     title = (
       <PendingDispatchLine
@@ -3998,7 +4003,11 @@ function PendingDispatchItem(props: {
         )}
         <span>{title}</span>
         {line === "settings" && settings.failure ? (
-          <PendingDispatchSettingsDetail steps={settings.failure} />
+          <PendingDispatchSettingsDetail
+            steps={settings.failure}
+            row={row.row}
+            principal={principal}
+          />
         ) : null}
         {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
@@ -4060,23 +4069,31 @@ function usePendingCaptureNeedsHostUpdate(input: {
 
 function pendingSettingsTitle(
   row: SandboxSummary | null,
-  status: EnvironmentStatusResponseV11 | undefined,
+  principal: SandboxConfigurationCopy | null | undefined,
   failedSteps: SandboxSettingsSteps | null,
 ): string {
   if (row === null || !failedSteps) return "Applying settings…";
   return sandboxSettingsFailureLine(
     row.displayName,
-    status?.principal?.kind === "team" ? status.principal.teamName : "Personal",
+    principal ? configurationLabel(principal) : "the sandbox",
     "SBX-0520",
   );
 }
 
 function PendingDispatchSettingsDetail(props: {
   readonly steps: SandboxSettingsSteps;
+  readonly row: SandboxSummary | null;
+  readonly principal: SandboxConfigurationCopy | null | undefined;
 }): ReactNode {
+  const configurations = useSandboxConfigurations();
+  const funding =
+    props.principal ??
+    (props.row === null
+      ? null
+      : sandboxConfigurationOf(props.row, configurations));
   return (
     <div className="flex w-full flex-col gap-1">
-      <p>Compute is charged while it is awake.</p>
+      <p>{sandboxAwakeChargeSentence(funding)}</p>
       <p>{sandboxSettingsStepsLine(props.steps)}</p>
       <p>Your message waits until they apply.</p>
     </div>
@@ -5036,7 +5053,10 @@ function PendingStagedSendItem(props: {
     },
     [send.id, send.userId],
   );
-  const facts = useSetupLineFacts(stage);
+  const facts = useSetupLineFacts(stage, send.request.kind === "terminal");
+  // A cancelled wait ends its send only while this item still shows the start
+  // the press acted on: a late answer must not end a newer one.
+  const mounted = useLiveFlag(true);
   const runner = useStagedSandboxRunner();
   const retrySend = usePendingStagedSendRetry(send, runner);
   const sandboxId = stage?.createdSandboxId ?? "";
@@ -5172,6 +5192,24 @@ function PendingStagedSendItem(props: {
     onChooseAnotherHost: giveBacks.onChooseAnotherHost,
     chooseAnotherHostLabel: giveBackLabel,
   });
+  const cancelSend = (): void => {
+    if (marked) {
+      cancelMarkedPendingSend(send);
+      return;
+    }
+    if (send.request.kind === "message") {
+      void returnPendingSandboxMessage(send.id, false, true).catch(
+        () => undefined,
+      );
+      return;
+    }
+    const returned = backToComposer(
+      false,
+      returnedSandboxPick(send, stage, rowState),
+    );
+    if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
+      recordCancelledSandboxSend(send, returned);
+  };
   return (
     <div
       className="flex w-full flex-col gap-2"
@@ -5198,29 +5236,15 @@ function PendingStagedSendItem(props: {
           facts={facts}
           actions={{
             onKeepWaiting: () => retrySend("keep-waiting"),
-            onCancel: () => {
-              if (marked) {
-                cancelMarkedPendingSend(send);
-                return;
-              }
-              if (send.request.kind === "message") {
-                void returnPendingSandboxMessage(send.id, false, true).catch(
-                  () => undefined,
-                );
-                return;
-              }
-              const returned = backToComposer(
-                false,
-                returnedSandboxPick(send, stage, rowState),
-              );
-              if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
-              )
-                recordCancelledSandboxSend(send, returned);
-            },
+            onCancel: cancelSend,
+            onWaitCancelled: stagedWaitWithdrawal(
+              surfaceKey,
+              stage,
+              facts.capacityWaitSummary,
+              () => {
+                if (mounted()) cancelSend();
+              },
+            ),
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
             onRetryCreation: () => retrySend("retry-creation"),

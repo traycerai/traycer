@@ -1319,6 +1319,7 @@ const SandboxListRow = memo(function SandboxListRow(
           )}
           <SandboxRowSetupEvidence
             visible={setupFailed}
+            credits={credits}
             steps={sandboxSettingsStepsLine(
               sandboxSettingsEvidence(settingsItems, summary.guestConfigured),
             )}
@@ -1394,12 +1395,15 @@ function SandboxRowIdentityBadges(props: {
 
 function SandboxRowSetupEvidence(props: {
   readonly visible: boolean;
+  readonly credits: SandboxPageConfiguration | null;
   readonly steps: string;
 }): ReactNode {
   if (!props.visible) return null;
   return (
     <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-      <p>Compute is charged while it is awake.</p>
+      {props.credits?.kind === "personal" ? (
+        <p>You pay while it is awake.</p>
+      ) : null}
       <p>{props.steps}</p>
     </div>
   );
