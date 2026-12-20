@@ -163,6 +163,7 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import * as pendingDispatch from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
 
@@ -3833,6 +3834,140 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       );
     },
   );
+
+  async function pauseClaim(
+    phase: "first frame" | "attachment retry" | "answer",
+  ) {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    const gate = deferred<void>();
+    const queued = vi.fn(() => gate.promise);
+    const run = vi.spyOn(pendingDispatch, "runPendingDispatch");
+    onTestFinished(() => {
+      gate.resolve();
+      run.mockRestore();
+    });
+    if (phase === "first frame") mocks.beforeCreateIssue = queued;
+    else if (phase === "attachment retry")
+      mocks.createChatMissingAttachmentRetry = gate.promise;
+    else mocks.createChatGate = gate.promise;
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    if (phase === "first frame") {
+      await waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+      expect(createChatCalls()).toEqual([]);
+    } else await waitForCreateChats(1);
+
+    const result = run.mock.results.at(-1);
+    if (result?.type !== "return") throw new Error("Expected a dispatch run");
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const raw = localStorage.getItem(key);
+    if (raw === null) throw new Error("Expected a saved send");
+    const stored = sendOf(raw);
+    const { dispatch, observationRequestedAt } =
+      usePendingSandboxSendStore.getState().sends[SEND_ID];
+    if (dispatch?.status !== "sending" || observationRequestedAt === undefined)
+      throw new Error("Expected a sending claim with an observation boundary");
+    expect(stored.observationRequestedAt).toBe(observationRequestedAt);
+    expect(stored.dispatch).toEqual(dispatch);
+    return {
+      input,
+      key,
+      stored,
+      dispatch,
+      observationRequestedAt,
+      async release() {
+        await act(async () => {
+          gate.resolve();
+          await result.value;
+        });
+      },
+    };
+  }
+
+  it.each([
+    ["first frame", "boundary"],
+    ["first frame", "uncertain"],
+    ["first frame", "delivery"],
+    ["first frame", "input"],
+    ["attachment retry", "boundary"],
+    ["attachment retry", "uncertain"],
+  ] as const)(
+    "blocks the %s after a persisted-only change to %s without touching the replacement",
+    async (phase, change) => {
+      const held = await pauseClaim(phase);
+      const { dispatch, stored, observationRequestedAt, key } = held;
+      const replacement = { ...stored, dispatch, observationRequestedAt };
+      switch (change) {
+        case "boundary":
+          replacement.observationRequestedAt += 1;
+          break;
+        case "uncertain":
+          replacement.dispatch = { ...dispatch, status: "uncertain" };
+          break;
+        case "delivery":
+          replacement.dispatch = {
+            ...dispatch,
+            delivery: { ...dispatch.delivery, sandboxId: "replacement" },
+          };
+          break;
+        case "input":
+          replacement.dispatch = {
+            ...dispatch,
+            input: { ...dispatch.input, title: "Another claim" },
+          };
+          break;
+      }
+      // Simulate another window's write before its storage event arrives.
+      const bytes = JSON.stringify(replacement);
+      localStorage.setItem(key, bytes);
+      await held.release();
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        phase === "first frame" ? [] : [held.input],
+      );
+      expect(localStorage.getItem(key)).toBe(bytes);
+    },
+  );
+
+  it("issues the saved frame once across a persisted blocker-only change", async () => {
+    const held = await pauseClaim("first frame");
+    const blocker = held.dispatch.blocker === "host" ? "none" : "host";
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        dispatch: { ...held.dispatch, blocker },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+    ).toEqual(held.dispatch.delivery);
+  });
+
+  it("records a real late acceptance after the persisted claim became uncertain", async () => {
+    const held = await pauseClaim("answer");
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        observationRequestedAt: held.observationRequestedAt + 1,
+        dispatch: { ...held.dispatch, status: "uncertain" },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    const raw = localStorage.getItem(held.key);
+    if (raw === null) throw new Error("Expected the saved receipt");
+    expect(sendOf(raw)).toMatchObject({
+      dispatch: null,
+      delivery: held.dispatch.delivery,
+    });
+  });
 
   it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {
     const input = await seedClaim("chat", "sending", SANDBOX_ID);

@@ -718,18 +718,46 @@ export function pendingSandboxDispatchCurrent(
   id: string,
   dispatch: PendingSandboxSendDispatch,
 ): boolean {
-  const stored = storedSend(id);
+  return matchingStoredDispatch(storedSend(id), dispatch) !== null;
+}
+
+function matchingStoredDispatch(
+  stored: Record<string, unknown> | null,
+  dispatch: PendingSandboxSendDispatch,
+): Record<string, unknown> | null {
   if (
     stored === null ||
     Object.hasOwn(stored, "landingSource") ||
     stored.delivery !== null ||
     stored.returnRequested !== undefined ||
-    !isRecord(stored.dispatch)
-  ) {
+    !isRecord(stored.dispatch) ||
+    JSON.stringify(stored.dispatch.input) !== JSON.stringify(dispatch.input)
+  )
+    return null;
+  return stored.dispatch;
+}
+
+// Late receipts follow the original input across retries. A frame can leave
+// only for the sending attempt that still owns the durable boundary.
+export function pendingSandboxIssueCurrent(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  boundary: number | undefined,
+): boolean {
+  const stored = storedSend(send.id);
+  if (
+    stored === null ||
+    stored.id !== send.id ||
+    stored.userId !== send.userId ||
+    stored.ended === true ||
+    stored.stopRequested === true ||
+    stored.observationRequestedAt !== boundary
+  )
     return false;
-  }
+  const claim = matchingStoredDispatch(stored, dispatch);
   return (
-    JSON.stringify(stored.dispatch.input) === JSON.stringify(dispatch.input)
+    claim?.status === "sending" &&
+    JSON.stringify(claim.delivery) === JSON.stringify(dispatch.delivery)
   );
 }
 

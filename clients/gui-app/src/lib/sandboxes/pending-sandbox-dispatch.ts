@@ -1,5 +1,8 @@
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
-import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  mayHaveReachedHost,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -29,6 +32,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import {
   markedPendingSendFacts,
+  pendingSandboxIssueCurrent,
   pendingSandboxSendFacts,
   pendingSandboxSendRecordMatches,
   pendingSandboxSendRecordText,
@@ -75,6 +79,9 @@ export async function runPendingDispatch(
     }),
   );
   if (!plan.effects.includes("dispatch")) return;
+  // Do not write our boundary over progress another window already made.
+  if (!pendingSandboxIssueCurrent(send, dispatch, send.observationRequestedAt))
+    return;
   dispatchesInFlight.add(send.id);
   try {
     const boundary = usePendingSandboxSendStore
@@ -98,9 +105,22 @@ export async function runPendingDispatch(
           send.id,
           UNKNOWN_PENDING_SEND_FACTS,
         );
-        return facts.current && facts.owns && facts.accountActive;
+        return (
+          facts.current &&
+          facts.owns &&
+          facts.accountActive &&
+          pendingSandboxIssueCurrent(send, dispatch, boundary)
+        );
       });
     } catch (error: unknown) {
+      // A request stopped before dispatch must not mark another window’s
+      // newer attempt uncertain. Keep handling lost replies as before.
+      if (
+        error instanceof HostRequestAbortedError &&
+        !mayHaveReachedHost(error) &&
+        !pendingSandboxIssueCurrent(send, dispatch, boundary)
+      )
+        return;
       execution.fail(error);
       return;
     }
