@@ -154,6 +154,7 @@ describe("TeamGuide when the team's room holds no guide yet", () => {
     render(<TeamGuide />, { wrapper: harness.Wrapper });
 
     const line = await screen.findByText(UNSET_LINE);
+    expect(line.getAttribute("role")).toBe("status");
     expect(line.textContent).toBe(`${UNSET_LINE}Write one`);
     await userEvent.click(screen.getByRole("button", { name: "Write one" }));
     expect(screen.queryByText(UNSET_LINE)).toBeNull();
