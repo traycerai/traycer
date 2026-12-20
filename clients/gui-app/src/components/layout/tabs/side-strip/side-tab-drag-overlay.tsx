@@ -87,6 +87,8 @@ export function SideTabDragOverlay(props: {
   return (
     <m.div
       data-testid="header-tab-drag-overlay"
+      // The dragged copy's name is at full strength (`sideTabNameToneClass`).
+      data-side-tab-drag-overlay
       data-merge-targeted={mergeTargeted}
       initial={false}
       animate={{ opacity: mergeTargeted ? 0 : 1 }}
@@ -217,7 +219,7 @@ function OverlayMember(props: {
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}
-      unread={false}
+      unread={null}
       disclosure={null}
       title={label}
       hoverCardBody={label}

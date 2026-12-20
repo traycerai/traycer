@@ -271,7 +271,8 @@ describe("SideTabRow expanded paint", () => {
   it("bolds an unread title and adds its screen reader word", () => {
     const row = renderRow({ unread: true });
     const title = byTestId(row, "side-tab-title");
-    expect(title.classList.contains("font-semibold")).toBe(true);
+    expect(title.classList.contains("font-bold")).toBe(true);
+    expect(title.classList.contains("font-semibold")).toBe(false);
     expect(title.textContent).toContain(", unread");
     expect(title.querySelector(".sr-only")?.textContent).toBe(", unread");
   });

@@ -101,7 +101,8 @@ describe("StripAgentRow's status glyph", () => {
     const row = screen.getByTestId("strip-agent-a1");
     const name = row.querySelector(".header-tab-title-text");
     expect(row.getAttribute("aria-label")).toBe("Runs, unread, running");
-    expect(name?.className).toContain("font-semibold");
+    expect(name?.className).toContain("font-bold");
+    expect(name?.className).not.toContain("font-semibold");
     expect(row.dataset.status).toBe("turn");
 
     rerender(
@@ -114,7 +115,7 @@ describe("StripAgentRow's status glyph", () => {
     );
 
     expect(row.getAttribute("aria-label")).toBe("Runs, running");
-    expect(name?.className).not.toContain("font-semibold");
+    expect(name?.className).not.toContain("font-bold");
     expect(row.dataset.status).toBe("turn");
   });
 });

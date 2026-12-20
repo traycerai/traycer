@@ -33,6 +33,7 @@ import {
   SIDE_TAB_SESSION_ACTIVE_CLASS,
   SIDE_TAB_TITLE_CLASS,
   TASK_ROW_CONTAINER_CLASS,
+  sideTabNameToneClass,
 } from "./side-strip-tokens";
 import {
   REVEAL_CLASS,
@@ -169,6 +170,9 @@ export function TaskListRow(props: {
             <>
               <RowTitle
                 unread={props.unread}
+                // A row whose card is open keeps its hover fill, and its name
+                // keeps the hover's strength with it.
+                fullStrength={props.selected || card.open}
                 row={props.row}
                 title={props.title}
                 peopleMark={props.peopleMark}
@@ -249,6 +253,8 @@ export function TaskListRow(props: {
  */
 function RowTitle(props: {
   readonly unread: boolean;
+  /** A read name at full strength, not muted at rest. */
+  readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
   readonly peopleMark: boolean;
@@ -271,7 +277,7 @@ function RowTitle(props: {
           // room the meter gives way first, then the name narrows, so the
           // pills and the close never overlap.
           "@container/name flex min-w-0 grow basis-[min(4rem,30cqw)] items-center truncate",
-          props.unread && "font-semibold",
+          sideTabNameToneClass(props.unread, props.fullStrength),
           props.className,
         )}
       >

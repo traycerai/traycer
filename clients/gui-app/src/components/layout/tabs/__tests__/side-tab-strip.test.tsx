@@ -2445,7 +2445,8 @@ describe("<SideTabStrip />", () => {
         ]);
         const radar = screen.getByTestId("strip-agent-c-radar");
         const name = radar.querySelector(".header-tab-title-text");
-        expect(name?.className).toContain("font-semibold");
+        expect(name?.className).toContain("font-bold");
+        expect(name?.className).not.toContain("font-semibold");
         expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
         expect(radar.dataset.status).toBe("turn");
         expect(
@@ -2465,7 +2466,7 @@ describe("<SideTabStrip />", () => {
           ".header-tab-title-text",
         );
         expect(agentIds(rerenderedGroup)).toEqual(orderBefore);
-        expect(rerenderedName?.className).not.toContain("font-semibold");
+        expect(rerenderedName?.className).not.toContain("font-bold");
         expect(rerenderedRadar.getAttribute("aria-label")).toBe(
           "Radar, running",
         );
@@ -3474,8 +3475,8 @@ describe("<SideTabStrip />", () => {
         within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
           "side-tab-title",
         );
-      expect(titleOf("e-alpha").className).not.toContain("font-semibold");
-      expect(titleOf("e-beta").className).not.toContain("font-semibold");
+      expect(titleOf("e-alpha").className).not.toContain("font-bold");
+      expect(titleOf("e-beta").className).not.toContain("font-bold");
 
       indicatorState.value = {
         epics: {
@@ -3490,7 +3491,8 @@ describe("<SideTabStrip />", () => {
         });
       });
       for (const epic of ["e-alpha", "e-beta"]) {
-        expect(titleOf(epic).className).toContain("font-semibold");
+        expect(titleOf(epic).className).toContain("font-bold");
+        expect(titleOf(epic).className).not.toContain("font-semibold");
         expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
       }
       indicatorState.value = {
@@ -3762,16 +3764,17 @@ describe("<SideTabStrip />", () => {
           });
         };
 
-        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
+        expect(titleOf("e-gamma").className).not.toContain("font-bold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
         update(true, true);
         for (const epic of ["e-gamma", "e-epsilon"]) {
-          expect(titleOf(epic).className).toContain("font-semibold");
+          expect(titleOf(epic).className).toContain("font-bold");
+          expect(titleOf(epic).className).not.toContain("font-semibold");
           expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
         }
         update(false, false);
-        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
+        expect(titleOf("e-gamma").className).not.toContain("font-bold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
         expect(titleOf("e-gamma").textContent).not.toContain(", unread");
         expect(titleOf("e-epsilon").textContent).not.toContain(", unread");
       });
@@ -3836,10 +3839,11 @@ describe("<SideTabStrip />", () => {
           within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
             "side-tab-title",
           ).className;
-        expect(title("e-gamma")).not.toContain("font-semibold");
-        expect(title("e-delta")).toContain("font-semibold");
-        expect(title("e-epsilon")).not.toContain("font-semibold");
-        expect(title("e-beta")).not.toContain("font-semibold");
+        expect(title("e-gamma")).not.toContain("font-bold");
+        expect(title("e-delta")).toContain("font-bold");
+        expect(title("e-delta")).not.toContain("font-semibold");
+        expect(title("e-epsilon")).not.toContain("font-bold");
+        expect(title("e-beta")).not.toContain("font-bold");
         expect(screen.getByTestId("tab-epic-e-zeta").className).toContain(
           "text-muted-foreground",
         );
@@ -3958,7 +3962,7 @@ describe("<SideTabStrip />", () => {
         expect(prompt.textContent).toContain("Release task");
         expect(
           prompt.querySelector(".header-tab-title-text")?.className,
-        ).not.toContain("font-semibold");
+        ).not.toContain("font-bold");
         expect(prompt.textContent).toContain("Approve · Release agent");
         expect(prompt.textContent).toContain("7m");
 
@@ -5156,7 +5160,8 @@ describe("<SideTabStrip />", () => {
         const title = within(
           screen.getByTestId("tab-epic-e-delta"),
         ).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(title.textContent.match(/, unread/g)).toHaveLength(1);
       });
 
@@ -5176,7 +5181,8 @@ describe("<SideTabStrip />", () => {
 
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const title = within(alpha).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
 
         indicatorState.value = {
@@ -5189,7 +5195,7 @@ describe("<SideTabStrip />", () => {
           });
         });
 
-        expect(title.className).not.toContain("font-semibold");
+        expect(title.className).not.toContain("font-bold");
         expect(title.textContent).not.toContain(", unread");
         expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
       });
@@ -5653,7 +5659,8 @@ describe("<SideTabStrip />", () => {
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const title = within(alpha).getByTestId("side-tab-title");
         const close = within(alpha).getByTestId("tab-close-epic-e-alpha");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(title.textContent.match(/, unread/g)).toHaveLength(1);
         expect(close.parentElement?.dataset.revealed).toBe("always");
         expect(alpha.querySelector('[data-status-glyph="done"]')).toBeNull();

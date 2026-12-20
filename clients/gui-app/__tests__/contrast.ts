@@ -12,6 +12,10 @@
  * the rest by name.
  */
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { converter } from "culori";
 import { THEME_PRESETS, type ThemePreset } from "@/lib/theme-presets";
 import { getBuiltinThemeColors } from "@/lib/themes/builtin-palettes";
 import type { ThemeToken } from "@/lib/themes/theme-definition";
@@ -342,6 +346,49 @@ export function themeToken(
     );
   }
   return value;
+}
+
+/** Offsets used by `--shell-ground`'s light-dark relative-colour expression. */
+export function shellGroundOffsets(): Readonly<{
+  light: number;
+  dark: number;
+}> {
+  const css = readFileSync(
+    path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "src",
+      "index.css",
+    ),
+    "utf8",
+  );
+  const match =
+    /--shell-ground:\s*light-dark\(\s*oklch\(from var\(--canvas\) max\(calc\(l - ([\d.]+)\), calc\(([\d.]+) - l\)\) c h\),\s*oklch\(from var\(--canvas\) max\(calc\(l - ([\d.]+)\), calc\(([\d.]+) - l\)\) c h\)\s*\)/.exec(
+      css,
+    );
+  if (match === null) {
+    throw new Error(
+      "--shell-ground: not the expected |canvasL - X| relative-colour idiom",
+    );
+  }
+  const [, lightLow, lightHigh, darkLow, darkHigh] = match;
+  if (lightLow !== lightHigh || darkLow !== darkHigh) {
+    throw new Error("--shell-ground: light-dark offsets do not match");
+  }
+  return { light: Number(lightLow), dark: Number(darkLow) };
+}
+
+/** Resolves the desktop shell ground from the canonical canvas token and CSS offset. */
+export function shellGroundColor(
+  tokens: ReadonlyMap<string, string>,
+  mode: ResolvedThemeMode,
+): string {
+  const canvas = converter("oklch")(themeToken(tokens, "--canvas"));
+  if (canvas === undefined) {
+    throw new Error("could not parse --canvas as oklch");
+  }
+  const offset = shellGroundOffsets()[mode];
+  return `oklch(${Math.abs(canvas.l - offset).toFixed(6)} ${canvas.c.toFixed(6)} ${(canvas.h ?? 0).toFixed(6)})`;
 }
 
 /**

@@ -650,7 +650,7 @@ export function moveSideStripLongListTask(
  * rows carry Needs you and Failed under names of different lengths: `Ab`,
  * and two long ones.
  */
-export function seedSideStripMarks(named: boolean): void {
+export function seedSideStripMarks(named: boolean, unreadName: boolean): void {
   const turn = epicRef("Turn only");
   const background = epicRef("Background only");
   const both = epicRef("Both tiers");
@@ -715,19 +715,38 @@ export function seedSideStripMarks(named: boolean): void {
     "local",
     "connected",
   );
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [
-      "fixture-needs",
-      "fixture-meter",
-      "fixture-everything",
-      ...namedIds,
-    ].map((epicId, index) =>
+  const rows = [
+    "fixture-needs",
+    "fixture-meter",
+    "fixture-everything",
+    ...namedIds,
+  ].map((epicId, index) =>
+    feedRow({
+      epicId,
+      minutesAgo: 2 + index,
+      kind: { prompt: "approval", agentTitle: "Deploy agent" },
+    }),
+  );
+  if (unreadName) {
+    rows.push(
       feedRow({
-        epicId,
-        minutesAgo: 2 + index,
-        kind: { prompt: "approval", agentTitle: "Deploy agent" },
+        epicId: "fixture-renamed",
+        minutesAgo: 1,
+        kind: { stopped: "done" },
       }),
-    ),
+    );
+    const readDone = feedRow({
+      epicId: "fixture-untouched",
+      minutesAgo: 1,
+      kind: { stopped: "done" },
+    });
+    rows.push({
+      ...readDone,
+      entry: { ...readDone.entry, readAt: readDone.entry.updatedAt },
+    });
+  }
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows,
     summary: {
       totalCount: 3 + namedIds.length,
       unreadCount: 3 + namedIds.length,
