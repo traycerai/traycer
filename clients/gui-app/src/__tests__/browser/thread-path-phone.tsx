@@ -53,7 +53,12 @@ const BOT_ID = "phone-bot";
 const A_ID = "ancestor-a";
 const X_ID = "ancestor-x";
 const T_ID = "thread-t";
-const INSTANCE_IDS = ["bot-instance", "a-instance", "t-instance"] as const;
+const INSTANCE_IDS = [
+  "bot-instance",
+  "a-instance",
+  "x-instance",
+  "t-instance",
+] as const;
 
 /**
  * A THREAD STARTED INSIDE A THREAD, in the real phone tile.
@@ -214,14 +219,19 @@ function tile(id: string, instanceId: string, name: string): EpicCanvasTileRef {
   return { id, instanceId, type: "chat", name, hostId: HOST_ID };
 }
 
+const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
+const SEED_X = PARAMS.get("seedX") === "1";
 const TILES = [
   tile(BOT_ID, INSTANCE_IDS[0], BOT_TITLE),
-  ...(new URLSearchParams(window.location.search).get("split") === "1"
+  ...(SPLIT
     ? []
-    : [tile(A_ID, INSTANCE_IDS[1], A_TITLE)]),
-  tile(T_ID, INSTANCE_IDS[2], T_TITLE),
+    : [
+        tile(A_ID, INSTANCE_IDS[1], A_TITLE),
+        ...(SEED_X ? [tile(X_ID, INSTANCE_IDS[2], "Ancestor X")] : []),
+      ]),
+  tile(T_ID, INSTANCE_IDS[3], T_TITLE),
 ];
-const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
+const TILE_INSTANCE_IDS = TILES.map((ref) => ref.instanceId);
 const tabRef = { kind: "epic" as const, id: TAB_ID };
 useTabsStore.setState({
   items: [{ kind: "tab", id: "thread-path-phone-item", ref: tabRef }],
@@ -251,20 +261,20 @@ useEpicCanvasStore.setState({
               {
                 kind: "pane",
                 id: "thread-path-phone-secondary",
-                tabInstanceIds: [INSTANCE_IDS[2]],
-                activeTabId: INSTANCE_IDS[2],
+                tabInstanceIds: [INSTANCE_IDS[3]],
+                activeTabId: INSTANCE_IDS[3],
                 previewTabId: null,
-                activationHistory: [INSTANCE_IDS[2]],
+                activationHistory: [INSTANCE_IDS[3]],
               },
             ],
           }
         : {
             kind: "pane",
             id: "thread-path-phone-pane",
-            tabInstanceIds: [...INSTANCE_IDS],
-            activeTabId: INSTANCE_IDS[2],
+            tabInstanceIds: TILE_INSTANCE_IDS,
+            activeTabId: INSTANCE_IDS[3],
             previewTabId: null,
-            activationHistory: [INSTANCE_IDS[2]],
+            activationHistory: TILE_INSTANCE_IDS,
           },
       activePaneId: SPLIT
         ? "thread-path-phone-primary"
@@ -277,7 +287,7 @@ useEpicCanvasStore.setState({
   },
   mobileSecondaryTileByTabId: SPLIT
     ? {
-        [TAB_ID]: { instanceId: INSTANCE_IDS[2], transient: false },
+        [TAB_ID]: { instanceId: INSTANCE_IDS[3], transient: false },
       }
     : {},
 });
@@ -384,7 +394,9 @@ declare global {
     __threadPathPhoneProbe?: {
       readonly ready: true;
       readonly frontTileId: () => string | null;
+      readonly frontInstanceId: () => string | null;
       readonly tileCount: (chatId: string) => number;
+      readonly setActiveTileTab: (instanceId: string) => void;
     };
   }
 }
@@ -397,6 +409,12 @@ window.__threadPathPhoneProbe = {
       ? null
       : (selectMobileTile(canvas)?.ref.id ?? null);
   },
+  frontInstanceId: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return canvas === undefined
+      ? null
+      : (selectMobileTile(canvas)?.ref.instanceId ?? null);
+  },
   tileCount: (chatId) => {
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
     return canvas === undefined
@@ -404,6 +422,11 @@ window.__threadPathPhoneProbe = {
       : Object.values(canvas.tilesByInstanceId).filter(
           (ref) => ref?.type === "chat" && ref.id === chatId,
         ).length;
+  },
+  setActiveTileTab: (instanceId) => {
+    useEpicCanvasStore
+      .getState()
+      .setActiveTileTab(TAB_ID, "thread-path-phone-pane", instanceId);
   },
 };
 

@@ -27,6 +27,53 @@ async function box(target: Locator) {
   return found;
 }
 
+async function readPathLayout(nav: Locator) {
+  return nav.evaluate((node) => {
+    const navRect = node.getBoundingClientRect();
+    const crumbs = Array.from(
+      node.querySelectorAll<HTMLElement>('button, [aria-current="page"]'),
+    ).filter((crumb) => crumb.getClientRects().length > 0);
+    const boxes = crumbs.map((crumb) => {
+      const rect = crumb.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+      };
+    });
+    const bot = boxes[0];
+    const source = boxes[boxes.length - 2];
+    const verticalCenters = boxes.map((rect) => (rect.top + rect.bottom) / 2);
+    return {
+      ready: boxes.length >= 3 && boxes.every((rect) => rect.right > rect.left),
+      contained: boxes.every(
+        (rect) =>
+          rect.left >= navRect.left &&
+          rect.right <= navRect.right &&
+          rect.top >= navRect.top &&
+          rect.bottom <= navRect.bottom,
+      ),
+      verticalCentersWithinOnePixel:
+        Math.max(...verticalCenters) - Math.min(...verticalCenters) <= 1,
+      botWidth: bot.width,
+      sourceWidth: source.width,
+      navWidth: navRect.width,
+      noOverlap: boxes.every((left, index) =>
+        boxes.slice(index + 1).every((right) => {
+          return (
+            left.right <= right.left ||
+            right.right <= left.left ||
+            left.bottom <= right.top ||
+            right.bottom <= left.top
+          );
+        }),
+      ),
+    };
+  });
+}
+
 function botButton(page: Page): Locator {
   return page.locator(HEADER).getByRole("button", { name: /^Open / });
 }
@@ -197,22 +244,21 @@ test.describe("desktop", () => {
         );
         const nav = page.getByRole("navigation", { name: "Thread path" });
         await expect(nav).toBeVisible();
-        await nextFrames(page, 3);
-
-        const navBox = await box(nav);
-        const current = nav.locator('[aria-current="page"]:not(.sr-only)');
-        const currentBox = await box(current);
-        expect(currentBox.width).toBeGreaterThanOrEqual(64);
-        const bot = await box(
-          nav.getByRole("button", { name: /^Open / }).first(),
+        await expect
+          .poll(() => readPathLayout(nav))
+          .toMatchObject({
+            ready: true,
+          });
+        const layout = await readPathLayout(nav);
+        expect(layout.contained).toBe(true);
+        expect(layout.noOverlap).toBe(true);
+        expect(layout.verticalCentersWithinOnePixel).toBe(true);
+        expect(layout.botWidth).toBeLessThanOrEqual(
+          (layout.navWidth * 2) / 5 + 1,
         );
-        expect(bot.width).toBeLessThanOrEqual(navBox.width * 0.4 + 1);
-        if (path > 2) {
-          const source = await box(
-            nav.getByRole("button", { name: /^Open / }).last(),
-          );
-          expect(source.width).toBeLessThanOrEqual(navBox.width * 0.4 + 1);
-        }
+        expect(layout.sourceWidth).toBeLessThanOrEqual(
+          (layout.navWidth * 2) / 5 + 1,
+        );
       });
     }
   }
@@ -249,6 +295,13 @@ test.describe("desktop", () => {
     const bot = await box(nav.getByRole("button", { name: /^Open / }).first());
     const current = await box(nav.locator('[aria-current="page"]'));
     expect(bot.x).toBeGreaterThan(current.x);
+    const trigger = nav.getByRole("button", { name: "Show 2 more threads" });
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect
+      .poll(() => menu.evaluate((node) => getComputedStyle(node).direction))
+      .toBe("rtl");
   });
 
   test("a long unbroken source label truncates inside the path row", async ({

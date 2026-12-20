@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Ellipsis } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
@@ -18,12 +18,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import {
   CHAT_POWERS_ROW_LINE,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskRowChatOpens } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   readChatPowers,
   useChatRowPowers,
@@ -44,7 +46,7 @@ interface PathPress {
  * one. The bot opens as the header's bot button opens it, and a thread as its
  * Bots list row opens it. An archived or set-aside thread is named and opens
  * nothing. `current` is this thread's mark and title; `trailing` is what the
- * line holds after them, its vendor link and its deleted-message note.
+ * line holds after them, its deleted-message note.
  *
  * The labels take the room left by the marks, chevrons and "•••": the bot's
  * name takes at most two fifths of the path; while this thread is named, the
@@ -240,6 +242,11 @@ function PathCurrent(props: { readonly title: string }): ReactNode {
  * "•••", whose menu lists the threads between the bot and the source, oldest
  * first, each by its full title. An archived or set-aside one is listed and
  * cannot be chosen. After a thread opens, its tab keeps the focus.
+ *
+ * The menu is its tile's: when the tile stops showing, as when another tab
+ * comes to the front, the menu is mounted afresh and closed, so it never
+ * floats over the next chat or opens anything from it, and the focus goes to
+ * no hidden trigger. It reads in the direction its line does.
  */
 function PathFoldMenu(props: {
   readonly press: PathPress;
@@ -247,11 +254,21 @@ function PathFoldMenu(props: {
 }): ReactNode {
   const { press, folded } = props;
   const opened = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [dir, setDir] = useState<"ltr" | "rtl">("ltr");
+  const shown = useTileBodyVisible();
   const count = folded.length;
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      key={shown ? "shown" : "hidden"}
+      dir={dir}
+      onOpenChange={(open) => {
+        if (open) setDir(directionAt(trigger.current));
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
+          ref={trigger}
           type="button"
           variant="muted"
           size="icon-sm-touch"
@@ -313,14 +330,23 @@ function PathFoldItem(props: {
   );
 }
 
+/** The writing direction `element` sits in, as the nearest `dir` above it says. */
+function directionAt(element: HTMLElement | null): "ltr" | "rtl" {
+  return element?.closest("[dir]")?.getAttribute("dir") === "rtl"
+    ? "rtl"
+    : "ltr";
+}
+
 /**
- * Why a thread of the path opens nothing, as it is read out: archived, or set
- * aside. `null` for a thread that opens.
+ * Why a thread of the path opens nothing, as it is read out: archived, still
+ * being converted by its host, or set aside; `null` for a thread that opens
+ * as its Bots list row does ({@link taskRowChatOpens}).
  */
 function closedWhy(thread: TaskChatRow, powers: ChatPowers): string | null {
+  if (taskRowChatOpens(thread, powers)) return null;
   if (thread.archivedAt !== null) return ", archived";
-  if (powers === "set-aside") return `, ${CHAT_POWERS_ROW_LINE["set-aside"]}`;
-  return null;
+  if (thread.pendingMove) return `, ${CHAT_POWERS_ROW_LINE.unknown}`;
+  return `, ${CHAT_POWERS_ROW_LINE["set-aside"]}`;
 }
 
 /**
@@ -360,8 +386,8 @@ function openPathBot(press: PathPress, bot: TaskChatRow): void {
  * Opens the path's thread `thread` as its Bots list row does
  * ({@link openThread}), only while the path the task holds now, with the
  * owner the tile's session names now, still names that chat on the host and
- * with the owner it was drawn with, neither archived nor set aside. Whether it
- * opened.
+ * with the owner it was drawn with, and it opens as its Bots list row would
+ * ({@link taskRowChatOpens}). Whether it opened.
  */
 function openPathThread(press: PathPress, thread: TaskChatRow): boolean {
   const { tile } = press;
@@ -379,8 +405,7 @@ function openPathThread(press: PathPress, thread: TaskChatRow): boolean {
   );
   if (
     row === undefined ||
-    row.archivedAt !== null ||
-    readChatPowers(handle, row.id, row.hostId) === "set-aside"
+    !taskRowChatOpens(row, readChatPowers(handle, row.id, row.hostId))
   ) {
     return false;
   }

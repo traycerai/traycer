@@ -88,7 +88,6 @@ export function CourierThreadHeader(props: {
   // A phone tile names itself in its own bar above this line.
   const onPhone = use(MobileTileOpenTargetContext) !== null;
   if (facts === null) return null;
-  const vendorUrl = facts.external?.url ?? null;
   if (path !== null) {
     const title = threadHeaderTitle(facts);
     return (
@@ -102,20 +101,13 @@ export function CourierThreadHeader(props: {
         })}
         title={title}
         mark={<ThreadTitleMark facts={facts} />}
-        trailing={
-          <>
-            {vendorUrl !== null && facts.external !== null ? (
-              <ExternalThreadLink
-                provider={facts.external.provider}
-                url={vendorUrl}
-              />
-            ) : null}
-            {start === "removed" ? <DeletedMessageNote /> : null}
-          </>
-        }
+        // No vendor link: a connector origin is kept only on a thread whose
+        // stored parent is its bot, never on one started from a thread.
+        trailing={start === "removed" ? <DeletedMessageNote /> : null}
       />
     );
   }
+  const vendorUrl = facts.external?.url ?? null;
   return (
     <div
       data-testid="courier-thread-header"

@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import { ThreadStartAnswerContext } from "@/components/courier/thread-start-tile-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   chatProjection,
   coolAllEpics,
@@ -212,6 +213,18 @@ function headerTree(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext value={session}>
         {headerElement(ownerUserId, readSessionOwnerUserId)}
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+function selectedHeaderTree(session: OpenEpicStoreHandle, selected: boolean) {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <EpicSessionContext value={session}>
+        <TabBodySelectedContext.Provider value={selected}>
+          {headerElement("user-1", () => "user-1")}
+        </TabBodySelectedContext.Provider>
       </EpicSessionContext>
     </QueryClientProvider>
   );
@@ -441,7 +454,7 @@ describe("the projected header path", () => {
                   provider: "linear",
                   url: "https://linear.app/x/issue/ENG-1",
                   conversationId: "ENG-1",
-                  title: "ENG-1 Rollback",
+                  title: "External title ENG-1 Rollback",
                 },
               },
             },
@@ -449,7 +462,9 @@ describe("the projected header path", () => {
         });
       }
       const live = variant === "external-title";
-      const expectedTitle = live ? "ENG-1 Rollback" : "Nested thread";
+      const expectedTitle = live
+        ? "External title ENG-1 Rollback"
+        : "Nested thread";
       const { container } = render(
         <QueryClientProvider client={new QueryClient()}>
           <EpicSessionContext value={session}>
@@ -474,6 +489,9 @@ describe("the projected header path", () => {
         '[aria-current="page"]:not(.sr-only)',
       );
       expect(visibleCurrent?.textContent).toBe(expectedTitle);
+      expect(
+        screen.queryByRole("button", { name: "Open in Linear" }),
+      ).toBeNull();
       cleanup();
       coolAllEpics();
     }
@@ -556,7 +574,7 @@ describe("the projected header path", () => {
     view.rerender(headerTree(session, "user-1", () => "user-1"));
     nav = screen.getByRole("navigation", { name: "Thread path" });
     expect(
-      within(nav).queryByRole("button", { name: /Show .* more threads/ }),
+      within(nav).queryByRole("button", { name: "Show 1 more thread" }),
     ).toBeNull();
     expect(
       within(nav).getByRole("button", { name: "Open Thread T" }),
@@ -685,28 +703,56 @@ describe("the projected header path", () => {
     expect(activePaneAndInstance(tabId)).toEqual(after);
   });
 
-  it("opens a folded menu thread and leaves focus on its destination", async () => {
+  it("focuses an existing folded-menu destination in its other pane", async () => {
     warmEpic("task-1", nestedMenuRows());
     const session = __getOpenEpicRegistryForTests().peek("task-1");
     if (session === null) throw new Error("missing open task fixture");
     session.store.setState({ chatRecordListAuthoritative: true });
     const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    useEpicCanvasStore
+      .getState()
+      .openSidePaneTileInTab(
+        tabId,
+        threadTile("ancestor-a", "existing-ancestor-instance"),
+      );
     openCurrentLast(tabId);
+    const canvasBefore = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvasBefore === undefined) throw new Error("missing canvas state");
+    const destinationPane = collectPanes(canvasBefore.root).find((pane) =>
+      pane.tabInstanceIds.includes("existing-ancestor-instance"),
+    );
+    if (destinationPane === undefined)
+      throw new Error("missing existing destination pane");
     render(headerTree(session, "user-1", () => "user-1"));
     const trigger = screen.getByRole("button", { name: "Show 1 more thread" });
     const user = userEvent.setup();
     await user.click(trigger);
     await user.click(screen.getByRole("menuitem", { name: "Ancestor A" }));
 
-    const after = activePaneAndInstance(tabId);
-    expect(after.instanceId).not.toBe("tile-1");
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (canvas === undefined) throw new Error("missing canvas state");
-    const destination = Object.values(canvas.tilesByInstanceId).find(
-      (tile) => tile?.id === "ancestor-a",
-    );
-    expect(destination?.instanceId).toBe(after.instanceId);
-    expect(document.activeElement).not.toBe(trigger);
+    expect(activePaneAndInstance(tabId)).toEqual({
+      paneId: destinationPane.id,
+      instanceId: "existing-ancestor-instance",
+    });
+  });
+
+  it("unmounts an open folded menu while its tile is hidden and restores it closed", async () => {
+    warmEpic("task-1", nestedMenuRows());
+    const session = __getOpenEpicRegistryForTests().peek("task-1");
+    if (session === null) throw new Error("missing open task fixture");
+    session.store.setState({ chatRecordListAuthoritative: true });
+    const view = render(selectedHeaderTree(session, true));
+    const trigger = screen.getByRole("button", { name: "Show 1 more thread" });
+    const user = userEvent.setup();
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "Ancestor A" })).toBeTruthy();
+
+    view.rerender(selectedHeaderTree(session, false));
+    expect(screen.queryByRole("menu")).toBeNull();
+    view.rerender(selectedHeaderTree(session, true));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Show 1 more thread" }),
+    ).toBeTruthy();
   });
 
   it.each(["Enter", "Space", "ArrowDown"] as const)(
@@ -772,6 +818,113 @@ describe("the projected header path", () => {
       ", Couldn't be updated",
     );
   });
+
+  it("shows a pending source as text with its not-ready status", () => {
+    warmEpic("task-1", nestedMenuRows());
+    const session = __getOpenEpicRegistryForTests().peek("task-1");
+    if (session === null) throw new Error("missing open task fixture");
+    session.store.setState({ chatRecordListAuthoritative: true });
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "thread-t": { ...state.chats.byId["thread-t"], pendingMove: true },
+          },
+        },
+      }));
+    });
+    render(headerTree(session, "user-1", () => "user-1"));
+
+    expect(screen.queryByRole("button", { name: "Open Thread T" })).toBeNull();
+    const source = screen.getByText("Thread T");
+    expect(source.closest("span")?.textContent).toContain(", Not ready yet");
+    expect(source.closest("span")?.querySelector(".sr-only")).not.toBeNull();
+  });
+
+  it("shows a pending folded ancestor as a disabled menu item with its not-ready status", async () => {
+    warmEpic("task-1", nestedMenuRows());
+    const session = __getOpenEpicRegistryForTests().peek("task-1");
+    if (session === null) throw new Error("missing open task fixture");
+    session.store.setState({ chatRecordListAuthoritative: true });
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "ancestor-a": {
+              ...state.chats.byId["ancestor-a"],
+              pendingMove: true,
+            },
+          },
+        },
+      }));
+    });
+    render(headerTree(session, "user-1", () => "user-1"));
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Show 1 more thread" }),
+    );
+    const item = screen.getByRole("menuitem", {
+      name: /Ancestor A, Not ready yet/,
+    });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it.each(["source", "menu"] as const)(
+    "vetoes a %s press when its connected row becomes pending move",
+    async (target) => {
+      warmEpic("task-1", nestedMenuRows());
+      const session = __getOpenEpicRegistryForTests().peek("task-1");
+      if (session === null) throw new Error("missing open task fixture");
+      session.store.setState({ chatRecordListAuthoritative: true });
+      const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+      openCurrentLast(tabId);
+      const before = activePaneAndInstance(tabId);
+      render(headerTree(session, "user-1", () => "user-1"));
+      let pressable: HTMLElement;
+      const pendingId = target === "source" ? "thread-t" : "ancestor-a";
+      if (target === "source") {
+        pressable = screen.getByRole("button", { name: "Open Thread T" });
+      } else {
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: "Show 1 more thread" }),
+        );
+        pressable = screen.getByRole("menuitem", { name: "Ancestor A" });
+      }
+      pressable.addEventListener(
+        "click",
+        () => {
+          session.store.setState((state) => ({
+            chats: {
+              ...state.chats,
+              byId: {
+                ...state.chats.byId,
+                [pendingId]: {
+                  ...state.chats.byId[pendingId],
+                  pendingMove: true,
+                },
+              },
+            },
+          }));
+        },
+        { once: true },
+      );
+      fireEvent.click(pressable);
+
+      expect(activePaneAndInstance(tabId)).toEqual(before);
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("missing canvas state");
+      expect(
+        Object.values(canvas.tilesByInstanceId).some(
+          (tile) => tile?.id === pendingId,
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("lists folded levels oldest first and disables archived and set-aside titles", async () => {
     warmEpic("task-1", deepPathRows());
