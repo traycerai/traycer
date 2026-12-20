@@ -29,6 +29,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -310,6 +311,80 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
         AGENT_MATCH_UNAVAILABLE_NOTICE,
       );
     });
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("ends the click at once with the unavailable notice when a bare retraction arrives while the read and the re-check are out, though the re-check is still held, and takes the next press", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: LOOKUP_VIEWER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(session, `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const drawn = resolveCalls(mocks.request);
+    // The re-check is held as the host's client holds it: its wait leaves
+    // when the click's signal aborts.
+    const heldReCheck = Promise.withResolvers<void>();
+    const answered = mocks.requestWithSignal.getMockImplementation();
+    mocks.requestWithSignal.mockImplementation(
+      async (method, params, signal) => {
+        const answer = mocks.request(method, params);
+        if (method !== "agent.resolveReference") return answer;
+        await new Promise<void>((resolve, reject) => {
+          void heldReCheck.promise.then(resolve);
+          signal?.addEventListener("abort", () => {
+            reject(
+              new DOMException("This operation was aborted", "AbortError"),
+            );
+          });
+        });
+        return answer;
+      },
+    );
+    onTestFinished(() => {
+      mocks.requestWithSignal.mockReset();
+      if (answered !== undefined) {
+        mocks.requestWithSignal.mockImplementation(answered);
+      }
+    });
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(drawn + 1);
+    });
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_A_ID]]);
+    });
+
+    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+      );
+    });
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(drawn + 2);
+    });
+    gate.resolve({
+      kind: "rows",
+      chats: [archivedRow({})],
+      absent: [],
+      notChat: [],
+    });
+    await act(async () => {
+      heldReCheck.resolve();
+      await heldReCheck.promise;
+    });
+
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
     expect(mocks.openTile).not.toHaveBeenCalled();
   });

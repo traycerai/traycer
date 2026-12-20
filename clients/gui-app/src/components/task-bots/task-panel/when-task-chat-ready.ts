@@ -115,7 +115,7 @@ export function whenTaskChatReady(
   /** Whether the person chose a tile in the bound tab during a partial wait. */
   const choseTile = (tabId: string, state: OpenEpicState): boolean =>
     state.chatListCoverage !== "whole" &&
-    lastExplicitNestedFocusIntentSeq(taskId, tabId) !== focusBaseline;
+    lastExplicitNestedFocusIntentSeq(taskId, tabId) > focusBaseline;
   const check = (): void => {
     if (!stillBound()) {
       stop();

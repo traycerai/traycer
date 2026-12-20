@@ -434,15 +434,12 @@ function supersedeTaskChatRead(taskId: string): void {
 
 /**
  * Where the person's focus is on the canvas: the header tab, its focused
- * pane, the tab that pane shows, the tile a phone shows beside it, and the
- * header tab's last explicit choice of a tile, which re-selecting the tile
- * already focused moves while the rest stays the same.
+ * pane, the tab that pane shows, and the tile a phone shows beside it.
  */
 function canvasFocusKey(): string {
   const canvas = useEpicCanvasStore.getState();
   const tabId = canvas.activeTabId;
   if (tabId === null) return JSON.stringify([]);
-  const tabEpicId = canvas.tabsById[tabId]?.epicId ?? null;
   const layout = canvas.canvasByTabId[tabId];
   const paneId = layout?.activePaneId ?? null;
   const pane =
@@ -454,8 +451,22 @@ function canvasFocusKey(): string {
     paneId,
     pane?.activeTabId ?? null,
     canvas.mobileSecondaryTileByTabId[tabId]?.instanceId ?? null,
-    tabEpicId === null ? 0 : lastExplicitNestedFocusIntentSeq(tabEpicId, tabId),
   ]);
+}
+
+/**
+ * The active header tab's last explicit choice of a tile, which re-selecting
+ * the tile already focused moves while {@link canvasFocusKey} stays the same.
+ * Compared with `>`: a stamp dropped to `0` is no new choice.
+ */
+function activeTabPickSeq(): number {
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.activeTabId;
+  if (tabId === null) return 0;
+  const tabEpicId = canvas.tabsById[tabId]?.epicId ?? null;
+  return tabEpicId === null
+    ? 0
+    : lastExplicitNestedFocusIntentSeq(tabEpicId, tabId);
 }
 
 /**
@@ -486,6 +497,7 @@ export function whenTaskChatRead(
   if (verdict !== "unknown" && verdict !== "held") return false;
   supersedeTaskChatRead(taskId);
   const focus = canvasFocusKey();
+  const pick = activeTabPickSeq();
   const viewer = currentViewerGeneration();
   const unsubscribes: Array<() => void> = [];
   let ended = false;
@@ -504,7 +516,8 @@ export function whenTaskChatRead(
     if (
       registry.peek(taskId) !== handle ||
       currentViewerGeneration() !== viewer ||
-      canvasFocusKey() !== focus
+      canvasFocusKey() !== focus ||
+      activeTabPickSeq() > pick
     ) {
       end();
       return;

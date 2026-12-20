@@ -98,9 +98,11 @@ export function useChatReadOnce(
 
 /**
  * A request's one read by id: of the chat it first names as wanting one
- * (`pendingChatId`), kept for the rest of the request (`requestKey`), so what
- * that read settled still stands once the chat lands or the request moves on.
- * With no request key, the chat named now is read.
+ * (`pendingChatId`), kept for the rest of the request (`requestKey`) on the
+ * store that asked, so what that read settled still stands once the chat
+ * lands or the request moves on. A store that replaces it starts again from
+ * what it holds and how much it lists. With no request key, the chat named
+ * now is read.
  */
 export function useRequestChatRead(
   store: StoreApi<OpenEpicState>,
@@ -109,13 +111,16 @@ export function useRequestChatRead(
   boundHostId: string | null,
 ): ChatLookupVerdict | null {
   const [asked, setAsked] = useState<{
+    readonly store: StoreApi<OpenEpicState>;
     readonly requestKey: string;
     readonly chatId: string;
   } | null>(null);
   const askedChatId =
-    asked !== null && asked.requestKey === requestKey ? asked.chatId : null;
+    asked !== null && asked.store === store && asked.requestKey === requestKey
+      ? asked.chatId
+      : null;
   if (requestKey !== null && askedChatId === null && pendingChatId !== null) {
-    setAsked({ requestKey, chatId: pendingChatId });
+    setAsked({ store, requestKey, chatId: pendingChatId });
   }
   return useChatReadOnce(
     store,

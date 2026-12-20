@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
 import {
+  forgetExplicitNestedFocusIntents,
   markExplicitNestedFocusIntent,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
@@ -235,6 +236,29 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
         Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
       ).toBe(true);
     });
+    answers.release();
+
+    await vi.waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("does not end the wait when the tab's earlier pick is forgotten while it waits for the parent, and still acts once the parent lands", async () => {
+    markExplicitNestedFocusIntent(TASK, boundTabId());
+    const answers = answerChildBeforeParent();
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    forgetExplicitNestedFocusIntents(TASK, boundTabId());
     answers.release();
 
     await vi.waitFor(() => {

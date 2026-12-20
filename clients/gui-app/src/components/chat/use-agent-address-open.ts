@@ -844,10 +844,11 @@ export function useAgentAddressOpen(args: {
       // The read by id runs beside the re-check, within the click's own
       // cancellation, and ends with it, or once the task handle no longer
       // serves the task: a late answer on a replaced handle decides nothing.
-      // A read that failed or found no chat, or one still out after
-      // CHAT_READ_WAIT_MS, ends the whole click at once, the re-check
-      // included, as one that opens nothing: a row that lands later does not
-      // open it.
+      // A read that failed or found no chat, a `gone` that leaves the match
+      // `pending` (a bare retraction, which the reader does not read past),
+      // or a read still out after CHAT_READ_WAIT_MS, ends the whole click at
+      // once, the re-check included, as one that opens nothing: a row that
+      // lands later does not open it.
       const readSettled = (): Promise<unknown> => {
         if (handle === null) return Promise.resolve();
         const wait = new AbortController();
@@ -868,7 +869,13 @@ export function useAgentAddressOpen(args: {
           wait.signal,
         )
           .then((verdict) => {
-            if (verdict === "failed" || verdict === "notChat") refuse();
+            if (
+              verdict === "failed" ||
+              verdict === "notChat" ||
+              (verdict === "gone" && readPending())
+            ) {
+              refuse();
+            }
           })
           .finally(() => {
             offRegistry();

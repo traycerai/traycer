@@ -26,7 +26,10 @@ import {
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
-import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
+import {
+  forgetExplicitNestedFocusIntents,
+  markExplicitNestedFocusIntent,
+} from "@/lib/nested-focus-navigation-intent";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachChatLookupTransport,
@@ -551,6 +554,34 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
       .toBe(true);
 
     expect(tileOf("chat-archived")).toBeUndefined();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("still opens once read when the tab's earlier pick is forgotten while the read is out", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    const chip = await drawn("chat-archived-bot");
+    markExplicitNestedFocusIntent(TASK, tabId);
+    await userEvent.click(chip);
+    await expect.poll(() => host.requests).toEqual([["chat-archived-bot"]]);
+
+    forgetExplicitNestedFocusIntents(TASK, tabId);
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow("chat-archived-bot", {
+          chatKind: "bot",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+
+    await expect
+      .poll(() => paneLayout(canvas()))
+      .toEqual([{ role: "bots", tabs: ["bot", "chat-archived-bot"] }]);
     expect(toastError).not.toHaveBeenCalled();
   });
 

@@ -534,8 +534,8 @@ export function useEpicRouteSynchronization(
 
   // While the task lists only its unarchived chats, a requested id its answered
   // list does not hold may name an archived chat: it is read by id, once per
-  // visit (`focusRequestKey`), and an optional request waits for that read to
-  // settle.
+  // visit (the request, or a return to its own entry: `focusReadVisitKey`),
+  // and an optional request waits for that read to settle.
   const focusLookupId = useStore(handle.store, (state) =>
     routeRequestedArtifactId === undefined ||
     focusRequestRetired ||
@@ -548,7 +548,7 @@ export function useEpicRouteSynchronization(
   );
   const focusRead = useRequestChatRead(
     handle.store,
-    focusRequestKey,
+    focusReadVisitKey(focusRequestKey, focusRequestRestored, lastReturnSeq),
     focusLookupId,
     boundHostOfRequest(epicId, routeRequestedArtifactId, focusedAt),
   );
@@ -1734,6 +1734,21 @@ function awaitedFocusArtifactId(args: {
   );
   const readOut = args.lookupId !== null && args.lookup === null;
   return held || readOut ? focusArtifactId : undefined;
+}
+
+/**
+ * The visit a route request's read by id belongs to: the request itself, and,
+ * once the person has come back to its own entry, that return, which is owed
+ * a read of its own rather than the answer of the visit it returns to.
+ */
+function focusReadVisitKey(
+  requestKey: string | null,
+  restored: boolean,
+  lastReturnSeq: number,
+): string | null {
+  return requestKey === null || !restored
+    ? requestKey
+    : `${requestKey}|${String(lastReturnSeq)}`;
 }
 
 /**
