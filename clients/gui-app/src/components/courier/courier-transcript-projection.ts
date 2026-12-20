@@ -3,6 +3,7 @@ import {
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -99,6 +100,8 @@ export interface CourierTranscriptInput {
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
  *   settled card;
+ * - stamped setup proposals and created sandbox cards, including those
+ *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
  * - a tool call stamped with a request (a question raised for the person),
@@ -936,15 +939,20 @@ function projectToolCard(
   segment: ToolSegment,
   nested: boolean,
 ): ReadonlyArray<ToolSegment> {
+  const unclaimed =
+    segment.request === undefined && segment.agentMessageSend === null;
   if (
-    segment.request === undefined &&
-    segment.agentMessageSend === null &&
+    unclaimed &&
     (segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined)
   ) {
     return [timed(segment, segment.startedAt)];
   }
-  if (segment.artifact === null) return [];
+  if (
+    segment.artifact === null &&
+    (!unclaimed || focusedSandboxCard(segment) === null)
+  )
+    return [];
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
@@ -958,7 +966,7 @@ function skillLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * sends, artifact calls, proposals and skill cards by the call's start, a
+ * sends, artifacts, proposals, sandbox and skill cards by the call's start, a
  * documents line by its first change, and the person's file-edit decision by
  * its event. A segment without a time is absent, and its turn's other times
  * stand around it.
@@ -1104,9 +1112,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * The artifact-stamped calls, proposals, skill cards and clean sends to the
- * person a subagent made, at any depth, in block order, each send as the text
- * the person reads.
+ * A subagent's artifact calls, proposals, sandbox cards, skill cards and
+ * clean sends to the person, at any depth, in block order, each send as
+ * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */

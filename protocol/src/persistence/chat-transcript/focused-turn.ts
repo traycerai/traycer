@@ -3,6 +3,7 @@ import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-fee
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
+  focusedSandboxCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
@@ -402,14 +403,15 @@ function liftedToolCard(block: ToolCallBlock): boolean {
   return (
     (block.agentMessageSend ?? null) === null &&
     (block.triggerProposal !== undefined ||
-      block.connectorProposal !== undefined)
+      block.connectorProposal !== undefined ||
+      focusedSandboxCard(block) !== null)
   );
 }
 
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change or a proposal.
+ * call stamped with an artifact, a skill change, a proposal or a created sandbox.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

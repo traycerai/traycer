@@ -160,6 +160,8 @@ describe("focused-copies tool calls", () => {
         responseId: "PRIVATE-MARKER-7",
         expectReply: true,
       },
+      sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+      sandbox: CREATED_SANDBOX_STAMP,
     });
 
     const personCopy = toolCallCopy(personCall);
@@ -181,6 +183,11 @@ describe("focused-copies tool calls", () => {
         expect(json).not.toContain(marker);
       }
     }
+    expect(nonPersonCopy.agentMessageSend).toBeNull();
+    expect(nonPersonCopy.sandboxSetupProposal).toBeUndefined();
+    expect(nonPersonCopy.sandbox).toBeNull();
+    expect(JSON.stringify(nonPersonCopy)).not.toContain("environment-private");
+    expect(JSON.stringify(nonPersonCopy)).not.toContain("sandbox-private");
   });
 
   it("keeps a person send's message and quote with neutral routing, and drops a non-person send", () => {
@@ -864,6 +871,66 @@ describe("focused-copies tool calls", () => {
     }
   });
 
+  it("copies the exact sandbox card stamps without aliases or raw tool payloads", () => {
+    const setup = parseTool({
+      blockId: "t-setup-copy",
+      toolName: "Propose",
+      inputSummary: "PRIVATE-SETUP-SUMMARY",
+      inputDetail: { kind: "command", command: "PRIVATE-SETUP-DETAIL" },
+      progress: "PRIVATE-SETUP-PROGRESS",
+      sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+    });
+    const created = parseTool({
+      blockId: "t-created-copy",
+      toolName: "traycer_sandbox_create",
+      inputSummary: "PRIVATE-CREATED-SUMMARY",
+      inputDetail: { kind: "command", command: "PRIVATE-CREATED-DETAIL" },
+      sandbox: CREATED_SANDBOX_STAMP,
+    });
+
+    const setupCopy = toolCallCopy(setup);
+    const createdCopy = toolCallCopy(created);
+
+    expect(setupCopy.sandboxSetupProposal).toStrictEqual(
+      SANDBOX_SETUP_PROPOSAL_STAMP,
+    );
+    expect(setupCopy.sandboxSetupProposal).not.toBe(setup.sandboxSetupProposal);
+    expect(setupCopy.sandboxSetupProposal?.repositories).not.toBe(
+      setup.sandboxSetupProposal?.repositories,
+    );
+    expect(setupCopy.sandboxSetupProposal?.repositories[0]).not.toBe(
+      setup.sandboxSetupProposal?.repositories[0],
+    );
+    expect(createdCopy.sandbox).toStrictEqual(CREATED_SANDBOX_STAMP);
+    expect(createdCopy.sandbox).not.toBe(created.sandbox);
+    for (const copy of [setupCopy, createdCopy]) {
+      expect(copy.toolName).toBe("tool");
+      expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+    }
+    const neutral = neutralToolCallCopy(setup);
+    expect(neutral.sandboxSetupProposal).toBeUndefined();
+    expect(neutralToolCallCopy(created).sandbox).toBeNull();
+  });
+
+  it("withholds both stamps when a request or connector wins", () => {
+    const stamps = {
+      sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+      sandbox: CREATED_SANDBOX_STAMP,
+    };
+    const request = toolCallCopy(
+      parseTool({ ...stamps, request: INPUT_REQUEST_STAMP }),
+    );
+    const connector = toolCallCopy(
+      parseTool({ ...stamps, connectorProposal: CONNECTOR_PROPOSAL_STAMP }),
+    );
+    expect(request.request?.requestId).toBe(INPUT_REQUEST_STAMP.requestId);
+    expect(connector.connectorProposal?.catalogueId).toBe("github");
+    for (const copy of [request, connector]) {
+      expect(copy.sandboxSetupProposal).toBeUndefined();
+      expect(copy.sandbox).toBeNull();
+    }
+  });
+
   it("uses renderer precedence for competing proposal, send, artifact, and skill stamps", () => {
     const triggerWins = toolCallCopy(
       parseTool({
@@ -872,6 +939,8 @@ describe("focused-copies tool calls", () => {
         triggerProposal: TRIGGER_PROPOSAL_STAMP,
         connectorProposal: CONNECTOR_PROPOSAL_STAMP,
         artifact: ARTIFACT_STAMP,
+        sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+        sandbox: CREATED_SANDBOX_STAMP,
       }),
     );
     expect(triggerWins.triggerProposal).toEqual({
@@ -879,6 +948,8 @@ describe("focused-copies tool calls", () => {
       reason: "-",
     });
     expect(triggerWins.connectorProposal).toBeUndefined();
+    expect(triggerWins.sandboxSetupProposal).toBeUndefined();
+    expect(triggerWins.sandbox).toBeNull();
     expect(triggerWins.artifact?.artifactId).toBe("-");
     expect(JSON.stringify(triggerWins)).not.toContain(
       "PRIVATE-CONNECTOR-REASON",
@@ -896,11 +967,15 @@ describe("focused-copies tool calls", () => {
         },
         triggerProposal: TRIGGER_PROPOSAL_STAMP,
         connectorProposal: CONNECTOR_PROPOSAL_STAMP,
+        sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+        sandbox: CREATED_SANDBOX_STAMP,
       }),
     );
     expect(personSendWins.agentMessageSend?.message).toBe("public reply");
     expect(personSendWins.triggerProposal).toBeUndefined();
     expect(personSendWins.connectorProposal).toBeUndefined();
+    expect(personSendWins.sandboxSetupProposal).toBeUndefined();
+    expect(personSendWins.sandbox).toBeNull();
     expect(JSON.stringify(personSendWins)).not.toContain(
       "PRIVATE-TRIGGER-REASON",
     );
@@ -912,25 +987,52 @@ describe("focused-copies tool calls", () => {
         toolName: "traycer_save_skill",
         skillChange: SKILL_CHANGE_STAMP,
         connectorProposal: CONNECTOR_PROPOSAL_STAMP,
-      }),
-    );
-    expect(skillWins.skillChange).toEqual(SKILL_CHANGE_STAMP);
-    expect(skillWins.connectorProposal).toBeUndefined();
-    expect(JSON.stringify(skillWins)).not.toContain("PRIVATE-CONNECTOR-REASON");
-
-    const withNonRenderedSandboxStamps = toolCallCopy(
-      parseTool({
-        blockId: "t-sandbox-proposals",
-        toolName: "Propose",
         sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
         sandbox: CREATED_SANDBOX_STAMP,
       }),
     );
-    expect(withNonRenderedSandboxStamps.sandboxSetupProposal).toBeUndefined();
-    expect(withNonRenderedSandboxStamps.sandbox).toBeNull();
-    expect(JSON.stringify(withNonRenderedSandboxStamps)).not.toContain(
-      "sandbox-private",
+    expect(skillWins.skillChange).toEqual(SKILL_CHANGE_STAMP);
+    expect(skillWins.connectorProposal).toBeUndefined();
+    expect(skillWins.sandboxSetupProposal).toBeUndefined();
+    expect(skillWins.sandbox).toBeNull();
+    expect(JSON.stringify(skillWins)).not.toContain("PRIVATE-CONNECTOR-REASON");
+
+    const setupSource = parseTool({
+      blockId: "t-setup-wins",
+      toolName: "Propose",
+      inputSummary: "PRIVATE-SETUP-INPUT",
+      inputDetail: { kind: "command", command: "PRIVATE-SETUP-RAW" },
+      sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+      artifact: ARTIFACT_STAMP,
+      sandbox: CREATED_SANDBOX_STAMP,
+    });
+    const setupWins = toolCallCopy(setupSource);
+    expect(setupWins.sandboxSetupProposal).toEqual(
+      SANDBOX_SETUP_PROPOSAL_STAMP,
     );
+    expect(setupWins.artifact).toEqual(EMPTY_ARTIFACT_MARKER);
+    expect(setupWins.sandbox).toBeNull();
+    expect(setupWins.sandboxSetupProposal).not.toBe(
+      setupSource.sandboxSetupProposal,
+    );
+    expect(JSON.stringify(setupWins)).not.toContain("PRIVATE-SETUP-INPUT");
+    expect(JSON.stringify(setupWins)).not.toContain("PRIVATE-SETUP-RAW");
+    expect(JSON.stringify(setupWins)).not.toContain("sandbox-private");
+
+    const artifactWins = toolCallCopy(
+      parseTool({
+        blockId: "t-artifact-wins-sandbox",
+        toolName: "WriteArtifact",
+        artifact: ARTIFACT_STAMP,
+        sandbox: CREATED_SANDBOX_STAMP,
+      }),
+    );
+    expect(artifactWins.artifact).toEqual({
+      ...ARTIFACT_STAMP,
+      originChatId: "-",
+    });
+    expect(artifactWins.sandbox).toBeNull();
+    expect(artifactWins.sandboxSetupProposal).toBeUndefined();
   });
 
   it("emits only the exact allowed top-level keys", () => {

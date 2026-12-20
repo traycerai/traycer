@@ -3,7 +3,10 @@ import type {
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import { isRequestAnswerMessageId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  focusedSandboxCard,
+  isRequestAnswerMessageId,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   AgentFailure,
@@ -24,6 +27,8 @@ import type {
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
+  ToolCallSandboxCreated,
+  ToolCallSandboxSetupProposalStamp,
   ToolCallSkillChange,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -181,7 +186,8 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
  * The one card a tool call draws in the bots view (`projectToolSegment`'s
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
- * else a skill change, trigger proposal, connector proposal or artifact;
+ * else a skill change, trigger proposal, connector proposal, sandbox
+ * setup proposal, artifact or created sandbox;
  * `null` for a call that draws no card.
  */
 type ToolCallPayload =
@@ -190,6 +196,8 @@ type ToolCallPayload =
   | "failedSend"
   | "trigger"
   | "connector"
+  | "sandboxSetup"
+  | "sandbox"
   | "artifact"
   | "skill"
   | null;
@@ -209,6 +217,8 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   if (send === null) {
     if (block.triggerProposal !== undefined) return "trigger";
     if (block.connectorProposal !== undefined) return "connector";
+    const card = focusedSandboxCard(block);
+    if (card !== null) return card;
   }
   return (block.artifact ?? null) === null ? null : "artifact";
 }
@@ -227,6 +237,9 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - a proposal: the service and dismissal, plus the trigger's visible
  *   scope, event and filters and the scope and account keys Allow rechecks.
  *   The agent's reason appears on neither card;
+ * - a setup proposal: its version, environment and repository labels;
+ * - a created sandbox: lookup ids and the name and shape shown when there
+ *   is no live row. State, access and actions come from live reads;
  * - an artifact: the artifact card's stamp;
  * - a skill change: the skill change card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
@@ -277,6 +290,14 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "connector" && block.connectorProposal !== undefined
         ? connectorProposalCopy(block.connectorProposal)
         : undefined,
+    sandboxSetupProposal:
+      payload === "sandboxSetup" && block.sandboxSetupProposal !== undefined
+        ? sandboxSetupCopy(block.sandboxSetupProposal)
+        : undefined,
+    sandbox:
+      payload === "sandbox" && block.sandbox !== null
+        ? sandboxCreatedCopy(block.sandbox)
+        : null,
     artifact:
       artifact === null
         ? null
@@ -290,6 +311,34 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
           ? skillChangeCopy(skillChange)
           : skillChangeMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
+  };
+}
+
+type SetupRepository =
+  ToolCallSandboxSetupProposalStamp["repositories"][number];
+
+function sandboxSetupCopy(
+  stamp: ToolCallSandboxSetupProposalStamp,
+): Every<ToolCallSandboxSetupProposalStamp> {
+  return {
+    environmentId: stamp.environmentId,
+    versionId: stamp.versionId,
+    repositories: stamp.repositories.map(
+      ({ owner, repo }): Every<SetupRepository> => ({ owner, repo }),
+    ),
+  };
+}
+
+function sandboxCreatedCopy(
+  stamp: ToolCallSandboxCreated,
+): Every<ToolCallSandboxCreated> {
+  return {
+    sandboxId: stamp.sandboxId,
+    hostId: stamp.hostId,
+    name: stamp.name,
+    os: stamp.os,
+    cpus: stamp.cpus,
+    memoryMb: stamp.memoryMb,
   };
 }
 
