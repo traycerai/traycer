@@ -30,6 +30,7 @@ declare global {
 const offerer = new RTCPeerConnection();
 const offererChannel = offerer.createDataChannel("input-reliable");
 let adapted: MediaDataChannel | null = null;
+const channelOpen = Promise.withResolvers<void>();
 
 const params = new URLSearchParams(window.location.search);
 const maxMessageSizeParam = params.get("maxMessageSize");
@@ -77,6 +78,13 @@ const peer = createBrowserMediaPeer(
     onConnected: () => undefined,
     onDataChannel: (channel) => {
       adapted = channel;
+      const checkOpen = (): void => {
+        if (!channel.isOpen()) return;
+        channel.onStateChange = null;
+        channelOpen.resolve();
+      };
+      channel.onStateChange = checkOpen;
+      checkOpen();
     },
     onFailure: (reason) => {
       throw new Error(`peer failed: ${reason}`);
@@ -94,16 +102,6 @@ offerer.addEventListener("icecandidate", (event) => {
   });
 });
 
-function until(ready: () => boolean): Promise<void> {
-  return new Promise((resolve) => {
-    const check = (): void => {
-      if (ready()) resolve();
-      else setTimeout(check, 10);
-    };
-    check();
-  });
-}
-
 window.__dataChannelMessageSize = {
   open: async () => {
     await offerer.setLocalDescription(await offerer.createOffer());
@@ -116,7 +114,7 @@ window.__dataChannelMessageSize = {
       type: "answer",
       sdp: capSdpMaxMessageSize(answer, negotiatedCap),
     });
-    await until(() => adapted?.isOpen() === true);
+    await channelOpen.promise;
     if (offerer.sctp === null) throw new Error("no SCTP transport");
     return offerer.sctp.maxMessageSize;
   },

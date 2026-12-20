@@ -5,7 +5,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -169,6 +168,16 @@ function selected(
   selection: ScreencastTouchSelection,
 ): ScreencastTouchGestures {
   return pressed(1, { menu: null, selection, drag: null });
+}
+
+function restamped(
+  selection: ScreencastTouchSelection,
+): ScreencastTouchSelection {
+  return {
+    ...selection,
+    start: { ...selection.start },
+    end: { ...selection.end },
+  };
 }
 
 function menuOpen(menu: ScreencastTouchMenu): ScreencastTouchGestures {
@@ -915,12 +924,12 @@ describe("BrowserTouchLayer Copy on each phone", () => {
 });
 
 describe("BrowserTouchLayer bar put away", () => {
-  it("puts the bar away after Copy until the selection changes", () => {
+  it("keeps iOS's bar away after Copy when the host resends the same selection", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { rerender } = mount(selected(SELECTION), "android");
+    const { rerender } = mount(selected(SELECTION), "ios");
 
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     act(() => {
@@ -928,13 +937,26 @@ describe("BrowserTouchLayer bar put away", () => {
     });
     expect(screen.queryByRole("toolbar")).toBeNull();
 
-    // A selection the host restamps is a moved one: its bar waits out the rest.
-    rerender(selected({ ...SELECTION }));
+    rerender(selected(restamped(SELECTION)));
     act(() => {
       vi.advanceTimersByTime(300);
     });
 
-    expect(barLabels()).toEqual(["Copy", "Select all"]);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+
+    const changedSelection = {
+      ...SELECTION,
+      end: { ...SELECTION.end, y: SELECTION.end.y + 1 },
+    };
+    rerender(selected(changedSelection));
+    act(() => {
+      vi.advanceTimersByTime(299);
+    });
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(barLabels()).toEqual(["Copy", "Select All"]);
   });
 
   it("keeps the bar up after Select all", () => {
@@ -966,6 +988,32 @@ describe("BrowserTouchLayer bar put away", () => {
 });
 
 describe("BrowserTouchLayer Android link and image sheet", () => {
+  it.each([
+    ["link", LINK_MENU],
+    ["image", IMAGE_MENU],
+  ] as const)(
+    "wraps arrow-key focus through the %s sheet's items",
+    (_target, menu) => {
+      mount(menuOpen(menu), "android");
+      const sheet = screen.getByRole("dialog");
+      const items = within(sheet).getAllByRole("menuitem");
+
+      expect(items).toContain(document.activeElement);
+
+      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items[1]);
+
+      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items[0]);
+
+      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items[items.length - 1]);
+
+      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items[0]);
+    },
+  );
+
   it("heads a link's sheet with its address and sends each item's action", () => {
     const { calls } = mount(menuOpen(LINK_MENU), "android");
     const sheet = screen.getByRole("dialog", { name: HREF });
@@ -1028,7 +1076,11 @@ describe("BrowserTouchLayer iOS link and image menu", () => {
     expect(menuLabels()).toEqual(["Open", "Open in New Tab", "Copy Link"]);
   });
 
-  it("takes focus when it opens, and moves it through its items with the arrow keys", async () => {
+  it("takes focus when it opens, and moves it through its items with the arrow keys", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     mount(menuOpen(LINK_MENU), "ios");
     const menu = screen.getByRole("menu");
     const items = screen.getAllByRole("menuitem");
@@ -1042,9 +1094,10 @@ describe("BrowserTouchLayer iOS link and image menu", () => {
     fireEvent.keyDown(document.activeElement ?? menu, { key: "ArrowDown" });
 
     // An item hands focus on in a task of its own (Radix's roving focus).
-    await waitFor(() => {
-      expect(document.activeElement).not.toBe(reached);
+    act(() => {
+      vi.advanceTimersByTime(0);
     });
+    expect(document.activeElement).not.toBe(reached);
     expect(items).toContain(document.activeElement);
   });
 
@@ -1236,7 +1289,7 @@ describe("BrowserTouchLayer drag shadow", () => {
 });
 
 describe("BrowserTouchLayer bar while the selection moves", () => {
-  it("hides the bar while the page moves the selection and shows it 300 ms after the last move", () => {
+  it("shows the bar 300 ms after the last actual move despite equal selection resends", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1250,12 +1303,17 @@ describe("BrowserTouchLayer bar while the selection moves", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    rerender(selected({ ...SELECTION, start: { ...SELECTION.start, y: 160 } }));
+    const lastSelection = {
+      ...SELECTION,
+      start: { ...SELECTION.start, y: 160 },
+    };
+    rerender(selected(lastSelection));
     act(() => {
       vi.advanceTimersByTime(299);
     });
     expect(screen.queryByRole("toolbar")).toBeNull();
 
+    rerender(selected(restamped(lastSelection)));
     act(() => {
       vi.advanceTimersByTime(1);
     });

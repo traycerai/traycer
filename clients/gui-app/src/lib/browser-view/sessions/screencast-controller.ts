@@ -1549,6 +1549,8 @@ export function createScreencastController(options: {
    */
   let navUrl: string | null = null;
   let navLoading = false;
+  // A reload can start and finish at the same URL during a clipboard read.
+  let navigationGeneration = 0;
   const suppressedPointers = new Set<number>();
   const retiredTouches = new Set<number>();
   let pointerClickCount: PointerClickCount | null = null;
@@ -1985,13 +1987,14 @@ export function createScreencastController(options: {
     window.removeEventListener("pointercancel", onHandleFingerLifted, true);
     // A hold dropped with its selection, view or arm sends no `end`: the host
     // drops its handle state on those itself.
-    if (!send) {
+    if (send) {
+      selectionHandleInput.flush();
+      const end = selectionHandleFrame(held.which, "end", held.last);
+      if (end !== null) sendInput(end);
+    } else {
       selectionHandleInput.cancel();
-      return;
     }
-    selectionHandleInput.flush();
-    const end = selectionHandleFrame(held.which, "end", held.last);
-    if (end !== null) sendInput(end);
+    settlePressWaiters();
   };
 
   /**
@@ -2230,12 +2233,14 @@ export function createScreencastController(options: {
       // of the same field, or a menu without a field sample, still works.
       const gesture = touchGesture;
       const armEpoch = activeArmEpoch;
+      const navigation = navigationGeneration;
       const revision = touchDocument;
       const documentToken = textField?.documentToken;
       const targetToken = textField?.targetToken;
       const stillTargeted = (): boolean =>
         touchGesture === gesture &&
         activeArmEpoch === armEpoch &&
+        navigationGeneration === navigation &&
         touchDocument === revision &&
         (revision === null ||
           textFocusDocument === null ||
@@ -3966,6 +3971,7 @@ export function createScreencastController(options: {
   // on its way to the host. A press sent under an arm that has since gone is
   // never acked, and never reaches the page either.
   const pressOutstanding = (): boolean =>
+    heldSelectionHandle !== null ||
     activeTouch !== null ||
     flingOutstanding() ||
     nativeTouches.size > 0 ||
@@ -5407,11 +5413,14 @@ export function createScreencastController(options: {
       (heldFieldActions.length !== 0 ||
         (fieldOutputBlocked() && fieldMirror.unacknowledged().length !== 0))
     ) {
+      navigationGeneration += 1;
       invalidateLegacyTextTarget("displaced");
       heldFieldActions.push({ kind: "input", input: frame });
       return;
     }
     if (inputAccess === "none") return;
+    // A paste can resolve before the host reports the requested navigation.
+    navigationGeneration += 1;
     sendNavigation(frame, pendingInput.length);
   };
 
@@ -6454,7 +6463,8 @@ export function createScreencastController(options: {
     const mapped = mapPointerFrame({
       event,
       type,
-      clampToEdge: true,
+      // Dropping a joining finger can turn a pinch into a tap.
+      clampToEdge: type !== "touchStart" || nativeTouches.size > 0,
       deltaX: 0,
       deltaY: 0,
     });
@@ -7843,6 +7853,7 @@ export function createScreencastController(options: {
       // heard of, whether it began since or was under way at the first report.
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
+        navigationGeneration += 1;
         endMomentum();
         invalidateLegacyTextTarget("navigated");
         if (

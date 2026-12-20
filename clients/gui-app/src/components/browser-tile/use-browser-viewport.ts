@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -345,6 +346,9 @@ export function useBrowserViewport(
     return () => observer.disconnect();
   }, [input.visible]);
 
+  // A Fit owner echo changes how we report, but must not restart the
+  // observer and discard a phone rotation's pending measurement.
+  const sendMeasurement = useEffectEvent(sendGeometry);
   useEffect(() => {
     const element = areaRef.current;
     if (element === null || !input.visible) return;
@@ -376,7 +380,7 @@ export function useBrowserViewport(
       )
         return;
       lastReported = geometry;
-      sendGeometry(geometry, false);
+      sendMeasurement(geometry, false);
     };
     const publish = (
       geometry: ViewportShape,
@@ -392,7 +396,7 @@ export function useBrowserViewport(
       cancelMeasurement();
       if (reporting && opening) {
         lastReported = geometry;
-        sendGeometry(geometry, "fit");
+        sendMeasurement(geometry, "fit");
         noteOpeningClaim(geometry);
         return;
       }
@@ -403,7 +407,7 @@ export function useBrowserViewport(
       if (previous && previous.generation !== connectionGeneration) {
         // A fresh subscription advertises the existing pane without taking it.
         lastReported = previous.geometry;
-        sendGeometry(previous.geometry, false);
+        sendMeasurement(previous.geometry, false);
         return;
       }
       if (phone && !settling) return;
@@ -523,10 +527,14 @@ export function useBrowserViewport(
     input.visible,
     input.pageZoom,
     input.hostId,
+    input.sessionId,
+    input.tabId,
+    input.native,
+    input.registrationId,
+    viewerId,
     coarsePointer,
     supported,
     canChange,
-    sendGeometry,
     noteOpeningClaim,
     connectionGeneration,
     paneFocused,

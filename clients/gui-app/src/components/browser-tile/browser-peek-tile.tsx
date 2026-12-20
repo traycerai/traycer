@@ -294,11 +294,12 @@ interface BrowserPeekViewerProps extends BrowserPeekTileProps {
   readonly onStreamStopped: (failure: string | null) => boolean;
 }
 
-/** A press on the streamed page itself, which the screencast takes as input. */
-function isScreencastSurfacePress(event: SyntheticEvent): boolean {
+function isScreencastInputPress(event: SyntheticEvent): boolean {
   return (
     event.target instanceof Element &&
-    event.target.closest("[data-screencast-surface]") !== null
+    event.target.closest(
+      "[data-screencast-surface], [data-selection-handle]",
+    ) !== null
   );
 }
 
@@ -701,12 +702,12 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={(event) => {
-        // A press on the page claims once the surface has taken it
-        // (`onPointerDown`), so that the claim waits for that press too.
-        if (!isScreencastSurfacePress(event)) claimFitOn(event);
+        // The page and selection handles register their press on pointer down.
+        // Wait until it bubbles so Fit sees the new press.
+        if (!isScreencastInputPress(event)) claimFitOn(event);
       }}
       onPointerDown={(event) => {
-        if (isScreencastSurfacePress(event)) claimFitOn(event);
+        if (isScreencastInputPress(event)) claimFitOn(event);
       }}
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the

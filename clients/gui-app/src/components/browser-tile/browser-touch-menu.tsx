@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { KeyboardEvent, ReactElement } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,6 +17,7 @@ import type {
   ScreencastTouchMenuAction,
 } from "@/lib/browser-view/sessions/screencast-controller";
 import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
+import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import {
   TOUCH_ACTION_LABELS,
   type ShownTouchAction,
@@ -41,6 +42,20 @@ function menuItems(
   return platform === "ios"
     ? ["openLink", "openInNewTab", "copyLinkAddress"]
     : ["openInNewTab", "copyLinkAddress", "copyLinkText"];
+}
+
+function moveMenuFocus(event: KeyboardEvent<HTMLDivElement>): void {
+  const key = listNavigationKey(event);
+  if (key !== "ArrowDown" && key !== "ArrowUp") return;
+  event.preventDefault();
+  event.stopPropagation();
+  const menu = event.currentTarget;
+  const item = event.target instanceof HTMLButtonElement ? event.target : null;
+  const next =
+    key === "ArrowDown"
+      ? (item?.nextElementSibling ?? menu.firstElementChild)
+      : (item?.previousElementSibling ?? menu.lastElementChild);
+  if (next instanceof HTMLElement) next.focus();
 }
 
 /**
@@ -83,7 +98,13 @@ export function BrowserTouchMenu(props: {
               <span className="block truncate">{address}</span>
             </SheetTitle>
           </SheetHeader>
-          <div role="menu" aria-label={address} className="flex flex-col">
+          <div
+            role="menu"
+            tabIndex={-1}
+            aria-label={address}
+            className="flex flex-col"
+            onKeyDown={moveMenuFocus}
+          >
             {items.map((item) => (
               <Button
                 key={item}

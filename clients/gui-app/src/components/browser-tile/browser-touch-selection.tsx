@@ -26,6 +26,7 @@ import type {
 import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import { claimBackForTouchSelection } from "@/lib/browser-view/tiles/touch-selection-back";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { cn } from "@/lib/utils";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -114,20 +115,19 @@ export function BrowserTouchLayer(props: {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const size = useLayerSize(root);
   const held = useHeldHandle(props);
-  const barPutAway = useBarPutAway(gestures);
+  const { hidden, putAway } = useBarVisibility(gestures);
   const presented = interactive && frameSize !== null;
   useLongPressTick(gestures, interactive);
   useSelectionBackClaim(
     presented && gestures.selection !== null,
     props.onDismissSelection,
   );
-  const atRest = useSelectionAtRest(gestures.selection);
   const pressedImage = usePressedImage(gestures.menu);
   if (!presented) return null;
   const { selection, drag } = gestures;
   const pageMenu = pageMenuOf(gestures.menu);
   const bar =
-    pageMenu !== null || held.active || !atRest || barPutAway.away
+    pageMenu !== null || held.active || hidden
       ? null
       : barOf(gestures, props.fieldCaret);
   return (
@@ -163,9 +163,9 @@ export function BrowserTouchLayer(props: {
             forSelection={selection !== null}
             actions={bar.actions}
             onAction={(action) => {
-              chooseBarAction(action, platform, barPutAway.putAway, props);
+              chooseBarAction(action, platform, putAway, props);
             }}
-            onEscape={barPutAway.putAway}
+            onEscape={putAway}
           />
         )}
         {drag === null ? null : (
@@ -322,31 +322,6 @@ function useLongPressTick(
 }
 
 /**
- * After a press on the bar the phone puts it away until the selection
- * changes or another long press brings it back; Select all, which changes
- * the selection, keeps it.
- */
-function useBarPutAway(gestures: ScreencastTouchGestures): {
-  readonly away: boolean;
-  readonly putAway: () => void;
-} {
-  const [awayFor, setAwayFor] = useState<{
-    readonly selection: ScreencastTouchSelection | null;
-    readonly gesture: number;
-  } | null>(null);
-  const { selection, gesture } = gestures;
-  return {
-    away:
-      awayFor !== null &&
-      awayFor.selection === selection &&
-      awayFor.gesture === gesture,
-    putAway: () => {
-      setAwayFor({ selection, gesture });
-    },
-  };
-}
-
-/**
  * A press on the selection bar. The bar is put away after anything but
  * Select all. After Copy the phone's own browser decides what stays: Chrome
  * on Android ends the selection, Safari keeps it and its handles. The host
@@ -386,18 +361,21 @@ function useSelectionBackClaim(
 }
 
 /**
- * Whether the selection has held still: false from the moment the host moves
- * an existing selection (a scroll, fling or zoom under it) until it has not
- * moved for `SELECTION_REST_MS`. A selection that first appears is at rest.
+ * A new selection is at rest. Moving it hides the bar until it settles.
+ * A dismissed bar stays away until the selection changes or a new press
+ * brings it back. The host can resend identical caret boxes mid-scroll.
  */
-function useSelectionAtRest(
-  selection: ScreencastTouchSelection | null,
-): boolean {
+function useBarVisibility({ selection, gesture }: ScreencastTouchGestures): {
+  readonly hidden: boolean;
+  readonly putAway: () => void;
+} {
   const [shown, setShown] = useState(selection);
   const [moving, setMoving] = useState(false);
-  if (selection !== shown) {
+  const [awayFor, setAwayFor] = useState<number | null>(null);
+  if (!jsonValuesEqual(selection, shown)) {
     setShown(selection);
     setMoving(selection !== null && shown !== null);
+    setAwayFor(null);
   }
   useEffect(() => {
     if (!moving) return undefined;
@@ -408,7 +386,12 @@ function useSelectionAtRest(
       clearTimeout(timer);
     };
   }, [moving, shown]);
-  return !moving;
+  return {
+    hidden: moving || awayFor === gesture,
+    putAway: () => {
+      setAwayFor(gesture);
+    },
+  };
 }
 
 /**

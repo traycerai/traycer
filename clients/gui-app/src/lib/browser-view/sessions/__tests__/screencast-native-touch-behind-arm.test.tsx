@@ -449,6 +449,73 @@ describe("the input channel after an early press", () => {
     return { ...mounted, sends };
   }
 
+  function staleOverlay({
+    overlay,
+    video,
+    controller,
+  }: MountedController): void {
+    // The overlay is still portrait while the page paints in landscape.
+    overlay.getBoundingClientRect = () => new DOMRect(0, 0, 400, 640);
+    video.getBoundingClientRect = () => new DOMRect(0, 207.5, 400, 225);
+    controller.setFrameSize({ width: 640, height: 360 });
+  }
+
+  it.each([
+    ["already armed", true],
+    ["arm pending", false],
+  ] as const)(
+    "refuses native starts in a stale overlay's blank band (%s)",
+    (_state, armed) => {
+      const mounted = onChannels(true, "video");
+      const { controller, overlay, sent, sends } = mounted;
+      staleOverlay(mounted);
+      fireEvent.focus(mounted.imeInput);
+      if (armed) controller.noteArmed(1);
+
+      finger(overlay, "pointerDown", 60);
+      finger(overlay, "pointerUp", 60);
+      finger(overlay, "pointerDown", 60);
+      finger(overlay, "pointerMove", 320);
+      finger(overlay, "pointerUp", 320);
+      if (!armed) controller.noteArmed(1);
+      expect(wire(sent)).toEqual(["arm 1"]);
+      expect(sends).toEqual([]);
+
+      finger(overlay, "pointerDown", 320);
+      finger(overlay, "pointerUp", 320);
+      expect(pointerFrames(sent)).toMatchObject([
+        { type: "touchStart", normalizedX: 0.5, normalizedY: 0.5 },
+        { type: "touchEnd", normalizedX: 0.5, normalizedY: 0.5 },
+      ]);
+      expect(sends.map(({ frame }) => frame)).toEqual(pointerFrames(sent));
+    },
+  );
+
+  it("keeps a pinch when the second finger starts in the blank band", () => {
+    const mounted = onChannels(true, "video");
+    const { controller, overlay, sent, sends } = mounted;
+    staleOverlay(mounted);
+    fireEvent.focus(mounted.imeInput);
+    controller.noteArmed(1);
+
+    finger(overlay, "pointerDown", 320);
+    fingerWithId(overlay, "pointerDown", 60, 10);
+    fingerWithId(overlay, "pointerMove", 250, 10);
+    fingerWithId(overlay, "pointerUp", 250, 10);
+    finger(overlay, "pointerUp", 320);
+
+    const frames = pointerFrames(sent);
+    expect(frames).toMatchObject([
+      { type: "touchStart", normalizedY: 0.5 },
+      { type: "touchStart", normalizedY: 0 },
+      { type: "touchMove", touchId: frames[1].touchId },
+      { type: "touchEnd", touchId: frames[1].touchId },
+      { type: "touchEnd", touchId: frames[0].touchId },
+    ]);
+    expect(frames[0].touchId).not.toBe(frames[1].touchId);
+    expect(sends.map(({ frame }) => frame)).toEqual(frames);
+  });
+
   it("is not used for the press, and is taken up only once the host acknowledges it", () => {
     const { controller, overlay, imeInput, sent, sends } = onChannels(
       false,

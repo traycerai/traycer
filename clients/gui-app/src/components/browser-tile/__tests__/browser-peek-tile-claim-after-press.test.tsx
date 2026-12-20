@@ -221,6 +221,67 @@ function emitInputAck(
   });
 }
 
+function emitTouchSelection(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "viewportEpoch",
+        hasBinaryPayload: false,
+        epoch: 4,
+        logicalViewport: { width: 800, height: 600, dpr: 1 },
+      },
+      null,
+    );
+    stream.emit(
+      {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: {
+          start: { x: 100, y: 200, width: 2, height: 20 },
+          end: { x: 300, y: 200, width: 2, height: 20 },
+          editable: false,
+        },
+      },
+      null,
+    );
+  });
+}
+
+function emitSelectionCleared(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: null,
+      },
+      null,
+    );
+  });
+}
+
+function selectionStartHandle(): HTMLElement {
+  const handle = document.querySelector('[data-selection-handle="start"]');
+  if (!(handle instanceof HTMLElement))
+    throw new Error("expected the selection's start handle");
+  return handle;
+}
+
+function lastHandleFrame(
+  stream: FakeStreamSession,
+  phase: "start" | "end",
+): { readonly seq: number; readonly index: number } {
+  return lastInput(
+    stream,
+    `selection handle ${phase}`,
+    (frame) => frame.kind === "touchSelectionHandle" && frame.phase === phase,
+  );
+}
+
 /** The seq of the last pointer frame of `type` sent, and its place. */
 function lastPointerFrame(
   stream: FakeStreamSession,
@@ -446,6 +507,73 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
 
     emitInputAck(stream, 1, up.seq);
     expectClaimedAfter(reports, up.index);
+  });
+
+  it.each(["ack-before-lift", "lift-before-ack"] as const)(
+    "holds a selection handle Fit claim until its start is acked and the press ends (%s)",
+    (order) => {
+      const { stream, reports } = renderTile(true);
+      armWithTap(stream, reports);
+      emitTouchSelection(stream);
+      const handlePressStart = stream.sentFrames.length;
+
+      const handle = selectionStartHandle();
+      fireEvent.pointerDown(handle, pressInit("touch", 1));
+      const start = lastHandleFrame(stream, "start");
+      expect(claims(reports)).toEqual([]);
+      expect(
+        stream.sentFrames
+          .slice(handlePressStart)
+          .filter(
+            (frame) =>
+              frame.kind === "touchSelectionHandle" && frame.phase === "end",
+          ),
+      ).toEqual([]);
+
+      if (order === "ack-before-lift") {
+        emitInputAck(stream, 1, start.seq);
+        expect(claims(reports)).toEqual([]);
+      }
+
+      fireEvent.pointerUp(handle, pressInit("touch", 0));
+      const end = lastHandleFrame(stream, "end");
+      expect(end.seq).toBeGreaterThan(start.seq);
+      expect(claims(reports)).toEqual([]);
+      expect(
+        stream.sentFrames
+          .slice(handlePressStart)
+          .filter((frame) => frame.kind === "pointer"),
+      ).toEqual([]);
+
+      if (order === "lift-before-ack") {
+        emitInputAck(stream, 1, start.seq);
+        expect(claims(reports)).toEqual([]);
+      }
+
+      emitInputAck(stream, 1, end.seq);
+      expectClaimedAfter(reports, end.index);
+    },
+  );
+
+  it("settles an acknowledged held handle when the host clears its selection", () => {
+    const { stream, reports } = renderTile(true);
+    armWithTap(stream, reports);
+    emitTouchSelection(stream);
+
+    const handle = selectionStartHandle();
+    fireEvent.pointerDown(handle, pressInit("touch", 1));
+    const start = lastHandleFrame(stream, "start");
+    emitInputAck(stream, 1, start.seq);
+    expect(claims(reports)).toEqual([]);
+
+    emitSelectionCleared(stream);
+    expect(document.querySelector("[data-selection-handle]")).toBeNull();
+    expect(
+      stream.sentFrames
+        .slice(start.index + 1)
+        .filter((frame) => frame.kind === "touchSelectionHandle"),
+    ).toEqual([]);
+    expectClaimedAfter(reports, start.index);
   });
 
   it("holds a key's and a toolbar press's claim behind a press not yet acked", () => {
