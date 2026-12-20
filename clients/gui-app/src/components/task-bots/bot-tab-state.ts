@@ -2,6 +2,7 @@ import { createContext } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type {
+  TaskBotActivity,
   TaskBotState,
   TaskBotSummary,
 } from "./task-panel/task-bots-model";
@@ -91,3 +92,76 @@ export function createBotTabStatesStore(): StoreApi<BotTabStates> {
 export const BotTabStatesContext = createContext<StoreApi<BotTabStates> | null>(
   null,
 );
+
+/**
+ * A thread's rolled-up status across the thread and its child workers, with
+ * the host and owner its row reads under.
+ */
+export interface ThreadTabState {
+  readonly activity: TaskBotActivity;
+  readonly needsYou: NeedsYouReason | null;
+  readonly failed: boolean;
+  readonly hostId: string | null;
+  readonly ownerUserId: string | null;
+}
+
+/** Each active, waiting, prompt-holding or failed thread by its chat id. */
+export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
+
+/**
+ * The rolled-up states of a task's threads, from the summaries its Bots panel
+ * rows read, so a thread's desktop canvas tab reflects child workers just as
+ * its side-panel row does. Idle threads with no prompt or failure are omitted.
+ */
+export function threadTabStates(
+  bots: ReadonlyArray<TaskBotSummary>,
+): ThreadTabStates {
+  const states = new Map<string, ThreadTabState>();
+  for (const bot of bots) {
+    for (const thread of bot.threads) {
+      if (
+        thread.activity === "idle" &&
+        thread.needsYou === null &&
+        !thread.failed
+      ) {
+        continue;
+      }
+      states.set(thread.chat.id, {
+        activity: thread.activity,
+        needsYou: thread.needsYou,
+        failed: thread.failed,
+        hostId: thread.chat.hostId,
+        ownerUserId: thread.chat.userId,
+      });
+    }
+  }
+  return states;
+}
+
+export function sameThreadTabState(
+  left: ThreadTabState | null,
+  right: ThreadTabState | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.activity === right.activity &&
+    left.needsYou === right.needsYou &&
+    left.failed === right.failed &&
+    left.hostId === right.hostId &&
+    left.ownerUserId === right.ownerUserId
+  );
+}
+
+const NO_THREAD_TAB_STATES: ThreadTabStates = new Map();
+
+export function createThreadTabStatesStore(): StoreApi<ThreadTabStates> {
+  return createStore<ThreadTabStates>()(() => NO_THREAD_TAB_STATES);
+}
+
+/**
+ * The rolled-up states of the open task's threads for its desktop canvas's tab
+ * strips; `null` outside one, where a thread tab reads only its own chat id.
+ */
+export const ThreadTabStatesContext =
+  createContext<StoreApi<ThreadTabStates> | null>(null);

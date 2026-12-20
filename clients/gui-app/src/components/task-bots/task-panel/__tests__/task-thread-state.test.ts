@@ -27,8 +27,10 @@ function thread(
       {},
     ),
     botId: "bot",
-    working: false,
-    needsYou: false,
+    activity: "idle",
+    needsYou: null,
+    failed: false,
+    failedHostIds: [],
   };
 }
 

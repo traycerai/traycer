@@ -48,10 +48,13 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import type { ChatProgressRollup } from "@/components/chat/chat-progress-icon";
+import { useThreadTabRollup } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
   TaskChatTabIcon,
 } from "@/components/task-bots/task-chat-mark-icon";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
@@ -102,6 +105,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type {
   BrowserSessionTileRef,
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicTerminalRef,
   SplitDirection,
@@ -554,8 +558,9 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot with its state on the corner, a thread the thread mark, an agent the
- * worker mark over its status; anything else the tab kind's icon.
+ * mascot with its state on the corner, a live thread its status over the
+ * thread mark, an agent the worker mark over its status; anything else the tab
+ * kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -577,6 +582,15 @@ export function TabItemIcon(props: {
     <TaskChatTabIcon
       epicId={props.epicId}
       tab={chat}
+      thread={
+        props.tab.type === "chat" ? (
+          <ThreadTabIcon
+            epicId={props.epicId}
+            tab={props.tab}
+            titleGenerationPending={props.titleGenerationPending}
+          />
+        ) : null
+      }
       worker={
         <WorkerTabIcon
           epicId={props.epicId}
@@ -1679,7 +1693,32 @@ export function TabIcon(props: {
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
-  return <TabIconBody {...props} chatRestingIcon={undefined} />;
+  return (
+    <TabIconBody {...props} chatRestingIcon={undefined} chatRollup={null} />
+  );
+}
+
+/**
+ * A thread's chat tab icon: the thread's live status (including rolled-up
+ * child worker status from the canvas scope) as {@link TabIcon} draws it, with
+ * the thread mark in place of the chat glyph while it is at rest.
+ */
+function ThreadTabIcon(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+  readonly titleGenerationPending: boolean;
+}): ReactNode {
+  const rollup = useThreadTabRollup(props.epicId, props.tab);
+  return (
+    <TabIconBody
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={null}
+      chatRestingIcon={<ThreadMark className="size-3.5" />}
+      chatRollup={rollup}
+    />
+  );
 }
 
 /**
@@ -1698,6 +1737,7 @@ export function WorkerTabIcon(props: {
       titleGenerationPending={props.titleGenerationPending}
       browserPresentation={null}
       chatRestingIcon={<WorkerMark className="size-3.5" />}
+      chatRollup={null}
     />
   );
 }
@@ -1729,6 +1769,7 @@ export function TileStatusIcon(props: {
           />
         )
       }
+      chatRollup={null}
     />
   );
 }
@@ -1740,6 +1781,8 @@ function TabIconBody(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
   /** A chat tab's icon at rest; `undefined` is the chat glyph. */
   readonly chatRestingIcon: ReactNode | undefined;
+  /** Optional rolled-up status from child workers of a live chat tab. */
+  readonly chatRollup: ChatProgressRollup | null;
 }): ReactNode {
   // Unconditional so hook order holds across tab kinds; the placeholder
   // answers "reachable", which keeps every non-chat tab on its normal glyph.
@@ -1808,6 +1851,7 @@ function TabIconBody(props: {
       variant="live"
       className="size-3.5 shrink-0"
       defaultIcon={defaultIcon}
+      chatRollup={props.chatRollup}
     />
   );
 }

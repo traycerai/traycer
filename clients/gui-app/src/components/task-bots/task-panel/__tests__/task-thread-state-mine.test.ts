@@ -57,8 +57,10 @@ describe("inMyThreads", () => {
         [chatRecordKey("owner-a", "host-a", "thread-1")]: ME,
       }),
       botId: "bot-1",
-      working: false,
-      needsYou: false,
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+      failedHostIds: [],
     };
 
     expect(inMyThreads(thread, ME)).toBe(true);

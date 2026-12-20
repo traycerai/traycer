@@ -904,24 +904,25 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       if (archivedShown) setShowArchived(true);
     });
 
-    it("says Working, with no count, while a worker of a thread of the bot is in a turn", () => {
+    it("keeps a working worker of a thread on the thread row, leaving the bot Idle", () => {
       mountBotsList(SEED);
       setWorking(["w3"]);
 
       const row = botRow("botA");
-      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
-        "Working",
+      expect(within(row).getByTestId("bot-activity-word").textContent).toMatch(
+        /^Idle/,
       );
       expect(row.textContent).not.toMatch(/worker/i);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(
-        within(row).queryByRole("button", { name: /workers|open bot/i }),
-      ).toBeNull();
+        within(threadRow).getByTestId("thread-working-glyph"),
+      ).toBeTruthy();
       expect(
         within(botRow("botB")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
     });
 
-    it("says Waiting while a worker only works in the background", () => {
+    it("says Waiting while a direct worker only works in the background", () => {
       mountBotsList(SEED);
       setBackground(["w2x"]);
 
@@ -933,7 +934,20 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       );
     });
 
-    it("says Failed beside Working for a failed thread of a bot that works", () => {
+    it("keeps a waiting thread on the thread row, leaving the bot Idle", () => {
+      mountBotsList(SEED);
+      setBackground(["th1"]);
+
+      expect(
+        within(botRow("botA")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(
+        within(threadRow).getByTestId("thread-waiting-glyph"),
+      ).toBeTruthy();
+    });
+
+    it("keeps a failed thread on the thread row, not on its working bot", () => {
       botsListState.unreadFailures = new Set(["th1"]);
       mountBotsList(SEED);
       setWorking(["w1"]);
@@ -942,19 +956,47 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(1);
+      expect(failedChipsOn(row)).toBe(0);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
+    });
+
+    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+      botsListState.unreadDone = new Set(["th1"]);
+      mountBotsList(SEED);
+
+      expect(
+        within(botRow("botA")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
+
+      setWorking(["th1"]);
+      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
     });
 
     it.each([
       ["directly under the bot", "w1"],
-      ["under a thread of the bot", "w3"],
       ["under another worker", "w2x"],
-    ])("says Failed on a bot's row for a failed worker %s", (_where, id) => {
-      botsListState.unreadFailures = new Set([id]);
+    ])(
+      "says Failed on a bot's row for a failed direct worker %s",
+      (_where, id) => {
+        botsListState.unreadFailures = new Set([id]);
+        mountBotsList(SEED);
+
+        expect(failedChipsOn(botRow("botA"))).toBe(1);
+        expect(failedChipsOn(botRow("botB"))).toBe(0);
+      },
+    );
+
+    it("shows Failed on the thread row for a failed worker under a thread, not on the bot", () => {
+      botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(1);
+      expect(failedChipsOn(botRow("botA"))).toBe(0);
       expect(failedChipsOn(botRow("botB"))).toBe(0);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
     it("says no Failed on a bot's row for an archived worker's failure", () => {

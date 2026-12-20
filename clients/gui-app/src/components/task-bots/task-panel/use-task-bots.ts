@@ -295,14 +295,14 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * Whether anything in the open task shows an unread failure, as its bots'
- * rows read it: a bot whose own chat, a thread or a worker it lists failed
- * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
- * without meeting the task's threads, so a row that only shows the task
- * leaves its threads unread.
+ * Whether anything in the open task shows an unread failure: a bot, a thread,
+ * or a worker under either. Reads without meeting the task's threads, so a row
+ * that only shows the task leaves its threads unread.
  */
 export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+  return useOpenTaskBotSummaries(epicId).some(
+    (bot) => bot.state.failed || bot.threads.some((thread) => thread.failed),
+  );
 }
 
 /**
