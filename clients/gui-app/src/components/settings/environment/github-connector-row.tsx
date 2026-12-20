@@ -72,31 +72,16 @@ export function GithubFeedback({
   );
 }
 
-function AccountDetail({
-  account,
-}: {
-  readonly account: GithubConnectorAccount;
-}) {
-  const open = useOpenLink();
+function accountDetail(account: GithubConnectorAccount): string | null {
   if (account.status === "disconnected") return COPY.disconnected;
   if (account.status === "awaiting_approval")
     return account.statusReason === "github_install_approved"
       ? COPY.approved
       : COPY.requested;
-  const { manageUrl, repositoryCount, repositorySelection } = account;
-  const count = repositoryCount === null ? null : COPY.count(repositoryCount);
-  const label = repositorySelection === "all" ? COPY.all : count;
-  return manageUrl === null ? (
-    (label ?? COPY.unknown)
-  ) : (
-    <button
-      type="button"
-      className="underline"
-      onClick={() => void open(manageUrl, "account", null)}
-    >
-      {label ?? COPY.manage}
-    </button>
-  );
+  if (account.repositorySelection === "all") return COPY.all;
+  if (account.repositoryCount !== null)
+    return COPY.count(account.repositoryCount);
+  return account.manageUrl === null ? COPY.unknown : COPY.manage;
 }
 
 function AccountRow({
@@ -117,13 +102,28 @@ function AccountRow({
   readonly connection: GithubConnection;
   readonly canEdit: boolean;
 }) {
+  const open = useOpenLink();
   const loginId = useId();
+  const detail = accountDetail(account);
+  const manageUrl = account.status === "connected" ? account.manageUrl : null;
   const login = account.accountLogin ?? COPY.account;
   const actions = githubAccountActions(account.status, account.statusReason);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
-        <span id={loginId}>{login}</span> · <AccountDetail account={account} />
+        <span id={loginId}>{login}</span>
+        {detail !== null ? " · " : null}
+        {manageUrl === null ? (
+          detail
+        ) : (
+          <button
+            type="button"
+            className="underline"
+            onClick={() => void open(manageUrl, "account", null)}
+          >
+            {detail}
+          </button>
+        )}
         {account.status === "connected" ? (
           <span className="sr-only">{COPY.connected}</span>
         ) : null}
@@ -199,7 +199,7 @@ function GithubPerson({
           }}
           title={COPY.unlinkTitle}
           description={GITHUB_UNLINK_COST}
-          actionLabel={COPY.unlink}
+          actionLabel={COPY.confirmUnlink}
           isPending={connection.busy}
           cascadeSummary={null}
           blockedReason={null}

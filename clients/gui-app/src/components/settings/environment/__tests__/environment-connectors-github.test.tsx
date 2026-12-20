@@ -83,7 +83,7 @@ function spinningButtons(scope: HTMLElement): HTMLElement[] {
 
 const MOVED_SELECTION_VERSION = "6".repeat(64);
 const UPDATE_LINE = "Update Traycer to connect GitHub.";
-const FAILED_LINE = "Couldn't connect. Try again.";
+const FAILED_LINE = "Couldn't connect";
 const PRESS_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
@@ -264,7 +264,9 @@ function accountItem(github: HTMLElement, login: string): HTMLElement {
 }
 
 async function pressAdd(github: HTMLElement) {
-  fireEvent.click(within(github).getByRole("button", { name: "Add account" }));
+  fireEvent.click(
+    within(github).getByRole("button", { name: "Connect another account" }),
+  );
   await waitFor(() => expect(openConnectorAuthorization).toHaveBeenCalled());
 }
 
@@ -298,7 +300,7 @@ describe("GitHub accounts on the Connectors page", () => {
 
     // An unapproved wait can only be cancelled; Connect is for an approved account or one being re-proved.
     const waiting = accountItem(github, "octo-2");
-    expect(waiting.textContent).toContain("Waiting for approval on GitHub");
+    expect(waiting.textContent).toContain("Waiting for a GitHub owner");
     expect(
       within(waiting).getByRole("button", {
         name: "Cancel request for octo-2",
@@ -387,6 +389,26 @@ describe("GitHub accounts on the Connectors page", () => {
     },
   );
 
+  it("names an account GitHub gave no login as GitHub account", async () => {
+    const world = newWorld([
+      githubAccount(1, {
+        accountLogin: null,
+        status: "awaiting_approval",
+        statusReason: "github_install_requested",
+      }),
+    ]);
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+
+    const row = accountItem(github, "GitHub account");
+    expect(row.textContent).toContain("Waiting for a GitHub owner");
+    expect(
+      within(row).getByRole("button", {
+        name: "Cancel request for GitHub account",
+      }),
+    ).toBeTruthy();
+  });
+
   it("shows zero, one, many, all and unavailable repository counts, and links them to GitHub", async () => {
     const world = newWorld([
       githubAccount(1, { repositoryCount: 0 }),
@@ -421,8 +443,13 @@ describe("GitHub accounts on the Connectors page", () => {
         ),
       );
     }
+    // With neither a count nor a link, the row says nothing more than the login.
     const unavailable = accountItem(github, "octo-6");
-    expect(unavailable.textContent).toContain("Repository count unavailable");
+    expect(unavailable.textContent).not.toMatch(/·|unavailable/iu);
+    // The login and the screen-reader status stay, with no separator between.
+    expect(
+      within(unavailable).getByText("octo-6").parentElement?.textContent,
+    ).toBe("octo-6Connected");
     expect(
       within(unavailable).queryByRole("button", { name: /repositor/iu }),
     ).toBeNull();
@@ -444,12 +471,12 @@ describe("GitHub accounts on the Connectors page", () => {
     );
   });
 
-  it("offers Add account beside a live account", async () => {
+  it("offers Connect another account beside a live account", async () => {
     const live = newWorld([githubAccount(1, {})]);
     renderPage(mountGithub(live, "editor", [], []));
     const github = await githubItem();
     expect(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     ).toBeTruthy();
     expect(
       within(github).queryByRole("button", { name: "Connect" }),
@@ -463,7 +490,7 @@ describe("GitHub accounts on the Connectors page", () => {
       within(github).getByRole("button", { name: "Connect" }),
     ).toBeTruthy();
     expect(
-      within(github).queryByRole("button", { name: "Add account" }),
+      within(github).queryByRole("button", { name: "Connect another account" }),
     ).toBeNull();
   });
 
@@ -476,7 +503,7 @@ describe("GitHub accounts on the Connectors page", () => {
       within(github).getByRole("button", { name: "Link my account" }),
     ).toBeTruthy();
     expect(
-      within(github).queryByRole("button", { name: "Add account" }),
+      within(github).queryByRole("button", { name: "Connect another account" }),
     ).toBeNull();
     expect(
       within(github).queryByRole("button", { name: "Connect" }),
@@ -505,7 +532,11 @@ describe("GitHub on a cloud or a read that cannot start it", () => {
     const github = await githubItem();
 
     expect(within(github).getByText("Unavailable")).toBeTruthy();
-    for (const name of ["Connect", "Add account", "Link my account"]) {
+    for (const name of [
+      "Connect",
+      "Connect another account",
+      "Link my account",
+    ]) {
       expect(within(github).queryByRole("button", { name })).toBeNull();
     }
     expect(screen.queryByLabelText("Secret value")).toBeNull();
@@ -899,7 +930,9 @@ describe("GitHub beside the tools read", () => {
     expect(
       screen.queryByRole("button", { name: `Remove ${managed}` }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Connect another account" }),
+    ).toBeNull();
   });
 });
 
@@ -1026,7 +1059,9 @@ describe("one press of GitHub Connect", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    const add = within(github).getByRole("button", { name: "Add account" });
+    const add = within(github).getByRole("button", {
+      name: "Connect another account",
+    });
     await withHeldConnectorNotifications(async () => {
       fireEvent.click(add);
       await waitFor(() =>
@@ -1070,15 +1105,15 @@ describe("one press of GitHub Connect", () => {
     // The press is held by native `disabled`; the wait itself stays usable.
     const waiting = accountItem(github, "octo-1");
     for (const held of [
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
       within(waiting).getByRole("button", { name: "Disconnect octo-1" }),
       within(github).getByRole("button", { name: "Link my account" }),
     ]) {
       expect(held).toHaveProperty("disabled", true);
     }
-    // Only the pressed Add account shows the spinner.
+    // Only the pressed Connect another account shows the spinner.
     expect(spinningButtons(github)).toEqual([
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     ]);
     const refresh = within(github).getByRole("button", { name: "Refresh" });
     expect(refresh).toHaveProperty("disabled", false);
@@ -1194,8 +1229,23 @@ describe("one press of GitHub Connect", () => {
     },
   );
 
+  it("says it is waiting for a GitHub owner when the press result awaits approval", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) =>
+      json(200, { ...press, result: { kind: "awaiting_approval" } });
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+
+    expect(
+      await within(github).findByText("Waiting for a GitHub owner"),
+    ).toBeTruthy();
+  });
+
   it.each([
-    ["github_identity_mismatch", "You linked a different GitHub account."],
+    ["github_identity_mismatch", FAILED_LINE],
     ["revision_conflict", "Connection changed"],
     ["anything_else", FAILED_LINE],
   ])("shows the refusal %s as its own line", async (code, line) => {
@@ -1218,7 +1268,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(await within(github).findByText(UPDATE_LINE)).toBeTruthy();
@@ -1233,7 +1283,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(
@@ -1266,7 +1316,7 @@ describe("one press of GitHub Connect", () => {
     const reads = servicesReads(harness);
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(await within(github).findByText("Connection changed")).toBeTruthy();
@@ -1284,7 +1334,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     await waitFor(() =>
@@ -1308,7 +1358,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
@@ -1323,7 +1373,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
@@ -1343,7 +1393,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
 
     expect(
@@ -1393,7 +1443,9 @@ describe("one press of GitHub Connect", () => {
     const harness = mountGithub(world, "editor", [], []);
     renderPage(harness);
     const github = await githubItem();
-    const opener = within(github).getByRole("button", { name: "Add account" });
+    const opener = within(github).getByRole("button", {
+      name: "Connect another account",
+    });
     opener.focus();
     await pressAdd(github);
     expect(document.activeElement).toBe(
@@ -1428,7 +1480,7 @@ describe("one press of GitHub Connect", () => {
     const github = await githubItem();
 
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "Connect another account" }),
     );
     await waitFor(() =>
       expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1),
@@ -1638,9 +1690,14 @@ describe("the person link and per-account actions", () => {
     );
     expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(0);
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Unlink my account" }),
-    );
+    // The person's GitHub login is not in the read, so the title falls back.
+    expect(within(dialog).getByText("Unlink GitHub?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Unlinks it in every environment. Bots and sandboxes lose access through it.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unlink" }));
 
     await waitFor(() =>
       expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
@@ -1652,6 +1709,33 @@ describe("the person link and per-account actions", () => {
       await within(github).findByRole("button", { name: "Link my account" }),
     ).toBeTruthy();
     expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("says it couldn't unlink and keeps the link when the unlink fails", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.personLinked = true;
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () =>
+      json(503, {}),
+    );
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Unlink my account" }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Unlink",
+      }),
+    );
+
+    expect(
+      await within(github).findByText("Couldn't unlink. Try again."),
+    ).toBeTruthy();
+    expect(
+      within(github).getByRole("button", { name: "Unlink my account" }),
+    ).toBeTruthy();
   });
 
   it.each([
@@ -1704,10 +1788,12 @@ describe("the person link and per-account actions", () => {
         expect(within(github).queryByText(/octo-1/u)).toBeNull(),
       );
       expect(accountItem(github, "octo-2")).toBeTruthy();
-      // The removed row's button is gone, so focus lands on the row's Add account.
+      // The removed row's button is gone, so focus lands on the row's Connect another account.
       await waitFor(() =>
         expect(document.activeElement).toBe(
-          within(github).getByRole("button", { name: "Add account" }),
+          within(github).getByRole("button", {
+            name: "Connect another account",
+          }),
         ),
       );
     },

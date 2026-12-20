@@ -1,3 +1,4 @@
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { useState, type ReactNode } from "react";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import { Button } from "@/components/ui/button";
@@ -183,7 +184,7 @@ export function McpServerDialog(props: {
           <McpServerTransportFields form={form} update={update} />
           {reserved ? (
             <p role="status" className="text-ui-xs">
-              {GITHUB_RESERVED}
+              {GITHUB_ACCOUNT_COPY.reserved}
             </p>
           ) : (
             <McpServerCredentialFields
@@ -477,8 +478,6 @@ function McpServerSecretFields(props: {
     </>
   );
 }
-
-const GITHUB_RESERVED = "Connect GitHub in Connectors.";
 
 function reservedGithub(
   server: EnvironmentMcpServer | null,

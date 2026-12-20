@@ -61,8 +61,6 @@ function refusal(code: string): string {
   switch (code) {
     case "connector_app_update_required":
       return COPY.update;
-    case "github_identity_mismatch":
-      return COPY.mismatch;
     case "revision_conflict":
       return COPY.changed;
     default:

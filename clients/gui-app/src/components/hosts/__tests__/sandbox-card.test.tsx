@@ -2582,7 +2582,7 @@ describe("inline secrets and network", () => {
       "New value enforced: postgres, 1 session closed.",
     );
     expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      "GitHub: traycerai/traycer",
+      "GitHub: traycerai: traycerai/traycer",
     );
     fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
     expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
@@ -2733,7 +2733,7 @@ describe("inline secrets and network", () => {
     [
       "no_grant",
       { reach: "no_grant", linked: true, installations: [] },
-      "GitHub isn't connected to this sandbox.",
+      "No GitHub grant on this sandbox",
     ],
     [
       "available with no installations",
@@ -2752,9 +2752,37 @@ describe("inline secrets and network", () => {
     );
   });
 
+  it("starts each account's line with the account when its repositories are unavailable or none", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          { account: "traycerai", repositorySelection: "all" },
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+          {
+            account: "bob",
+            repositorySelection: "selected",
+            repositories: ["bob/site"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
+      "traycerai · Repository list unavailable · alice · No repositories · GitHub: bob: bob/site",
+    );
+  });
+
   it.each([
     ["unknown", "Couldn't check GitHub access."],
-    ["no_grant", "GitHub isn't connected to this sandbox."],
+    ["no_grant", "No GitHub grant on this sandbox"],
   ] as const)(
     "names no repository when reach is %s, even with installations present",
     (reach, exactLine) => {
@@ -2850,7 +2878,7 @@ describe("inline secrets and network", () => {
       renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
       expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-        "GitHub: traycerai/traycer",
+        "GitHub: traycerai: traycerai/traycer",
       );
     });
   });

@@ -1,3 +1,4 @@
+import { GITHUB_SANDBOX_COPY as GITHUB_REACH } from "@traycer/protocol/environment/connector-installs";
 import type { SandboxRouteReadiness } from "@traycer/protocol/host/sandbox-control";
 import {
   SANDBOX_ROUTE_UNREADY_CONNECTOR_OFFLINE,
@@ -185,26 +186,17 @@ export function sandboxRouteAddresses(
   return addresses;
 }
 
-const GITHUB_REACH = {
-  unknown: "Couldn't check GitHub access.",
-  no_grant: "GitHub isn't connected to this sandbox.",
-  empty: "No GitHub repositories are available.",
-  partial: "Repository list unavailable",
-  none: "No repositories",
-  available: (accounts: string) => `GitHub: ${accounts}`,
-} as const;
-
 export function sandboxGitHubLine(github: SandboxGitHubAccess): string | null {
   if (github.reach === undefined) return null;
   if (github.reach !== "available") return GITHUB_REACH[github.reach];
   if (github.installations.length === 0) return GITHUB_REACH.empty;
   const accounts = github.installations.map(({ account, repositories }) => {
-    if (!repositories) return `${account} · ${GITHUB_REACH.partial}`;
+    if (!repositories) return GITHUB_REACH.partial(account);
     return repositories.length
-      ? repositories.join(", ")
-      : `${account} · ${GITHUB_REACH.none}`;
+      ? GITHUB_REACH.repositories(account, repositories)
+      : GITHUB_REACH.none(account);
   });
-  return GITHUB_REACH.available(accounts.join(" · "));
+  return accounts.join(" · ");
 }
 
 export function sandboxGitHubReadLine(

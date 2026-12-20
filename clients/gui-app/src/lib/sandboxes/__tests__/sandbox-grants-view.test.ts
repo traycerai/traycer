@@ -470,7 +470,7 @@ describe("sandboxGitHubLine", () => {
 
   it.each([
     ["unknown", "Couldn't check GitHub access."],
-    ["no_grant", "GitHub isn't connected to this sandbox."],
+    ["no_grant", "No GitHub grant on this sandbox"],
   ] as const)(
     "says %s without naming a repository, even when installations and a link are present",
     (value, line) => {
@@ -495,7 +495,7 @@ describe("sandboxGitHubLine", () => {
           },
         ]),
       ),
-    ).toBe("GitHub: traycerai/traycer, traycerai/docs");
+    ).toBe("GitHub: traycerai: traycerai/traycer, traycerai/docs");
   });
 
   it("marks an installation whose repository list is missing or empty, and joins accounts in order", () => {
@@ -516,7 +516,7 @@ describe("sandboxGitHubLine", () => {
         ]),
       ),
     ).toBe(
-      "GitHub: traycerai · Repository list unavailable · alice · No repositories · bob/site",
+      "traycerai · Repository list unavailable · alice · No repositories · GitHub: bob: bob/site",
     );
   });
 });

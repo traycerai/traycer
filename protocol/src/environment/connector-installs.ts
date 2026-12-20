@@ -521,36 +521,58 @@ export const GITHUB_ACCOUNT_COPY = {
   disconnect: "Disconnect",
   connected: "Connected",
   account: "GitHub account",
-  add: "Add account",
+  add: "Connect another account",
   all: "All repositories",
   count: (n: number) => (n === 1 ? "1 repository" : `${n} repositories`),
-  unknown: "Repository count unavailable",
+  unknown: null,
   manage: "Manage repositories",
   waiting: "Waiting for GitHub",
-  requested: "Waiting for approval on GitHub",
+  requested: "Waiting for a GitHub owner",
   approved: "Approved on GitHub. Connect to finish.",
+  approvedByOwner: (account: string) =>
+    `Approved on GitHub. An owner of ${account} can finish connecting.`,
   disconnected: "Not connected",
   link: "Link my account",
   unlink: "Unlink my account",
-  unlinkTitle: "Unlink your GitHub account?",
+  choose: "Choose a GitHub account",
+  another: "Another account",
+  unlinkTitle: "Unlink GitHub?",
+  unlinkTitleFor: (login: string) => `Unlink @${login}?`,
+  confirmUnlink: "Unlink",
+  tools: (login: string) => `Tools for ${login}`,
+  toolName: (login: string) => `GitHub · ${login}`,
+  reserved: "Connect GitHub in Connectors.",
   cancelRequest: "Cancel request",
   cancel: (login: string) => `Cancel request for ${login}`,
 } as const;
 
 export const GITHUB_UNLINK_COST =
-  "This unlinks your GitHub account across environments. Bots and sandboxes may lose access to repositories.";
+  "Unlinks it in every environment. Bots and sandboxes lose access through it.";
 
 export const GITHUB_CONNECT_COPY = {
-  failed: "Couldn't connect. Try again.",
+  failed: "Couldn't connect",
   changed: "Connection changed",
   update: "Update Traycer to connect GitHub.",
   denied: "GitHub denied access.",
   cancelled: "Cancelled on GitHub. Nothing changed.",
   expired: "This request expired. Connect again.",
-  awaiting_approval: "Waiting for approval on GitHub.",
-  mismatch: "You linked a different GitHub account.",
+  awaiting_approval: GITHUB_ACCOUNT_COPY.requested,
+  mismatch: (login: string) =>
+    `You're signed in to GitHub as a different user. Sign in as ${login} and press Connect again.`,
+  ownerRequired: (account: string) =>
+    `Only an owner of ${account} on GitHub can connect it here.`,
   disconnectFailed: "Couldn't disconnect. Try again.",
   unlinkFailed: "Couldn't unlink. Try again.",
+} as const;
+
+export const GITHUB_SANDBOX_COPY = {
+  repositories: (login: string, repos: readonly string[]) =>
+    `GitHub: ${login}: ${repos.join(", ")}`,
+  unknown: "Couldn't check GitHub access.",
+  no_grant: "No GitHub grant on this sandbox",
+  empty: "No GitHub repositories are available.",
+  partial: (account: string) => `${account} · Repository list unavailable`,
+  none: (account: string) => `${account} · No repositories`,
 } as const;
 
 // Suspended and unavailable links are still removable. Each client also

@@ -89,9 +89,10 @@ import {
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
-import type {
-  ConnectorServiceActionSnapshot,
-  EnvironmentConnectorSummary,
+import {
+  GITHUB_ACCOUNT_COPY,
+  type ConnectorServiceActionSnapshot,
+  type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -2479,8 +2480,6 @@ function RemoveServerDialog(props: {
   );
 }
 
-const GITHUB_TOOLS = (login: string) => `Tools for ${login}`;
-
 // Keep the native item under its account even when the connectors read is
 // unavailable. The only editable fields here are toolToggles and offFor.
 function GithubTools(props: {
@@ -2532,7 +2531,7 @@ function GithubTools(props: {
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
       >
-        {GITHUB_TOOLS(managedGithub.accountLogin)}
+        {GITHUB_ACCOUNT_COPY.tools(managedGithub.accountLogin)}
       </button>
       {expanded
         ? providers.map((providerId) => {
