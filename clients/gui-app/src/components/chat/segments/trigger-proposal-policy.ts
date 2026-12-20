@@ -1,3 +1,4 @@
+import type { ProposalConfirmation } from "./trigger-proposal-context";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import {
   validateTriggerProposal,
@@ -24,7 +25,7 @@ interface ProposalRead {
   readonly proposal: TriggerProposalStamp;
   readonly list: BotBindingsList | undefined;
   readonly descriptors: ConnectorTriggerDescriptors | undefined;
-  readonly confirmed: readonly string[] | null;
+  readonly confirmed: ProposalConfirmation | null;
   readonly duplicateId: string | null;
 }
 
@@ -79,26 +80,38 @@ function unseenView({
     typeof validateTriggerProposal(proposal, descriptors) === "string"
   )
     return unavailable;
+  if (live.installs.length === 0 && provider !== "github")
+    return { action: "connect", status: null };
   const snapshot = proposal.installSnapshot;
-  if (live.installs.length === 0) return { action: "connect", status: null };
+  if (confirmed?.installKey === null)
+    return { action: "connect", status: "Connection changed" };
+
   // A disconnected proposal needs its own Settings round trip even if the
   // service was connected in another window. A connected proposal can
   // never be redirected to a replacement installation.
-  const connectedHere = new Set(confirmed);
+  const connectedHere = new Set(
+    confirmed === null ? [] : [confirmed.installKey],
+  );
   const eligible =
     snapshot.state === "connected"
       ? new Set(snapshot.installKeys)
       : connectedHere;
-  const accounts = live.installs.filter((row) => eligible.has(row.installKey));
+  const chosen = confirmed?.github;
+  const accounts = live.installs.filter(
+    (row) =>
+      eligible.has(row.installKey) &&
+      (!chosen || row.installKey === chosen.installKey),
+  );
   if (accounts.length > 0)
     return {
       action: "allow",
       status: null,
       accounts,
-      requireChoice:
-        eligible.size > 1 ||
-        live.installs.length > 1 ||
-        (provider === "github" && snapshot.state === "disconnected"),
+      requireChoice: needsAccountChoice(
+        Boolean(chosen),
+        eligible.size,
+        live.installs.length,
+      ),
     };
   if (
     snapshot.state === "connected" &&
@@ -113,4 +126,12 @@ function unseenView({
         ? "Connection changed"
         : null,
   };
+}
+
+function needsAccountChoice(
+  chosen: boolean,
+  eligible: number,
+  offered: number,
+) {
+  return !chosen && (eligible > 1 || offered > 1);
 }

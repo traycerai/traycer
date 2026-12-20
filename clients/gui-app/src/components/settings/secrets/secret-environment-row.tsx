@@ -1,3 +1,4 @@
+import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import {
   useLayoutEffect,
   useRef,
@@ -395,6 +396,7 @@ function UnknownModeRow(props: {
   readonly row: SecretEnvironmentRowProps;
 }): ReactNode {
   const { row } = props;
+  const readOnly = row.readOnly || isManagedGithubSecret(row.secret);
   return (
     <SecretsListRow
       tinted={false}
@@ -412,7 +414,7 @@ function UnknownModeRow(props: {
             applying={false}
             deliveryFailed={row.deliveryFailed}
             retryDisabled
-            onRetry={row.readOnly ? null : () => undefined}
+            onRetry={readOnly ? null : () => undefined}
             replaced={false}
           />
         }
@@ -420,7 +422,7 @@ function UnknownModeRow(props: {
         menu={
           <RowMenu
             secretName={row.secret.name}
-            hidden={row.readOnly}
+            hidden={readOnly}
             busy
             items={[]}
           />
@@ -580,7 +582,7 @@ function KeyRow(props: {
     currentValueSavedAt: replaceVersion?.createdAt ?? null,
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
-  const writable = !row.readOnly;
+  const writable = !row.readOnly && model.actions.length > 0;
   const writableNow = useLiveFlag(writable);
   const busy = write.holder !== null;
 
@@ -866,6 +868,7 @@ export function SecretEnvironmentRow(
     <UnknownModeRow row={props} />
   ) : (
     <KeyRow
+      key={props.secret.kind}
       row={props}
       access={shown}
       accessStale={props.accessStale || access === null}

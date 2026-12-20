@@ -1,3 +1,4 @@
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 import { createContext } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
@@ -10,13 +11,22 @@ export interface ConnectRequest {
   readonly viewer: BotConnectorViewer;
 }
 
+export interface ProposalConfirmation {
+  /** Null when the account was no longer offered on return. */
+  readonly installKey: string | null;
+  readonly github: GithubChoice | null;
+  readonly environmentId: string;
+}
+
 export interface TriggerProposalSession {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
   readonly canEdit: boolean;
   readonly connecting: boolean;
   readonly connect: (request: ConnectRequest) => void;
-  readonly confirmation: (request: ConnectRequest) => readonly string[] | null;
+  readonly confirmation: (
+    request: ConnectRequest,
+  ) => ProposalConfirmation | null;
 }
 
 export const TriggerProposalContext =

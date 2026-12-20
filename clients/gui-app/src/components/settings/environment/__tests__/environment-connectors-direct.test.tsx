@@ -39,7 +39,7 @@ import {
   serviceOnlyCases,
   SELECTED_TOOLS_SERVER_ID,
   CONNECTOR_SERVICES_PATH,
-  GITHUB_ACTION_SNAPSHOT,
+  TOOLS_ACTION_SNAPSHOT,
   EMPTY_ACTION_SNAPSHOT,
 } from "./environment-connectors-support";
 
@@ -1820,10 +1820,10 @@ describe("environment-scoped service-only connector rows", () => {
   it("hides absent direct-event providers while retaining an independent tools connector", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     const declaration = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
       name: entry.id,
@@ -1853,28 +1853,28 @@ describe("environment-scoped service-only connector rows", () => {
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
+            catalogueId: "notion",
             tools: {
               status: "connected",
               serverId: SELECTED_TOOLS_SERVER_ID,
             },
             events: null,
-            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
           },
         ],
       }),
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove GitHub" });
+    await screen.findByRole("button", { name: "Remove Notion" });
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
     expect(screen.queryByText("Teams", { exact: true })).toBeNull();
-    const github = serverRow("GitHub");
+    const notion = serverRow("Notion");
     expect(
-      within(github).getByRole("button", { name: "Disconnect" }),
+      within(notion).getByRole("button", { name: "Disconnect" }),
     ).toBeTruthy();
     expect(
-      within(github).getByRole("button", { name: "Remove GitHub" }),
+      within(notion).getByRole("button", { name: "Remove Notion" }),
     ).toBeTruthy();
     expect(
       harness.cloudRequests.some(

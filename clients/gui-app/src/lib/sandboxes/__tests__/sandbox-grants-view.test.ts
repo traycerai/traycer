@@ -446,59 +446,77 @@ describe("sandboxRouteAddresses", () => {
 });
 
 describe("sandboxGitHubLine", () => {
-  function github(
+  function reach(
+    value: SandboxGitHubAccess["reach"],
     linked: boolean,
     installations: SandboxGitHubAccess["installations"],
   ): SandboxGitHubAccess {
-    return { linked, installations };
+    return { reach: value, linked, installations };
   }
 
-  it("says GitHub is not linked", () => {
-    expect(sandboxGitHubLine(github(false, []))).toBe(
-      "GitHub: not linked. Git on this sandbox can't reach your repositories.",
+  const PRIVATE_REPO = {
+    account: "traycerai",
+    repositorySelection: "selected",
+    repositories: ["traycerai/private"],
+  };
+
+  it("says nothing for a host that reports no reach, whether or not it is linked", () => {
+    for (const linked of [true, false]) {
+      expect(
+        sandboxGitHubLine(reach(undefined, linked, [PRIVATE_REPO])),
+      ).toBeNull();
+    }
+  });
+
+  it.each([
+    ["unknown", "Couldn't check GitHub access."],
+    ["no_grant", "GitHub isn't connected to this sandbox."],
+  ] as const)(
+    "says %s without naming a repository, even when installations and a link are present",
+    (value, line) => {
+      expect(sandboxGitHubLine(reach(value, true, [PRIVATE_REPO]))).toBe(line);
+    },
+  );
+
+  it("says no repositories are available when reach is available and the set is empty", () => {
+    expect(sandboxGitHubLine(reach("available", false, []))).toBe(
+      "No GitHub repositories are available.",
     );
   });
 
-  it("says a linked account with no installation has the App nowhere", () => {
-    expect(sandboxGitHubLine(github(true, []))).toBe(
-      "GitHub: linked, with the Traycer App installed nowhere yet.",
+  it("lists the full owner/repository names of an available installation", () => {
+    expect(
+      sandboxGitHubLine(
+        reach("available", true, [
+          {
+            account: "traycerai",
+            repositorySelection: "selected",
+            repositories: ["traycerai/traycer", "traycerai/docs"],
+          },
+        ]),
+      ),
+    ).toBe("GitHub: traycerai/traycer, traycerai/docs");
+  });
+
+  it("marks an installation whose repository list is missing or empty, and joins accounts in order", () => {
+    expect(
+      sandboxGitHubLine(
+        reach("available", true, [
+          { account: "traycerai", repositorySelection: "all" },
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+          {
+            account: "bob",
+            repositorySelection: "selected",
+            repositories: ["bob/site"],
+          },
+        ]),
+      ),
+    ).toBe(
+      "GitHub: traycerai · Repository list unavailable · alice · No repositories · bob/site",
     );
-  });
-
-  it("lists an all-repositories installation by its account", () => {
-    expect(
-      sandboxGitHubLine(
-        github(true, [{ account: "traycerai", repositorySelection: "all" }]),
-      ),
-    ).toBe("GitHub: traycerai");
-  });
-
-  it("marks a selected-repositories installation", () => {
-    expect(
-      sandboxGitHubLine(
-        github(true, [
-          { account: "traycerai", repositorySelection: "selected" },
-        ]),
-      ),
-    ).toBe("GitHub: traycerai (selected repositories)");
-  });
-
-  it("joins several installations in order", () => {
-    expect(
-      sandboxGitHubLine(
-        github(true, [
-          { account: "traycerai", repositorySelection: "selected" },
-          { account: "alice", repositorySelection: "all" },
-        ]),
-      ),
-    ).toBe("GitHub: traycerai (selected repositories), alice");
-  });
-
-  it("does not list installations of an unlinked account", () => {
-    expect(
-      sandboxGitHubLine(
-        github(false, [{ account: "traycerai", repositorySelection: "all" }]),
-      ),
-    ).toContain("not linked");
   });
 });

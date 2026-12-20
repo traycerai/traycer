@@ -1,0 +1,1300 @@
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  openConnectorAuthorization,
+  ALL_METHODS,
+  handlers,
+  oauthAuthnServer,
+  serverRow,
+} from "./environment-mcp-servers-test-support";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
+import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import {
+  providerDisplayName,
+  providerIdToGuiHarnessId,
+} from "@/lib/provider-ordering";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
+import {
+  declaredServer,
+  hostMcpServer,
+  negotiateMethods,
+} from "./mcp-skills-test-support";
+import {
+  controlTeamSignIn,
+  mountSignedInTeamPage,
+  poolSource,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_PATHS,
+  GITHUB_SELECTION_VERSION,
+  MCP_SERVERS_PATH,
+  committedInstall,
+  withHeldConnectorNotifications,
+  githubAccount,
+  githubRow,
+  githubStartAnswer,
+  managedGithubServer,
+  releasedGithubRow,
+} from "./environment-connectors-support";
+
+const UPDATE_LINE = "Update Traycer to connect GitHub.";
+const FAILED_LINE = "Couldn't connect. Try again.";
+const PRESS_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+interface Press {
+  readonly pressId: string;
+  readonly purpose: "install" | "person-link";
+}
+
+/** What the fake GitHub routes answer; each test moves these as the server would. */
+interface World {
+  accounts: GithubConnectorAccount[];
+  personLinked: boolean;
+  servers: unknown[];
+  /** Answers the nth start of a press; the replay of an unanswered start is its second. */
+  start: (
+    press: Press,
+    attempt: number,
+  ) => EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer>;
+  press: (
+    press: Press,
+    operation: "status" | "cancel",
+  ) => EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer>;
+}
+
+function json(status: number, body: unknown): EnvironmentTransportAnswer {
+  return { status, text: JSON.stringify(body) };
+}
+
+function pressing(
+  press: Press,
+  kind: "pending" | "denied" | "cancelled" | "expired",
+): EnvironmentTransportAnswer {
+  return json(200, { ...press, result: { kind } });
+}
+
+function startedWith(press: Press): EnvironmentTransportAnswer {
+  return json(200, githubStartAnswer(press.pressId));
+}
+
+function newWorld(accounts: GithubConnectorAccount[]): World {
+  return {
+    accounts,
+    personLinked: false,
+    servers: [],
+    start: (press) => startedWith(press),
+    press: (press) => pressing(press, "pending"),
+  };
+}
+
+function pressIdOf(request: EnvironmentTransportRequest): string {
+  const body = request.body;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("pressId" in body) ||
+    typeof body.pressId !== "string"
+  ) {
+    throw new Error("The start carried no press.");
+  }
+  return body.pressId;
+}
+
+function posts(harness: TeamPageHarness, path: string) {
+  return harness.cloudRequests.filter(
+    (request) =>
+      request.method === "POST" && new URL(request.url).pathname === path,
+  );
+}
+
+function postsEnding(harness: TeamPageHarness, suffix: string) {
+  return harness.cloudRequests.filter(
+    (request) =>
+      request.method === "POST" &&
+      new URL(request.url).pathname.endsWith(suffix),
+  );
+}
+
+function servicesReads(harness: TeamPageHarness): number {
+  return harness.cloudRequests.filter(
+    (request) =>
+      request.method === "GET" &&
+      new URL(request.url).pathname === CONNECTOR_SERVICES_PATH,
+  ).length;
+}
+
+function focusWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+}
+
+/** The page over a world of GitHub accounts, signed in as `role` of the team. */
+function mountGithub(
+  world: World,
+  role: "editor" | "viewer",
+  declared: readonly EnvironmentMcpServerDeclaration[],
+  hostServers: readonly ProviderMcpServer[],
+): TeamPageHarness {
+  negotiateMethods(ALL_METHODS);
+  const harness = mountSignedInTeamPage(
+    poolSource(role),
+    handlers({
+      servers: () => [...declared],
+      hostServers,
+      providers: ["codex"],
+    }),
+  );
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    json(200, { connectors: [githubRow(world.accounts, world.personLinked)] }),
+  );
+  harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
+    json(200, { servers: world.servers }),
+  );
+  const starting = (purpose: Press["purpose"]) => {
+    const attempts = new Map<string, number>();
+    return (
+      request: EnvironmentTransportRequest,
+    ): EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer> => {
+      const press = { pressId: pressIdOf(request), purpose };
+      const attempt = (attempts.get(press.pressId) ?? 0) + 1;
+      attempts.set(press.pressId, attempt);
+      for (const operation of ["status", "cancel"] as const) {
+        harness.cloudResponses.set(
+          `POST ${GITHUB_PATHS[operation](press.pressId)}`,
+          () => world.press(press, operation),
+        );
+      }
+      return world.start(press, attempt);
+    };
+  };
+  harness.cloudResponses.set(`POST ${GITHUB_PATHS.start}`, starting("install"));
+  harness.cloudResponses.set(
+    `POST ${GITHUB_PATHS.personStart}`,
+    starting("person-link"),
+  );
+  return harness;
+}
+
+function renderPage(harness: TeamPageHarness): void {
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+}
+
+async function githubItem(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const item = screen.getByText("GitHub", { exact: true }).closest("li");
+    if (!item) throw new Error("Waiting for the GitHub list item.");
+    return item;
+  });
+}
+
+function accountItem(github: HTMLElement, login: string): HTMLElement {
+  const item = within(github)
+    .getAllByRole("listitem")
+    .find((row) => row.textContent.includes(login));
+  if (item === undefined) throw new Error(`No account row for ${login}.`);
+  return item;
+}
+
+async function pressAdd(github: HTMLElement) {
+  fireEvent.click(within(github).getByRole("button", { name: "Add account" }));
+  await waitFor(() => expect(openConnectorAuthorization).toHaveBeenCalled());
+}
+
+describe("GitHub accounts on the Connectors page", () => {
+  it("shows every account's login and its own status, mixed", async () => {
+    const world = newWorld([
+      githubAccount(1, {}),
+      githubAccount(2, { status: "awaiting_approval", statusReason: null }),
+      githubAccount(3, {
+        status: "awaiting_approval",
+        statusReason: "github_install_approved",
+      }),
+      githubAccount(4, { status: "disconnected" }),
+    ]);
+    renderPage(mountGithub(world, "editor", [], []));
+
+    const github = await githubItem();
+
+    const connected = accountItem(github, "octo-1");
+    expect(connected.textContent).toContain("3 repositories");
+    expect(within(connected).getByText("Connected")).toBeTruthy();
+    expect(
+      within(connected).getByRole("button", { name: "Disconnect octo-1" }),
+    ).toBeTruthy();
+
+    // An unapproved wait can only be cancelled; Connect is for an approved or disconnected account.
+    const waiting = accountItem(github, "octo-2");
+    expect(waiting.textContent).toContain("Waiting for approval on GitHub");
+    expect(
+      within(waiting).getByRole("button", {
+        name: "Cancel request for octo-2",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(waiting).queryByRole("button", { name: "Connect" }),
+    ).toBeNull();
+
+    const approved = accountItem(github, "octo-3");
+    expect(approved.textContent).toContain(
+      "Approved on GitHub. Connect to finish.",
+    );
+    expect(
+      within(approved).getByRole("button", { name: "Connect" }),
+    ).toBeTruthy();
+
+    const disconnected = accountItem(github, "octo-4");
+    expect(disconnected.textContent).toContain("Not connected");
+    expect(
+      within(disconnected).getByRole("button", { name: "Connect" }),
+    ).toBeTruthy();
+    expect(
+      within(disconnected).queryByRole("button", { name: /^Disconnect/u }),
+    ).toBeNull();
+  });
+
+  it("shows zero, one, many, all and unavailable repository counts, and links them to GitHub", async () => {
+    const world = newWorld([
+      githubAccount(1, { repositoryCount: 0 }),
+      githubAccount(2, { repositoryCount: 1 }),
+      githubAccount(3, { repositoryCount: 7 }),
+      githubAccount(4, { repositorySelection: "all", repositoryCount: null }),
+      githubAccount(5, { repositoryCount: null }),
+      githubAccount(6, { repositoryCount: null, manageUrl: null }),
+    ]);
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+
+    for (const [n, label] of [
+      [1, "0 repositories"],
+      [2, "1 repository"],
+      [3, "7 repositories"],
+      [4, "All repositories"],
+      [5, "Manage repositories"],
+    ] as const) {
+      const link = within(accountItem(github, `octo-${n}`)).getByRole(
+        "button",
+        {
+          name: label,
+        },
+      );
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(openConnectorAuthorization).toHaveBeenLastCalledWith(
+          `https://github.com/settings/installations/${n}`,
+          "account",
+          null,
+        ),
+      );
+    }
+    const unavailable = accountItem(github, "octo-6");
+    expect(unavailable.textContent).toContain("Repository count unavailable");
+    expect(
+      within(unavailable).queryByRole("button", { name: /repositor/iu }),
+    ).toBeNull();
+  });
+
+  it("finds the row by any account's login", async () => {
+    const world = newWorld([githubAccount(1, {}), githubAccount(2, {})]);
+    renderPage(mountGithub(world, "editor", [], []));
+    await githubItem();
+    const search = screen.getByRole("searchbox", { name: "Search connectors" });
+
+    await userEvent.type(search, "octo-2");
+    expect(await githubItem()).toBeTruthy();
+
+    await userEvent.clear(search);
+    await userEvent.type(search, "nobody-here");
+    await waitFor(() =>
+      expect(screen.queryByText("GitHub", { exact: true })).toBeNull(),
+    );
+  });
+
+  it("offers Add account beside a live account", async () => {
+    const live = newWorld([githubAccount(1, {})]);
+    renderPage(mountGithub(live, "editor", [], []));
+    const github = await githubItem();
+    expect(
+      within(github).getByRole("button", { name: "Add account" }),
+    ).toBeTruthy();
+    expect(
+      within(github).queryByRole("button", { name: "Connect" }),
+    ).toBeNull();
+  });
+
+  it("offers Connect on a row with no account", async () => {
+    renderPage(mountGithub(newWorld([]), "editor", [], []));
+    const github = await githubItem();
+    expect(
+      within(github).getByRole("button", { name: "Connect" }),
+    ).toBeTruthy();
+    expect(
+      within(github).queryByRole("button", { name: "Add account" }),
+    ).toBeNull();
+  });
+
+  it("gives a viewer only the person link, never an account action", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    renderPage(mountGithub(world, "viewer", [], []));
+    const github = await githubItem();
+
+    expect(
+      within(github).getByRole("button", { name: "Link my account" }),
+    ).toBeTruthy();
+    expect(
+      within(github).queryByRole("button", { name: "Add account" }),
+    ).toBeNull();
+    expect(
+      within(github).queryByRole("button", { name: "Connect" }),
+    ).toBeNull();
+    expect(
+      within(github).queryByRole("button", { name: /^Disconnect/u }),
+    ).toBeNull();
+  });
+});
+
+describe("GitHub on a cloud or a read that cannot start it", () => {
+  it("withholds every action on the released row and offers no credential form", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      json(200, { connectors: [releasedGithubRow()] }),
+    );
+    harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
+      json(200, { servers: [] }),
+    );
+    renderPage(harness);
+
+    const github = await githubItem();
+
+    expect(within(github).getByText("Unavailable")).toBeTruthy();
+    for (const name of ["Connect", "Add account", "Link my account"]) {
+      expect(within(github).queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByLabelText("Secret value")).toBeNull();
+    expect(
+      harness.cloudRequests.some((request) => request.method === "POST"),
+    ).toBe(false);
+  });
+});
+
+describe("GitHub beside the tools read", () => {
+  const custom = declaredServer({
+    serverId: "srv-old-github",
+    name: "Old GitHub",
+    url: "https://api.githubcopilot.com/mcp",
+    credential: {
+      kind: "oauth",
+      secretId: null,
+      secretName: null,
+      owned: false,
+    },
+  });
+
+  it("keeps an existing custom GitHub row as an Enabled switch and Remove, and hides managed rows", async () => {
+    const first = githubAccount(1, {});
+    const world = newWorld([first]);
+    world.servers = [
+      oauthAuthnServer(custom, "CONNECTED", true),
+      managedGithubServer(first),
+    ];
+    renderPage(mountGithub(world, "editor", [custom], []));
+
+    await githubItem();
+    await screen.findByRole("button", { name: "Remove Old GitHub" });
+    const row = serverRow("Old GitHub");
+    expect(
+      within(row).getByRole("button", { name: /^Old GitHub/u }),
+    ).toHaveProperty("disabled", true);
+
+    expect(
+      within(row).getByRole("switch", { name: "Old GitHub" }),
+    ).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(
+      within(row).queryByRole("button", { name: "Disconnect" }),
+    ).toBeNull();
+    // The managed account's server is the GitHub row's: no whole-server
+    // switch, edit or Remove of its own.
+    const managed = managedGithubServer(first).name;
+    expect(screen.queryByRole("switch", { name: managed })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: `Remove ${managed}` }),
+    ).toBeNull();
+  });
+
+  it("hides a server the account row names, or one that carries the managed marker, whichever read arrives", async () => {
+    const first = githubAccount(1, {});
+    const second = githubAccount(2, {});
+    const named = declaredServer({
+      serverId: first.toolsServerId ?? "",
+      name: "Named by account",
+      url: "https://tools.invalid/mcp",
+    });
+    const marked = managedGithubServer(second);
+    const world = newWorld([first]);
+    // The marker belongs to an account the services read does not list.
+    world.servers = [oauthAuthnServer(named, "CONNECTED", true), marked];
+    renderPage(mountGithub(world, "editor", [named], []));
+
+    await githubItem();
+
+    for (const name of ["Named by account", marked.name]) {
+      expect(screen.queryByRole("switch", { name })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: `Remove ${name}` }),
+      ).toBeNull();
+    }
+  });
+
+  it("keeps the accounts when the tools read fails", async () => {
+    const first = githubAccount(1, {});
+    const world = newWorld([first]);
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => json(500, {}));
+    renderPage(harness);
+
+    expect(
+      await screen.findByRole("button", { name: "Disconnect octo-1" }),
+    ).toBeTruthy();
+  });
+
+  it("folds the managed tools without generic actions when the accounts read fails", async () => {
+    const first = githubAccount(1, {});
+    const world = newWorld([first]);
+    const server = managedGithubServer(first);
+    world.servers = [server];
+    const harness = mountGithub(
+      world,
+      "editor",
+      [
+        declaredServer({
+          serverId: server.id,
+          name: server.managedGithub.nativeKey,
+        }),
+      ],
+      [],
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      json(500, {}),
+    );
+    renderPage(harness);
+
+    await screen.findByRole("button", { name: "Tools for octo-1" });
+    await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
+    const managed = managedGithubServer(first).name;
+    expect(screen.queryByRole("switch", { name: managed })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: `Remove ${managed}` }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  });
+});
+
+describe("a managed account's tools", () => {
+  it("keeps per-provider and per-tool controls, and writes the provider switch as a same-key item with no rename", async () => {
+    const account = githubAccount(1, {});
+    const managed = { ...managedGithubServer(account), name: "Octo tools" };
+    const key = managed.managedGithub.nativeKey;
+    const declared = declaredServer({
+      serverId: managed.id,
+      name: key,
+      url: "https://api.githubcopilot.com/mcp/",
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const world = newWorld([account]);
+    world.servers = [managed];
+    const harness = mountGithub(
+      world,
+      "editor",
+      [declared],
+      [hostMcpServer(key, ["search"])],
+    );
+    renderPage(harness);
+    const github = await githubItem();
+
+    // The whole-server switch, the generic edit and Remove are not the account's.
+    expect(screen.queryByRole("switch", { name: key })).toBeNull();
+    expect(screen.queryByRole("button", { name: `Remove ${key}` })).toBeNull();
+
+    await userEvent.click(
+      await within(github).findByRole("button", { name: "Tools for octo-1" }),
+    );
+    const tool = await within(github).findByRole("switch", {
+      name: /search$/u,
+    });
+    await userEvent.click(tool);
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1),
+    );
+    const provider = within(github).getByRole("switch", {
+      name: `octo-1 ${providerDisplayName("codex")}`,
+    });
+    await waitFor(() =>
+      expect(provider.getAttribute("aria-disabled")).toBe("false"),
+    );
+    await userEvent.click(
+      within(github).getByRole("switch", {
+        name: `octo-1 ${providerDisplayName("codex")}`,
+      }),
+    );
+    await waitFor(() => {
+      const writes = harness.paramsOf("environment.configuration.items.put");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toMatchObject({
+        kind: "mcp_server",
+        key,
+        from: null,
+        value: {
+          mcpServerId: managed.id,
+          toolToggles: {
+            [providerIdToGuiHarnessId("codex")]: { search: false },
+          },
+        },
+      });
+      expect(writes[1]).toMatchObject({
+        kind: "mcp_server",
+        key,
+        from: null,
+        value: { mcpServerId: managed.id },
+      });
+      expect(writes[1]).toHaveProperty("value.offFor", [
+        providerIdToGuiHarnessId("codex"),
+      ]);
+    });
+  });
+});
+
+describe("one press of GitHub Connect", () => {
+  it("starts once with the rendered selection, opens GitHub as auth and waits, keeping the accounts", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    let release: () => void = () => undefined;
+    world.start = (press) =>
+      new Promise<EnvironmentTransportAnswer>((resolve) => {
+        release = () => resolve(startedWith(press));
+      });
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    const add = within(github).getByRole("button", { name: "Add account" });
+    await withHeldConnectorNotifications(async () => {
+      fireEvent.click(add);
+      await waitFor(() =>
+        expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1),
+      );
+      fireEvent.click(add);
+      release();
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      const variables = harness.queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state.variables);
+      expect(variables).toContain(undefined);
+      for (const value of [
+        pressIdOf(posts(harness, GITHUB_PATHS.start)[0]),
+        GITHUB_AUTHORIZE_URL,
+      ]) {
+        expect(JSON.stringify(variables)).not.toContain(value);
+        expect(document.body.textContent).not.toContain(value);
+      }
+    });
+    expect(openConnectorAuthorization).toHaveBeenCalledTimes(1);
+    expect(openConnectorAuthorization).toHaveBeenCalledWith(
+      GITHUB_AUTHORIZE_URL,
+      "auth",
+      null,
+    );
+    const starts = posts(harness, GITHUB_PATHS.start);
+    expect(starts).toHaveLength(1);
+    expect(starts[0].headers["x-traycer-host-capabilities"]).toContain(
+      "github-connect",
+    );
+    expect(pressIdOf(starts[0])).toMatch(PRESS_ID);
+    expect(starts[0].body).toEqual({
+      origin: "app",
+      selectionVersion: GITHUB_SELECTION_VERSION,
+      pressId: pressIdOf(starts[0]),
+      actionSnapshot: { tools: null, install: null },
+    });
+    expect(await within(github).findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      within(github)
+        .getByRole("button", { name: "Add account" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    const refresh = within(github).getByRole("button", { name: "Refresh" });
+    await waitFor(() => expect(document.activeElement).toBe(refresh));
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+    // The response also stays out of the query cache.
+    expect(document.body.textContent).not.toContain(GITHUB_AUTHORIZE_URL);
+    expect(
+      JSON.stringify(
+        harness.queryClient
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.state.data),
+      ),
+    ).not.toContain(GITHUB_AUTHORIZE_URL);
+  });
+
+  it("keeps waiting when another editor connects an account and this press has no result", async () => {
+    const world = newWorld([githubAccount(1, { status: "disconnected" })]);
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    await pressAdd(github);
+
+    world.accounts = [githubAccount(2, {})];
+    focusWindow();
+    await waitFor(() =>
+      expect(postsEnding(harness, "/status")).toHaveLength(1),
+    );
+
+    expect(within(github).getByText("Waiting for GitHub")).toBeTruthy();
+  });
+
+  it("finishes on the committed account when a fresh read holds its tuple, and accepts a later revision", async () => {
+    const committed = githubAccount(1, { revision: 4 });
+    const world = newWorld([githubAccount(1, { status: "disconnected" })]);
+    world.press = (press) => {
+      world.accounts = [{ ...committed, revision: 5 }];
+      return json(200, committedInstall(press.pressId, committed));
+    };
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+
+    await within(github).findByRole("button", { name: "Disconnect octo-1" });
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+    expect(within(github).queryByText("Connection changed")).toBeNull();
+  });
+
+  it.each([
+    { field: "an older revision", change: { revision: 3 } },
+    {
+      field: "another generation",
+      change: { ownershipGeneration: "22222222-0000-4000-8000-0000000000aa" },
+    },
+    {
+      field: "another install key",
+      change: { installKey: `github:${"9".repeat(64)}` },
+    },
+    {
+      field: "another link",
+      change: { linkId: "11111111-0000-4000-8000-0000000000aa" },
+    },
+    {
+      field: "a status that is not connected",
+      change: { status: "awaiting_approval" as const },
+    },
+  ])("does not finish on a fresh account with $field", async ({ change }) => {
+    const committed = githubAccount(1, { revision: 4 });
+    const world = newWorld([githubAccount(1, { status: "disconnected" })]);
+    world.press = (press) => {
+      world.accounts = [{ ...committed, ...change }];
+      return json(200, committedInstall(press.pressId, committed));
+    };
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+
+    expect(await within(github).findByText("Connection changed")).toBeTruthy();
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it.each([
+    ["denied", "GitHub denied access."],
+    ["expired", "This request expired. Connect again."],
+    ["cancelled", "Cancelled on GitHub. Nothing changed."],
+  ] as const)(
+    "says %s once and reads the accounts again",
+    async (kind, line) => {
+      const world = newWorld([githubAccount(1, {})]);
+      world.press = (press) => pressing(press, kind);
+      const harness = mountGithub(world, "editor", [], []);
+      renderPage(harness);
+      const github = await githubItem();
+      await pressAdd(github);
+      const reads = servicesReads(harness);
+
+      focusWindow();
+
+      expect(await within(github).findByText(line)).toBeTruthy();
+      await waitFor(() =>
+        expect(servicesReads(harness)).toBeGreaterThan(reads),
+      );
+      expect(accountItem(github, "octo-1")).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ["github_identity_mismatch", "You linked a different GitHub account."],
+    ["revision_conflict", "Connection changed"],
+    ["anything_else", FAILED_LINE],
+  ])("shows the refusal %s as its own line", async (code, line) => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) =>
+      json(200, { ...press, result: { kind: "refused", code } });
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+
+    expect(await within(github).findByText(line)).toBeTruthy();
+  });
+
+  it("shows the update line for a start refused with 409 connector_app_update_required, and opens nothing", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.start = () => json(409, { code: "connector_app_update_required" });
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    expect(await within(github).findByText(UPDATE_LINE)).toBeTruthy();
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("shows the update line when the outstanding press is refused with 409 on a status read", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = () => json(409, { code: "connector_app_update_required" });
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+
+    expect(await within(github).findByText(UPDATE_LINE)).toBeTruthy();
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it("refreshes the read and says the connection changed after a 409 revision_conflict on the start", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.start = () => json(409, { code: "revision_conflict" });
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    const reads = servicesReads(harness);
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    expect(await within(github).findByText("Connection changed")).toBeTruthy();
+    await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1);
+  });
+
+  it("replays an unanswered start once with the same press and selection to recover the URL", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.start = (press, attempt) =>
+      attempt === 1 ? json(503, {}) : startedWith(press);
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+    const starts = posts(harness, GITHUB_PATHS.start);
+    expect(starts).toHaveLength(2);
+    expect(starts[1].body).toEqual(starts[0].body);
+    expect(openConnectorAuthorization).toHaveBeenCalledWith(
+      GITHUB_AUTHORIZE_URL,
+      "auth",
+      null,
+    );
+  });
+
+  it("ends with the failure line when the replayed start is not answered either, without a third start", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.start = () => json(503, {});
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
+    expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(2);
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("ends with the failure line when GitHub cannot be opened", async () => {
+    openConnectorAuthorization.mockRejectedValueOnce(new Error("no browser"));
+    const world = newWorld([githubAccount(1, {})]);
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it("reads the press at once when the answer says it already expired", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.start = (press) =>
+      json(200, {
+        ...githubStartAnswer(press.pressId),
+        expiresAtMs: Date.now() - 1_000,
+      });
+    world.press = (press) => pressing(press, "expired");
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+
+    expect(
+      await within(github).findByText("This request expired. Connect again."),
+    ).toBeTruthy();
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    expect(postsEnding(harness, "/status")).toHaveLength(1);
+  });
+
+  it("keeps one status read in flight when focus returns twice, and reads again once it answers", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    let release: () => void = () => undefined;
+    world.press = (press, operation) => {
+      if (operation !== "status") return pressing(press, "pending");
+      return new Promise<EnvironmentTransportAnswer>((resolve) => {
+        release = () => resolve(pressing(press, "pending"));
+      });
+    };
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    await pressAdd(github);
+
+    focusWindow();
+    await waitFor(() =>
+      expect(postsEnding(harness, "/status")).toHaveLength(1),
+    );
+    focusWindow();
+    release();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(postsEnding(harness, "/status")).toHaveLength(1);
+    world.press = (press) => pressing(press, "pending");
+    focusWindow();
+    await waitFor(() =>
+      expect(postsEnding(harness, "/status")).toHaveLength(2),
+    );
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(within(github).getByText("Waiting for GitHub")).toBeTruthy();
+  });
+
+  it("cancels with its purpose; an in-app cancel shows no line", async () => {
+    const world = newWorld([githubAccount(1, { status: "disconnected" })]);
+    world.press = (press, operation) =>
+      operation === "cancel"
+        ? pressing(press, "cancelled")
+        : pressing(press, "pending");
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    const opener = within(github).getByRole("button", { name: "Add account" });
+    opener.focus();
+    await pressAdd(github);
+    expect(document.activeElement).toBe(
+      within(github).getByRole("button", { name: "Refresh" }),
+    );
+
+    fireEvent.click(within(github).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(within(github).queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(opener);
+    const cancels = postsEnding(harness, "/cancel");
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0].body).toEqual({ purpose: "install" });
+    expect(
+      within(github).queryByText("Cancelled on GitHub. Nothing changed."),
+    ).toBeNull();
+  });
+
+  it("does not open GitHub for a start that answers after the person cancelled", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    let release: () => void = () => undefined;
+    world.start = (press) =>
+      new Promise<EnvironmentTransportAnswer>((resolve) => {
+        release = () => resolve(startedWith(press));
+      });
+    world.press = (press, operation) =>
+      pressing(press, operation === "cancel" ? "cancelled" : "pending");
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Add account" }),
+    );
+    await waitFor(() =>
+      expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1),
+    );
+    fireEvent.click(
+      await within(github).findByRole("button", { name: "Cancel" }),
+    );
+    await waitFor(() =>
+      expect(postsEnding(harness, "/cancel")).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(within(github).queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    release();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it("stops waiting if neither cancel nor its status read confirms the outcome", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (_press, operation) =>
+      operation === "cancel" ? json(503, {}) : pressing(_press, "pending");
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+    await pressAdd(github);
+    fireEvent.click(within(github).getByRole("button", { name: "Cancel" }));
+    await within(github).findByText(FAILED_LINE);
+    expect(postsEnding(harness, "/status")).toHaveLength(1);
+    expect(within(github).queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it("takes a commit that wins over a late cancel as the result", async () => {
+    const committed = githubAccount(1, { revision: 2 });
+    const world = newWorld([githubAccount(1, { status: "disconnected" })]);
+    world.press = (press, operation) => {
+      if (operation !== "cancel") return pressing(press, "pending");
+      world.accounts = [committed];
+      return json(200, committedInstall(press.pressId, committed));
+    };
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    await pressAdd(github);
+
+    fireEvent.click(within(github).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(
+        within(accountItem(github, "octo-1")).getByRole("button", {
+          name: "Disconnect octo-1",
+        }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("drops the watch when the sign-in changes, reading nothing for the old press", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    const signIn = controlTeamSignIn(harness);
+    renderPage(harness);
+    const github = await githubItem();
+    await pressAdd(github);
+
+    signIn.switchTo("another-user");
+    const reads = postsEnding(harness, "/status").length;
+    vi.useFakeTimers();
+    try {
+      focusWindow();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5001);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(postsEnding(harness, "/status")).toHaveLength(reads);
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+  });
+});
+
+describe("the person link and per-account actions", () => {
+  it("links the person with its own press and believes only a fresh personLinked", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) => {
+      world.personLinked = true;
+      return json(200, { ...press, result: { kind: "linked" } });
+    };
+    const harness = mountGithub(world, "editor", [], []);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Link my account" }),
+    );
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+
+    const starts = posts(harness, GITHUB_PATHS.personStart);
+    expect(starts).toHaveLength(1);
+    expect(pressIdOf(starts[0])).toMatch(PRESS_ID);
+    expect(starts[0].body).toEqual({
+      origin: "app",
+      selectionVersion: GITHUB_SELECTION_VERSION,
+      pressId: pressIdOf(starts[0]),
+    });
+    expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(0);
+
+    focusWindow();
+
+    expect(
+      await within(github).findByRole("button", { name: "Unlink my account" }),
+    ).toBeTruthy();
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("does not accept a link another person made when the viewer's own read says unlinked", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) =>
+      json(200, { ...press, result: { kind: "linked" } });
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Link my account" }),
+    );
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+
+    focusWindow();
+
+    expect(await within(github).findByText("Connection changed")).toBeTruthy();
+    expect(
+      within(github).queryByRole("button", { name: "Unlink my account" }),
+    ).toBeNull();
+  });
+
+  it("unlinks the person only after a confirmation, with the rendered selection", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.personLinked = true;
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
+      world.personLinked = false;
+      return json(200, { status: "unlinked" });
+    });
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Unlink my account" }),
+    );
+    expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(0);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Unlink my account" }),
+    );
+
+    await waitFor(() =>
+      expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
+    );
+    expect(posts(harness, GITHUB_PATHS.unlink)[0].body).toEqual({
+      selectionVersion: GITHUB_SELECTION_VERSION,
+    });
+    expect(
+      await within(github).findByRole("button", { name: "Link my account" }),
+    ).toBeTruthy();
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("disconnects one account with its own generation and revision, reads again and moves focus", async () => {
+    const world = newWorld([githubAccount(1, {}), githubAccount(2, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    const target = world.accounts[0];
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(target.linkId)}`,
+      () => {
+        world.accounts = world.accounts.filter(
+          (account) => account.linkId !== target.linkId,
+        );
+        return json(200, { status: "disconnected" });
+      },
+    );
+    renderPage(harness);
+    const github = await githubItem();
+    const reads = servicesReads(harness);
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Disconnect octo-1" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        posts(harness, GITHUB_PATHS.disconnect(target.linkId)),
+      ).toHaveLength(1),
+    );
+    expect(
+      posts(harness, GITHUB_PATHS.disconnect(target.linkId))[0].body,
+    ).toEqual({
+      ownershipGeneration: target.ownershipGeneration,
+      revision: target.revision,
+    });
+    await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
+    await waitFor(() =>
+      expect(within(github).queryByText(/octo-1/u)).toBeNull(),
+    );
+    expect(accountItem(github, "octo-2")).toBeTruthy();
+    // The removed row's button is gone, so focus lands on the row's Add account.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(github).getByRole("button", { name: "Add account" }),
+      ),
+    );
+  });
+
+  it("says the connection changed after a 409 revision_conflict on a disconnect and keeps the account", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(world.accounts[0].linkId)}`,
+      () => json(409, { code: "revision_conflict" }),
+    );
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Disconnect octo-1" }),
+    );
+
+    expect(await within(github).findByText("Connection changed")).toBeTruthy();
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+});
+
+describe("a GitHub visit from a proposal", () => {
+  function mountVisit(world: World) {
+    const harness = mountGithub(world, "editor", [], []);
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    const onConnected =
+      vi.fn<
+        (eventsInstallKey: string | null, github: GithubChoice | null) => void
+      >();
+    render(
+      <EnvironmentMcpServersPage
+        visit={{
+          environmentId: "env-a",
+          catalogueId: "github",
+          onReturn,
+          onConnected,
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    return { harness, onReturn, onConnected };
+  }
+
+  it("does not finish from an account that was already connected, and offers no Disconnect or person link", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.personLinked = true;
+    const { harness, onReturn, onConnected } = mountVisit(world);
+
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: ["environment", "connector-services"],
+      });
+    });
+
+    expect(connect).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Disconnect/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /my account$/u })).toBeNull();
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(onReturn).not.toHaveBeenCalled();
+  });
+
+  it("returns the exact committed account only after the press and a fresh read agree", async () => {
+    const committed = githubAccount(2, { revision: 6 });
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) => {
+      world.accounts = [githubAccount(1, {}), committed];
+      return json(200, committedInstall(press.pressId, committed));
+    };
+    const { onReturn, onConnected } = mountVisit(world);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+    expect(onConnected).not.toHaveBeenCalled();
+
+    focusWindow();
+
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    expect(onConnected).toHaveBeenCalledWith(committed.installKey, {
+      kind: "connected",
+      linkId: committed.linkId,
+      ownershipGeneration: committed.ownershipGeneration,
+      revision: committed.revision,
+      installKey: committed.installKey,
+    });
+    expect(onReturn).not.toHaveBeenCalled();
+  });
+
+  it("returns nothing when the fresh read does not hold the committed account", async () => {
+    const committed = githubAccount(2, { revision: 6 });
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) =>
+      json(200, committedInstall(press.pressId, committed));
+    const { onReturn, onConnected } = mountVisit(world);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+
+    focusWindow();
+
+    expect(await screen.findByText("Connection changed")).toBeTruthy();
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(onReturn).not.toHaveBeenCalled();
+  });
+});

@@ -9,8 +9,18 @@ import type { OpenLink } from "@/lib/links/open-link";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  GITHUB_AUTHORIZE_URL,
+  committedInstall,
+  githubAccount,
+  githubRow,
+  githubStartAnswer,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
   SkillStoreShell,
+  SIGNED_IN_USER,
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
@@ -532,7 +542,15 @@ describe("Add skill from a repository", () => {
         repo: "private-skills",
         canConnect: true,
       });
-    mountSkillsPage(adminShell, "team", "admin");
+    const { harness } = mountSkillsPage(adminShell, "team", "admin");
+    bindSkillViewer(harness);
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${adminShell.environmentId}/connector-services`,
+      () => ({
+        status: 200,
+        text: JSON.stringify({ connectors: [githubRow([], false)] }),
+      }),
+    );
     const user = userEvent.setup();
     const adminDialog = await openAddSkillDialog(user);
 
@@ -543,15 +561,12 @@ describe("Add skill from a repository", () => {
         "Traycer can't see this repository. If it is private, connect it.",
       ),
     ).toBeTruthy();
-    const connectButton = within(adminDialog).getByRole("button", {
-      name: "Connect GitHub",
-    });
-    await user.click(connectButton);
-    expect(linkOpen.openLink).toHaveBeenCalledWith(
-      expect.stringMatching(/\/team\/handle-a\/environment\/github$/),
-      "account",
-      null,
-    );
+    expect(
+      await within(adminDialog).findByRole("button", {
+        name: "Connect GitHub",
+      }),
+    ).toBeTruthy();
+    expect(linkOpen.openLink).not.toHaveBeenCalled();
 
     unmountSkillsPage();
 
@@ -1431,3 +1446,206 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     );
   });
 });
+
+describe("Connect GitHub from an unreadable private repository", () => {
+  const PRIVATE = "acme/private-skills";
+  const PRIVATE_SCAN = {
+    outcome: "unreadable",
+    owner: "acme",
+    repo: "private-skills",
+    canConnect: true,
+  } as const;
+  const FOUND_SCAN = {
+    outcome: "ok",
+    source: BRANCH_SCAN_SOURCE,
+    truncated: false,
+    skills: [
+      {
+        name: "private-skill",
+        description: "A skill from the private repository.",
+        path: "skills/private-skill",
+        alreadyHere: false,
+        reserved: false,
+      },
+    ],
+  } as const;
+
+  interface PrivateImport {
+    readonly user: UserEvent;
+    readonly dialog: HTMLElement;
+    readonly mutating: () => number;
+    readonly scans: () => number;
+    readonly starts: () => number;
+    readonly requests: (suffix: string) => number;
+    readonly focus: () => void;
+    readonly setAccounts: (accounts: GithubConnectorAccount[]) => void;
+    readonly settle: (result: "pending" | "committed") => void;
+  }
+
+  /**
+   * The Add skill dialog on a private repository: the first scan cannot read
+   * it, the next one can. The cloud is the harness's fake of the connector
+   * routes, for the environment the page is on.
+   */
+  async function openPrivateImport(
+    environment: "team" | "personal",
+    role: "owner" | "admin",
+  ): Promise<PrivateImport> {
+    const shell = new SkillStoreShell();
+    let scans = 0;
+    shell.onRepositoryScan = () => {
+      scans += 1;
+      return answered(scans === 1 ? PRIVATE_SCAN : FOUND_SCAN);
+    };
+    const { harness } = mountSkillsPage(shell, environment, role);
+    bindSkillViewer(harness);
+    const base = `/api/v3/environments/${String(shell.environmentId)}`;
+    const github = `${base}/connector-installs/github`;
+    const committedAccount = githubAccount(1, {
+      status: "connected",
+      revision: 3,
+    });
+    let accounts = [githubAccount(1, { status: "disconnected" })];
+    let result: "pending" | "committed" = "pending";
+    let pressId = "";
+    let startCount = 0;
+    harness.cloudResponses.set(`GET ${base}/connector-services`, () => ({
+      status: 200,
+      text: JSON.stringify({ connectors: [githubRow(accounts, false)] }),
+    }));
+    harness.cloudResponses.set(`POST ${github}/start`, (request) => {
+      startCount += 1;
+      const body: unknown = request.body;
+      if (typeof body !== "object" || body === null || !("pressId" in body)) {
+        throw new Error("The start carried no press.");
+      }
+      pressId = String(body.pressId);
+      harness.cloudResponses.set(
+        `POST ${github}/presses/${pressId}/status`,
+        () => ({
+          status: 200,
+          text: JSON.stringify(
+            result === "pending"
+              ? { pressId, purpose: "install", result: { kind: "pending" } }
+              : committedInstall(pressId, committedAccount),
+          ),
+        }),
+      );
+      return { status: 200, text: JSON.stringify(githubStartAnswer(pressId)) };
+    });
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, PRIVATE);
+    return {
+      user,
+      dialog,
+      mutating: () => harness.queryClient.isMutating(),
+      scans: () => scans,
+      starts: () => startCount,
+      requests: (suffix) =>
+        harness.cloudRequests.filter(
+          (request) =>
+            request.method === "POST" &&
+            new URL(request.url).pathname.endsWith(suffix),
+        ).length,
+      focus: () => {
+        act(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+      },
+      setAccounts: (next) => {
+        accounts = next;
+      },
+      settle: (next) => {
+        result = next;
+        if (next === "committed") accounts = [committedAccount];
+      },
+    };
+  }
+
+  it.each([
+    { environment: "team", role: "admin" },
+    { environment: "personal", role: "owner" },
+  ] as const)(
+    "keeps the dialog and the input, and searches again once for the committed account ($environment)",
+    async ({ environment, role }) => {
+      const page = await openPrivateImport(environment, role);
+      const connect = await within(page.dialog).findByRole("button", {
+        name: "Connect GitHub",
+      });
+
+      await page.user.click(connect);
+
+      await waitFor(() =>
+        expect(linkOpen.openLink).toHaveBeenCalledWith(
+          GITHUB_AUTHORIZE_URL,
+          "auth",
+          null,
+        ),
+      );
+      expect(page.starts()).toBe(1);
+      // Connect stays on the dialog while the wait lasts, held by aria-disabled.
+      expect(
+        within(page.dialog)
+          .getByRole("button", { name: "Connect GitHub" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(screen.getByLabelText("From a repository")).toHaveProperty(
+        "value",
+        PRIVATE,
+      );
+      expect(page.scans()).toBe(1);
+
+      // Another editor's account moves the aggregate; this press has no result.
+      page.setAccounts([githubAccount(2, { status: "connected" })]);
+      page.focus();
+      await waitFor(() => expect(page.requests("/status")).toBe(1));
+      await waitFor(() => expect(page.mutating()).toBe(0));
+      expect(page.scans()).toBe(1);
+
+      page.settle("committed");
+      page.focus();
+
+      expect(
+        await within(page.dialog).findByText("private-skill"),
+      ).toBeTruthy();
+      expect(page.scans()).toBe(2);
+      expect(page.starts()).toBe(1);
+    },
+  );
+
+  it("does not search again when the input changed while GitHub was open", async () => {
+    const page = await openPrivateImport("team", "admin");
+    await page.user.click(
+      await within(page.dialog).findByRole("button", {
+        name: "Connect GitHub",
+      }),
+    );
+    await waitFor(() => expect(page.starts()).toBe(1));
+
+    await page.user.type(screen.getByLabelText("From a repository"), "x");
+    page.settle("committed");
+    vi.useFakeTimers();
+    try {
+      page.focus();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5001);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(page.scans()).toBe(1);
+    expect(page.requests("/status")).toBe(0);
+  });
+});
+
+// The skill harness signs the viewer into the store, while connector reads
+// also check the identity on the fake host's current sign-in.
+function bindSkillViewer(harness: TeamPageHarness) {
+  const era = harness.auth.currentAuthEra();
+  vi.spyOn(harness.auth, "currentAuthEra").mockReturnValue({
+    ...era,
+    identity: SIGNED_IN_USER,
+  });
+}

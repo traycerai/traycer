@@ -185,20 +185,34 @@ export function sandboxRouteAddresses(
   return addresses;
 }
 
-/** What git on the sandbox reaches through the Traycer GitHub App, in a line. */
-export function sandboxGitHubLine(github: SandboxGitHubAccess): string {
-  if (!github.linked) {
-    return "GitHub: not linked. Git on this sandbox can't reach your repositories.";
-  }
-  if (github.installations.length === 0) {
-    return "GitHub: linked, with the Traycer App installed nowhere yet.";
-  }
-  const accounts = github.installations
-    .map((installation) =>
-      installation.repositorySelection === "selected"
-        ? `${installation.account} (selected repositories)`
-        : installation.account,
-    )
-    .join(", ");
-  return `GitHub: ${accounts}`;
+const GITHUB_REACH = {
+  unknown: "Couldn't check GitHub access.",
+  no_grant: "GitHub isn't connected to this sandbox.",
+  empty: "No GitHub repositories are available.",
+  partial: "Repository list unavailable",
+  none: "No repositories",
+  available: (accounts: string) => `GitHub: ${accounts}`,
+} as const;
+
+export function sandboxGitHubLine(github: SandboxGitHubAccess): string | null {
+  if (github.reach === undefined) return null;
+  if (github.reach !== "available") return GITHUB_REACH[github.reach];
+  if (github.installations.length === 0) return GITHUB_REACH.empty;
+  const accounts = github.installations.map(({ account, repositories }) => {
+    if (!repositories) return `${account} · ${GITHUB_REACH.partial}`;
+    return repositories.length
+      ? repositories.join(", ")
+      : `${account} · ${GITHUB_REACH.none}`;
+  });
+  return GITHUB_REACH.available(accounts.join(" · "));
+}
+
+export function sandboxGitHubReadLine(
+  github: SandboxGitHubAccess | null,
+  failed: boolean,
+  paused: boolean,
+): string | null {
+  if (github?.reach === undefined || paused) return null;
+  if (failed) return GITHUB_REACH.unknown;
+  return sandboxGitHubLine(github);
 }
