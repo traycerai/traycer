@@ -26,6 +26,8 @@ import type {
 const ANSWER_TIMEOUT_MS = 10_000;
 
 const SOURCE_METHOD = "epic.move.sourceFacts";
+// A computer that answers the nudge runs a move; one that does not cannot take it.
+const TARGET_METHOD = "epic.move.nudge";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
@@ -179,6 +181,7 @@ export function useTaskMoveTargetComputers(
         answers[index],
       ),
       providerIds: accounts[index]?.data ?? null,
+      outdated: readHostMethodSupport(host.hostId, TARGET_METHOD) === false,
     };
   });
 }

@@ -62,6 +62,8 @@ export interface TargetComputer {
   readonly clonePaths: ReadonlyMap<string, string> | null;
   /** Providers it holds an account for; `null` while unread or unknown. */
   readonly providerIds: ReadonlySet<string> | null;
+  /** It does not offer the task-move methods: it cannot be picked. */
+  readonly outdated: boolean;
 }
 
 /** The answers the person gave. Every field starts empty. */
@@ -196,6 +198,8 @@ export interface TargetOption {
   readonly hostId: string;
   readonly label: string;
   readonly note: string;
+  /** `false`: shown, but cannot be picked. */
+  readonly pickable: boolean;
 }
 
 export interface MoveOverview {
@@ -468,6 +472,7 @@ function targetNote(
   repos: ReadonlyArray<string>,
   credits: string,
 ) {
+  if (target.outdated) return "needs an update to take part";
   if (target.sandbox) return `uses ${credits} while awake`;
   if (repos.length === 0 || target.clonePaths === null) return "";
   const held = repos.filter((repo) => target.clonePaths?.has(repo)).length;
@@ -1056,10 +1061,6 @@ function noAccountNote(
 }
 
 /**
- * Why a computer's agents move from their last synced copy: it cannot take
- * part, or (a team's task) this app cannot reach it. `null`: it takes part.
- */
-/**
  * The agents of a computer that cannot take part, or (a team's task) that
  * this app cannot reach, by the computer's name or its owner's: they move
  * from their last synced copy.
@@ -1630,7 +1631,8 @@ export function buildMoveOverview(
       ),
     ),
   ];
-  const target = pickTarget(inputs.targets, repos, choices.targetHostId);
+  const pickable = inputs.targets.filter((candidate) => !candidate.outdated);
+  const target = pickTarget(pickable, repos, choices.targetHostId);
   const targetName = target?.label ?? destination.fallbackComputer;
   const folders = planFolders(
     sourceFolders,
@@ -1638,7 +1640,7 @@ export function buildMoveOverview(
       destination,
       target,
       targetName,
-      sandbox: inputs.targets.find((candidate) => candidate.sandbox) ?? null,
+      sandbox: pickable.find((candidate) => candidate.sandbox) ?? null,
       // The person's own access decides what they can clone; no team
       // connection is asked.
       covered: destination.coverage ? coveredBy(inputs.preview) : () => null,
@@ -1676,7 +1678,9 @@ export function buildMoveOverview(
             ? { kind: "personal" }
             : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
-          privateChatIds: [...choices.privateTicked],
+          privateChatIds: split.moving
+            .filter((chat) => choices.privateTicked.has(chat.chatId))
+            .map((chat) => chat.chatId),
           leaveChatIds: [...split.leftChatIds],
           cloudCopyChatIds: [...split.cloudCopyChatIds],
           folders: folders.draftPlan,
@@ -1691,6 +1695,7 @@ export function buildMoveOverview(
       hostId: candidate.hostId,
       label: candidate.label,
       note: targetNote(candidate, repos, destination.credits),
+      pickable: !candidate.outdated,
     })),
     // A computer of the person's not in Personal yet is on but cannot be
     // picked, so the picker says which computers it means.

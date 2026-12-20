@@ -8,7 +8,7 @@ import {
   type SourceComputer,
   type TargetComputer,
 } from "../task-move-overview";
-import { INPUTS, LAPTOP } from "./task-move-fixtures";
+import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("buildMoveOverview", () => {
   it("holds the plan until every choice is answered, then sends exactly those answers", () => {
@@ -145,6 +145,30 @@ describe("buildMoveOverview plan fields", () => {
     expect(buildMoveOverview(INPUTS, ANSWERED).plan?.privateChatIds).toEqual(
       [],
     );
+  });
+
+  it("keeps a ticked private agent on a switched-off computer out of the plan when it is left, and the overview agrees", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-scratch" ? { ...chat, hostId: MINI } : chat,
+      ),
+    };
+    const choices = {
+      ...ANSWERED,
+      offline: { "c-pool": "leave", "c-scratch": "leave" },
+      privateTicked: new Set(["c-scratch"]),
+    } satisfies MoveChoices;
+    const left = buildMoveOverview(inputs, choices);
+    expect(left.plan?.privateChatIds).toEqual([]);
+    expect(left.plan?.leaveChatIds).toContain("c-scratch");
+    expect(left.comesAlong).toBe("2 agents and their 2 folders");
+    const synced = buildMoveOverview(inputs, {
+      ...choices,
+      offline: { "c-pool": "leave", "c-scratch": "sync" },
+    });
+    expect(synced.plan?.privateChatIds).toEqual(["c-scratch"]);
+    expect(synced.plan?.cloudCopyChatIds).toEqual(["c-scratch"]);
   });
 
   it("sends bring false for a repo the team connection does not cover, without a question", () => {
@@ -482,6 +506,7 @@ describe("buildMoveOverview questions", () => {
     sandbox: false,
     clonePaths: new Map(),
     providerIds: null,
+    outdated: false,
   };
   const sandbox: TargetComputer = {
     hostId: "host-sbx",
@@ -489,7 +514,29 @@ describe("buildMoveOverview questions", () => {
     sandbox: true,
     clonePaths: null,
     providerIds: null,
+    outdated: false,
   };
+
+  it("never picks a computer that needs an update, and lists it as not available", () => {
+    const old: TargetComputer = { ...physical, outdated: true };
+    const only = buildMoveOverview(
+      { ...INPUTS, targets: [old] },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(only.target).toBeNull();
+    expect(only.plan).toBeNull();
+    const named = buildMoveOverview(
+      { ...INPUTS, targets: [old, sandbox] },
+      { ...ANSWERED, targetHostId: old.hostId },
+    );
+    expect(named.target?.hostId).toBe("host-sbx");
+    expect(named.targetOptions[0]).toEqual({
+      hostId: "host-desk",
+      label: "desk-01",
+      note: "needs an update to take part",
+      pickable: false,
+    });
+  });
 
   it("asks for a repo a physical target lacks, offering the team sandbox and 'without code'", () => {
     const overview = buildMoveOverview(

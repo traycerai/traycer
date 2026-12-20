@@ -180,6 +180,10 @@ describe("a team's task moving to one of its members", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
+    answers.request = {
+      kind: "move",
+      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
+    };
     await user.click(await screen.findByLabelText(/Dana/));
     await user.click(screen.getByTestId("task-move-send-request"));
     await waitFor(() => expect(sent("request")).toHaveLength(1));
@@ -191,6 +195,7 @@ describe("a team's task moving to one of its members", () => {
     expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
 
     cleanup();
+    answers.request = { kind: "move", move: request() };
     mount();
     useTaskMoveDialogStore.getState().openRequest({
       taskId: "task-1",
@@ -207,11 +212,51 @@ describe("a team's task moving to one of its members", () => {
     await waitFor(() =>
       expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
         taskId: "task-1",
-        moveId: toSelf.body.moveId,
+        moveId: REQUEST_ID,
         taskTitle: "Checkout latency",
         atOverview: true,
       }),
     );
+  });
+
+  it("names the recipient the server holds, and a changed recipient after a failed send goes out under a new move id", async () => {
+    const user = userEvent.setup();
+    mount();
+    useTaskMoveDialogStore.getState().openRequest({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    harness.taskMove.mockRejectedValue(new Error("lost"));
+    await user.click(await screen.findByLabelText(/Dana/));
+    await user.click(screen.getByTestId("task-move-send-request"));
+    await waitFor(() => expect(harness.toastError).toHaveBeenCalled());
+    await user.click(screen.getByTestId("task-move-send-request"));
+    await waitFor(() => expect(sent("request")).toHaveLength(2));
+    await user.click(screen.getByLabelText(/You/));
+    // The server already holds a request to Dana for this task.
+    harness.taskMove.mockImplementation((call: TaskMoveCall) =>
+      Promise.resolve(answers[call.op]),
+    );
+    answers.request = {
+      kind: "move",
+      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
+    };
+    await user.click(screen.getByTestId("task-move-send-request"));
+    await waitFor(() => expect(sent("request")).toHaveLength(3));
+    const [first, retry, other] = sent("request").map((call) =>
+      call.op === "request" ? call.body : null,
+    );
+    expect(retry?.moveId).toBe(first?.moveId);
+    expect(other?.recipientUserId).toBe("user-me");
+    expect(other?.moveId).not.toBe(first?.moveId);
+    await waitFor(() =>
+      expect(harness.toast).toHaveBeenCalledWith(
+        expect.stringMatching(/already has a request out to .*Dana/),
+      ),
+    );
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
   });
 
   it("declines the request by its move id", async () => {

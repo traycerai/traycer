@@ -43,9 +43,13 @@ const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
  * The task's newest move, read every 2 seconds while it freezes the task.
  * The task's own `get` answers it, so a reopened app finds a move under way.
  * An owner or editor reads it; a viewer only when a notice says the task's
- * team asks them to take it.
+ * team asks them to take it. `readAt` is when the move was last read: it
+ * moves on with every poll, so a surface can act on the poll's cadence.
  */
-export function useTaskMove(taskId: string): TaskMove | null {
+export function useTaskMove(taskId: string): {
+  readonly move: TaskMove | null;
+  readonly readAt: number;
+} {
   const editable = isEditableRole(useEpicPermissionRole());
   const asked = useMergedNotificationSelector((rows) =>
     rows.some(
@@ -54,12 +58,14 @@ export function useTaskMove(taskId: string): TaskMove | null {
         row.payload.epicId === taskId,
     ),
   );
-  return useTaskMoveRead(editable || asked ? taskId : null);
-}
-
-function useTaskMoveRead(taskId: string | null): TaskMove | null {
-  const read = useTaskMoveQuery(taskId, "while-moving").data;
-  return read?.kind === "move" ? read.move : null;
+  const query = useTaskMoveQuery(
+    editable || asked ? taskId : null,
+    "while-moving",
+  );
+  return {
+    move: query.data?.kind === "move" ? query.data.move : null,
+    readAt: query.dataUpdatedAt,
+  };
 }
 
 /**
@@ -215,9 +221,8 @@ export function movedChatTileOffTarget(
   state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
   epicId: string,
   move: TaskMove,
+  agentHosts: ReadonlyMap<string, string>,
 ): boolean {
-  const targetHostId = move.targetHostId;
-  if (targetHostId === null) return false;
   const moved = new Set(
     move.chats
       .filter((chat) => chat.state === "rekeyed")
@@ -233,7 +238,8 @@ export function movedChatTileOffTarget(
         if (
           tile?.type === "chat" &&
           moved.has(tile.id) &&
-          tile.hostId !== targetHostId
+          agentHosts.has(tile.id) &&
+          tile.hostId !== agentHosts.get(tile.id)
         ) {
           return true;
         }
@@ -244,37 +250,34 @@ export function movedChatTileOffTarget(
 }
 
 /**
- * Swaps every open tab of every chat `move` re-owned onto its target
- * computer, and ends their sessions on any other computer. Answers whether
- * any tab was swapped.
+ * Swaps every open tab of every chat `move` re-owned onto the computer the
+ * chat's record names now (not the move's target: the chat may have continued
+ * elsewhere since), and ends their sessions on any other computer. A chat
+ * whose record host is not known yet is left alone. Answers whether any tab
+ * was swapped.
  */
 export function swapMovedTaskTabs(
   epicId: string,
   move: TaskMove,
   titles: ReadonlyMap<string, string>,
+  agentHosts: ReadonlyMap<string, string>,
 ): boolean {
-  const targetHostId = move.targetHostId;
-  if (targetHostId === null) return false;
   let swapped = false;
+  const owners = new Map<string, string>();
   for (const chat of move.chats) {
     if (chat.state !== "rekeyed") continue;
+    const ownerHostId = agentHosts.get(chat.chatId);
+    if (ownerHostId === undefined) continue;
+    owners.set(chat.chatId, ownerHostId);
     swapped =
       replaceMovedChatTabs({
         epicId,
         chatId: chat.chatId,
         sourceHostId: null,
-        ownerHostId: targetHostId,
+        ownerHostId,
         name: titles.get(chat.chatId) ?? displayTitle("", "chat"),
       }) || swapped;
   }
-  releaseMovedChatSessions(
-    epicId,
-    new Set(
-      move.chats
-        .filter((chat) => chat.state === "rekeyed")
-        .map((chat) => chat.chatId),
-    ),
-    targetHostId,
-  );
+  releaseMovedChatSessions(epicId, owners);
   return swapped;
 }

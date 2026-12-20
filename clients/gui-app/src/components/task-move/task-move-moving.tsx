@@ -355,7 +355,7 @@ export function TaskMoveSurfaceLayer(props: {
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const move = useTaskMove(epicId);
+  const { move, readAt } = useTaskMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
@@ -376,14 +376,19 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
-  useMoveNudges(move, started?.moveId ?? null, hidden, nudge);
+  useMoveNudges(move, readAt, hidden, nudge);
   const finalMoveId = useWatchedMoveEnd(
     epicId,
     move,
     hidden,
     surroundings.toName,
   );
-  useMovedTabSwap(epicId, move, surroundings.agentTitles);
+  useMovedTabSwap(
+    epicId,
+    move,
+    surroundings.agentTitles,
+    surroundings.agentHosts,
+  );
   const moving = useMovingActions(epicId, move, surroundings, nudge);
   const slow = useSlowMoveSteps(move);
   const setFinalMoveId = useTaskMoveDialogStore(
@@ -412,6 +417,9 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
 }
 
 const SLOW_STEP_MS = 2 * 60 * 1000;
+
+/** How long a move that is still waiting goes before its computers are asked again. */
+const NUDGE_AGAIN_MS = 30_000;
 
 /**
  * When each agent was first seen waiting at its first step, and when the undo
@@ -494,22 +502,40 @@ function moveHostKey(
 }
 
 /**
- * Asks the move's computers to catch up when the move this window started is
- * first read, and each time its hidden dialog is shown again.
+ * Asks the move's computers to catch up while the move prepares or rolls
+ * back, again every `NUDGE_AGAIN_MS` on the move's own poll until it leaves
+ * that state, and each time its hidden dialog is shown again. A nudge that did
+ * not get through is tried again at the next tick.
  */
 function useMoveNudges(
   move: TaskMove | null,
-  startedMoveId: string | null,
+  readAt: number,
   hidden: boolean,
   nudge: () => void,
 ): void {
-  const nudgedFor = useRef<string | null>(null);
-  const ownMoveRead = move !== null && move.moveId === startedMoveId;
+  const last = useRef<{ readonly key: string; readonly at: number } | null>(
+    null,
+  );
+  const waiting =
+    move !== null &&
+    (move.state === "preparing" || move.state === "rolling_back");
+  const key = waiting ? `${move.moveId}:${move.state}` : null;
   useEffect(() => {
-    if (!ownMoveRead || nudgedFor.current === startedMoveId) return;
-    nudgedFor.current = startedMoveId;
+    if (key === null) {
+      last.current = null;
+      return;
+    }
+    const now = Date.now();
+    if (
+      last.current !== null &&
+      last.current.key === key &&
+      now - last.current.at < NUDGE_AGAIN_MS
+    ) {
+      return;
+    }
+    last.current = { key, at: now };
     nudge();
-  }, [ownMoveRead, startedMoveId, nudge]);
+  }, [key, readAt, nudge]);
   const wasHidden = useRef(hidden);
   useEffect(() => {
     if (wasHidden.current && !hidden) nudge();
@@ -819,27 +845,30 @@ function rereadMovedTask(
 
 /**
  * On `done`, every open tab of a moved chat that still points at another
- * computer is swapped for one on the move's target, and the task's lists are
+ * computer than the chat's record names is swapped for one on that computer, and the task's lists are
  * read again so nothing shows the old owner. Runs again whenever such a tab
  * opens later (a notification sent before the move, a reopened closed tab, a
- * restored layout). Idempotent: a tab already on the target is left alone.
+ * restored layout). Idempotent: a tab already on the chat's computer is left
+ * alone.
  */
 function useMovedTabSwap(
   epicId: string,
   move: TaskMove | null,
   titles: ReadonlyMap<string, string>,
+  agentHosts: ReadonlyMap<string, string>,
 ): void {
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const done = move?.state === "done" ? move : null;
   const offTarget = useEpicCanvasStore(
-    (state) => done !== null && movedChatTileOffTarget(state, epicId, done),
+    (state) =>
+      done !== null && movedChatTileOffTarget(state, epicId, done, agentHosts),
   );
   useEffect(() => {
     if (done === null) return;
-    if (swapMovedTaskTabs(epicId, done, titles)) {
+    if (swapMovedTaskTabs(epicId, done, titles, agentHosts)) {
       rereadMovedTask(queryClient, epicId, userId);
     }
     // `offTarget` is read only to run this again when such a tab opens.
-  }, [done, epicId, queryClient, titles, userId, offTarget]);
+  }, [done, epicId, queryClient, titles, agentHosts, userId, offTarget]);
 }

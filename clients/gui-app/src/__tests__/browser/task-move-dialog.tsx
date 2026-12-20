@@ -226,6 +226,7 @@ const INPUTS: MoveInputs = {
         ["acme/web", "/srv/code/web"],
       ]),
       providerIds: new Set(["claude-code"]),
+      outdated: false,
     },
     {
       hostId: "host-ci",
@@ -233,6 +234,7 @@ const INPUTS: MoveInputs = {
       sandbox: false,
       clonePaths: new Map(),
       providerIds: null,
+      outdated: false,
     },
     {
       hostId: "host-sandbox",
@@ -240,6 +242,7 @@ const INPUTS: MoveInputs = {
       sandbox: true,
       clonePaths: new Map(),
       providerIds: null,
+      outdated: false,
     },
   ],
   teamHostIds: new Set(["host-box", "host-ci", "host-sandbox"]),
@@ -279,6 +282,7 @@ const PERSON_INPUTS: MoveInputs = {
         ["acme/web", "/Users/anurag/code/web"],
       ]),
       providerIds: new Set(["claude-code", "codex"]),
+      outdated: false,
     },
     {
       hostId: "host-me-sandbox",
@@ -286,6 +290,7 @@ const PERSON_INPUTS: MoveInputs = {
       sandbox: true,
       clonePaths: new Map(),
       providerIds: null,
+      outdated: false,
     },
   ],
   teamHostIds: new Set(["host-me", "host-me-sandbox"]),

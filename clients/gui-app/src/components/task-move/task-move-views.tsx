@@ -615,7 +615,11 @@ export function TaskMoveChangeView(props: {
             </SelectTrigger>
             <SelectContent>
               {overview.targetOptions.map((option) => (
-                <SelectItem key={option.hostId} value={option.hostId}>
+                <SelectItem
+                  key={option.hostId}
+                  value={option.hostId}
+                  disabled={!option.pickable}
+                >
                   {option.label}
                   {option.note.length > 0 ? (
                     <span className="text-muted-foreground">

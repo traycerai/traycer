@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
-  hostNotificationsCloudFeedRowSchemaV112,
+  hostNotificationsCloudFeedRowSchemaV113,
   hostNotificationsCloudFeedSummarySchema,
   type HostNotificationsCloudFeedRowV113,
   type HostNotificationsCloudFeedSummary,
@@ -39,7 +39,7 @@ const shellSchema = z.object({
     })
     .nullable(),
 });
-const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV112);
+const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV113);
 
 /**
  * The cloud notification feed in the replica tier. Every row is the

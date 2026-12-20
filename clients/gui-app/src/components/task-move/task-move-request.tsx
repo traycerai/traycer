@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -131,8 +131,12 @@ export function TaskMoveRequestDialog(props: {
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
   const list = useEnvironmentMembersList(target.environmentId, true);
   const [picked, setPicked] = useState<string | null>(null);
-  // One id per open dialog: a request sent twice is one request.
-  const [moveId] = useState(() => crypto.randomUUID());
+  // A send to one person retried is one request, so it keeps its id; a send
+  // to another person is a new request and takes a new one.
+  const lastSend = useRef<{
+    readonly moveId: string;
+    readonly recipient: string;
+  } | null>(null);
   const members =
     list.isPending && list.members.length === 0
       ? null
@@ -157,18 +161,25 @@ export function TaskMoveRequestDialog(props: {
       return;
     }
     onClose();
-    const recipient = call.body.recipientUserId;
+    // The request the server holds names its recipient: say that one.
+    const held = answer.move;
+    const recipient =
+      held?.to.kind === "personal" ? held.to.userId : call.body.recipientUserId;
+    const name =
+      members?.find((member) => member.userId === recipient)?.label ?? "them";
+    if (recipient !== call.body.recipientUserId) {
+      toast(`“${taskTitle}” already has a request out to ${name}.`);
+      return;
+    }
     if (recipient === viewerId) {
       openAccept({
         taskId: target.taskId,
-        moveId,
+        moveId: held?.moveId ?? call.body.moveId,
         taskTitle,
         atOverview: true,
       });
       return;
     }
-    const name =
-      members?.find((member) => member.userId === recipient)?.label ?? "them";
     toast(`Asked ${name} to take over “${taskTitle}”.`);
   });
   return (
@@ -182,6 +193,12 @@ export function TaskMoveRequestDialog(props: {
       onCancel={onClose}
       onSend={() => {
         if (picked === null || send.isPending) return;
+        const previous = lastSend.current;
+        const moveId =
+          previous !== null && previous.recipient === picked
+            ? previous.moveId
+            : crypto.randomUUID();
+        lastSend.current = { moveId, recipient: picked };
         send.mutate(
           {
             op: "request",

@@ -15,6 +15,7 @@ import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
+  readAt: 1,
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -30,7 +31,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/task-move/use-task-move-progress")
   >()),
-  useTaskMove: () => harness.move,
+  useTaskMove: () => ({ move: harness.move, readAt: harness.readAt }),
   useTaskMoveNudge: () => harness.nudge,
   useTaskMoveSurroundings: () => harness.surroundings,
 }));
@@ -136,6 +137,7 @@ beforeEach(() => {
   startedHere();
   harness.surroundings = surroundingsOf({});
   harness.move = null;
+  harness.readAt = 1;
   harness.toast.mockClear();
   harness.nudge.mockReset();
   harness.hostRequest.mockReset();
@@ -273,12 +275,37 @@ describe("TaskMoveLayer", () => {
     expect(harness.nudge).toHaveBeenCalledTimes(1);
   });
 
-  it("nudges once when the move this window started is first read, not on every read", () => {
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    rerender();
-    rerender();
-    expect(harness.nudge).toHaveBeenCalledTimes(1);
+  it("nudges again every 30 seconds while the move waits, also in a window that did not start it, and stops when it leaves that state", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      useTaskMoveDialogStore.setState({ started: null });
+      harness.move = moveIn("preparing", {});
+      const rerender = mount();
+      expect(harness.nudge).toHaveBeenCalledTimes(1);
+
+      harness.readAt += 1;
+      vi.setSystemTime(Date.now() + 10_000);
+      rerender();
+      expect(harness.nudge).toHaveBeenCalledTimes(1);
+
+      harness.readAt += 1;
+      vi.setSystemTime(Date.now() + 20_000);
+      rerender();
+      expect(harness.nudge).toHaveBeenCalledTimes(2);
+
+      harness.move = moveIn("rolling_back", {});
+      harness.readAt += 1;
+      rerender();
+      expect(harness.nudge).toHaveBeenCalledTimes(3);
+
+      harness.move = moveIn("committed", {});
+      harness.readAt += 1;
+      vi.setSystemTime(Date.now() + 60_000);
+      rerender();
+      expect(harness.nudge).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("cancels with the move id and tells a refusal's sentence", async () => {
@@ -643,6 +670,9 @@ describe("a moved agent opened later on its old computer", () => {
     if (pane?.kind !== "pane") throw new Error("expected one pane");
     canvas.closeCanvasTab(tabId, pane.id, oldTile.instanceId);
     harness.move = moveIn("done", {});
+    harness.surroundings = surroundingsOf({
+      agentHosts: new Map([["chat-1", "host-box"]]),
+    });
     mount();
     warmChatSession("chat-1", "host-laptop");
 

@@ -391,22 +391,22 @@ export function noteChatSessionChatHost(
 }
 
 /**
- * Ends every session of a moved chat that reads it from a computer other than
- * its new one: leased, warm, or kept for one tile. The old computer closed its
+ * Ends every session of a moved chat (`ownerHostIds`: chat to its computer
+ * now) that reads it from a computer other than that one: leased, warm, or kept for one tile. The old computer closed its
  * copy when the move finished, so a warm session there would only keep asking
  * it again until it aged out.
  */
 export function releaseMovedChatSessions(
   epicId: string,
-  chatIds: ReadonlySet<string>,
-  ownerHostId: string,
+  ownerHostIds: ReadonlyMap<string, string>,
 ): void {
-  registry.forceReleaseWhere(
-    epicId,
-    (chatId, hostId, session) =>
-      chatIds.has(chatId) &&
-      (sessionChatHostIds.get(session) ?? hostId) !== ownerHostId,
-  );
+  registry.forceReleaseWhere(epicId, (chatId, hostId, session) => {
+    const ownerHostId = ownerHostIds.get(chatId);
+    return (
+      ownerHostId !== undefined &&
+      (sessionChatHostIds.get(session) ?? hostId) !== ownerHostId
+    );
+  });
 }
 
 /**

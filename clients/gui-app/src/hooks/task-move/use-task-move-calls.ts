@@ -93,7 +93,8 @@ export function useTaskMoveQuery(
   poll: boolean | "while-moving",
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
-  // Once the server said moving is off, no task asks again this session.
+  // Once the server said moving is off, no idle task asks again this session;
+  // a task whose move is still running is followed to its end.
   const featureOff = useTaskMoveDialogStore((state) => state.featureOff);
   return useQuery(
     // `auth` is the session of the viewer the key already names.
@@ -101,8 +102,14 @@ export function useTaskMoveQuery(
     queryOptions<TaskMoveRead>({
       queryKey: taskMoveQueryKeys.move(session.viewerId, taskId ?? ""),
       meta: signInReadMeta(session.viewerId, null),
-      enabled:
-        session.ready && !featureOff && taskId !== null && taskId.length > 0,
+      enabled: (query) =>
+        session.ready &&
+        taskId !== null &&
+        taskId.length > 0 &&
+        (!featureOff ||
+          (query.state.data?.kind === "move" &&
+            query.state.data.move !== null &&
+            taskMoveFreezes(query.state.data.move))),
       retry: false,
       staleTime: poll === true ? 0 : 30_000,
       refetchInterval: (query) =>

@@ -139,20 +139,34 @@ describe("useTaskMoveQuery polling", () => {
     expect(harness.taskMove).not.toHaveBeenCalled();
   });
 
-  it("asks no task again after the first FEATURE_OFF answer", async () => {
-    harness.taskMove.mockResolvedValue({
-      kind: "refused",
-      code: "FEATURE_OFF",
+  it("asks no idle task again after the first FEATURE_OFF answer, but keeps following a task whose move is still running", async () => {
+    harness.taskMove.mockImplementation((call) =>
+      Promise.resolve(
+        call.op === "get" && call.body.taskId === "task-live"
+          ? { kind: "move", move: moveIn("preparing") }
+          : { kind: "refused", code: "FEATURE_OFF" },
+      ),
+    );
+    renderHook(() => useTaskMoveQuery("task-live", "while-moving"), {
+      wrapper,
     });
-    renderHook(() => useTaskMoveQuery("task-1", true), { wrapper });
+    await vi.advanceTimersByTimeAsync(0);
+    renderHook(() => useTaskMoveQuery("task-idle", true), { wrapper });
     await vi.advanceTimersByTimeAsync(0);
     expect(useTaskMoveDialogStore.getState().featureOff).toBe(true);
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(getCalls()).toHaveLength(1);
 
-    renderHook(() => useTaskMoveQuery("task-2", true), { wrapper });
+    const askedFor = (taskId: string) =>
+      getCalls().filter(
+        (call) => call.op === "get" && call.body.taskId === taskId,
+      ).length;
+    const liveBefore = askedFor("task-live");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(askedFor("task-idle")).toBe(1);
+    expect(askedFor("task-live")).toBeGreaterThan(liveBefore);
+
+    renderHook(() => useTaskMoveQuery("task-other", true), { wrapper });
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(getCalls()).toHaveLength(1);
+    expect(askedFor("task-other")).toBe(0);
   });
 });
 
