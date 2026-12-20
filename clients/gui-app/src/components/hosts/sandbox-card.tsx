@@ -1,7 +1,4 @@
-import {
-  sandboxSetupListFailed,
-  useSetupSummary,
-} from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useState, type ReactNode } from "react";
@@ -709,7 +706,7 @@ function SandboxGuestConfigFailure(props: {
 }): ReactNode {
   const { summary } = useSetupSummary(
     props.summary,
-    sandboxSetupListFailed(useSandboxList(false)),
+    useSandboxList(false).isError,
   );
   const failure = sandboxGuestConfigFailure(summary);
   if (failure === null) return null;
@@ -1363,7 +1360,7 @@ function SandboxHeaderActionSet(props: {
   const { sandbox } = props;
   const { summary } = useSetupSummary(
     props.summary,
-    sandboxSetupListFailed(useSandboxList(false)),
+    useSandboxList(false).isError,
   );
   const canEdit = useCanEditConfiguration();
   const canEditNow = useCanEditConfigurationNow();

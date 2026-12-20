@@ -13,6 +13,8 @@ import {
   recordSandboxRowAnswer,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
+import type { QueryClient } from "@tanstack/react-query";
 import {
   closeSandboxDetails,
   openSandboxDetails,
@@ -569,6 +571,40 @@ async function withSettingsTabSelected(): Promise<void> {
   installTabSyncCoordinator({ readyPromise: Promise.resolve() });
   await Promise.resolve();
   await Promise.resolve();
+}
+
+function holdListClock(): void {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_791_000_020_000);
+  onTestFinished(() => {
+    now.mockRestore();
+  });
+}
+
+function expectTiedListOutcome(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  status: "success" | "error",
+): void {
+  const state = client.getQueryState(queryKey);
+  expect(state?.status).toBe(status);
+  expect(state?.errorUpdatedAt).toBe(state?.dataUpdatedAt);
+}
+
+// Destroy updates host records before the list row. The registry query
+// prefix also matches the list, so check the outcome between writes.
+async function recordSiblingDestroy(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  destroyed: SandboxSummary,
+  expectHeld: () => void,
+): Promise<void> {
+  act(() => recordAnsweredDestroyState(client, null, destroyed, () => true));
+  expectTiedListOutcome(client, queryKey, "error");
+  expectHeld();
+  await act(() =>
+    recordSandboxRowAnswer(client, queryKey, destroyed, () => true),
+  );
+  expectTiedListOutcome(client, queryKey, "error");
 }
 
 function row(id: string, overrides: Partial<SandboxSummary>): SandboxSummary {
@@ -1339,6 +1375,7 @@ describe("<SandboxesSettingsPanel />", () => {
   // summary before, during and after the failed refresh: only the list-failed
   // primitive can hide and then restore its setup details.
   async function expectConnectedRefresh(guestConfigured: boolean) {
+    holdListClock();
     const original = row("connected", {
       state: "awake",
       phase: "ready",
@@ -1346,10 +1383,15 @@ describe("<SandboxesSettingsPanel />", () => {
     });
     // Another sandbox on the account, whose lifecycle answer rewrites the list.
     const sibling = row("sibling", { state: "suspended" });
-    const destroyed = {
+    const starting = {
       ...sibling,
-      state: "destroyed" as const,
+      state: "starting" as const,
       lastTransitionAt: sibling.lastTransitionAt + 1,
+    };
+    const destroyed = {
+      ...starting,
+      state: "destroyed" as const,
+      lastTransitionAt: starting.lastTransitionAt + 1,
     };
     mocks.realActions = true;
     mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
@@ -1460,28 +1502,25 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(useSetupAfter.getState().has(original.hostId)).toBe(false);
     }
     expect(reads).toHaveBeenCalledTimes(1);
-    // Age the first answer so the failed refresh is strictly newer even when
-    // both land in the same millisecond.
-    const answered = queryClient.getQueryData<SandboxListResponse>(queryKey);
-    if (answered === undefined) throw new Error("expected the first list read");
-    queryClient.setQueryData(queryKey, answered, {
-      updatedAt: Date.now() - 60_000,
-    });
     await refresh();
     expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
     expect(cached()).toBe(original);
     await waitFor(expectSetupHeld);
     expect(reads).toHaveBeenCalledTimes(2);
 
-    // A lifecycle answer for the other sandbox clears the query's error flag
-    // without reading the list, so it cannot bring back A's stale setup.
+    // A lifecycle write for the sibling cannot confirm this row's setup.
     await act(() =>
-      recordSandboxRowAnswer(queryClient, queryKey, destroyed, () => true),
+      recordSandboxRowAnswer(queryClient, queryKey, starting, () => true),
     );
-    const afterAnswer = queryClient.getQueryState(queryKey);
-    expect(afterAnswer?.status).toBe("success");
-    expect(afterAnswer?.errorUpdatedAt).toBeGreaterThan(
-      afterAnswer?.dataUpdatedAt ?? 0,
+    await waitFor(() =>
+      expect(rowOf(sibling.id).getAttribute("data-state")).toBe("awake"),
+    );
+    expectSetupHeld();
+    await recordSiblingDestroy(
+      queryClient,
+      queryKey,
+      destroyed,
+      expectSetupHeld,
     );
     expect(
       queryClient
@@ -1498,6 +1537,7 @@ describe("<SandboxesSettingsPanel />", () => {
     await refresh();
     await waitFor(expectSetupVisible);
     expect(cached()).toBe(original);
+    expectTiedListOutcome(queryClient, queryKey, "success");
     expect(reads).toHaveBeenCalledTimes(3);
   }
 
@@ -3942,6 +3982,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   it("keeps Suspend through a lifecycle answer for another sandbox until a real list read confirms the outage", async () => {
+    holdListClock();
     mocks.realActions = true;
     useAuthStore.setState({
       status: "signed-in",
@@ -3982,14 +4023,6 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(rowOf(cachedAwake.id).textContent).toContain("SBX-0520"),
     );
 
-    // Age the read so the failed refresh is strictly newer in the same millisecond.
-    const answered =
-      page.queryClient.getQueryData<SandboxListResponse>(queryKey);
-    if (answered === undefined) throw new Error("expected the first list read");
-    page.queryClient.setQueryData(queryKey, answered, {
-      updatedAt: Date.now() - 60_000,
-    });
-
     // The host disconnects: the outage's lifecycle read is the second request.
     const offline = offlineSandboxHost(cachedAwake.hostId);
     mocks.entry = offline;
@@ -4007,18 +4040,15 @@ describe("<SandboxesSettingsPanel />", () => {
 
     // A successful Destroy of another sandbox rewrites the list with the old
     // read's provenance: it is not a newer list read for this row.
-    await act(() =>
-      recordSandboxRowAnswer(
-        page.queryClient,
-        queryKey,
-        destroyedOther,
-        () => true,
-      ),
-    );
-    const afterAnswer = page.queryClient.getQueryState(queryKey);
-    expect(afterAnswer?.status).toBe("success");
-    expect(afterAnswer?.errorUpdatedAt).toBeGreaterThan(
-      afterAnswer?.dataUpdatedAt ?? 0,
+    await recordSiblingDestroy(
+      page.queryClient,
+      queryKey,
+      destroyedOther,
+      () => {
+        expect(clock()).toBe(heldClock);
+        expect(suspend()).toBeTruthy();
+        expect(stop()).toBeNull();
+      },
     );
     await waitFor(() =>
       expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
@@ -4042,6 +4072,7 @@ describe("<SandboxesSettingsPanel />", () => {
     );
     expect(stop()).toBeTruthy();
     expect(suspend()).toBeNull();
+    expectTiedListOutcome(page.queryClient, queryKey, "success");
     expect(reads).toHaveBeenCalledTimes(3);
   });
 
@@ -4664,6 +4695,7 @@ describe("<SandboxesSettingsPanel />", () => {
     });
 
     it("keeps a pod's lifecycle actions withheld through a lifecycle answer for another sandbox until a real list read", async () => {
+      holdListClock();
       const binding = createFakeSandboxBinding();
       mocks.binding = binding;
       const reads = binding.auth.listSandboxes;
@@ -4701,13 +4733,6 @@ describe("<SandboxesSettingsPanel />", () => {
           name: "More actions for Auto (Pod 1)",
         });
       await waitFor(() => expect(more()).toBeTruthy());
-      const answered =
-        page.queryClient.getQueryData<SandboxListResponse>(queryKey);
-      if (answered === undefined)
-        throw new Error("expected the first list read");
-      page.queryClient.setQueryData(queryKey, answered, {
-        updatedAt: Date.now() - 60_000,
-      });
 
       reads.mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
@@ -4717,15 +4742,12 @@ describe("<SandboxesSettingsPanel />", () => {
       await waitFor(() => expect(more()).toBeNull());
       expect(reads).toHaveBeenCalledTimes(2);
 
-      await act(() =>
-        recordSandboxRowAnswer(
-          page.queryClient,
-          queryKey,
-          destroyedOther,
-          () => true,
-        ),
+      await recordSiblingDestroy(
+        page.queryClient,
+        queryKey,
+        destroyedOther,
+        () => expect(more()).toBeNull(),
       );
-      expect(page.queryClient.getQueryState(queryKey)?.status).toBe("success");
       await waitFor(() =>
         expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
       );
@@ -4740,6 +4762,7 @@ describe("<SandboxesSettingsPanel />", () => {
       reads.mockResolvedValue({ kind: "ok", response: { sandboxes: [pod] } });
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
       await waitFor(() => expect(more()).toBeTruthy());
+      expectTiedListOutcome(page.queryClient, queryKey, "success");
       expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
         "Rename",
         "Stop",

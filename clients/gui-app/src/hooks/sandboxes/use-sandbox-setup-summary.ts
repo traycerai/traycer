@@ -5,16 +5,6 @@ import {
   useSetupAfter,
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
 
-// A lifecycle answer updates one cached row and clears isError, but keeps
-// the last list read's timestamp. It cannot confirm another row's setup.
-export function sandboxSetupListFailed(list: {
-  readonly isError: boolean;
-  readonly errorUpdatedAt: number;
-  readonly dataUpdatedAt: number;
-}): boolean {
-  return list.isError || list.errorUpdatedAt > list.dataUpdatedAt;
-}
-
 export function useSetupSummary(row: SandboxSummary, listFailed: boolean) {
   // A list read can replace the guard without changing the row's admission.
   const unconfirmed = useSetupAfter((state) => {

@@ -1,7 +1,4 @@
-import {
-  sandboxSetupListFailed,
-  useSetupSummary,
-} from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -585,8 +582,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configuration.kind === "team" ? configuration.environmentId : null;
   const automationRead = useSandboxAutomation(automationEnvironmentId);
   const automation = automationRead.data ?? null;
-  const listFailed = sandboxSetupListFailed(list);
-  const podAccess = useTeamPodAccess(configuration, listFailed);
+  const podAccess = useTeamPodAccess(configuration, list.isError);
   const configurationRows = useMemo(() => {
     if (allRows === null) return null;
     // Personal's rows are told apart from a team's only once every team's
@@ -736,7 +732,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               summary={row}
               podName={pod?.name ?? null}
               podLifecycle={pod?.lifecycle ?? false}
-              listFailed={listFailed}
+              listFailed={list.isError}
               refetchList={list.refetch}
               configuration={configuration}
               credits={facts.credits}

@@ -1,7 +1,4 @@
-import {
-  sandboxSetupListFailed,
-  useSetupSummary,
-} from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -137,12 +134,7 @@ function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
       </>
     );
   }
-  return (
-    <SandboxDetailsSections
-      summary={summary}
-      listFailed={sandboxSetupListFailed(list)}
-    />
-  );
+  return <SandboxDetailsSections summary={summary} listFailed={list.isError} />;
 }
 
 /**
