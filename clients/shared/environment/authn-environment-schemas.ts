@@ -88,6 +88,7 @@ const authnMcpCredentialSchema = lazySchema(() =>
 const authnMcpServerSchema = lazySchema(() =>
   z.object({
     id: z.string().min(1),
+    updatedAt: epochMsSchema.optional(),
     name: z.string().min(1).max(128),
     transport: z.enum(["http", "stdio"]),
     url: z.string().nullable(),
