@@ -1,8 +1,8 @@
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
-  AgentSpinningDots,
-  MutedAgentSpinner,
-} from "@/components/ui/agent-spinning-dots";
+  HarnessIcon,
+  PendingHarnessIcon,
+} from "@/components/home/pickers/harness-icon";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { Settings } from "lucide-react";
 import { useId, type ReactNode } from "react";
@@ -341,19 +341,7 @@ function ProviderRailButton(props: ProviderRailButtonProps) {
         onClick={handleClick}
       >
         {unsettled ? (
-          <>
-            <span className="opacity-25">
-              <HarnessIcon harnessId={harness.id} />
-            </span>
-            <span className="absolute inset-0 flex items-center justify-center">
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-            </span>
-          </>
+          <PendingHarnessIcon harnessId={harness.id} />
         ) : (
           <>
             <RailButtonIcon entry={entry} />
