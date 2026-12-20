@@ -58,6 +58,7 @@ class FallbackStreamSession implements IStreamSession {
   private readonly reopen: () => IStreamSession;
   private readonly onEnd: (session: FallbackStreamSession) => void;
   private frameHandler: ServerFrameHandler | null = null;
+  private invalidFrameHandler: (() => void) | null = null;
   private statusHandler: StatusChangeHandler | null = null;
   private closeReason: StreamCloseReason | null = null;
   private closed = false;
@@ -91,6 +92,10 @@ class FallbackStreamSession implements IStreamSession {
     session.onServerFrame((envelope, binary) => {
       if (this.current === session && !this.closed)
         this.frameHandler?.(envelope, binary);
+    });
+    session.onInvalidServerFrame?.(() => {
+      if (this.current === session && !this.closed)
+        this.invalidFrameHandler?.();
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
       if (this.current !== session || this.closed) return;
@@ -151,6 +156,10 @@ class FallbackStreamSession implements IStreamSession {
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.frameHandler = handler;
+  }
+
+  onInvalidServerFrame(handler: () => void): void {
+    this.invalidFrameHandler = handler;
   }
 
   onStatusChange(handler: StatusChangeHandler): void {

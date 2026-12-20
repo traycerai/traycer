@@ -33,6 +33,7 @@ export interface ScopedChatListSnapshot {
   readonly refsViewerGeneration: number;
   readonly snapshotIncompleteSeq: number;
   readonly deltaIncompleteSeq: number;
+  readonly chatRecordsStreamInvalidationSeq: number;
   readonly answeredForViewer: string;
   readonly publicIdStated: boolean;
   readonly publicationRedirectRevision: string | null;
@@ -62,6 +63,20 @@ export interface ScopedChatRecordApplication {
     request: ScopedChatRefreshRequest,
     onSettled: (outcomes: readonly ScopedChatRefreshOutcome[]) => void,
   ): Promise<void>;
+}
+
+/** Fence snapshots already dispatched as well as the reusable stamp. */
+export function invalidateScopedChatListStamp(
+  store: Pick<StoreApi<OpenEpicState>, "getState" | "setState">,
+): void {
+  const state = store.getState();
+  if (state.writeSessionEnded || state.chatListCoverage !== "unarchived")
+    return;
+  store.setState({
+    scopedChatListStamp: null,
+    chatRecordsStreamInvalidationSeq:
+      state.chatRecordsStreamInvalidationSeq + 1,
+  });
 }
 
 /**
@@ -350,6 +365,8 @@ function scopedStampAfterApply(
 ): UnarchivedRecordListStamp | null {
   return state.chatSnapshotIncompleteSeq === answer.snapshotIncompleteSeq &&
     state.chatDeltaIncompleteSeq === answer.deltaIncompleteSeq &&
+    state.chatRecordsStreamInvalidationSeq ===
+      answer.chatRecordsStreamInvalidationSeq &&
     state.chatRecordRefs.seq === refsFence
     ? answer.stamp
     : null;
