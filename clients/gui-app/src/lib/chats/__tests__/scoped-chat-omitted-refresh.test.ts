@@ -10,6 +10,7 @@ import {
   ensureChatsHeld,
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -1042,70 +1043,119 @@ describe("a late failure after an exact delete invalidates an in-flight refresh 
     });
   }
 
-  it("uses one attempt for a lasting refusal, and keeps blocking the other host's demand through the next accepted omission cut", async () => {
-    const gate = failingFirst("FORBIDDEN");
-    await omitB();
-    await expect.poll(() => gate.calls()).toBe(1);
-    deleteOwnB();
-    await expect.poll(() => rig.store.getState().chats.byId.b).toBeUndefined();
-    ensureChatsHeld(rig.store, ["b"]);
+  const REMOVAL_TIMINGS = [
+    { name: "the removal already published", held: false },
+    { name: "the confirmation's worker removal held", held: true },
+  ];
 
-    gate.answerLater(completeBatch);
-    gate.failFirst();
-    ensureChatsHeld(rig.store, ["barrier"]);
-    await expect
-      .poll(() => chatLookupVerdict(rig.store, "barrier"))
-      .toBe("held");
-    expect(readsOfB()).toHaveLength(1);
-
-    await applyScoped(
-      rig.store,
-      listUnarchived(rig.store, [lookupRow("a", {})], null),
+  /** Holds the worker's apply of the confirmed delete, when the case asks. */
+  function holdConfirmedDelete(held: boolean): () => void {
+    if (!held) return () => undefined;
+    return rig.session.holdMainFramesFrom(
+      (message) =>
+        isMainToWorkerFrame(message) &&
+        message.frame === "event" &&
+        message.event.kind === "runtime/command" &&
+        message.event.command.kind === "apply-confirmed-chat-mutation",
     );
-    ensureChatsHeld(rig.store, ["b"]);
-    ensureChatsHeld(rig.store, ["barrier-2"]);
-    await expect
-      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
-      .toBe("held");
+  }
 
-    expect(readsOfB()).toHaveLength(1);
-    expect(rig.store.getState().chats.byId.b).toBeUndefined();
-  });
+  it.each(REMOVAL_TIMINGS)(
+    "uses one attempt for a lasting refusal with $name, and keeps blocking the other host's demand through the next accepted omission cut",
+    async ({ held }) => {
+      const gate = failingFirst("FORBIDDEN");
+      await omitB();
+      await expect.poll(() => gate.calls()).toBe(1);
+      const releaseWorker = holdConfirmedDelete(held);
+      deleteOwnB();
+      if (held) {
+        expect(rig.store.getState().chats.byId.b).toBeDefined();
+      } else {
+        await expect
+          .poll(() => rig.store.getState().chats.byId.b)
+          .toBeUndefined();
+        ensureChatsHeld(rig.store, ["b"]);
+      }
 
-  it("uses exactly three attempts for a transient failure, blocks the same list's demand after exhaustion, and reads again after the next accepted list", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const gate = failingFirst("RPC_ERROR");
-    await omitB();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(gate.calls()).toBe(1);
-    deleteOwnB();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(rig.store.getState().chats.byId.b).toBeUndefined();
-    ensureChatsHeld(rig.store, ["b"]);
+      gate.answerLater(completeBatch);
+      gate.failFirst();
+      ensureChatsHeld(rig.store, ["barrier"]);
+      await expect
+        .poll(() => rig.host.requests.some((ids) => ids.includes("barrier")))
+        .toBe(true);
+      releaseWorker();
+      await expect
+        .poll(() => chatLookupVerdict(rig.store, "barrier"))
+        .toBe("held");
+      await expect
+        .poll(() => rig.store.getState().chats.byId.b)
+        .toBeUndefined();
+      ensureChatsHeld(rig.store, ["b"]);
+      ensureChatsHeld(rig.store, ["barrier-2"]);
+      await expect
+        .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+        .toBe("held");
+      expect(readsOfB()).toHaveLength(1);
 
-    gate.failFirst();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(readsOfB()).toHaveLength(3);
+      await applyScoped(
+        rig.store,
+        listUnarchived(rig.store, [lookupRow("a", {})], null),
+      );
+      ensureChatsHeld(rig.store, ["b"]);
+      ensureChatsHeld(rig.store, ["barrier-3"]);
+      await expect
+        .poll(() => chatLookupVerdict(rig.store, "barrier-3"))
+        .toBe("held");
 
-    gate.answerLater(completeBatch);
-    ensureChatsHeld(rig.store, ["b"]);
-    ensureChatsHeld(rig.store, ["barrier"]);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(chatLookupVerdict(rig.store, "barrier")).toBe("held");
-    expect(readsOfB()).toHaveLength(3);
-    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+      expect(readsOfB()).toHaveLength(1);
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    },
+  );
 
-    await applyScoped(
-      rig.store,
-      listUnarchived(rig.store, [lookupRow("a", {})], null),
-    );
-    ensureChatsHeld(rig.store, ["b"]);
-    await vi.advanceTimersByTimeAsync(60_000);
+  it.each(REMOVAL_TIMINGS)(
+    "uses exactly three attempts for a transient failure with $name, blocks the same list's demand after exhaustion, and reads again after the next accepted list",
+    async ({ held }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const gate = failingFirst("RPC_ERROR");
+      await omitB();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gate.calls()).toBe(1);
+      const releaseWorker = holdConfirmedDelete(held);
+      deleteOwnB();
+      await vi.advanceTimersByTimeAsync(0);
+      if (held) {
+        expect(rig.store.getState().chats.byId.b).toBeDefined();
+      } else {
+        expect(rig.store.getState().chats.byId.b).toBeUndefined();
+        ensureChatsHeld(rig.store, ["b"]);
+      }
 
-    expect(readsOfB()).toHaveLength(4);
-    expect(rig.store.getState().chats.byId.b.title).toBe("on host 2");
-    expect(rig.store.getState().chats.byId.b.hostId).toBe("host-2");
-  });
+      gate.failFirst();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readsOfB()).toHaveLength(3);
+      releaseWorker();
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+
+      gate.answerLater(completeBatch);
+      ensureChatsHeld(rig.store, ["b"]);
+      ensureChatsHeld(rig.store, ["barrier"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(chatLookupVerdict(rig.store, "barrier")).toBe("held");
+      expect(readsOfB()).toHaveLength(3);
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+
+      await applyScoped(
+        rig.store,
+        listUnarchived(rig.store, [lookupRow("a", {})], null),
+      );
+      ensureChatsHeld(rig.store, ["b"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(readsOfB()).toHaveLength(4);
+      expect(rig.store.getState().chats.byId.b.title).toBe("on host 2");
+      expect(rig.store.getState().chats.byId.b.hostId).toBe("host-2");
+    },
+  );
 });
 
 describe("a stream removal", () => {

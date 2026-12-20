@@ -1505,7 +1505,7 @@ function markUnanswered(
       continue;
     }
     // Losing the exact refresh target does not change the bare ID that failed.
-    if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
+    if (hasLiveEvidenceForFailure(state, sent, id)) {
       unknown.push(id);
     } else {
       reader.settled.set(id, settlement);
@@ -1520,6 +1520,23 @@ function markUnanswered(
     reader.store.setState({ scopedChatListStamp: null });
   }
   tellVerdicts(reader);
+}
+
+function hasLiveEvidenceForFailure(
+  state: OpenEpicState,
+  sent: SentBatch,
+  id: string,
+): boolean {
+  if (!Object.hasOwn(state.chats.byId, id)) return sent.joined.has(id);
+  const projected = state.chats.byId[id];
+  const target = sent.refreshes.get(id)?.target;
+  // Confirmation can reach the reader before the worker drops the old row.
+  return !(
+    target !== undefined &&
+    projected.userId === target.ownerUserId &&
+    projected.hostId === target.originHostId &&
+    deletedHere(state, target)
+  );
 }
 
 function tellVerdicts(reader: ChatLookupReader): void {
