@@ -943,7 +943,8 @@ function projectToolCard(
     segment.request === undefined && segment.agentMessageSend === null;
   if (
     unclaimed &&
-    (segment.triggerProposal !== undefined ||
+    (segment.deferredTriggerProposal !== undefined ||
+      segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined)
   ) {
     return [timed(segment, segment.startedAt)];

@@ -964,3 +964,27 @@ chat-sync readers preserve the raw block, so there is no reader floor. The
 legacy epic record is unchanged. Registered `chat.subscribe` lines keep
 their frozen leaves. Below 1.62, the host omits the
 completion and the row projection omits that block.
+
+### Deferred trigger proposal (chat-sync 1.27)
+
+A completed tool block can carry a standalone `deferredTriggerProposal`
+with the requested rule, reason and state. It carries no verified label,
+installation or actor. Only a verified replacement on the same block ID
+can carry `triggerProposal`. The legacy epic contract is unchanged.
+
+The raw chat-sync variant preserves the sibling across 1.26 readers without
+a higher reader floor. Rebuilding a block from the 1.26 typed view loses
+the sibling. A host must preserve the raw block or repair a pending card
+from the matching original chat, message and block in host-private data.
+A terminal card has no pending entry to repair it.
+
+Below `chat.subscribe@1.68` a new host omits the entire deferred block and
+completion. Only an eligible foreground subscriber can request resolution
+or dismiss the deferred card. Lookup status is private to that subscriber.
+The shared replacement arrives in refreshed rows.
+
+A copied stamp alone never authorizes resolution. The stamp has a closed
+set of fields and states. Extending it needs a new minor, frozen stream
+leaves and a reader floor on affected publications, because a 1.27 reader
+rejects unknown fields or states in this known block. Preserve the
+standalone-card refinement when extending a live leaf with `.safeExtend()`.

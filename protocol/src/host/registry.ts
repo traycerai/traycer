@@ -4,6 +4,7 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -68,6 +69,7 @@ import {
   chatSubscribeV165,
   chatSubscribeV166,
   chatSubscribeV167,
+  chatSubscribeV168,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17443,7 +17445,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17736,6 +17738,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.67: a Codex chat's `codexGoal` and `codexGoalChanged` (stripped/withheld below).
         [CHAT_SUBSCRIBE_CODEX_GOAL_MINOR]: {
           contract: chatSubscribeV167,
+        },
+        // @1.68: deferred trigger cards, foreground resolution and dismissal.
+        [CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV168,
         },
       },
     },
