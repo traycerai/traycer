@@ -1344,9 +1344,9 @@ export function useScreencastSession(
       tileRef.current,
       geometry.beforeInput,
     );
-    const noteFrame = (): void => geometry.frame(null);
-    const resize = (): void => {
-      geometry.resize();
+    const noteFrame = geometry.intrinsic;
+    const resize = (event: Event): void => {
+      geometry.resize(event);
       noteSize();
     };
     let frameHandle: number | null = null;

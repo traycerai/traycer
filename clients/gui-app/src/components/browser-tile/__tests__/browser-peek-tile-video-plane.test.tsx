@@ -492,10 +492,21 @@ function attachTrack(index: number): HTMLVideoElement {
 function decodeFrame(video: HTMLVideoElement): void {
   // jsdom has no `requestVideoFrameCallback`, so the hook's media-progress
   // fallback is what carries liveness here.
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    value: video.currentTime + 1,
+  });
   act(() => {
     fireEvent.timeUpdate(video);
   });
   decodedVideoSources.set(video, video.srcObject);
+}
+
+function setVideoProgress(video: HTMLVideoElement, frames: number): void {
+  Object.defineProperty(video, "getVideoPlaybackQuality", {
+    configurable: true,
+    value: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }),
+  });
 }
 
 function presentQueuedVideoFrame(
@@ -755,6 +766,112 @@ describe("BrowserPeekTile video plane", () => {
       state: "failed",
       reason: "frames-stopped",
     });
+  });
+
+  it.each(["resize", "loadeddata", "callback"] as const)(
+    "requires frame progress across identical layouts after intrinsic startup (%s)",
+    async (delayed) => {
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      setVideoProgress(video, 7);
+      Object.defineProperty(video, "readyState", {
+        configurable: true,
+        value: video.HAVE_CURRENT_DATA,
+      });
+      if (delayed === "resize") fireEvent.loadedData(video);
+      else fireEvent(video, new Event("resize"));
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(2);
+
+      const present = (presentedFrames: number): void => {
+        const next = callbacks.findLast(
+          (frame) => frame.source === video.srcObject,
+        );
+        if (!next) throw new Error("expected a frame callback");
+        act(() =>
+          next.callback(90, {
+            ...TEST_VIDEO_FRAME_METADATA,
+            width: 720,
+            height: 1280,
+            presentedFrames,
+          }),
+        );
+      };
+      emitLogicalViewport(10, 360, 640, 2);
+      if (delayed === "resize") fireEvent(video, new Event("resize"));
+      else if (delayed === "loadeddata") fireEvent.loadedData(video);
+      else present(7);
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(2);
+      expect(video.className).toContain("opacity-0");
+      expect(loaderShown()).toBe(true);
+      setVideoProgress(video, 8);
+      present(8);
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames().slice(2)).toMatchObject([
+        { type: "down", viewportEpoch: 10 },
+        { type: "up", viewportEpoch: 10 },
+      ]);
+    },
+  );
+
+  it("keeps the original fallback deadline and JPEG cache through duplicate timeupdates", async () => {
+    vi.useFakeTimers();
+    stubCanvasPrototype("data:image/jpeg;base64,RETIRED_VIDEO");
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected JPEG cover");
+    paintImage(jpeg);
+    const key = browserPeekFrameKey(peekNode);
+    const cached = getLastBrowserPeekFrame(key)?.src;
+    expect(cached).toBeDefined();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    emitLogicalViewport(10, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    fireEvent.timeUpdate(video);
+    expect(video.className).toContain("opacity-0");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "frames-stopped",
+    });
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(cached);
+  });
+
+  it("cannot report a retired intrinsic picture live when signaling continues", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    fireEvent.loadedData(video);
+    expect(planeStates(stream)).toEqual([]);
+    emitLogicalViewport(10, 360, 640, 2);
+    fireEvent.timeUpdate(video);
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(planeStates(stream)).toEqual([]);
+    decodeFrame(video);
+    expect(planeStates(stream)).toMatchObject([{ state: "live" }]);
   });
 
   it("admits one new landscape decode which arrived before its viewport", async () => {

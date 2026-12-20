@@ -14,9 +14,17 @@ function fitsViewport(width: number, height: number, viewport: Size): boolean {
   );
 }
 
+function presentedCount(video: HTMLVideoElement): number | null {
+  if (typeof video.getVideoPlaybackQuality !== "function") return null;
+  const quality = video.getVideoPlaybackQuality();
+  const count = quality.totalVideoFrames - quality.droppedVideoFrames;
+  return count > 0 ? count : null;
+}
+
 export interface DecodedVideoGeometry {
-  readonly frame: (metadata: VideoFrameCallbackMetadata | null) => void;
-  readonly resize: () => void;
+  readonly frame: (metadata: VideoFrameCallbackMetadata) => void;
+  readonly intrinsic: (event: Event) => void;
+  readonly resize: (event: Event) => void;
   readonly recheck: () => void;
   readonly changeEpoch: () => void;
   readonly beforeInput: () => void;
@@ -81,22 +89,64 @@ export function decodedVideoGeometry(options: {
     options.onUsable();
   };
 
-  const frame = (metadata: VideoFrameCallbackMetadata | null): void => {
+  // One decoded picture may fire resize, loadeddata, playing and timeupdate
+  // in any order. Keep its identity even after an epoch retires the sample.
+  let intrinsicFrame: {
+    readonly count: number | null;
+    readonly time: number;
+  } | null = null;
+  let retiredAt = 0;
+  const intrinsic = (event: Event): void => {
     if (video.srcObject !== media) return;
-    // Once callbacks identify frames, loadeddata/resize can confirm the
-    // intrinsic size catching up, but cannot supersede a rejected callback.
-    if (metadata !== null || lastFrame === null) {
-      lastFrame = metadata;
-      sample = "pending";
-      awaitingEpoch = true;
+    if (lastFrame !== null) {
+      // Intrinsic size can catch up with a callback, never replace it.
+      recheck();
+      return;
     }
+    const count = presentedCount(video);
+    const time = video.currentTime;
+    if (intrinsicFrame !== null) {
+      const advanced =
+        count !== null && intrinsicFrame.count !== null
+          ? count > intrinsicFrame.count
+          : event.type === "timeupdate" && time > intrinsicFrame.time;
+      if (typeof video.requestVideoFrameCallback === "function" || !advanced) {
+        recheck();
+        return;
+      }
+    }
+    intrinsicFrame = { count, time };
+    sample = "pending";
+    awaitingEpoch = true;
     recheck();
   };
 
   return {
-    frame,
-    resize: () => {
-      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) frame(null);
+    frame: (metadata) => {
+      if (video.srcObject !== media) return;
+      // A delayed first callback can describe the very picture accepted
+      // through loadeddata before the epoch changed.
+      if (
+        sample === "none" &&
+        (lastFrame !== null || intrinsicFrame !== null)
+      ) {
+        const retired = lastFrame?.presentedFrames ?? intrinsicFrame?.count;
+        if (
+          retired === null || retired === undefined
+            ? metadata.presentationTime <= retiredAt
+            : metadata.presentedFrames <= retired
+        )
+          return;
+      }
+      lastFrame = metadata;
+      sample = "pending";
+      awaitingEpoch = true;
+      recheck();
+    },
+    intrinsic,
+    resize: (event) => {
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+        intrinsic(event);
       else recheck();
     },
     changeEpoch: () => {
@@ -107,6 +157,7 @@ export function decodedVideoGeometry(options: {
         return;
       }
       sample = "none";
+      retiredAt = performance.now();
       // Legacy epochs carry no size. The subscription already holds new
       // presses, so leave ordered releases stamped with their press epoch.
       reject(options.viewport() !== null);
