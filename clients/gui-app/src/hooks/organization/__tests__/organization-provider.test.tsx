@@ -12,6 +12,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  type RenderResult,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -35,6 +36,7 @@ import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import {
   useOrganization,
+  useOrganizationTasks,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import {
@@ -305,6 +307,12 @@ function TaskOrganizationRenderProbe(props: { readonly taskId: string }) {
   );
 }
 
+/** A History-style consumer: it registers `task-1` for a chunk subscription. */
+function RegisteredTaskProbe() {
+  useOrganizationTasks(["task-1"]);
+  return <TaskOrganizationRenderProbe taskId="task-1" />;
+}
+
 function OrganizationRefreshProbe() {
   const organization = useOrganization();
   return (
@@ -540,58 +548,128 @@ describe("OrganizationProvider lifecycle projection", () => {
     expect(invalidateQueries).not.toHaveBeenCalled();
   });
 
-  it("invalidates same-account cloud task caches on every host, excluding other accounts", async () => {
-    const queryClient = new QueryClient();
-    const sameHostKey = cloudEpicTasksQueryKey(
-      "host-1",
-      "user-1",
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    const otherHostKey = cloudEpicTasksQueryKey(
-      "host-2",
-      "user-1",
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    const otherAccountKey = cloudEpicTasksQueryKey(
-      "host-1",
-      "user-2",
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    queryClient.setQueryData(sameHostKey, { tasks: [], hasMore: false });
-    queryClient.setQueryData(otherHostKey, { tasks: [], hasMore: false });
-    queryClient.setQueryData(otherAccountKey, { tasks: [], hasMore: false });
-    const rendered = renderProvider(queryClient, null);
-    act(() => {});
-
-    state.view = {
-      ...state.view,
-      catalog: [
-        {
-          ownerId: "user-1",
-          labelId: "changed",
-          name: "Changed",
-          color: "#8ab4f8",
-          version: "1",
-          kind: "custom",
-          systemKey: null,
-        },
-      ],
+  describe("same-account cloud task caches", () => {
+    const FILTERED_REQUEST = {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      filters: { labelNames: ["Changed"] },
     };
-    act(() => {
-      rendered.rerender(
-        <QueryClientProvider client={queryClient}>
-          <OrganizationProvider>{null}</OrganizationProvider>
-        </QueryClientProvider>,
+    const CHANGED_LABEL: OrganizationView["catalog"][number] = {
+      ownerId: "user-1",
+      labelId: "changed",
+      name: "Changed",
+      color: "#8ab4f8",
+      version: "1",
+      kind: "custom",
+      systemKey: null,
+    };
+
+    function seedCaches(queryClient: QueryClient) {
+      const keys = {
+        sameHost: cloudEpicTasksQueryKey(
+          "host-1",
+          "user-1",
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+        otherHost: cloudEpicTasksQueryKey(
+          "host-2",
+          "user-1",
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+        otherAccount: cloudEpicTasksQueryKey(
+          "host-1",
+          "user-2",
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+        filtered: cloudEpicTasksQueryKey("host-1", "user-1", FILTERED_REQUEST),
+        filteredOtherHost: cloudEpicTasksQueryKey(
+          "host-2",
+          "user-1",
+          FILTERED_REQUEST,
+        ),
+        filteredOtherAccount: cloudEpicTasksQueryKey(
+          "host-1",
+          "user-2",
+          FILTERED_REQUEST,
+        ),
+      };
+      for (const key of Object.values(keys)) {
+        queryClient.setQueryData(key, { tasks: [], hasMore: false });
+      }
+      return keys;
+    }
+
+    function rerenderProvider(
+      queryClient: QueryClient,
+      rendered: RenderResult,
+    ): void {
+      act(() => {
+        rendered.rerender(
+          <QueryClientProvider client={queryClient}>
+            <OrganizationProvider>{null}</OrganizationProvider>
+          </QueryClientProvider>,
+        );
+      });
+    }
+
+    it("invalidates only organization-filtered lists when the label catalog changes", async () => {
+      const queryClient = new QueryClient();
+      const keys = seedCaches(queryClient);
+      const rendered = renderProvider(queryClient, null);
+      act(() => {});
+
+      state.view = { ...state.view, catalog: [CHANGED_LABEL] };
+      rerenderProvider(queryClient, rendered);
+
+      await waitFor(() => {
+        expect(queryClient.getQueryState(keys.filtered)?.isInvalidated).toBe(
+          true,
+        );
+        expect(
+          queryClient.getQueryState(keys.filteredOtherHost)?.isInvalidated,
+        ).toBe(true);
+      });
+      expect(queryClient.getQueryState(keys.sameHost)?.isInvalidated).toBe(
+        false,
+      );
+      expect(queryClient.getQueryState(keys.otherHost)?.isInvalidated).toBe(
+        false,
+      );
+      expect(
+        queryClient.getQueryState(keys.filteredOtherAccount)?.isInvalidated,
+      ).toBe(false);
+      expect(queryClient.getQueryState(keys.otherAccount)?.isInvalidated).toBe(
+        false,
       );
     });
 
-    await waitFor(() => {
-      expect(queryClient.getQueryState(sameHostKey)?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(otherHostKey)?.isInvalidated).toBe(true);
+    it("handles every host's lists for the account, and no other account's, when the History marker moves", async () => {
+      state.view = { ...emptyView(), historyInvalidation: "marker-1" };
+      const queryClient = new QueryClient();
+      const keys = seedCaches(queryClient);
+      const rendered = renderProvider(queryClient, null);
+      act(() => {});
+
+      state.view = { ...state.view, historyInvalidation: "marker-2" };
+      rerenderProvider(queryClient, rendered);
+
+      await waitFor(() => {
+        expect(queryClient.getQueryState(keys.sameHost)?.isInvalidated).toBe(
+          true,
+        );
+        expect(queryClient.getQueryState(keys.otherHost)?.isInvalidated).toBe(
+          true,
+        );
+        expect(queryClient.getQueryState(keys.filtered)?.isInvalidated).toBe(
+          true,
+        );
+      });
+      expect(queryClient.getQueryState(keys.otherAccount)?.isInvalidated).toBe(
+        false,
+      );
+      expect(
+        queryClient.getQueryState(keys.filteredOtherAccount)?.isInvalidated,
+      ).toBe(false);
     });
-    expect(queryClient.getQueryState(otherAccountKey)?.isInvalidated).toBe(
-      false,
-    );
   });
 
   it("leaves history alone when only a personal appearance changes: History draws none", () => {
@@ -682,6 +760,117 @@ describe("OrganizationProvider lifecycle projection", () => {
 
     pushAccountWideFrame("marker-2");
     expect(invalidateQueries).toHaveBeenCalledWith(pinnedScope);
+  });
+
+  describe("task chunk frames", () => {
+    function streamFrames() {
+      // Each cache write must reach the provider as it is made, or two frames
+      // coalesce into one view change.
+      notifyManager.setScheduler((notify) => notify());
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+      const subscriptions = new Map<string, (envelope: unknown) => void>();
+      state.stream.current = {
+        wsStreamClient: {
+          subscribe: (_method, request) => ({
+            onServerFrame: (listener) => {
+              subscriptions.set(request.taskIds.join(","), listener);
+            },
+            close: () => undefined,
+          }),
+        },
+      };
+      state.viewFromCache = true;
+      const push = (key: string, patch: Partial<OrganizationView>): void => {
+        const listener = subscriptions.get(key);
+        if (listener === undefined) {
+          throw new Error(`No subscription for "${key}"`);
+        }
+        act(() => {
+          listener({
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            view: { ...emptyView(), ...patch },
+          });
+        });
+      };
+      return { push, hasSubscription: (key: string) => subscriptions.has(key) };
+    }
+
+    const historyScope = {
+      queryKey: hostQueryKeys.methodScope("host-1", "organization.history"),
+    };
+
+    it("leaves the view's History marker and History alone when a chunk carries another token", async () => {
+      const { push, hasSubscription } = streamFrames();
+      state.view = { ...emptyView(), historyInvalidation: "marker-1" };
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(
+        organizationKeys.view("host-1", "user-1"),
+        state.view,
+      );
+      const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+      renderProvider(queryClient, <RegisteredTaskProbe />);
+      await waitFor(() => expect(hasSubscription("task-1")).toBe(true));
+      push("", { historyInvalidation: "marker-1" });
+      invalidateQueries.mockClear();
+
+      push("task-1", {
+        historyInvalidation: "marker-other",
+        taskLabels: viewWithUrgentTask().taskLabels,
+      });
+
+      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
+        "Urgent",
+      );
+      expect(
+        queryClient.getQueryData<OrganizationView>(
+          organizationKeys.view("host-1", "user-1"),
+        )?.historyInvalidation,
+      ).toBe("marker-1");
+      expect(invalidateQueries).not.toHaveBeenCalledWith(historyScope);
+    });
+
+    it("treats the first account-wide marker after a chunk as the baseline, and only the next one as a move", async () => {
+      const { push, hasSubscription } = streamFrames();
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(
+        organizationKeys.view("host-1", "user-1"),
+        emptyView(),
+      );
+      const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+      renderProvider(queryClient, <RegisteredTaskProbe />);
+      await waitFor(() => expect(hasSubscription("task-1")).toBe(true));
+      push("task-1", {
+        historyInvalidation: "marker-chunk",
+        taskLabels: viewWithUrgentTask().taskLabels,
+      });
+      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
+        "Urgent",
+      );
+
+      push("", { historyInvalidation: "marker-1" });
+      expect(invalidateQueries).not.toHaveBeenCalledWith(historyScope);
+
+      push("", { historyInvalidation: "marker-2" });
+      expect(invalidateQueries).toHaveBeenCalledWith(historyScope);
+    });
+
+    it("keeps the last marker across an account-wide answer that omits it", () => {
+      const { push } = streamFrames();
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(
+        organizationKeys.view("host-1", "user-1"),
+        emptyView(),
+      );
+      const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+      renderProvider(queryClient, null);
+      push("", { historyInvalidation: "marker-1" });
+
+      push("", {});
+      push("", { historyInvalidation: "marker-2" });
+
+      expect(invalidateQueries).toHaveBeenCalledWith(historyScope);
+    });
   });
 
   it("keeps context and task consumers quiet when only the History token moves", async () => {

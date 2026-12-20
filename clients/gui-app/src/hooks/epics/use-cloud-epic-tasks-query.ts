@@ -36,9 +36,12 @@ import { negotiatedListTasksServesLocalFirst } from "@/lib/cloud-epic-tasks-quer
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   useCloudEpicTasksPagesStore,
+  cloudEpicTasksHasPendingKeptReopen,
+  cloudEpicTasksHasPendingResetReopen,
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPageGeneration,
   endCloudEpicTasksKeptPagesRead,
+  keepCloudEpicTasksRowsLeavingFirstPage,
   readCloudEpicTasksFirstPageKeepingPages,
   registerCloudEpicTasksPageIdentity,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
@@ -54,11 +57,14 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
+  cloudEpicTasksRequestKeepsPages,
+  markCloudEpicTasksResettingInvalidationForScope,
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   claimLocalFirstRevalidation,
   isCurrentLocalFirstRevalidation,
+  readLocalFirstRevalidationKeptPages,
   releaseLocalFirstRevalidation,
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
@@ -110,6 +116,31 @@ interface LocalFirstRevalidationVariables {
   readonly lease: LocalFirstRevalidationLease;
   readonly request: ListCloudTasksRequest;
   readonly scope: CloudEpicTasksRequestScope;
+  readonly pageIdentity: string;
+}
+
+/**
+ * Whether a resetting invalidation (e.g., task-kind change, title reread,
+ * ambiguous-history reset) invalidated the first-page query while this
+ * local-first follow-up was in flight. Dropping its `setQueryData` prevents
+ * an older follow-up from clearing `isInvalidated` on an inactive query and
+ * hiding the reset on reopen, while still letting non-invalidating tail resets
+ * (such as `removeDeletedEpicsFromCloudTaskCaches`) settle and fence deletes.
+ */
+function isLocalFirstFollowUpSupersededByReset(
+  queryClient: QueryClient,
+  variables: LocalFirstRevalidationVariables,
+): boolean {
+  if (cloudEpicTasksHasPendingResetReopen(variables.pageIdentity)) {
+    return true;
+  }
+  const targetQuery = queryClient
+    .getQueryCache()
+    .find({ queryKey: variables.queryKey, exact: true });
+  return (
+    targetQuery?.state.isInvalidated === true &&
+    !cloudEpicTasksHasPendingKeptReopen(variables.pageIdentity)
+  );
 }
 
 type PendingLocalFirstResponse = ListTasksResponse & {
@@ -553,19 +584,41 @@ export function useCloudEpicTasksQueryForClient(
             ) {
               return;
             }
+            if (isLocalFirstFollowUpSupersededByReset(queryClient, variables)) {
+              releaseLocalFirstRevalidation(queryClient, variables.lease);
+              return;
+            }
             // Settled: the episode is claimable again. The page may no longer
             // be `pending` (a demotion marked it `unavailable` meanwhile), in
             // which case this result is dropped and the authorization-restored
             // edge below reopens the page and re-claims.
-            releaseLocalFirstRevalidation(queryClient, variables.lease);
-            queryClient.setQueryData<ListTasksResponse>(
-              variables.queryKey,
-              (current) => {
-                if (!isPendingLocalFirstResponse(current)) return current;
-                return page;
-              },
+            const keptPages = readLocalFirstRevalidationKeptPages(
+              queryClient,
+              variables.lease,
             );
+            releaseLocalFirstRevalidation(queryClient, variables.lease);
+            const committed = isPendingLocalFirstResponse(
+              queryClient.getQueryData<ListTasksResponse>(variables.queryKey),
+            );
+            if (committed) {
+              queryClient.setQueryData<ListTasksResponse>(
+                variables.queryKey,
+                page,
+              );
+            }
+            if (committed && keptPages !== null) {
+              keepCloudEpicTasksRowsLeavingFirstPage(
+                keptPages.pageIdentity,
+                keptPages.pageGeneration,
+                keptPages.previousFirstPage,
+                page,
+              );
+            }
             if (historyReadCrossedDelete(variables.scope.userId, page)) {
+              markCloudEpicTasksResettingInvalidationForScope(
+                queryClient,
+                variables.scope,
+              );
               void queryClient.invalidateQueries(
                 {
                   queryKey: variables.queryKey,
@@ -582,6 +635,9 @@ export function useCloudEpicTasksQueryForClient(
               return;
             }
             releaseLocalFirstRevalidation(queryClient, variables.lease);
+            if (isLocalFirstFollowUpSupersededByReset(queryClient, variables)) {
+              return;
+            }
             queryClient.setQueryData<ListTasksResponse>(
               variables.queryKey,
               (current) => markLocalFirstCloudUnavailable(current),
@@ -643,11 +699,13 @@ export function useCloudEpicTasksQueryForClient(
       lease,
       request: effectiveRequest,
       scope,
+      pageIdentity: identity,
     });
   }, [
     authorizesCloudLeg,
     effectiveRequest,
     hostId,
+    identity,
     queryClient,
     queryData,
     fetchingPendingPage,
@@ -925,21 +983,22 @@ export function useCloudEpicTasksQueryForClient(
     return queryRefetch();
   }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
 
-  const requestSort = effectiveRequest.sort;
+  const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
   const refetchKeepingPages = useCallback(() => {
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    // Only the Recent order places a displaced row: directly below the first
-    // page. Any other order resets as a manual refresh does.
-    if (requestSort !== "recent") return queryRefetch();
+    if (!keepsPages) {
+      endCloudEpicTasksKeptPagesRead(identity);
+      return queryRefetch();
+    }
     return readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch);
   }, [
     identity,
     initialLegRefused,
+    keepsPages,
     mayDispatchInitialLegNow,
     queryRefetch,
-    requestSort,
   ]);
 
   return {
