@@ -38,7 +38,7 @@ export interface ThreadDisplayRow<T> extends ThreadLine {
 const BOT = -1;
 
 /** `threads`, in their order, each directly under the bot. */
-export function flatThreadRows<T>(
+function flatThreadRows<T>(
   threads: ReadonlyArray<T>,
 ): ReadonlyArray<ThreadDisplayRow<T>> {
   return threads.map((thread, index) => ({

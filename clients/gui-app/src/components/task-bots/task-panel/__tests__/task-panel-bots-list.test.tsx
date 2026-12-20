@@ -602,13 +602,22 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(rows.map((row) => row.getAttribute("data-sidebar-node-id"))).toEqual(
       ["th1", "th2"],
     );
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const wrapper = threadPlace(row);
       expect(wrapper.getAttribute("style")).toBeNull();
       expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
       expect(wrapper.classList.contains("ms-5.5")).toBe(true);
       expect(wrapper.classList.contains("me-1.5")).toBe(true);
       expect(row.classList.contains("text-start")).toBe(true);
+      const elbow = threadElbow(row);
+      expect(
+        elbow.classList.contains(
+          index === 0 ? "before:-top-0.75" : "before:-top-4",
+        ),
+      ).toBe(true);
+      expect(elbow.classList.contains("pointer-coarse:before:-top-6")).toBe(
+        false,
+      );
     }
     expect(
       screen
@@ -990,35 +999,92 @@ describe("the Bots panel in the phone's drawer", () => {
     noWorkerIsDrawn();
   });
 
-  it("keeps today's order and connectors for nested rows", () => {
-    botsListState.origins = { "th-child": "th-parent" };
+  it("draws nested rows in tree order with indentation capped at level two", () => {
+    botsListState.origins = {
+      "th-child": "th-parent",
+      "th-grandchild": "th-child",
+      "th-great-grandchild": "th-grandchild",
+    };
     mountBotsList([
       bot("botA", 900),
       startedThread("th-parent", "botA", 700, 700),
       startedThread("th-sibling", "botA", 800, 800),
       startedThread("th-child", "botA", 900, 900),
+      startedThread("th-grandchild", "botA", 600, 600),
+      startedThread("th-great-grandchild", "botA", 500, 500),
     ]);
 
     const rows = screen.getAllByTestId("task-panel-thread-row");
-    expect(
-      rows
-        .filter((row) => row.hasAttribute("data-sidebar-node-id"))
-        .map((row) => row.getAttribute("data-sidebar-node-id")),
-    ).toEqual(["th-child", "th-sibling", "th-parent"]);
-    for (const row of rows) {
-      const wrapper = threadPlace(row);
-      expect(wrapper.getAttribute("style")).toBeNull();
-      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
+    expect(rows.map((row) => row.getAttribute("data-sidebar-node-id"))).toEqual(
+      [
+        "th-parent",
+        "th-child",
+        "th-grandchild",
+        "th-great-grandchild",
+        "th-sibling",
+      ],
+    );
+    const indent = "calc(var(--spacing) * 6.75)";
+    for (const [index, row] of rows.entries()) {
+      expect(threadPlace(row).style.getPropertyValue("--thread-indent")).toBe(
+        index === 0 || index === 4 ? "" : indent,
+      );
     }
+    for (const row of rows.slice(2, 4)) {
+      expect(threadElbow(row).classList.contains("before:-top-0.75")).toBe(
+        false,
+      );
+    }
+    const rails = rows.flatMap((row) =>
+      Array.from(
+        threadPlace(row).querySelectorAll<HTMLElement>(
+          'span[aria-hidden][class*="border-s"]',
+        ),
+      ),
+    );
+    expect(rails.length).toBeGreaterThan(0);
     expect(
-      screen
-        .getByTestId("task-panel-bots")
-        .querySelectorAll('span[aria-hidden][class*="border-s"]'),
-    ).toHaveLength(0);
-    const elbows = rows.map(threadElbow);
-    expect(
-      elbows.map((elbow) => elbow.classList.contains("before:-top-0.75")),
-    ).toEqual([true, false, false]);
+      rails.every(
+        (rail) =>
+          rail.style.getPropertyValue("--thread-rail") ===
+          "calc(var(--spacing) * 0)",
+      ),
+    ).toBe(true);
+  });
+
+  it("places a child under the bot when its source is archived", () => {
+    botsListState.origins = { "th-child": "th-archived-source" };
+    mountBotsList([
+      bot("botA", 900),
+      archived(thread("th-archived-source", "botA", 800)),
+      startedThread("th-child", "botA", 700, 700),
+    ]);
+
+    const child = screen.getByTestId("task-panel-thread-row");
+    expect(child.getAttribute("data-sidebar-node-id")).toBe("th-child");
+    expect(threadPlace(child).getAttribute("style")).toBeNull();
+  });
+
+  it("keeps today's order and classes when no thread has an origin", () => {
+    mountBotsList([
+      bot("botA", 900),
+      startedThread("th-later", "botA", 700, 700),
+      startedThread("th-earlier", "botA", 600, 600),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(rows.map((row) => row.getAttribute("data-sidebar-node-id"))).toEqual(
+      ["th-later", "th-earlier"],
+    );
+    for (const row of rows) {
+      expect(threadPlace(row).getAttribute("style")).toBeNull();
+      expect(threadPlace(row).classList.contains("ps-(--thread-indent)")).toBe(
+        false,
+      );
+      expect(
+        threadElbow(row).classList.contains("pointer-coarse:before:-top-6"),
+      ).toBe(false);
+    }
   });
 });
 

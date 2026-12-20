@@ -125,7 +125,6 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotTab } from "./task-panel-open";
 import {
-  flatThreadRows,
   threadDisplayRows,
   type ThreadDisplayRow,
   type ThreadLine,
@@ -332,8 +331,10 @@ function TaskBotsList(
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
   });
-  // The phone's drawer lists every thread directly under its bot.
-  const levels = useTaskPanelDrawerClose() !== null ? 1 : DESKTOP_THREAD_LEVELS;
+  const levels =
+    useTaskPanelDrawerClose() === null
+      ? DESKTOP_THREAD_LEVELS
+      : DRAWER_THREAD_LEVELS;
   const live = liveBotSection({
     epicId,
     tabId,
@@ -375,8 +376,7 @@ function TaskBotsList(
     () =>
       teammateBots.map((bot): BotRowBlock => {
         const shown = threadFilter === "all" ? bot.threads : [];
-        const threads =
-          levels > 1 ? teammateThreadRows(shown) : flatThreadRows(shown);
+        const threads = teammateThreadRows(shown);
         const inTree = threads.some((row) => row.depth > 1);
         return {
           rank: {
@@ -721,11 +721,9 @@ function pushArchivedThreads(
 /**
  * The task's bots, each with its threads under it: those the person started
  * under My threads, every one under All threads. Every bot is listed either
- * way, since its row is where a thread is started. With more than one of
- * `levels`, a thread is drawn under the thread it was started from while that
- * one is listed too (`threadDisplayRows`), indented at most `levels - 1`
- * levels; with one, every thread is directly under its bot, newest started
- * first.
+ * way, since its row is where a thread is started. A thread is drawn under the
+ * thread it was started from while that one is listed too
+ * (`threadDisplayRows`), indented at most `levels - 1` levels.
  */
 function liveBotSection(
   input: RowPlace & {
@@ -763,8 +761,7 @@ function liveBotSection(
         const shown = threads.map((thread) =>
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
-        const displayRows =
-          levels > 1 ? threadDisplayRows(threads) : flatThreadRows(threads);
+        const displayRows = threadDisplayRows(threads);
         const inTree = displayRows.some((row) => row.depth > 1);
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         rows.push({
@@ -856,6 +853,12 @@ function liveBotSection(
  * title keeps its room in a narrow column.
  */
 const DESKTOP_THREAD_LEVELS = 4;
+
+/**
+ * The same for the phone's drawer, whose column is narrower: a thread at level
+ * 3 or deeper keeps about 120px of title at 320px wide.
+ */
+const DRAWER_THREAD_LEVELS = 2;
 
 /**
  * `row` as a list drawing `levels` levels draws it. A deeper thread stays in
@@ -1953,24 +1956,24 @@ const THREAD_ROW_ELBOW_CLASS =
 const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
 
 /**
- * A later row's elbow in a bot with nested threads, on a touch-sized row: it
- * reaches up past the 1px gap to the middle of the 44px row above, as the
- * rails beside it do, so the lines that run past a branch stay unbroken.
+ * A later row's elbow in a bot with nested threads: it reaches up past the
+ * middle of the row above (28px, or 44px on a touch-sized row) onto the
+ * straight part of the line there, above the rounded corner where that line
+ * turns, as the rails beside it do, so the lines that run past a branch are
+ * painted unbroken.
  */
-const THREAD_TREE_TOUCH_REACH_CLASS =
-  "pointer-coarse:before:-top-6 pointer-coarse:before:h-[calc(50%+1.5rem)]";
+const THREAD_TREE_REACH_CLASS =
+  "before:-top-6 before:h-[calc(50%+1.5rem)] pointer-coarse:before:-top-8 pointer-coarse:before:h-[calc(50%+2rem)]";
 
 /**
  * A live thread row's elbow: the first under its parent starts at the parent's
- * row, a later one runs on from the row above, across a touch-sized row too
- * when the bot's threads are nested (`inTree`).
+ * row, a later one runs on from the row above, past that line's rounded
+ * corner when the bot's threads are nested (`inTree`).
  */
 function threadElbowClass(startsAtParent: boolean, inTree: boolean): string {
   return cn(
     THREAD_ROW_ELBOW_CLASS,
-    startsAtParent
-      ? THREAD_FIRST_CLASS
-      : inTree && THREAD_TREE_TOUCH_REACH_CLASS,
+    startsAtParent ? THREAD_FIRST_CLASS : inTree && THREAD_TREE_REACH_CLASS,
   );
 }
 
@@ -1982,12 +1985,13 @@ const THREAD_LEVEL_SPACING = 6.75;
 
 /**
  * An ancestor's line carried past a row to that ancestor's later sibling: the
- * upright of an elbow at the ancestor's level, without the turn, from the row
- * above's middle to this row's, a touch-sized row's too. On the row's wrapper,
- * below the `pt-px` every row after the first carries.
+ * upright of an elbow at the ancestor's level, without the turn, from above the
+ * rounded corner of the line it joins in the row above (as
+ * `THREAD_TREE_REACH_CLASS`) to this row's middle. On the row's wrapper, below
+ * the `pt-px` every row after the first carries.
  */
 const THREAD_RAIL_CLASS =
-  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1rem)] h-[calc(50%+1rem-0.5px)] pointer-coarse:top-[calc(1px-1.5rem)] pointer-coarse:h-[calc(50%+1.5rem-0.5px)] border-s-[1.5px] border-border";
+  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1.5rem)] h-[calc(50%+1.5rem-0.5px)] pointer-coarse:top-[calc(1px-2rem)] pointer-coarse:h-[calc(50%+2rem-0.5px)] border-s-[1.5px] border-border";
 
 /** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =
