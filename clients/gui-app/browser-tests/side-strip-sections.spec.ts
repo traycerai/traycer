@@ -271,7 +271,7 @@ test.describe("the phone strip's open tabs", () => {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
     }
     for (const id of ["react", "launch", "release"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "600");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
     }
   });
 
@@ -445,7 +445,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
     }
     for (const id of ["react", "launch", "release"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "600");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
     }
   });
 
@@ -670,7 +670,7 @@ test("bolds task names with unread replies in the desktop list", async ({
 }) => {
   await openStrip(page);
   const title = (name: string) => page.getByText(name, { exact: true });
-  await expect(title("Release checklist")).toHaveCSS("font-weight", "600");
+  await expect(title("Release checklist")).toHaveCSS("font-weight", "700");
   for (const name of [
     "Migration dry run",
     "Onboarding copy",

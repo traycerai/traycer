@@ -1463,18 +1463,13 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     type: "object",
     properties: {
       kind: { type: "string", const: "task_move_ended" },
-      moveId: {
-        type: "string",
-        format: "uuid",
-        pattern:
-          "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      },
       to: { type: "string", enum: ["personal", "team"] },
       endReason: {
         type: "string",
         enum: ["moved", "cancelled", "declined", "expired", "auto-cancelled"],
       },
+      readerLostAccess: { type: "boolean" },
     },
-    required: ["kind", "moveId", "to", "endReason"],
+    required: ["kind", "to", "endReason", "readerLostAccess"],
   },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

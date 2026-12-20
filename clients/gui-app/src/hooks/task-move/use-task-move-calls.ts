@@ -22,7 +22,6 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { taskMoveFreezes } from "@/lib/task-move/task-move-progress";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useHostBinding } from "@/lib/host";
 import {
   taskMoveMutationKeys,
@@ -36,17 +35,18 @@ import {
 /** How often an open move dialog reads the move again. */
 const TASK_MOVE_POLL_MS = 2_000;
 
-/** A route answer the app could not use: no answer, a signed-out session or an unreadable body. */
-class TaskMoveUnavailableError extends Error {
-  constructor() {
-    super("The move could not be read");
-    this.name = "TaskMoveUnavailableError";
-  }
-}
+const UNAVAILABLE = "The move could not be read";
 
-/** A read answers the move, or the server's refusal (`FEATURE_OFF` among them). */
+/**
+ * A read answers the move and whether starting one is allowed, or the
+ * server's refusal.
+ */
 export type TaskMoveRead =
-  | { readonly kind: "move"; readonly move: TaskMove | null }
+  | {
+      readonly kind: "move";
+      readonly move: TaskMove | null;
+      readonly startsAllowed: boolean;
+    }
   | { readonly kind: "refused"; readonly code: TaskMoveRefusalCode };
 
 export type TaskMovePreviewRead =
@@ -57,12 +57,10 @@ export type TaskMovePreviewRead =
 async function sendTaskMove(
   auth: AuthService | null,
   call: TaskMoveCall,
-): Promise<Exclude<TaskMoveResult, { kind: "unauthorized" | "unavailable" }>> {
-  if (auth === null) throw new TaskMoveUnavailableError();
+): Promise<Exclude<TaskMoveResult, { kind: "unavailable" }>> {
+  if (auth === null) throw new Error(UNAVAILABLE);
   const result = await auth.taskMove(call);
-  if (result.kind === "unauthorized" || result.kind === "unavailable") {
-    throw new TaskMoveUnavailableError();
-  }
+  if (result.kind === "unavailable") throw new Error(UNAVAILABLE);
   return result;
 }
 
@@ -93,23 +91,13 @@ export function useTaskMoveQuery(
   poll: boolean | "while-moving",
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
-  // Once the server said moving is off, no idle task asks again this session;
-  // a task whose move is still running is followed to its end.
-  const featureOff = useTaskMoveDialogStore((state) => state.featureOff);
   return useQuery(
     // `auth` is the session of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<TaskMoveRead>({
       queryKey: taskMoveQueryKeys.move(session.viewerId, taskId ?? ""),
       meta: signInReadMeta(session.viewerId, null),
-      enabled: (query) =>
-        session.ready &&
-        taskId !== null &&
-        taskId.length > 0 &&
-        (!featureOff ||
-          (query.state.data?.kind === "move" &&
-            query.state.data.move !== null &&
-            taskMoveFreezes(query.state.data.move))),
+      enabled: session.ready && taskId !== null && taskId.length > 0,
       retry: false,
       staleTime: poll === true ? 0 : 30_000,
       refetchInterval: (query) =>
@@ -121,34 +109,30 @@ export function useTaskMoveQuery(
           : false,
       refetchIntervalInBackground: false,
       queryFn: async () => {
-        if (taskId === null) throw new TaskMoveUnavailableError();
+        if (taskId === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "get",
           body: { taskId },
         });
-        if (result.kind === "refused" && result.code === "FEATURE_OFF") {
-          useTaskMoveDialogStore.getState().setFeatureOff();
-        }
         if (result.kind === "move" || result.kind === "refused") return result;
-        throw new TaskMoveUnavailableError();
+        throw new Error(UNAVAILABLE);
       },
     }),
   );
 }
 
 /**
- * Whether the task offers a move now: the server answered (its switch is on)
- * and no move of the task is under way. `null` while that is not known yet,
+ * Whether the task offers a move now: the server allows starting one and no
+ * move of the task is under way. `null` while that is not known yet,
  * so an entry point can stand disabled rather than appear late; a `null`
  * task id asks nothing and answers no.
  */
 export function useTaskMoveAvailable(taskId: string | null): boolean | null {
   const query = useTaskMoveQuery(taskId, false);
-  const featureOff = useTaskMoveDialogStore((state) => state.featureOff);
-  if (taskId === null || featureOff || query.isError) return false;
+  if (taskId === null || query.isError) return false;
   const read = query.data;
   if (read === undefined) return null;
-  if (read.kind !== "move") return false;
+  if (read.kind !== "move" || !read.startsAllowed) return false;
   const state = read.move?.state ?? null;
   return state === null || state === "done" || state === "cancelled";
 }
@@ -170,7 +154,7 @@ export function useTaskMovePreviewQuery(
       staleTime: 0,
       placeholderData: keepPreviousData,
       queryFn: async () => {
-        if (plan === null) throw new TaskMoveUnavailableError();
+        if (plan === null) throw new Error(UNAVAILABLE);
         const result = await sendTaskMove(session.auth, {
           op: "preview",
           body: { taskId, plan },
@@ -178,7 +162,7 @@ export function useTaskMovePreviewQuery(
         if (result.kind === "preview" || result.kind === "refused") {
           return result;
         }
-        throw new TaskMoveUnavailableError();
+        throw new Error(UNAVAILABLE);
       },
     }),
   );
@@ -227,7 +211,7 @@ export function useTaskMoveSendMutation(
     mutationFn: async (call) => {
       const result = await sendTaskMove(session.auth, call);
       if (result.kind === "move" || result.kind === "refused") return result;
-      throw new TaskMoveUnavailableError();
+      throw new Error(UNAVAILABLE);
     },
     onSuccess: (answer, call) => onAnswer?.(answer, call),
     onSettled: (_answer, _error, call) =>

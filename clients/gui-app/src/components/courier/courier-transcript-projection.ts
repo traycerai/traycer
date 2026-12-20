@@ -3,6 +3,7 @@ import {
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -99,6 +100,10 @@ export interface CourierTranscriptInput {
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
  *   settled card;
+ * - stamped setup proposals and created sandbox cards, including those
+ *   lifted from subagents, with the live cards' original identities;
+ * - connector and trigger proposals, including settled ones and those under
+ *   a subagent, as requests at their original position;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -870,7 +875,14 @@ function projectToolSegment(
   exchangePeers: CourierExchangePeers,
 ): ReadonlyArray<MessageSegment> {
   // A question the agent raised for the person, open or settled: its own card.
-  if (segment.request !== undefined) return [segment];
+  if (segment.request !== undefined) {
+    // A setup stamp would win in AssistantSegment, even though the reduced
+    // transcript keeps only the request. Leave the original full row intact.
+    if (segment.sandboxSetupProposal === undefined) return [segment];
+    const request = { ...segment };
+    delete request.sandboxSetupProposal;
+    return [request];
+  }
   const receiver = agentReceiverOf(segment);
   if (receiver !== null) {
     // A message to a bot or a thread that went out or is known not to have
@@ -927,7 +939,28 @@ function projectToolSegment(
   if (segment.skillChange !== undefined) {
     return [timed(skillLine(segment, segment.skillChange), segment.startedAt)];
   }
-  return segment.artifact === null ? [] : [timed(segment, segment.startedAt)];
+  return projectToolCard(segment, false);
+}
+
+function projectToolCard(
+  segment: ToolSegment,
+  nested: boolean,
+): ReadonlyArray<ToolSegment> {
+  const unclaimed =
+    segment.request === undefined && segment.agentMessageSend === null;
+  if (
+    unclaimed &&
+    (segment.triggerProposal !== undefined ||
+      segment.connectorProposal !== undefined)
+  ) {
+    return [timed(segment, segment.startedAt)];
+  }
+  if (
+    segment.artifact === null &&
+    (!unclaimed || focusedSandboxCard(segment) === null)
+  )
+    return [];
+  return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
 /** A copy of a skill card's segment, marked to draw as a line. */
@@ -940,10 +973,10 @@ function skillLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * a send to the person, an artifact call and a skill card by the call's own
- * start, a documents line by its first change, and the person's file-edit
- * decision by its event. A segment the data
- * gives no time is absent, and its turn's other times stand around it.
+ * sends, artifacts, proposals, sandbox and skill cards by the call's start, a
+ * documents line by its first change, and the person's file-edit decision by
+ * its event. A segment without a time is absent, and its turn's other times
+ * stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1086,9 +1119,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * The artifact-stamped calls, the skill cards and the clean sends to the
- * person a subagent made, at any depth, in block order, each send as the text
- * the person reads.
+ * A subagent's artifact calls, proposals, sandbox cards, skill cards and
+ * clean sends to the person, at any depth, in block order, each send as
+ * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1109,7 +1142,7 @@ function nestedKeptCalls(
     if (child.skillChange !== undefined) {
       return [skillLine(child, child.skillChange)];
     }
-    return child.artifact === null ? [] : [child];
+    return projectToolCard(child, true);
   });
 }
 

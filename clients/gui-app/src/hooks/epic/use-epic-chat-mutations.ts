@@ -960,8 +960,7 @@ function useEpicArchiveChatMutation(
   const sessionClient = useEpicSessionHostClient();
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  // An imperative post-write read: the viewer's cloud replica can lag the
-  // owner's response. Reuse the record revision instead of inventing an overlay.
+  // A post-write read of the archive bit the owner actually committed.
   const readOwnerRecords = useHostMutation<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -1066,19 +1065,17 @@ function useEpicArchiveChatMutation(
               row.origin === "own",
           );
           if (record === undefined) return;
-          currentHandle.store.getState().applyConfirmedChatMutation({
-            kind: "upsert",
-            record:
-              currentHandle.hostId === ownerHostId
-                ? record
-                : {
-                    ...record,
-                    origin: "foreign",
-                    archivedAt: null,
-                    docResident: false,
-                    pendingMove: false,
-                  },
-          });
+          if (currentHandle.hostId === ownerHostId) {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "upsert",
+              record,
+            });
+          } else {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "remote-archive",
+              record,
+            });
+          }
         } catch (error) {
           // The write succeeded; only its immediate display refresh failed.
           toastFromHostError(

@@ -1,6 +1,7 @@
 package com.traycer.app;
 
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import androidx.browser.customtabs.CustomTabsIntent;
@@ -35,6 +36,23 @@ public class AuthSessionPlugin extends Plugin {
     private static final float INITIAL_HEIGHT_FRACTION = 0.85f;
     /** Request code for the tab's (unused) activity result; no Capacitor plugin claims it. */
     static final int SIGN_IN_TAB_REQUEST_CODE = 0x5A17;
+
+    @PluginMethod
+    public void hasReturnScheme(PluginCall call) {
+        String scheme = call.getString("scheme");
+        JSObject result = new JSObject();
+        boolean registered = false;
+        if ("traycer".equals(scheme) || "traycer-staging".equals(scheme)) {
+            // An unrestricted lookup can find the other lane on the same phone.
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(scheme + "://connector/return"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(getContext().getPackageName());
+            ComponentName target = intent.resolveActivity(getContext().getPackageManager());
+            registered = new ComponentName(getContext(), MainActivity.class).equals(target);
+        }
+        result.put("registered", registered);
+        call.resolve(result);
+    }
 
     @PluginMethod
     public void open(PluginCall call) {

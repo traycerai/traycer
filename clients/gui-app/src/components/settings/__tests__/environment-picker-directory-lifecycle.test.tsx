@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -17,7 +17,8 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -47,13 +48,23 @@ vi.mock("@/providers/use-runner-host", () => {
   return { useRunnerHost: () => runner, useRunnerHostOrNull: () => runner };
 });
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { useSyncExternalStore: subscribe } = await import("react");
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
-    useHostOptions: () =>
-      hostOptionsFixture({
-        hosts: [hostScopeOptionFixture({ hostId: "fixture-host" })],
-      }),
+    useHostOptions: () => {
+      const registryItem = subscribe(subscribeRegistry, () => item);
+      return hostOptionsFixture({
+        hosts: [
+          hostScopeOptionFixture({
+            hostId: "fixture-host",
+            name: "Example computer",
+            isLocalMachine: !personalCatalog,
+            item: registryItem,
+          }),
+        ],
+      });
+    },
   };
 });
 
@@ -185,6 +196,7 @@ function subscribeRegistry(listener: () => void): () => void {
 }
 
 function PickerFromRegistry() {
+  const [pageOpen, setPageOpen] = useState(false);
   const registryItem = useSyncExternalStore(subscribeRegistry, () => item);
   const host = hostScopeOptionFixture({
     hostId: HOST,
@@ -193,9 +205,34 @@ function PickerFromRegistry() {
     item: registryItem,
   });
   return (
-    <EnvironmentPicker
-      scope={hostScopeFixture({ hosts: [host], host, activeHostId: HOST })}
-    />
+    <>
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={hostScopeFixture({
+          hosts: [host],
+          host,
+          activeHostId: HOST,
+        })}
+        mode={{
+          kind: "modal",
+          activeSection: pageOpen ? "environments" : "providers",
+          onSelect: (section) => setPageOpen(section === "environments"),
+        }}
+        variant="rail"
+      />
+      {pageOpen ? (
+        <div data-testid="environments-page-open">
+          <button
+            type="button"
+            data-testid="close-environments-page"
+            onClick={() => setPageOpen(false)}
+          >
+            Close
+          </button>
+          <EnvironmentsPage />
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -258,11 +295,7 @@ function publish(next: HostListItem): void {
 }
 
 function open(): void {
-  fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-    button: 0,
-    ctrlKey: false,
-    pointerType: "mouse",
-  });
+  fireEvent.click(screen.getByTestId("environment-picker-trigger"));
 }
 
 it("shows a computer’s own settings after it is claimed back", async () => {
@@ -279,7 +312,7 @@ it("shows a computer’s own settings after it is claimed back", async () => {
   vi.spyOn(runtime.binding.directory, "list").mockResolvedValue([oldEntry]);
   await deliver();
   open();
-  expect(screen.queryByTestId(`environment-picker-local-${HOST}`)).toBeNull();
+  expect(screen.queryByTestId(`environments-row-local-${HOST}`)).toBeNull();
   answer = local;
   act(() => {
     item = { ...item, owner: PERSON };
@@ -288,7 +321,7 @@ it("shows a computer’s own settings after it is claimed back", async () => {
   });
   await deliver();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
 });
 
@@ -299,13 +332,13 @@ it("removes a computer’s own-settings row after it is given to a team", async 
   await deliver();
   open();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
   answer = team;
   publish({ ...item, owner: TEAM });
   await deliver();
   await waitFor(() =>
-    expect(screen.queryByTestId(`environment-picker-local-${HOST}`)).toBeNull(),
+    expect(screen.queryByTestId(`environments-row-local-${HOST}`)).toBeNull(),
   );
 });
 
@@ -329,7 +362,7 @@ it("retries an unanswered status on a changed directory entry", async () => {
   await deliver();
   open();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
 });
 
@@ -340,7 +373,7 @@ it("keeps the cached answer when only the registry last-seen time changes", asyn
   await deliver();
   open();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
   vi.useFakeTimers();
   publish({
@@ -351,11 +384,11 @@ it("keeps the cached answer when only the registry last-seen time changes", asyn
     await vi.advanceTimersByTimeAsync(10 * 60_000);
   });
   expect(requests).toHaveLength(0);
-  expect(screen.getByTestId(`environment-picker-local-${HOST}`)).toBeTruthy();
+  expect(screen.getByTestId(`environments-row-local-${HOST}`)).toBeTruthy();
   vi.useRealTimers();
 });
 
-it("refreshes a changed placement delivered by the cloud when the picker opens", async () => {
+it("refreshes a changed placement delivered by the cloud when the Environments page opens", async () => {
   item = { ...item, owner: PERSON };
   mount();
   await deliver();
@@ -384,16 +417,16 @@ it("refreshes a changed placement delivered by the cloud when the picker opens",
         ),
     ).toBe(true),
   );
-  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByTestId("close-environments-page"));
   await waitFor(() =>
-    expect(screen.queryByTestId("environment-picker-menu")).toBeNull(),
+    expect(screen.queryByTestId("environments-page-open")).toBeNull(),
   );
   membership = false;
   answer = local;
   open();
   await deliver();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
 });
 
@@ -435,6 +468,6 @@ it("refreshes a changed placement when a host-list answer is delivered while ope
   });
   await deliver();
   expect(
-    await screen.findByTestId(`environment-picker-local-${HOST}`),
+    await screen.findByTestId(`environments-row-local-${HOST}`),
   ).toBeTruthy();
 });

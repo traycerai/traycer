@@ -7,7 +7,11 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import type { DesktopZoomBridge } from "@/lib/windows/types";
+import type {
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
+  DesktopZoomBridge,
+} from "@/lib/windows/types";
 
 /**
  * Every shell each anchored section's panel is mounted in by the fixture
@@ -54,6 +58,41 @@ const DESKTOP_ZOOM: DesktopZoomBridge = {
   stepIn: () => Promise.resolve(110),
   stepOut: () => Promise.resolve(90),
   reset: () => Promise.resolve(100),
+  onChange: () => ({ dispose: () => undefined }),
+};
+
+const IDLE_DESKTOP_APP_SNAPSHOT: DesktopAppUpdateSnapshot = {
+  sequence: 0,
+  status: "idle",
+  currentVersion: "",
+  allowPrerelease: false,
+  latestVersion: null,
+  latestCompatibilityEpoch: null,
+  downloadProgress: null,
+  installBlockedReason: null,
+  installGuidance: null,
+  installInFlight: false,
+  errorMessage: null,
+  lastCheckedAt: null,
+  lastCheckIntent: null,
+};
+
+const DESKTOP_APP_UPDATES: DesktopAppUpdatesBridge = {
+  getSnapshot: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  checkForUpdates: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  setAllowPrerelease: () =>
+    Promise.resolve({
+      outcome: "unchanged",
+      snapshot: IDLE_DESKTOP_APP_SNAPSHOT,
+    }),
+  downloadUpdate: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  installUpdate: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  resolveCompatRecovery: () =>
+    Promise.resolve({
+      route: "manual",
+      rcCandidateVersion: null,
+      stagedVersion: null,
+    }),
   onChange: () => ({ dispose: () => undefined }),
 };
 
@@ -156,6 +195,15 @@ export const SETTINGS_SEARCH_FIXTURES = [
         context: {
           ...NO_BRIDGES,
           runnerHost: createFakeRunnerHost({ hostLifecycle: HOST_LIFECYCLE }),
+        },
+      },
+      {
+        name: "only the desktop app-updates bridge",
+        context: {
+          ...NO_BRIDGES,
+          runnerHost: Object.assign(createFakeRunnerHost({}), {
+            appUpdates: DESKTOP_APP_UPDATES,
+          }),
         },
       },
     ],

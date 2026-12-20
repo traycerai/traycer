@@ -18,6 +18,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -199,6 +202,9 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useAddHostDialogStore.getState().closeDialog();
     useProvidersFocusStore.getState().clearFocusHarnessId();
     useProvidersFocusStore.getState().clearFocusTab();
+    useOnePlanMoveStore.getState().close();
+    useMoveProgressDialogStore.getState().closeDialog();
+    useMoveSheetStore.getState().closeSheet();
   });
 
   it("clears every live Epic and chat session on sign-out", () => {
@@ -706,6 +712,76 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useAddHostDialogStore.getState().open).toBe(false);
     expect(useAddHostDialogStore.getState().knownHostIds).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "user-switch",
+      leave: (): void => {
+        resetAuth("signed-in", "bob@example.com", "user-bob");
+      },
+    },
+    { name: "sign-out", leave: signOut },
+  ])(
+    "closes the move review, the move sheet and the move's progress dialog on $name",
+    ({ leave }) => {
+      // Both name the outgoing account's computer and move: left standing,
+      // the next account reads "Moving Studio to Acme", possibly Done.
+      useOnePlanMoveStore.getState().open({
+        hostId: "host-alice",
+        from: "personal",
+        to: { kind: "team", teamId: "team-acme" },
+      });
+      useMoveProgressDialogStore.getState().openDialog({
+        hostId: "host-alice",
+        hostName: "Studio",
+        planId: "plan-alice",
+        commitGeneration: 4,
+        destinationLabel: "Acme",
+        destinationKind: "team",
+      });
+
+      useMoveSheetStore
+        .getState()
+        .openSheet({ hostId: "host-alice", hostName: "Studio" });
+
+      render(
+        <EpicSessionLifecycleBridge>
+          <div />
+        </EpicSessionLifecycleBridge>,
+      );
+
+      act(leave);
+
+      expect(useMoveSheetStore.getState().target).toBeNull();
+      expect(useOnePlanMoveStore.getState().request).toBeNull();
+      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    },
+  );
+
+  it("leaves the move dialogs open when the identity has not changed", () => {
+    useOnePlanMoveStore.getState().open({
+      hostId: "host-alice",
+      from: "personal",
+      to: null,
+    });
+    useMoveProgressDialogStore.getState().openDialog({
+      hostId: "host-alice",
+      hostName: "Studio",
+    });
+
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    act(() => {
+      resetAuth("signed-in", "alice@example.com", "user-alice");
+    });
+
+    expect(useOnePlanMoveStore.getState().request).not.toBeNull();
+    expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
   });
 
   it("closes the Add-host dialog on sign-out", () => {

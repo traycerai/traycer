@@ -1456,6 +1456,7 @@ describe("ProviderCliCandidatesSection: version menu capability gate", () => {
       managedVersions,
       refusedVersions: [],
       runningMacos: null,
+      environmentPin: null,
     });
   });
 });

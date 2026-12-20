@@ -77,6 +77,7 @@ export function useBrowserCatalogActions(epicId: string) {
         owner: { hostId, identityKey: target.identityKey },
         runtime: {
           browserView: jarBridgeForHost(runner.browserView, target.entry),
+          deployment: runner,
           userId: target.userId,
           localHostId,
           presentation: null,
@@ -85,7 +86,7 @@ export function useBrowserCatalogActions(epicId: string) {
         },
       };
     },
-    [findOwner, localHostId, navigateNested, openTransport, runner.browserView],
+    [findOwner, localHostId, navigateNested, openTransport, runner],
   );
   const closeTab = useCallback(
     async (identity: BrowserCatalogIdentity, tabId: string) => {

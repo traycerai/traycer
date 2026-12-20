@@ -15,6 +15,35 @@ import {
 
 const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 
+const MOVE = {
+  moveId: MOVE_ID,
+  from: { kind: "personal", userId: "user-1" },
+  to: { kind: "team", environmentId: "env-1" },
+  targetHostId: "host-2",
+  state: "preparing",
+  endReason: null,
+  chats: [],
+  folders: [],
+  requestedByUserId: null,
+  expiresAt: null,
+  pausedThreads: [],
+};
+
+const PREVIEW = {
+  refusals: [],
+  losesAccess: [],
+  blockingChats: [],
+  stayingChats: 0,
+  attachmentBytes: 0,
+  repos: [],
+  foldersNotBrought: [],
+  reposNeededOnTarget: [],
+};
+
+function answer(move: object) {
+  return { move, startsAllowed: true };
+}
+
 describe("task move host methods", () => {
   it.each([
     ["epic.move.sourceFacts", epicMoveSourceFactsV10],
@@ -122,15 +151,6 @@ describe("task move cloud routes", () => {
   });
 
   it("names each folder of a move by its workspace, repo and branch, and refuses one without them", () => {
-    const move = {
-      moveId: MOVE_ID,
-      from: { kind: "personal", userId: "user-1" },
-      to: { kind: "team", environmentId: "env-1" },
-      targetHostId: "host-2",
-      state: "preparing",
-      endReason: null,
-      chats: [],
-    };
     const folder = {
       sourceHostId: "host-1",
       folderPath: "/worktrees/web/fix-login",
@@ -140,13 +160,13 @@ describe("task move cloud routes", () => {
       state: "pending",
     };
     expect(
-      taskMoveResponseSchema.parse({ move: { ...move, folders: [folder] } })
-        .move?.folders,
+      taskMoveResponseSchema.parse(answer({ ...MOVE, folders: [folder] })).move
+        ?.folders,
     ).toEqual([folder]);
     expect(
-      taskMoveResponseSchema.safeParse({
-        move: {
-          ...move,
+      taskMoveResponseSchema.safeParse(
+        answer({
+          ...MOVE,
           folders: [
             {
               sourceHostId: "host-1",
@@ -154,50 +174,32 @@ describe("task move cloud routes", () => {
               state: "pending",
             },
           ],
-        },
-      }).success,
+        }),
+      ).success,
     ).toBe(false);
   });
 
   it("reads a state and an end reason a newer server added as unknown", () => {
-    const answer = taskMoveResponseSchema.parse({
-      move: {
-        moveId: MOVE_ID,
-        from: { kind: "personal", userId: "user-1" },
-        to: { kind: "team", environmentId: "env-1" },
-        targetHostId: "host-2",
-        state: "paused",
-        endReason: "superseded",
-        chats: [],
-        folders: [],
-      },
-    });
-    expect(answer.move?.state).toBe("unknown");
-    expect(answer.move?.endReason).toBe("unknown");
+    const read = taskMoveResponseSchema.parse(
+      answer({ ...MOVE, state: "paused", endReason: "superseded" }),
+    );
+    expect(read.move?.state).toBe("unknown");
+    expect(read.move?.endReason).toBe("unknown");
   });
 
   it("reads a place and a lost access a newer server added as unknown", () => {
-    const answer = taskMoveResponseSchema.parse({
-      move: {
-        moveId: MOVE_ID,
+    const read = taskMoveResponseSchema.parse(
+      answer({
+        ...MOVE,
         from: { kind: "organization", organizationId: "org-1" },
         to: { kind: "personal", userId: "user-2" },
-        targetHostId: null,
-        state: "requested",
-        endReason: null,
-        chats: [],
-        folders: [],
-      },
-    });
-    expect(answer.move?.from).toEqual({ kind: "unknown" });
-    expect(answer.move?.to).toEqual({ kind: "personal", userId: "user-2" });
+      }),
+    );
+    expect(read.move?.from).toEqual({ kind: "unknown" });
+    expect(read.move?.to).toEqual({ kind: "personal", userId: "user-2" });
     const preview = taskMovePreviewResponseSchema.parse({
-      refusals: [],
+      ...PREVIEW,
       losesAccess: [{ kind: "link" }, { kind: "guest", guestId: "g-1" }],
-      blockingChats: [],
-      stayingChats: 0,
-      attachmentBytes: 0,
-      repos: [],
     });
     expect(preview.losesAccess).toEqual([
       { kind: "link" },
@@ -205,42 +207,25 @@ describe("task move cloud routes", () => {
     ]);
   });
 
-  it("carries who asked and when a request lapses, and reads an older answer without them", () => {
+  it("carries who asked and when a request lapses, and refuses an answer that leaves them out", () => {
     const request = {
-      moveId: MOVE_ID,
-      from: { kind: "team", environmentId: "env-1" },
-      to: { kind: "personal", userId: "user-2" },
-      targetHostId: null,
+      ...MOVE,
       state: "requested",
-      endReason: null,
-      chats: [],
-      folders: [],
+      requestedByUserId: "user-1",
+      expiresAt: 1_767_225_600_000,
     };
-    const answer = taskMoveResponseSchema.parse({
-      move: {
-        ...request,
-        requestedByUserId: "user-1",
-        expiresAt: 1_767_225_600_000,
-      },
-    });
-    expect(answer.move?.requestedByUserId).toBe("user-1");
-    expect(answer.move?.expiresAt).toBe(1_767_225_600_000);
-    const older = taskMoveResponseSchema.parse({ move: request });
-    expect(older.move?.requestedByUserId).toBeUndefined();
-    expect(older.move?.expiresAt).toBeUndefined();
+    const read = taskMoveResponseSchema.parse(answer(request));
+    expect(read.move?.requestedByUserId).toBe("user-1");
+    expect(read.move?.expiresAt).toBe(1_767_225_600_000);
+    const { expiresAt: _expiresAt, ...withoutExpiry } = request;
+    expect(
+      taskMoveResponseSchema.safeParse(answer(withoutExpiry)).success,
+    ).toBe(false);
   });
 
-  it("reads the folders a move does not bring and the repos a person's computer needs, and an older preview without them", () => {
-    const base = {
-      refusals: [],
-      losesAccess: [],
-      blockingChats: [],
-      stayingChats: 0,
-      attachmentBytes: 0,
-      repos: [],
-    };
+  it("reads the folders a move does not bring and the repos a person's computer needs", () => {
     const preview = taskMovePreviewResponseSchema.parse({
-      ...base,
+      ...PREVIEW,
       foldersNotBrought: [
         {
           sourceHostId: "host-1",
@@ -256,7 +241,7 @@ describe("task move cloud routes", () => {
       ],
       reposNeededOnTarget: [{ owner: "acme", repo: "web" }],
     });
-    expect(preview.foldersNotBrought?.map((folder) => folder.reason)).toEqual([
+    expect(preview.foldersNotBrought.map((folder) => folder.reason)).toEqual([
       "no-remote-to-person",
       "no-common-owner",
       "unknown",
@@ -264,60 +249,54 @@ describe("task move cloud routes", () => {
     expect(preview.reposNeededOnTarget).toEqual([
       { owner: "acme", repo: "web" },
     ]);
-    const older = taskMovePreviewResponseSchema.parse(base);
-    expect(older.foldersNotBrought).toBeUndefined();
-    expect(older.reposNeededOnTarget).toBeUndefined();
   });
 
-  it("names the agents whose connector thread a move paused, and reads an older answer without them", () => {
-    const done = {
-      moveId: MOVE_ID,
-      from: { kind: "personal", userId: "user-1" },
-      to: { kind: "team", environmentId: "env-1" },
-      targetHostId: "host-2",
-      state: "done",
-      endReason: "moved",
-      chats: [],
-      folders: [],
-    };
-    const answer = taskMoveResponseSchema.parse({
-      move: {
-        ...done,
+  it("names the agents whose connector thread a move paused", () => {
+    const read = taskMoveResponseSchema.parse(
+      answer({
+        ...MOVE,
+        state: "done",
+        endReason: "moved",
         pausedThreads: [
           { chatId: "chat-1", provider: "slack" },
           { chatId: "chat-2", provider: "jira" },
           { chatId: "chat-3", provider: "linear" },
         ],
-      },
-    });
-    expect(answer.move?.pausedThreads).toEqual([
+      }),
+    );
+    expect(read.move?.pausedThreads).toEqual([
       { chatId: "chat-1", provider: "slack" },
       { chatId: "chat-2", provider: "jira" },
       { chatId: "chat-3", provider: "unknown" },
     ]);
+  });
+
+  it("answers whether starting is allowed beside the move, and refuses an answer without it", () => {
     expect(
-      taskMoveResponseSchema.parse({ move: done }).move?.pausedThreads,
-    ).toBeUndefined();
+      taskMoveResponseSchema.parse({ move: null, startsAllowed: false }),
+    ).toEqual({ move: null, startsAllowed: false });
+    expect(taskMoveResponseSchema.safeParse({ move: null }).success).toBe(
+      false,
+    );
   });
 
   it("reads the newer blocking reasons and refusal as themselves, and a retired reason as unknown", () => {
     const preview = taskMovePreviewResponseSchema.parse({
+      ...PREVIEW,
       refusals: ["CHAT_NOT_MOVABLE", "TOO_MANY_CHATS"],
-      losesAccess: [],
       blockingChats: [
         { chatId: "chat-1", reason: "kept-copy-on-target" },
         { chatId: "chat-2", reason: "no-synced-copy" },
         { chatId: "chat-3", reason: "owner-clash" },
+        { chatId: "chat-4", reason: "on-target-computer" },
       ],
-      stayingChats: 0,
-      attachmentBytes: 0,
-      repos: [],
     });
     expect(preview.refusals).toEqual(["CHAT_NOT_MOVABLE", "TOO_MANY_CHATS"]);
     expect(preview.blockingChats).toEqual([
       { chatId: "chat-1", reason: "unknown" },
       { chatId: "chat-2", reason: "no-synced-copy" },
       { chatId: "chat-3", reason: "owner-clash" },
+      { chatId: "chat-4", reason: "on-target-computer" },
     ]);
   });
 });

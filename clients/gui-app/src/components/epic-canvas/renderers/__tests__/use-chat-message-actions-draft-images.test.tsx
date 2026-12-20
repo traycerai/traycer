@@ -228,7 +228,7 @@ function baseInput(
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
-    chatParentId: null,
+    forkParent: { kind: "known", parentId: null },
     messages: [],
     events: [],
     transcriptWindow: null,

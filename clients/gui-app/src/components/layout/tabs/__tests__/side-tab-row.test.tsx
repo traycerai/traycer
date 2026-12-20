@@ -271,13 +271,17 @@ describe("SideTabRow expanded paint", () => {
   it("bolds an unread title and adds its screen reader word", () => {
     const row = renderRow({ unread: true });
     const title = byTestId(row, "side-tab-title");
-    expect(title.classList.contains("font-semibold")).toBe(true);
+    expect(title.classList.contains("font-bold")).toBe(true);
+    expect(title.classList.contains("font-semibold")).toBe(false);
     expect(title.textContent).toContain(", unread");
     expect(title.querySelector(".sr-only")?.textContent).toBe(", unread");
   });
 
   it("fades a string title and keeps a rename input as given", () => {
     const row = renderRow({});
+    const title = byTestId(row, "side-tab-title");
+    expect(title.classList.contains("font-bold")).toBe(false);
+    expect(title.classList.contains("font-semibold")).toBe(false);
     expect(row.querySelector(".header-tab-title-text")?.textContent).toBe(
       "Fix login",
     );

@@ -239,7 +239,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
-    taskMove: () => Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -291,6 +291,9 @@ function createBaseRunnerHost(): IRunnerHost {
     openFullDiskAccessSettings: () => Promise.resolve(),
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
+    connectorReturnScheme: null,
+    connectorReturnStore: null,
+    onConnectorReturn: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),

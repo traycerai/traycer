@@ -286,7 +286,7 @@ function LiveDockChips(): ReactNode {
     regionId: "sandboxes",
     instanceId: SAMPLE_TILE_ID,
   });
-  // Five dock members, and the count is load-bearing rather than
+  // Six dock members, and the count is load-bearing rather than
   // incidental: a `refs` table that misses a `SAMPLE_DOCK` chip hands it an
   // `undefined` hotspot - so it draws a chip that registers no region, and the
   // coverage claim below reports it as a region with no live leaf anywhere.

@@ -6,7 +6,7 @@ import {
   GitBranch,
   X,
 } from "lucide-react";
-import { useContext, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   WorktreeBindingOwnerKind,
   WorktreeFolderIntent,
@@ -38,7 +38,6 @@ import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import { isVisibleRawTerminalSession } from "@/lib/terminals/terminal-session-filters";
 import { cn } from "@/lib/utils";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { LiveElapsed } from "./segment-elapsed";
 
 /**
@@ -408,7 +407,6 @@ interface SharedHandlers {
 function WorkspaceSetupDetail(
   props: SharedHandlers & { readonly entry: SetupCardWorkspace },
 ) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const {
     entry,
     focusTerminal,
@@ -425,9 +423,7 @@ function WorkspaceSetupDetail(
   const setupActive = !provisionFailed && entry.state !== "creating" && active;
   const liveness = livenessFor(entry.terminalSessionId);
   const retry =
-    !readOnly &&
-    (entry.state === "failed" || entry.state === "cancelled") &&
-    tabReady ? (
+    (entry.state === "failed" || entry.state === "cancelled") && tabReady ? (
       <RetryButton
         pending={retryPending}
         blocked={retryBlocked}
@@ -436,7 +432,7 @@ function WorkspaceSetupDetail(
       />
     ) : null;
   const reportIssue =
-    !readOnly && entry.state === "failed" ? (
+    entry.state === "failed" ? (
       <ReportIssueAction
         context={createReportIssueContext({
           title: provisionFailed

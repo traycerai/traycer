@@ -88,6 +88,7 @@ afterEach(cleanup);
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: () => undefined,
   onCancel: () => undefined,
+  onWaitCancelled: null,
   onChooseAnotherHost: null,
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: () => undefined,
@@ -110,6 +111,7 @@ const FACTS: SandboxSetupLineFacts = {
   sandboxStoppable: false,
   sandboxResting: false,
   sandboxWakeRefusalMessage: null,
+  terminalOnly: false,
 };
 
 function RenderedSetupLine(props: { readonly surfaceKey: string }) {
@@ -165,7 +167,9 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
         }),
         lists: [
           listOf(queuedSummary),
-          listOf(row({ state: "awake", guestConfigured: true })),
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
         ],
       },
       true,

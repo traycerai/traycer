@@ -1,10 +1,9 @@
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { displayTitle } from "@/lib/display-title";
-import { moveFolderName } from "@/lib/task-move/task-move-overview";
+import { listWords, moveFolderName } from "@/lib/task-move/task-move-overview";
 import type {
   TaskMove,
   TaskMovePlace,
-  TaskMovePlan,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 
 /**
@@ -34,7 +33,7 @@ export function taskMoveFreezes(move: TaskMove | null): boolean {
 }
 
 /** Who is looking, as far as cancelling goes. */
-export interface TaskMoveViewer {
+interface TaskMoveViewer {
   readonly userId: string;
   /** Team environments the viewer is an Admin of. */
   readonly adminOfEnvironmentIds: ReadonlySet<string>;
@@ -46,10 +45,7 @@ export interface TaskMoveViewer {
  * is moved by its owner only, so the owner is the one who started it; a
  * team's task moving to a member was started by that member's accept.
  */
-export function canCancelTaskMove(
-  move: TaskMove,
-  viewer: TaskMoveViewer,
-): boolean {
+function canCancelTaskMove(move: TaskMove, viewer: TaskMoveViewer): boolean {
   if (move.state !== "preparing") return false;
   return startedByViewer(move.from, viewer) || acceptedByViewer(move, viewer);
 }
@@ -102,13 +98,13 @@ export interface TaskMoveSurroundings {
   readonly names: ReadonlyMap<string, string>;
   readonly viewer: TaskMoveViewer;
   /**
-   * The plan this window started the move with, `null` elsewhere: it names
-   * each folder's repo and whether unpushed work comes along.
+   * Whether the move this window started brings unpushed work, `null` for a
+   * move started elsewhere.
    */
-  readonly plan: TaskMovePlan | null;
+  readonly bringUnpushedWork: boolean | null;
 }
 
-export interface TaskMoveAgentRow {
+interface TaskMoveAgentRow {
   readonly chatId: string;
   readonly title: string;
   readonly status: string;
@@ -146,13 +142,8 @@ export interface TaskMoveMovingModel {
   readonly finishing: boolean;
 }
 
-function listWords(words: ReadonlyArray<string>): string {
-  if (words.length <= 1) return words.join("");
-  return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
-}
-
 /** The word for one agent's place in the move. */
-export function taskMoveAgentStatus(
+function taskMoveAgentStatus(
   move: TaskMove,
   chat: TaskMove["chats"][number],
   surroundings: TaskMoveSurroundings,
@@ -192,10 +183,10 @@ function arrived(chat: TaskMove["chats"][number]): boolean {
 /** "Setting up web and bringing your unpushed work". */
 function prepSub(
   folders: TaskMove["folders"],
-  plan: TaskMovePlan | null,
+  bringUnpushedWork: boolean | null,
 ): string {
   const names = listWords(folders.map(moveFolderName));
-  return plan?.bringUnpushedWork === true
+  return bringUnpushedWork === true
     ? `Setting up ${names} and bringing your unpushed work`
     : `Setting up ${names}`;
 }
@@ -278,7 +269,7 @@ export function buildTaskMoveMovingModel(
         ? null
         : {
             title: `Getting ${targetName} ready`,
-            sub: prepSub(brought, surroundings.plan),
+            sub: prepSub(brought, surroundings.bringUnpushedWork),
             working: prepWorking,
             status: !undoing && ready.length === brought.length ? "Ready" : "",
           },
@@ -311,7 +302,12 @@ export function taskMoveRequestLine(
     };
   }
   return {
-    line: `Waiting for ${recipientName(move, surroundings)} to accept. ${expiresWords(move.expiresAt ?? null)}`,
+    line: [
+      `Waiting for ${recipientName(move, surroundings)} to accept.`,
+      expiresWords(move.expiresAt),
+    ]
+      .filter((part) => part !== null)
+      .join(" "),
     action: canCancelTaskMoveRequest(move, surroundings.viewer)
       ? "cancel"
       : null,
@@ -413,7 +409,7 @@ function pausedLines(
   surroundings: TaskMoveSurroundings,
 ): ReadonlyArray<string> {
   const byProvider = new Map<string, string[]>();
-  for (const thread of move.pausedThreads ?? []) {
+  for (const thread of move.pausedThreads) {
     const title = surroundings.agentTitles.get(thread.chatId);
     if (title === undefined) continue;
     byProvider.set(thread.provider, [
@@ -471,9 +467,9 @@ export function buildTaskMoveFinalModel(
   };
 }
 
-/** When a request lapses: its date, or how long requests last. */
-function expiresWords(expiresAt: number | null): string {
-  if (expiresAt === null) return "Requests expire after 7 days.";
+/** When a request lapses; `null` for a move that is not a request. */
+function expiresWords(expiresAt: number | null): string | null {
+  if (expiresAt === null) return null;
   // Today's date formats as the time alone.
   const today =
     new Date(expiresAt).toDateString() === new Date().toDateString();
@@ -491,14 +487,12 @@ export function taskMoveEndedLine(move: TaskMove, toName: string): string {
       return `${toName} declined the move. Nothing changed.`;
     case "expired":
       return "The move request expired. Nothing changed.";
-    case "moved":
-    case "unknown":
-    case null:
+    default:
       return "The move ended. Nothing changed.";
   }
 }
 
-/** What the member asked reads before choosing a computer (frame P3). */
+/** What the member asked reads before choosing a computer. */
 export interface TaskMoveAcceptModel {
   readonly title: string;
   readonly description: string;
@@ -517,16 +511,18 @@ export function buildTaskMoveAcceptModel(input: {
   readonly agentCount: number | null;
   /** The Admin who asked, by name; `null` when no name is known. */
   readonly askedBy: string | null;
-  /** When the request lapses; `null` from a server that does not say. */
+  /** When the request lapses. */
   readonly expiresAt: number | null;
 }): TaskMoveAcceptModel {
   const { teamName } = input;
   return {
     title: `Take over “${input.taskTitle}”?`,
     askedLine: [
-      ...(input.askedBy === null ? [] : [`Asked by ${input.askedBy}.`]),
+      input.askedBy === null ? null : `Asked by ${input.askedBy}.`,
       expiresWords(input.expiresAt),
-    ].join(" "),
+    ]
+      .filter((part) => part !== null)
+      .join(" "),
     description: `${teamName} wants to move it to Personal. It will run on your computer, and your accounts pay from then on. ${teamName} loses access once it has moved.`,
     rows: [
       { label: "From", value: teamName },

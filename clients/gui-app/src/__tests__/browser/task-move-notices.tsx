@@ -16,6 +16,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
 
 /**
  * THE TASK MOVE'S TWO NOTICES, as the real bell rows draw them from the
@@ -28,7 +29,6 @@ if (THEME === "dark" || THEME === "light") {
 }
 
 const NOW = Date.now();
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 const END_REASONS = [
   "moved",
   "cancelled",
@@ -78,9 +78,9 @@ const ROWS: ReadonlyArray<HostNotificationsCloudFeedRowV113> = [
       severity: "info",
       payload: {
         kind: "task_move_ended",
-        moveId: MOVE_ID,
         to: "team",
         endReason,
+        readerLostAccess: false,
       },
     }),
   ),

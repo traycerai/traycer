@@ -1,9 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { toast } from "sonner";
-import type {
-  TaskMove,
-  TaskMovePlan,
-} from "@traycer/protocol/host/epic/task-move-cloud";
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   TaskMoveFinalView,
   TaskMoveHiddenBarView,
@@ -42,6 +39,11 @@ import {
   type MoveChoices,
   type MoveInputs,
 } from "@/lib/task-move/task-move-overview";
+import {
+  baseMove,
+  LAPTOP,
+  MINI,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -76,8 +78,6 @@ if (THEME === "dark" || THEME === "light") {
 }
 const STATE = params.get("state") ?? "choices";
 
-const LAPTOP = "host-laptop";
-const MINI = "host-mini";
 const NOTES_KEY = folderKeyOf(LAPTOP, "/Users/anurag/code/latency-notes");
 
 const BLOCKING_CHATS: Partial<
@@ -164,26 +164,22 @@ const INPUTS: MoveInputs = {
         chats: [
           {
             chatId: "a1",
-            busy: false,
             folderPaths: ["/Users/anurag/code/checkout-api"],
           },
           {
             chatId: "a2",
-            busy: false,
             folderPaths: ["/Users/anurag/code/checkout-api"],
           },
-          { chatId: "a3", busy: true, folderPaths: ["/Users/anurag/code/web"] },
+          { chatId: "a3", folderPaths: ["/Users/anurag/code/web"] },
           {
             chatId: "a4",
-            busy: false,
             folderPaths: ["/Users/anurag/code/latency-notes"],
           },
           {
             chatId: "a7",
-            busy: false,
             folderPaths: ["/Users/anurag/code/checkout-api"],
           },
-          { chatId: "a8", busy: false, folderPaths: [] },
+          { chatId: "a8", folderPaths: [] },
         ],
         folders: [
           {
@@ -263,6 +259,8 @@ const INPUTS: MoveInputs = {
       { repo: { owner: "acme", repo: "checkout-api" }, covered: true },
       { repo: { owner: "acme", repo: "web" }, covered: true },
     ],
+    foldersNotBrought: [],
+    reposNeededOnTarget: [],
   },
   names: new Map([["user-priya", "priya@contoso.com"]]),
   notInPersonal: [],
@@ -315,6 +313,7 @@ const PERSON_INPUTS: MoveInputs = {
         reason: "no-remote-to-person",
       },
     ],
+    reposNeededOnTarget: [],
   },
   names: new Map([["env-acme", "Acme Platform"]]),
 };
@@ -341,6 +340,8 @@ const TEAM_INPUTS: MoveInputs = {
       { repo: { owner: "acme", repo: "checkout-api" }, covered: true },
       { repo: { owner: "acme", repo: "web" }, covered: false },
     ],
+    foldersNotBrought: [],
+    reposNeededOnTarget: [],
   },
   names: new Map([
     ["user-dana", "Dana Whitfield"],
@@ -529,7 +530,6 @@ const ANSWERED: MoveChoices = {
 
 const NO_OP = () => undefined;
 
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 const AGENTS = INPUTS.chats.filter((chat) => !chat.isPrivate);
 
 type ChatState = TaskMove["chats"][number]["state"];
@@ -545,18 +545,27 @@ function sampleMove(
   chatStates: ReadonlyArray<ChatState>,
   folders: TaskMove["folders"],
 ): TaskMove {
-  return {
-    moveId: MOVE_ID,
-    from: { kind: "personal", userId: "user-me" },
-    to: { kind: "team", environmentId: "env-acme" },
-    targetHostId: "host-box",
+  return baseMove({
     state,
     endReason: END_REASONS.get(state) ?? null,
     chats: AGENTS.map((chat, index) => ({
       chatId: chat.chatId,
       state: chatStates[index] ?? "pending",
+      sourceHostId: null,
     })),
     folders,
+  });
+}
+
+/** The web checkout in the given folder state. */
+function webFolder(state: TaskMove["folders"][number]["state"]) {
+  return {
+    sourceHostId: LAPTOP,
+    folderPath: "/Users/anurag/code/web",
+    workspacePath: "/Users/anurag/code/web",
+    repo: { owner: "acme", repo: "web" },
+    branch: "main",
+    state,
   };
 }
 
@@ -569,41 +578,8 @@ const FOLDERS_READY: TaskMove["folders"] = [
     branch: "fix/p99-latency",
     state: "ready",
   },
-  {
-    sourceHostId: LAPTOP,
-    folderPath: "/Users/anurag/code/web",
-    workspacePath: "/Users/anurag/code/web",
-    repo: { owner: "acme", repo: "web" },
-    branch: "main",
-    state: "ready",
-  },
+  webFolder("ready"),
 ];
-
-/** The plan this window started the move with: repos and unpushed work. */
-const PLAN: TaskMovePlan = {
-  to: { kind: "team", environmentId: "env-acme" },
-  targetHostId: "host-box",
-  privateChatIds: [],
-  leaveChatIds: [],
-  cloudCopyChatIds: ["a5"],
-  folders: [
-    {
-      sourceHostId: LAPTOP,
-      folderPath: "/Users/anurag/code/checkout-api",
-      workspacePath: "/Users/anurag/code/checkout-api",
-      repo: { owner: "acme", repo: "checkout-api" },
-      bring: true,
-    },
-    {
-      sourceHostId: LAPTOP,
-      folderPath: "/Users/anurag/code/web",
-      workspacePath: "/Users/anurag/code/web",
-      repo: { owner: "acme", repo: "web" },
-      bring: true,
-    },
-  ],
-  bringUnpushedWork: true,
-};
 
 const SURROUNDINGS: TaskMoveSurroundings = {
   toName: "Acme Platform",
@@ -617,20 +593,10 @@ const SURROUNDINGS: TaskMoveSurroundings = {
   ]),
   names: new Map(),
   viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
-  plan: PLAN,
+  bringUnpushedWork: true,
 };
 
-const WEB_PACKED: TaskMove["folders"] = [
-  FOLDERS_READY[0],
-  {
-    sourceHostId: LAPTOP,
-    folderPath: "/Users/anurag/code/web",
-    workspacePath: "/Users/anurag/code/web",
-    repo: { owner: "acme", repo: "web" },
-    branch: "main",
-    state: "packed",
-  },
-];
+const WEB_PACKED: TaskMove["folders"] = [FOLDERS_READY[0], webFolder("packed")];
 
 /**
  * Each state as the server can answer it: before the owner changes, agents
@@ -639,17 +605,7 @@ const WEB_PACKED: TaskMove["folders"] = [
 const MOVE_DONE_BASE = sampleMove(
   "done",
   ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
-  [
-    FOLDERS_READY[0],
-    {
-      sourceHostId: LAPTOP,
-      folderPath: "/Users/anurag/code/web",
-      workspacePath: "/Users/anurag/code/web",
-      repo: { owner: "acme", repo: "web" },
-      branch: "main",
-      state: "skipped",
-    },
-  ],
+  [FOLDERS_READY[0], webFolder("skipped")],
 );
 
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
@@ -667,17 +623,7 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
     problem: sampleMove(
       "preparing",
       ["adopted", "adopted", "pending", "published", "pending"],
-      [
-        FOLDERS_READY[0],
-        {
-          sourceHostId: LAPTOP,
-          folderPath: "/Users/anurag/code/web",
-          workspacePath: "/Users/anurag/code/web",
-          repo: { owner: "acme", repo: "web" },
-          branch: "main",
-          state: "failed",
-        },
-      ],
+      [FOLDERS_READY[0], webFolder("failed")],
     ),
     undoing: sampleMove(
       "rolling_back",
@@ -1102,7 +1048,6 @@ function OverviewFixture(): ReactElement {
           STATE === "copies-change" ||
           STATE === "copies-long-change" ? (
             <TaskMoveChangeView
-              teamName={inputs.teamName}
               overview={overview}
               onBack={NO_OP}
               onPickTarget={(hostId) =>

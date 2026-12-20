@@ -1,4 +1,5 @@
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -29,6 +30,25 @@ export function hostPolicyWritable(route: HostPolicyWriteRoute): boolean {
 }
 
 /**
+ * Pure policy-write route resolver shared by single-host controls and the
+ * Hosts page's fleet batch update (`Update N hosts`).
+ */
+export function resolveHostPolicyWriteRoute(input: {
+  readonly hostId: string;
+  readonly isTeamSandbox: boolean;
+  readonly listedSandboxes: readonly SandboxSummary[] | null;
+}): HostPolicyWriteRoute {
+  if (!input.isTeamSandbox) return { kind: "registry" };
+  if (input.listedSandboxes === null) return { kind: "unknown" };
+  const row = input.listedSandboxes.find(
+    (sandbox) => sandbox.hostId === input.hostId,
+  );
+  return row === undefined
+    ? { kind: "denied" }
+    : { kind: "sandbox", sandboxId: row.id };
+}
+
+/**
  * The route for `hostId`. The sandbox list is the control plane's answer to
  * who reaches a sandbox: it lists exactly the rows its stop and destroy admit
  * for this person.
@@ -43,12 +63,10 @@ export function useHostPolicyWriteRoute(
     isRemoteHostDirectoryEntry(entry) &&
     entry.sandbox !== null &&
     entry.owner?.kind === "team";
-  if (!teamSandbox) return { kind: "registry" };
-  if (list === null) return { kind: "unknown" };
-  const row = listedSandboxRows(list).find(
-    (sandbox) => sandbox.hostId === hostId,
-  );
-  return row === undefined
-    ? { kind: "denied" }
-    : { kind: "sandbox", sandboxId: row.id };
+  if (hostId === null) return { kind: "registry" };
+  return resolveHostPolicyWriteRoute({
+    hostId,
+    isTeamSandbox: teamSandbox,
+    listedSandboxes: list === null ? null : listedSandboxRows(list),
+  });
 }

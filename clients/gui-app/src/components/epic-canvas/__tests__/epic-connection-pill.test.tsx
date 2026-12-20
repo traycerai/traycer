@@ -6,6 +6,7 @@ import {
   EpicConnectionStatusReader,
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import type {
   ArtifactSyncReading,
   EpicSyncPillState,
@@ -37,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   },
   commGraphFeedHealth: null as CommGraphFeedHealth | null,
   writeCommandAlert: null as EpicWriteCommandAlert | null,
+  outboundSyncBlocked: false,
+  liveUpdatesDelayed: false,
   artifactSyncReading: null as ArtifactSyncReading | null,
   durability: null as EpicDurabilityPlane | null,
 }));
@@ -62,6 +65,8 @@ vi.mock("@/lib/epic-selectors", () => ({
     );
   },
   useEpicWriteCommandAlert: () => mocks.writeCommandAlert,
+  useEpicOutboundSyncBlocked: () => mocks.outboundSyncBlocked,
+  useEpicLiveUpdatesDelayed: () => mocks.liveUpdatesDelayed,
   useEpicHostTransportStatus: () => mocks.hostTransportStatus,
   useEpicArtifactSyncReading: () => mocks.artifactSyncReading,
 }));
@@ -149,6 +154,8 @@ describe("<EpicConnectionStatusReader />", () => {
     };
     mocks.commGraphFeedHealth = null;
     mocks.writeCommandAlert = null;
+    mocks.outboundSyncBlocked = false;
+    mocks.liveUpdatesDelayed = false;
     mocks.artifactSyncReading = null;
   });
 
@@ -608,6 +615,57 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(status.severity).toBe("activity");
     expect(status.sentences).toEqual(["Connected"]);
     expect(status.announcement).toBeNull();
+  });
+
+  it("reports a blocked outbound sync as danger beside a connected pill", () => {
+    mocks.outboundSyncBlocked = true;
+    renderStatus("connected");
+
+    const status = readStatus();
+    expect(status.severity).toBe("danger");
+    expect(status.text).toBe("Changes couldn't be saved");
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-destructive",
+    );
+  });
+
+  describe("delayed live updates", () => {
+    const DELAYED = "Live updates delayed — checking periodically.";
+
+    it("stays quiet until the cloud-link grace passes, then shows a dot-only warning", () => {
+      vi.useFakeTimers();
+      mocks.liveUpdatesDelayed = true;
+      renderStatus("synced");
+      act(() => {
+        vi.advanceTimersByTime(750);
+      });
+      expect(readStatus().severity).toBe("steady");
+      expect(readStatus().sentences).not.toContain(DELAYED);
+
+      act(() => {
+        vi.advanceTimersByTime(CLOUD_LINK_GRACE_MS);
+      });
+      const status = readStatus();
+      expect(status.severity).toBe("warning");
+      expect(status.text).toBe(DELAYED);
+      expect(status.sentences).toEqual([DELAYED]);
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
+    });
+
+    it.each(["offlineChangesSavedLocally", "reconnecting"] as const)(
+      "stays silent while the pill already names a down link (%s)",
+      (state) => {
+        vi.useFakeTimers();
+        mocks.liveUpdatesDelayed = true;
+        renderStatus(state);
+        act(() => {
+          vi.advanceTimersByTime(CLOUD_LINK_GRACE_MS * 2);
+        });
+        expect(readStatus().sentences).not.toContain(DELAYED);
+      },
+    );
   });
 
   it("holds offlineChangesSavedLocally for the 15s cloud grace before warning", () => {

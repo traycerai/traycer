@@ -26,7 +26,6 @@ const harness = vi.hoisted(() => ({
   collaborators: { data: undefined, isError: false } as Collaborators,
   hostLists: new Map<string, ReadonlyArray<unknown> | null>(),
   asked: [] as ReadonlyArray<string>,
-  sourcesFailed: false,
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
   projectedTitles: null as Record<string, { readonly title: string }> | null,
@@ -189,20 +188,14 @@ vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
   useTaskMoveSourceComputers: (
     _taskId: string,
     hostIds: ReadonlyArray<string>,
-  ): {
-    readonly computers: ReadonlyArray<SourceComputer>;
-    readonly failed: boolean;
-  } => {
+  ): ReadonlyArray<SourceComputer> => {
     harness.asked = hostIds;
-    return {
-      computers: hostIds.map((hostId) => ({
-        hostId,
-        label: "build-box-01",
-        state: "ok",
-        facts: { chats: [], folders: [] },
-      })),
-      failed: harness.sourcesFailed,
-    };
+    return hostIds.map((hostId) => ({
+      hostId,
+      label: "build-box-01",
+      state: "ok",
+      facts: { chats: [], folders: [] },
+    }));
   },
   useTaskMoveTargetComputers: () => [],
 }));
@@ -252,7 +245,6 @@ beforeEach(() => {
   harness.collaborators = { data: undefined, isError: false };
   harness.hostLists = new Map([["env-north", []]]);
   harness.asked = [];
-  harness.sourcesFailed = false;
   harness.directory = [];
   harness.ownSettings = null;
   harness.onHostIds = [];
@@ -366,12 +358,6 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
 
     answer();
     await waitFor(() => expect(result.current.loading).toBe(false));
-  });
-
-  it("reads as failed when a computer answered with an error that does not say it is off", async () => {
-    harness.sourcesFailed = true;
-    const { result } = openReads(cachedOff());
-    await waitFor(() => expect(result.current.failed).toBe(true));
   });
 
   it("shows a team list that cannot be read again as failed, not checking", async () => {

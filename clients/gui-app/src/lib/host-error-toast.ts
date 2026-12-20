@@ -6,7 +6,10 @@ import {
   mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { NEEDS_PERMISSION_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  GithubToolsRefusal,
+  NEEDS_PERMISSION_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import { toast } from "sonner";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
@@ -367,6 +370,10 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
+  if (error.cause instanceof GithubToolsRefusal) {
+    toast.error(error.cause.message);
+    return;
+  }
   // Nothing went wrong on any computer, so there is nothing to report. Told
   // only on the page that pressed, while it is open to the account that did.
   if (error instanceof SettingsSaveSignInEndedError) {
@@ -410,6 +417,7 @@ export function toastFromHostError(
     );
     return;
   }
+  rereadMovesOnMovingRefusal(error);
   const message = hostErrorToastMessage(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);
@@ -886,16 +894,19 @@ const AGENT_BUSY_TURN_MESSAGE =
 const AGENT_NOT_LOCAL_MESSAGE =
   "This agent runs on another host. Archive it from that host instead.";
 
+/** A write refused because its task moves: the move is read again, so the task shows it. */
+function rereadMovesOnMovingRefusal(error: HostRpcError): void {
+  if (error.code !== TASK_MOVING_CODE) return;
+  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
+}
+
 /**
  * A write refused for the task's own state: a create while the task's chat
- * file is still in its old format, or any write while the task moves (the
- * move is read again, so the task shows it).
+ * file is still in its old format, or any write while the task moves.
  */
 function taskRefusalMessage(code: string): string | null {
   if (code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
-  if (code !== TASK_MOVING_CODE) return null;
-  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
-  return TASK_MOVING_MESSAGE;
+  return code === TASK_MOVING_CODE ? TASK_MOVING_MESSAGE : null;
 }
 
 function hostErrorToastMessage(error: HostRpcError, fallback: string) {

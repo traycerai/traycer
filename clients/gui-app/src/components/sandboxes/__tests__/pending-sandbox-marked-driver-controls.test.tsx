@@ -5,6 +5,7 @@ import {
   SEEDED,
   SEND_ID,
   answerHost,
+  answerReadySettings,
   createChatCalls,
   deferred,
   legacyRuns,
@@ -19,6 +20,7 @@ import {
   servedPending,
   servedPendingOf,
   servedRetryRequestId,
+  settleAsyncWork,
   subsequencePrefix,
   syncCount,
   untilBoundaryPassed,
@@ -28,7 +30,7 @@ import {
   writesTo,
   type MarkedRow,
 } from "./marked-pending-send-harness";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 /** Every create the host saw for this row's chat, in order. */
@@ -71,7 +73,7 @@ describe("a marked row and a legacy row in one window", () => {
       delivery: { chatId: row.chatId },
     });
 
-    // The legacy create goes out as its record holds it, with no issue guard.
+    // Both marked and legacy creates carry an issue guard at the send boundary.
     const legacyCalls = createChatCalls().filter(
       (call) => call.input.chatId !== row.chatId,
     );
@@ -80,7 +82,7 @@ describe("a marked row and a legacy row in one window", () => {
     expect(legacyClaim).toEqual(
       expect.objectContaining({ input: legacyRequest }),
     );
-    expect(issueGuarded).toBe(false);
+    expect(issueGuarded).toBe(true);
     expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
       dispatch: null,
       delivery: { chatId: legacyRequest.chatId },
@@ -208,5 +210,52 @@ describe("an accepted create whose receipt main did not record", () => {
     expect(syncCount("uncertain-driver")).toBe(0);
     expect(writesTo(row.retryKey)).toEqual([]);
     expect(createsOf(row)).toHaveLength(1);
+  });
+
+  it("does not issue a marked create when a live negative settings receipt arrives during observe-to-issue rehydrate", async () => {
+    const row = await seedMarkedClaim("sending", false);
+    const originalRehydrate = usePendingSandboxSendStore.persist.rehydrate.bind(
+      usePendingSandboxSendStore.persist,
+    );
+    let flipped = false;
+    const rehydrateSpy = vi
+      .spyOn(usePendingSandboxSendStore.persist, "rehydrate")
+      .mockImplementation(async (...args) => {
+        await originalRehydrate(...args);
+        if (!flipped && syncCount("observe-driver") > 0) {
+          flipped = true;
+          mocks.settingsStatus = {
+            principal: { kind: "personal" },
+            items: [{ kind: "variable", status: "failed" }],
+          };
+          mocks.settingsReady = false;
+        }
+      });
+    try {
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      await waitFor(() => {
+        expect(syncCount("observe-driver")).toBe(1);
+      });
+      await Promise.all(markedRuns());
+      await settleAsyncWork();
+
+      expect(flipped).toBe(true);
+      expect(createsOf(row)).toEqual([]);
+      expect(pendingDispatchInFlight(row.id)).toBe(false);
+      expect(servedPending(row)).toMatchObject({
+        dispatch: { status: "sending" },
+        delivery: null,
+      });
+
+      answerReadySettings();
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      await waitForCreateChats(1);
+      await Promise.all(markedRuns());
+      expect(createsOf(row)).toHaveLength(1);
+    } finally {
+      rehydrateSpy.mockRestore();
+    }
   });
 });

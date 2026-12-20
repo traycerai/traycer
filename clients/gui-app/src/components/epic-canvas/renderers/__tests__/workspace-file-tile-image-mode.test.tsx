@@ -16,6 +16,7 @@ import type {
 } from "@/hooks/assets/use-file-asset";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { WorkspaceFileRef } from "@/stores/epics/canvas/types";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 interface ReadFileState {
   readonly data:
@@ -233,11 +234,6 @@ vi.mock("@/markdown", () => ({
   TraycerMarkdown: () => null,
 }));
 
-vi.mock("@tanstack/react-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
-
 vi.mock("@/lib/host-error-toast", () => ({
   showHostUpdateNeededForGesture: vi.fn(),
 }));
@@ -289,7 +285,9 @@ function hostEntry(kind: HostDirectoryEntry["kind"]): HostDirectoryEntry {
 }
 
 function renderTile(node: WorkspaceFileRef): RenderResult {
-  return render(<WorkspaceFileTile node={node} viewTabId="tab-1" isActive />);
+  return render(<WorkspaceFileTile node={node} viewTabId="tab-1" isActive />, {
+    wrapper: WithTestQueryClient,
+  });
 }
 
 function resetState(): void {

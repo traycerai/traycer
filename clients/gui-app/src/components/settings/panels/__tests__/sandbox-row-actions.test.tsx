@@ -479,6 +479,7 @@ describe("<SandboxRowActions />", () => {
       >("@/lib/sandboxes/staged-sandbox-run");
       const deps = {
         ...pending.deps,
+        userId: "u1",
         readSettings: () => {
           settingsRequested.resolve();
           return settingsAnswer.promise;

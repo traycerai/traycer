@@ -11,12 +11,16 @@ import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  baseMove,
+  MOVE_ID,
+  surroundingsOf,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
   readAt: 1,
-  switchedOff: false,
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -35,7 +39,6 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   useTaskMove: () => ({
     move: harness.move,
     readAt: harness.readAt,
-    switchedOff: harness.switchedOff,
   }),
   useTaskMoveNudge: () => harness.nudge,
   useTaskMoveSurroundings: () => harness.surroundings,
@@ -62,41 +65,22 @@ const { TaskMoveHiddenBar, TaskMoveLayer } =
 const { routeNotificationForHost } =
   await import("@/lib/notifications/payload");
 
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
-
-function surroundingsOf(
-  overrides: Partial<TaskMoveSurroundings>,
-): TaskMoveSurroundings {
-  return {
-    toName: "Acme",
-    agentTitles: new Map([["chat-1", "Find the p99 regression"]]),
-    agentHosts: new Map([["chat-1", "host-laptop"]]),
-    busyChatIds: new Set(),
-    hostLabels: new Map([["host-box", "build-box-01"]]),
-    names: new Map(),
-    viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
-    plan: null,
-    ...overrides,
-  };
-}
-
 function moveIn(
   state: TaskMove["state"],
   overrides: Partial<TaskMove>,
 ): TaskMove {
-  return {
-    moveId: MOVE_ID,
-    from: { kind: "personal", userId: "user-me" },
-    to: { kind: "team", environmentId: "env-acme" },
-    targetHostId: "host-box",
+  return baseMove({
     state,
     endReason: state === "cancelled" ? "cancelled" : null,
     chats: [
-      { chatId: "chat-1", state: state === "done" ? "rekeyed" : "pending" },
+      {
+        chatId: "chat-1",
+        state: state === "done" ? "rekeyed" : "pending",
+        sourceHostId: "host-laptop",
+      },
     ],
-    folders: [],
     ...overrides,
-  };
+  });
 }
 
 function tree(queryClient: QueryClient): ReactNode {
@@ -123,7 +107,7 @@ function startedHere(): void {
     taskId: "task-1",
     moveId: MOVE_ID,
     teamName: "Acme",
-    plan: null,
+    bringUnpushedWork: null,
   });
 }
 
@@ -143,13 +127,16 @@ beforeEach(() => {
   harness.surroundings = surroundingsOf({});
   harness.move = null;
   harness.readAt = 1;
-  harness.switchedOff = false;
   harness.toast.mockClear();
   harness.nudge.mockReset();
   harness.hostRequest.mockReset();
   harness.hostRequest.mockResolvedValue({});
   harness.taskMove.mockReset();
-  harness.taskMove.mockResolvedValue({ kind: "move", move: null });
+  harness.taskMove.mockResolvedValue({
+    kind: "move",
+    move: null,
+    startsAllowed: true,
+  });
 });
 
 afterEach(() => {
@@ -371,8 +358,8 @@ describe("TaskMoveLayer", () => {
     });
     harness.move = moveIn("preparing", {
       chats: [
-        { chatId: "chat-1", state: "pending" },
-        { chatId: "chat-2", state: "pending" },
+        { chatId: "chat-1", state: "pending", sourceHostId: null },
+        { chatId: "chat-2", state: "pending", sourceHostId: null },
       ],
     });
     mount();
@@ -448,7 +435,7 @@ describe("a move step that is taking long", () => {
     );
 
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copying" }],
+      chats: [{ chatId: "chat-1", state: "copying", sourceHostId: null }],
     });
     rerender();
     await waitFor(() =>
@@ -473,7 +460,7 @@ describe("a move step that is taking long", () => {
   it("says finishing is taking long once every agent arrived and the move is not done after two minutes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted" }],
+      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
     });
     mount();
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
@@ -496,7 +483,7 @@ describe("a move step that is taking long", () => {
       branch: null,
     };
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted" }],
+      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
       folders: [{ ...folder, state: "packed" }],
     });
     const rerender = mount();
@@ -506,7 +493,7 @@ describe("a move step that is taking long", () => {
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
 
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted" }],
+      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
       folders: [{ ...folder, state: "failed" }],
     });
     rerender();
@@ -516,7 +503,7 @@ describe("a move step that is taking long", () => {
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
 
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted" }],
+      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
       folders: [{ ...folder, state: "skipped" }],
     });
     rerender();
@@ -537,7 +524,7 @@ describe("a move step that is taking long", () => {
   it("offers no cancel on a long finish once the move is committed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     harness.move = moveIn("committed", {
-      chats: [{ chatId: "chat-1", state: "rekeyed" }],
+      chats: [{ chatId: "chat-1", state: "rekeyed", sourceHostId: null }],
     });
     mount();
 
@@ -605,7 +592,7 @@ describe("connector threads a move paused", () => {
   });
 
   it("says nothing when the server names no paused thread", () => {
-    finish({ kind: "team", environmentId: "env-acme" }, undefined, "user-me");
+    finish({ kind: "team", environmentId: "env-acme" }, [], "user-me");
     expect(screen.getByRole("dialog", { name: "Moved to Acme" })).toBeTruthy();
     expect(screen.queryByTestId("task-move-paused")).toBeNull();
   });
@@ -618,6 +605,8 @@ describe("a request waiting on the task", () => {
       to: { kind: "personal", userId: "user-dana" },
       targetHostId: null,
       chats: [],
+      requestedByUserId: "user-me",
+      expiresAt: Date.UTC(2031, 2, 14, 9, 30),
     });
 
   it("shows its line without freezing, and a source Admin cancels it by its move id", async () => {
@@ -637,9 +626,7 @@ describe("a request waiting on the task", () => {
     mount();
     expect(
       (await screen.findByTestId("task-move-request-bar")).textContent,
-    ).toContain(
-      "Waiting for Dana Whitfield to accept. Requests expire after 7 days.",
-    );
+    ).toContain("Waiting for Dana Whitfield to accept. Expires ");
     expect(screen.queryByTestId("task-move-layer")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Cancel request" }));
     await waitFor(() =>
@@ -670,76 +657,11 @@ describe("a request waiting on the task", () => {
   });
 });
 
-describe("a move the server stops answering because moving was switched off", () => {
+describe("a move first read after it ended", () => {
   const own = ["host", "host-a", "epic.listChatRecords", { epicId: "task-1" }];
 
   afterEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  });
-
-  it("ends the move it was following once: reads the lists, swaps the tabs of a committed move, clears the freeze and says so in a toast", async () => {
-    const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
-    useEpicCanvasStore.getState().openTileInTab(
-      tabId,
-      makeOpenableNodeRef({
-        id: "chat-1",
-        instanceId: "inst-old",
-        type: "chat",
-        name: "Find the p99 regression",
-        hostId: "host-laptop",
-      }),
-    );
-    queryClient.setQueryData(own, {});
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("committed", {
-      chats: [{ chatId: "chat-1", state: "rekeyed" }],
-    });
-    harness.surroundings = surroundingsOf({
-      agentHosts: new Map([["chat-1", "host-laptop"]]),
-    });
-    rerender();
-    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
-      true,
-    );
-
-    harness.move = null;
-    harness.switchedOff = true;
-    harness.surroundings = surroundingsOf({
-      agentHosts: new Map([["chat-1", "host-box"]]),
-    });
-    rerender();
-
-    await waitFor(() =>
-      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-    );
-    expect(harness.toast).toHaveBeenCalledTimes(1);
-    expect(harness.toast).toHaveBeenCalledWith("Moved to Acme");
-    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
-      false,
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (state === undefined) throw new Error("expected the task's canvas");
-    expect(
-      Object.values(state.tilesByInstanceId).map((tile) => tile?.hostId),
-    ).toEqual(["host-box"]);
-
-    rerender();
-    expect(harness.toast).toHaveBeenCalledTimes(1);
-  });
-
-  it("swaps nothing for a move that had not committed, but still reads the lists", async () => {
-    queryClient.setQueryData(own, {});
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = null;
-    harness.switchedOff = true;
-    rerender();
-    await waitFor(() =>
-      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-    );
-    expect(harness.toast).toHaveBeenCalledWith("The move ended.");
   });
 
   it("reads the lists of a move first read as done by a window that did not watch it", async () => {

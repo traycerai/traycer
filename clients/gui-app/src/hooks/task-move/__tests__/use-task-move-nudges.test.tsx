@@ -2,23 +2,12 @@ import { renderHook, type RenderHookResult } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useMoveNudges } from "@/hooks/task-move/use-task-move-nudges";
+import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
 
-const MOVE_ID = "11111111-1111-4111-8111-111111111111";
 const AGENT_HOSTS = new Map([
   ["c1", "src-a"],
   ["c2", "src-b"],
 ]);
-
-const BASE: TaskMove = {
-  moveId: MOVE_ID,
-  from: { kind: "personal", userId: "u1" },
-  to: { kind: "team", environmentId: "e1" },
-  targetHostId: "target",
-  state: "preparing",
-  endReason: null,
-  chats: [],
-  folders: [],
-};
 
 function move(
   state: TaskMove["state"],
@@ -27,14 +16,14 @@ function move(
     TaskMove["chats"][number]["state"],
   ],
 ): TaskMove {
-  return {
-    ...BASE,
+  return baseMove({
+    targetHostId: "target",
     state,
     chats: [
-      { chatId: "c1", state: chats[0] },
-      { chatId: "c2", state: chats[1] },
+      { chatId: "c1", state: chats[0], sourceHostId: "src-a" },
+      { chatId: "c2", state: chats[1], sourceHostId: "src-b" },
     ],
-  };
+  });
 }
 
 type Props = { move: TaskMove | null; readAt: number };

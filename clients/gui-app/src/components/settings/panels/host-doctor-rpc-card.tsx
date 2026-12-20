@@ -27,6 +27,10 @@ import {
   severityBorderClass,
   type DoctorFixRoute,
 } from "@/components/settings/panels/host-doctor-actions";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 import { HostSettingsDisclosure } from "@/components/settings/panels/host-settings-disclosure";
 import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
 import {
@@ -112,6 +116,8 @@ export function HostDoctorRpcCard(props: {
   readonly localFixPendingCode: string | null;
 }): ReactNode {
   const { client, hostName } = props;
+  const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   // THIS machine's host started in a terminal: its restart fixes are
   // withheld with the reason (`doctorFixForegroundReason`). A remote host's
   // runs are not this machine's view to judge.
@@ -133,6 +139,9 @@ export function HostDoctorRpcCard(props: {
   // Adjust-during-render so the close lands in the arming commit. See
   // `freePortConfirmWentStale` for why an open dialog needs this at all.
   if (
+    (freePortIssue !== null &&
+      !canEdit &&
+      props.localFixPendingCode !== freePortIssue.code) ||
     freePortConfirmWentStale({
       issue: freePortIssue,
       lifecycleArmed: props.bridgeRestartPending,
@@ -269,6 +278,7 @@ export function HostDoctorRpcCard(props: {
             rpcRestartSupported: props.rpcRestartSupported,
             bridgeRestartRoute: props.bridgeRestartRoute,
           })}
+          canEdit={canEdit}
           restartPending={restartMutation.isPending}
           bridgeRestartPending={props.bridgeRestartPending}
           foregroundRun={foregroundRun}
@@ -277,6 +287,7 @@ export function HostDoctorRpcCard(props: {
           localFixPending={props.localFixPendingCode === issue.code}
           logTail={logTail}
           onRestart={() => {
+            if (!canEditNow()) return;
             // Minted when the button is armed and REUSED across every attempt
             // at that same action, including a retry after an ambiguous
             // transport failure. The host adopts a claim it already granted
@@ -319,6 +330,7 @@ export function HostDoctorRpcCard(props: {
             });
           }}
           onLocalFix={() => {
+            if (!canEditNow()) return;
             if (issue.fixAction === "host-free-port-and-restart") {
               setFreePortIssue(issue);
               return;
@@ -373,7 +385,7 @@ export function HostDoctorRpcCard(props: {
           // QUEUES, so what gets through here is a process kill and a forced
           // restart landing after the competing write - the one outcome this
           // gate exists to prevent.
-          if (props.bridgeRestartPending) return;
+          if (!canEditNow() || props.bridgeRestartPending) return;
           props.onLocalFix(freePortIssue, run);
           setFreePortIssue(null);
         }}
@@ -428,6 +440,7 @@ function DoctorRpcIssueCard(props: {
   readonly issue: HostDoctorIssue;
   readonly hostName: string;
   readonly route: DoctorFixRoute;
+  readonly canEdit: boolean;
   readonly restartPending: boolean;
   readonly bridgeRestartPending: boolean;
   /** THIS machine's host was started in a terminal. */
@@ -479,6 +492,7 @@ function DoctorRpcIssueCard(props: {
             <DoctorFixControl
               issue={issue}
               route={route}
+              canEdit={props.canEdit}
               restartPending={props.restartPending}
               bridgeRestartPending={props.bridgeRestartPending}
               foregroundRun={props.foregroundRun}
@@ -536,9 +550,53 @@ function DoctorRpcIssueCard(props: {
   );
 }
 
+interface DoctorFixActionState {
+  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly onClick: () => void;
+}
+
+function resolveDoctorFixAction(input: {
+  readonly isLogs: boolean;
+  readonly route: DoctorFixRoute;
+  readonly canEdit: boolean;
+  readonly restartPending: boolean;
+  readonly logsPending: boolean;
+  readonly localFixPending: boolean;
+  readonly bridgeRestartPending: boolean;
+  readonly onRestart: () => void;
+  readonly onShowLogs: () => void;
+  readonly onLocalFix: () => void;
+}): DoctorFixActionState {
+  if (input.isLogs) {
+    return {
+      pending: input.logsPending,
+      disabled: input.logsPending,
+      onClick: input.onShowLogs,
+    };
+  }
+  if (input.route === "rpc") {
+    return {
+      pending: input.restartPending,
+      disabled: input.restartPending || !input.canEdit,
+      onClick: input.onRestart,
+    };
+  }
+  const pending =
+    input.route === "local-bridge"
+      ? input.localFixPending || input.bridgeRestartPending
+      : input.localFixPending;
+  return {
+    pending,
+    disabled: pending || !input.canEdit,
+    onClick: input.onLocalFix,
+  };
+}
+
 function DoctorFixControl(props: {
   readonly issue: HostDoctorIssue;
   readonly route: DoctorFixRoute;
+  readonly canEdit: boolean;
   readonly restartPending: boolean;
   readonly logsPending: boolean;
   readonly localFixPending: boolean;
@@ -563,7 +621,6 @@ function DoctorFixControl(props: {
   // this action — the bridge would read a different machine's log — so the
   // button is withheld rather than wired to something that answers wrongly.
   if (isLogs && !props.logsServable) return null;
-  const isRpcRestart = !isLogs && route === "rpc";
   // EVERY bridge-routed repair is a controller LIFECYCLE write, not just the
   // restart pair: `host-install-latest` converges to this build's pinned host
   // (the version-seeking `converge-latest` repair, so it can replace a host
@@ -572,18 +629,18 @@ function DoctorFixControl(props: {
   // any lifecycle gate reads — the local-fix key is `hostRunDoctor` — so
   // without this they render live while the page is armed and their click is
   // then refused, which is a worse answer than a disabled control.
-  const isBridgeLifecycle = !isLogs && route === "local-bridge";
-  let pending = props.localFixPending;
-  let onClick = props.onLocalFix;
-  if (isLogs) {
-    pending = props.logsPending;
-    onClick = props.onShowLogs;
-  } else if (isRpcRestart) {
-    pending = props.restartPending;
-    onClick = props.onRestart;
-  } else if (isBridgeLifecycle) {
-    pending = props.localFixPending || props.bridgeRestartPending;
-  }
+  const action = resolveDoctorFixAction({
+    isLogs,
+    route,
+    canEdit: props.canEdit,
+    restartPending: props.restartPending,
+    logsPending: props.logsPending,
+    localFixPending: props.localFixPending,
+    bridgeRestartPending: props.bridgeRestartPending,
+    onRestart: props.onRestart,
+    onShowLogs: props.onShowLogs,
+    onLocalFix: props.onLocalFix,
+  });
   const blockedReason = doctorFixForegroundReason(
     issue.fixAction,
     props.foregroundRun,
@@ -593,12 +650,12 @@ function DoctorFixControl(props: {
       <Button
         variant="default"
         size="sm"
-        disabled={pending || blockedReason !== null}
+        disabled={action.disabled || blockedReason !== null}
         aria-describedby={blockedReason === null ? undefined : reasonId}
-        onClick={onClick}
+        onClick={action.onClick}
         data-testid={`host-doctor-fix-${issue.code}`}
       >
-        {pending ? (
+        {action.pending ? (
           <AgentSpinningDots
             className="mr-2 size-3"
             testId={undefined}

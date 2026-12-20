@@ -1915,12 +1915,26 @@ describe("RunnerIpcBridge", () => {
       "sbx_1",
       true,
     );
+    await handler(bareEvent(), "bearer-1", "sbx_1", "offline", true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "offline",
+      true,
+    );
+    for (const badGuard of ["true", "idle", 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", badGuard, true),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
     for (const bad of ["true", null, 1, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", true, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(2);
+    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(3);
     bridge.dispose();
   });
 

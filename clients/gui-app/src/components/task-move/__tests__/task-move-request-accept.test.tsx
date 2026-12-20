@@ -4,12 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import { INPUTS, LAPTOP } from "@/lib/task-move/__tests__/task-move-fixtures";
+import {
+  baseMove,
+  INPUTS,
+  LAPTOP,
+  MOVE_ID as REQUEST_ID,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
-
-const REQUEST_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -88,17 +91,22 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
 
 const { TaskMoveDialogHost } = await import("../task-move-dialog");
 
+const EXPIRES_AT = Date.UTC(2031, 2, 14, 9, 30);
+
 function request(): TaskMove {
-  return {
+  return baseMove({
     moveId: REQUEST_ID,
     from: { kind: "team", environmentId: "env-acme" },
     to: { kind: "personal", userId: "user-me" },
     targetHostId: null,
     state: "requested",
-    endReason: null,
-    chats: [],
-    folders: [],
-  };
+    requestedByUserId: "user-dana",
+    expiresAt: EXPIRES_AT,
+  });
+}
+
+function answered(move: TaskMove) {
+  return { kind: "move", move, startsAllowed: true };
 }
 
 let answers: Partial<Record<TaskMoveCall["op"], unknown>>;
@@ -135,7 +143,7 @@ beforeEach(() => {
     true,
   );
   answers = {
-    get: { kind: "move", move: request() },
+    get: answered(request()),
     // A move to a person: the preview names the folder with no remote that
     // can never come.
     preview: {
@@ -154,9 +162,9 @@ beforeEach(() => {
               ],
             },
     },
-    request: { kind: "move", move: request() },
-    decline: { kind: "move", move: { ...request(), state: "cancelled" } },
-    start: { kind: "move", move: { ...request(), state: "preparing" } },
+    request: answered(request()),
+    decline: answered({ ...request(), state: "cancelled" }),
+    start: answered({ ...request(), state: "preparing" }),
   };
   harness.taskMove.mockReset();
   harness.taskMove.mockImplementation((call: TaskMoveCall) =>
@@ -180,10 +188,10 @@ describe("a team's task moving to one of its members", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
-    answers.request = {
-      kind: "move",
-      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
-    };
+    answers.request = answered({
+      ...request(),
+      to: { kind: "personal", userId: "user-dana" },
+    });
     await user.click(await screen.findByLabelText(/Dana/));
     await user.click(screen.getByTestId("task-move-send-request"));
     await waitFor(() => expect(sent("request")).toHaveLength(1));
@@ -195,7 +203,7 @@ describe("a team's task moving to one of its members", () => {
     expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
 
     cleanup();
-    answers.request = { kind: "move", move: request() };
+    answers.request = answered(request());
     mount();
     useTaskMoveDialogStore.getState().openRequest({
       taskId: "task-1",
@@ -246,10 +254,9 @@ describe("a team's task moving to one of its members", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
-    answer({
-      kind: "move",
-      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
-    });
+    answer(
+      answered({ ...request(), to: { kind: "personal", userId: "user-dana" } }),
+    );
     await waitFor(() => expect(harness.toast).toHaveBeenCalled());
     expect(useTaskMoveDialogStore.getState().requestTarget?.taskId).toBe(
       "task-2",
@@ -332,7 +339,7 @@ describe("a team's task moving to one of its members", () => {
     // its last synced copy.
     expect(screen.queryByLabelText(/Leave it with me/)).toBeNull();
     // The preview says the folder with no remote stays: nothing to ask.
-    expect(screen.queryByLabelText(/Copy it to/)).toBeNull();
+    expect(screen.queryByLabelText(/Copy to/)).toBeNull();
     const move = await screen.findByTestId("task-move-start");
     await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
     await user.click(move);
@@ -362,10 +369,7 @@ describe("a team's task moving to one of its members", () => {
     await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
     harness.taskMove.mockImplementation((call: TaskMoveCall) => {
       if (call.op !== "start") return Promise.resolve(answers[call.op]);
-      answers.get = {
-        kind: "move",
-        move: { ...request(), state: "preparing" },
-      };
+      answers.get = answered({ ...request(), state: "preparing" });
       return new Promise(() => undefined);
     });
     await user.click(move);
@@ -388,10 +392,7 @@ describe("a team's task moving to one of its members", () => {
   }, 10_000);
 
   it("hands a request its own accept already started to the moving view, not the 'already answered' line", async () => {
-    answers.get = {
-      kind: "move",
-      move: { ...request(), state: "committed" },
-    };
+    answers.get = answered({ ...request(), state: "committed" });
     mount();
     useTaskMoveDialogStore.getState().openAccept({
       taskId: "task-1",
@@ -408,26 +409,13 @@ describe("a team's task moving to one of its members", () => {
     expect(screen.queryByText("This request was already answered.")).toBeNull();
   });
 
-  it("names the Admin who asked and when the request lapses, and says how long requests last when the server does not", async () => {
-    const expiresAt = Date.UTC(2031, 2, 14, 9, 30);
-    answers.get = {
-      kind: "move",
-      move: { ...request(), requestedByUserId: "user-dana", expiresAt },
-    };
+  it("names the Admin who asked and when the request lapses", async () => {
     openRequest();
     expect(
       await screen.findByText(
-        `Asked by Dana. Expires ${formatSettingsDate(expiresAt, true)}.`,
+        `Asked by Dana. Expires ${formatSettingsDate(EXPIRES_AT, true)}.`,
       ),
     ).toBeTruthy();
-
-    cleanup();
-    answers.get = { kind: "move", move: request() };
-    openRequest();
-    expect(
-      await screen.findByText("Requests expire after 7 days."),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Asked by/)).toBeNull();
   });
 
   it.each([
@@ -492,10 +480,11 @@ describe("a team's task moving to one of its members", () => {
   });
 
   it("says a request that ended how it ended, with nothing to answer", async () => {
-    answers.get = {
-      kind: "move",
-      move: { ...request(), state: "cancelled", endReason: "expired" },
-    };
+    answers.get = answered({
+      ...request(),
+      state: "cancelled",
+      endReason: "expired",
+    });
     mount();
     useTaskMoveDialogStore.getState().openAccept({
       taskId: "task-1",

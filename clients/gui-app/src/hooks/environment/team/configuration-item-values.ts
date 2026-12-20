@@ -14,3 +14,7 @@ export const configurationProfileValueSchema = z.object({
   enabled: z.boolean(),
 });
 export const configurationPolicyValueSchema = z.object({ body: z.string() });
+export const configurationPackValueSchema = z.object({
+  pinnedVersion: z.string().nullable(),
+  autoDownload: z.boolean(),
+});

@@ -72,6 +72,7 @@ import {
   type SandboxCostFetchResult,
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
+  type SandboxDestroyGuard,
   type SandboxListFetchResult,
   type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -1020,7 +1021,7 @@ export class MockRunnerHost implements IRunnerHost {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
@@ -1196,6 +1197,13 @@ export class MockRunnerHost implements IRunnerHost {
 
   async openFullDiskAccessSettings(): Promise<void> {
     // No-op: no OS settings pane in the in-memory host.
+  }
+
+  readonly connectorReturnScheme = null;
+  readonly connectorReturnStore = null;
+
+  onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
   }
 
   onAuthCallback(handler: () => void): Disposable {

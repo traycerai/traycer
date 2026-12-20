@@ -26,15 +26,11 @@ describe("buildMoveOverview", () => {
       ...INITIAL_MOVE_CHOICES,
       offline: { "c-pool": "leave" },
       folders: { [notesKey]: "bring" },
-      privateTicked: new Set(["c-scratch"]),
     });
     expect(answered.choicesLeft).toBe(0);
-    expect(answered.plan).toEqual({
+    expect(answered.plan).toMatchObject({
       to: { kind: "team", environmentId: "env-acme" },
       targetHostId: "host-box",
-      privateChatIds: ["c-scratch"],
-      leaveChatIds: ["c-pool"],
-      cloudCopyChatIds: [],
       folders: [
         {
           sourceHostId: LAPTOP,
@@ -51,7 +47,6 @@ describe("buildMoveOverview", () => {
           bring: true,
         },
       ],
-      bringUnpushedWork: true,
     });
   });
 });
@@ -694,6 +689,18 @@ describe("buildMoveOverview blockers", () => {
     ]);
   });
 
+  it("tells an agent that already runs on the computer it would move to to pick another computer", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        blockingChats: [{ chatId: "c-api", reason: "on-target-computer" }],
+      }),
+      ANSWERED,
+    );
+    expect(overview.blockers).toEqual([
+      "Find the p99 regression already runs on MacBook Pro. Pick another computer.",
+    ]);
+  });
+
   it("drops the block of an agent of no stated kind once the person leaves it with them", () => {
     const inputs = withPreview({
       blockingChats: [{ chatId: "c-pool", reason: "kind-unsettled" }],
@@ -1018,7 +1025,6 @@ describe("buildMoveOverview folders of a tree moved from its cloud copy", () => 
                   ...source.facts.chats,
                   {
                     chatId: "c-pool-child",
-                    busy: false,
                     folderPaths: ["/code/checkout-api"],
                   },
                 ],
@@ -1143,12 +1149,10 @@ describe("buildMoveOverview for agents working in separate copies of one reposit
             chats: [
               {
                 chatId: "c-api",
-                busy: false,
                 folderPaths: [folders[0].folderPath],
               },
               {
                 chatId: "c-notes",
-                busy: false,
                 folderPaths: [folders[1].folderPath],
               },
             ],

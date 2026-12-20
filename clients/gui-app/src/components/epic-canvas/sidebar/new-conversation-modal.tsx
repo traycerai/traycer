@@ -3425,10 +3425,13 @@ function usePlacementAgentGates(input: {
     onOpenTerminalInstead: input.onOpenTerminalInstead,
     onChooseAnotherHost: input.onChooseAnotherHost,
   });
-  const stage =
-    input.stagedSurfaceKey === null
+  const { stagedSurfaceKey } = input;
+  // Subscribed: a sandbox picked or replaced on this surface is checked at once.
+  const stage = useStagedSandboxStore((state) =>
+    stagedSurfaceKey === null
       ? null
-      : readStagedSandbox(input.stagedSurfaceKey);
+      : (state.bySurface[stagedSurfaceKey] ?? null),
+  );
   const stagedCheck = stage === null ? null : stagedSignInCheck.check(stage);
   const checking = stagedCheck?.pending === true ? stagedCheck : null;
   const accountHint = input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;

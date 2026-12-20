@@ -31,12 +31,13 @@ import { useHostClient } from "@/lib/host";
 import { chatDisplayTitle } from "@/lib/display-title";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import type {
-  MoveChat,
-  MoveDirection,
-  MoveInputs,
-  SourceComputer,
-  TargetComputer,
+import {
+  namesOf,
+  type MoveChat,
+  type MoveDirection,
+  type MoveInputs,
+  type SourceComputer,
+  type TargetComputer,
 } from "@/lib/task-move/task-move-overview";
 import {
   authorizesCloudCapability,
@@ -114,11 +115,7 @@ export function useTaskMoveReads(
     ]),
   );
   const asked = useTaskMoveSourceComputers(target.taskId, askedHostIds);
-  const sources = withUnreached(
-    asked.computers,
-    sourceLabels ?? NO_LABELS,
-    askedHostIds,
-  );
+  const sources = withUnreached(asked, sourceLabels ?? NO_LABELS, askedHostIds);
   const targets = useTaskMoveTargetComputers(
     teamHosts ?? EMPTY_HOSTS,
     reposOf(sources),
@@ -143,7 +140,7 @@ export function useTaskMoveReads(
     chatList.data === undefined || sourceLabels === null || !local.answered;
   return {
     inputs,
-    failed: owner.failed || asked.failed,
+    failed: owner.failed,
     outsideOwner: owner.outsideOwner,
     loading: (!owner.failed && waiting) || stillAsking(sources, targets),
   };
@@ -341,29 +338,6 @@ function ownerOf(
     sourceEnvironmentId,
     outsideOwner,
   };
-}
-
-/** People (and the owning team's members) by user id, teams by environment id. */
-function namesOf(
-  collaborators: EpicCollaboratorsView | undefined,
-  environments: Environments,
-): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
-  const people = [
-    ...(collaborators?.directUsers ?? []),
-    ...(collaborators?.ownerTeam?.members ?? []),
-  ];
-  for (const person of people) {
-    if (person.userId === null) continue;
-    map.set(
-      person.userId,
-      person.displayName.length > 0 ? person.displayName : person.email,
-    );
-  }
-  for (const environment of environments) {
-    map.set(environment.environmentId, environment.label);
-  }
-  return map;
 }
 
 /**

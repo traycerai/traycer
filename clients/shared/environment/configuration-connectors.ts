@@ -5,12 +5,20 @@ import {
   connectorInstallStartResponseReaderSchema,
   connectorServiceDisconnectBodySchema,
   connectorServiceDisconnectResponseReaderSchema,
+  CONNECTOR_RETURN_CAPABILITY,
   environmentConnectorsResponseReaderSchema,
+  GITHUB_CONNECT_CAPABILITY,
+  githubConnectorAccountSchema,
+  githubPersonUnlinkBodySchema,
+  githubPersonUnlinkResponseReaderSchema,
+  githubConnectorDisconnectBodySchema,
+  githubConnectorDisconnectResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -18,8 +26,11 @@ import {
   errorBodyCode,
   isSuccess,
   parseSettings,
+  readSettings,
   sendSettings,
+  SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
+  type EnvironmentAnswer,
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
@@ -83,10 +94,10 @@ export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConnectorsResponse> {
-  const answer = await sendSettings(
+  const answer = await readSettings(
     cloud,
-    "GET",
     `${environmentPath(environmentId)}/connector-services`,
+    [GITHUB_CONNECT_CAPABILITY, CONNECTOR_RETURN_CAPABILITY],
     null,
   );
   if (
@@ -131,21 +142,7 @@ export async function startConfigurationConnectorInstall(
     `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
     body.data,
   );
-  if (!cloud.onOriginSignIn()) {
-    throw new EnvironmentCloudError(
-      "no_response",
-      "Could not connect this connector.",
-    );
-  }
-  if (!isSuccess(answer)) {
-    const code = errorBodyCode(answer.body);
-    if (answer.status === 409 && code === "revision_conflict")
-      throw new ConnectorRevisionConflictError(CONNECT_FAILED);
-    const refusal = settingsRefusal(answer);
-    if (code !== null)
-      throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
-    throw refusal;
-  }
+  checkStartAnswer(cloud, answer);
   if (provider === "slack") {
     return parseSettings(
       answer,
@@ -162,9 +159,59 @@ export async function startConfigurationConnectorInstall(
   return parsed;
 }
 
+function requireOriginSignIn(cloud: EnvironmentCloud): void {
+  if (!cloud.onOriginSignIn()) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      "Could not connect this connector.",
+    );
+  }
+}
+
+function checkStartAnswer(
+  cloud: EnvironmentCloud,
+  answer: EnvironmentAnswer,
+): void {
+  requireOriginSignIn(cloud);
+  if (!isSuccess(answer)) {
+    const code = errorBodyCode(answer.body);
+    if (answer.status === 409 && code === "revision_conflict")
+      throw new ConnectorRevisionConflictError(CONNECT_FAILED);
+    if (answer.status === 409 && code === "github_connect_required")
+      throw new ConnectorStartRefusal(
+        "refused",
+        code,
+        SETTINGS_REFUSED_MESSAGE,
+      );
+    const refusal = settingsRefusal(answer);
+    if (code === "connector_app_update_required" && answer.status !== 409)
+      throw refusal;
+    if (code !== null)
+      throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
+    throw refusal;
+  }
+}
+
+export async function unlinkConfigurationGithubPerson(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  selectionVersion: string,
+): Promise<void> {
+  const body = githubPersonUnlinkBodySchema.safeParse({ selectionVersion });
+  if (!body.success)
+    throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
+  const answer = await sendRemoval(
+    cloud,
+    `${environmentPath(environmentId)}/connector-installs/github/person-link/unlink`,
+    body.data,
+    "unlink",
+  );
+  parseSettings(answer, githubPersonUnlinkResponseReaderSchema);
+}
+
 /**
  * One authn transaction removes every part this row owns.
- * GitHub's action removes tools only.
+ * On the released GitHub row this removes tools only.
  */
 export async function disconnectConfigurationConnectorService(
   cloud: EnvironmentCloud,
@@ -178,25 +225,66 @@ export async function disconnectConfigurationConnectorService(
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
   }
-  const answer = await sendSettings(
+  const answer = await sendRemoval(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
+    "disconnect",
   );
+  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+}
+
+export async function disconnectConfigurationGithubAccount(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  account: Pick<
+    GithubConnectorAccount,
+    "linkId" | "ownershipGeneration" | "revision"
+  >,
+): Promise<void> {
+  const link = githubConnectorAccountSchema.shape.linkId.safeParse(
+    account.linkId,
+  );
+  const body = githubConnectorDisconnectBodySchema.safeParse({
+    ownershipGeneration: account.ownershipGeneration,
+    revision: account.revision,
+  });
+  if (!link.success || !body.success) {
+    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+  }
+  const answer = await sendRemoval(
+    cloud,
+    `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
+    body.data,
+    "disconnect",
+  );
+  parseSettings(answer, githubConnectorDisconnectResponseReaderSchema);
+}
+
+async function sendRemoval(
+  cloud: EnvironmentCloud,
+  path: string,
+  body: object,
+  action: "disconnect" | "unlink",
+): Promise<EnvironmentAnswer> {
+  const answer = await sendSettings(cloud, "POST", path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
-      "Could not disconnect this connector.",
+      action === "unlink"
+        ? SETTINGS_REFUSED_MESSAGE
+        : "Could not disconnect this connector.",
     );
   }
   if (
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
+    throw new ConnectorRevisionConflictError(
+      action === "unlink" ? SETTINGS_REFUSED_MESSAGE : DISCONNECT_FAILED,
+    );
   }
-  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+  return answer;
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

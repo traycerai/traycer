@@ -1,9 +1,6 @@
 import { useContext, type ReactNode } from "react";
 import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
-import {
-  ChatStatusReadOnlyContext,
-  ChatViewerContext,
-} from "@/components/chat/chat-status-capabilities";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { SandboxStatusRow } from "@/components/sandboxes/sandbox-status-row";
 import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
@@ -47,7 +44,6 @@ export function SandboxCreatedSegment(
   const { sandbox } = props;
   const epic = useMaybeOpenEpicHandle();
   const presence = useSandboxPresence(sandbox);
-  const surfaceReadOnly = useContext(ChatStatusReadOnlyContext);
   const viewer = useContext(ChatViewerContext);
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const quiet =
@@ -69,7 +65,7 @@ export function SandboxCreatedSegment(
           summary={presence.summary}
           density="card"
           creatingSince={props.startedAt}
-          readOnly={surfaceReadOnly || viewer}
+          readOnly={viewer}
           className={ROW_PADDING}
           testId={undefined}
         />

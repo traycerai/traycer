@@ -3,6 +3,11 @@ import type { IHostQueryInvalidator } from "@traycer-clients/shared/host-client/
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import { appLogger } from "@/lib/logger";
 import { isCloudEpicTasksQueryKey, queryKeys } from "@/lib/query-keys";
+import {
+  cloudEpicTasksPageIdentityFromQueryKey,
+  endCloudEpicTasksKeptPagesReadsForHost,
+  markCloudEpicTasksNextDispatchResetsPages,
+} from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { isWorktreeChangedStreamCovered } from "@/lib/worktree/worktree-changed-coverage";
 
@@ -247,6 +252,13 @@ export function createHostQueryInvalidator(
           await client.invalidateQueries({ queryKey, predicate });
         })();
         return;
+      }
+      endCloudEpicTasksKeptPagesReadsForHost(hostId);
+      for (const query of client.getQueryCache().findAll({ queryKey })) {
+        const identity = cloudEpicTasksPageIdentityFromQueryKey(query.queryKey);
+        if (identity !== null) {
+          markCloudEpicTasksNextDispatchResetsPages(identity);
+        }
       }
       void client.cancelQueries({ queryKey });
       void client.invalidateQueries({ queryKey, refetchType: "none" });

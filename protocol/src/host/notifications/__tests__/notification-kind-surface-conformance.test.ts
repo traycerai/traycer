@@ -513,9 +513,9 @@ const REPRESENTATIVE_ENTRIES: Readonly<
     outcome: "completed",
     payload: {
       kind: "task_move_ended",
-      moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
       to: "team",
       endReason: "moved",
+      readerLostAccess: false,
     },
   },
 };

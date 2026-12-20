@@ -161,6 +161,7 @@ const SAMPLE_DETAILS: FocusedTurnDetails = {
   envCredentialVar: "OPENAI_API_KEY",
   profileLabel: "Work",
   costUsd: 0.42,
+  costEstimated: false,
 };
 
 beforeEach(() => {
@@ -252,6 +253,11 @@ describe("focused-copies assistant envelope", () => {
       envelope(orig, [], { ...SAMPLE_DETAILS, costUsd: null }, false),
     );
     expect(nullCost.usage).toBeNull();
+
+    const estimated = assertParsesAsAssistantMessage(
+      envelope(orig, [], { ...SAMPLE_DETAILS, costEstimated: true }, false),
+    );
+    expect(estimated.usage?.costEstimated).toBe(true);
 
     const longEnv = assertParsesAsAssistantMessage(
       envelope(

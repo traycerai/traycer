@@ -1,3 +1,4 @@
+import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import type { SecretAccessFields } from "@/hooks/environment/team/use-environment-secret-access";
 import {
@@ -31,6 +32,7 @@ export function secretKeyRowModel(input: {
   readonly currentValueSavedAt: number | null;
 }): SecretKeyRowModel {
   const { secret } = input;
+  const managed = isManagedGithubSecret(secret);
   const replace: readonly SecretKeyRowAction[] =
     secret.currentVersionId === null ? [] : ["replace"];
   if (input.access.accessMode === "environment") {
@@ -40,7 +42,7 @@ export function secretKeyRowModel(input: {
         input.configurationName,
         input.access.destinationPatterns,
       ),
-      actions: [...replace, "limits", "remove"],
+      actions: managed ? [] : [...replace, "limits", "remove"],
     };
   }
   const parts = [
@@ -52,6 +54,6 @@ export function secretKeyRowModel(input: {
   return {
     updatedAt: input.currentValueSavedAt ?? secret.updatedAt,
     openedLine: parts.length === 0 ? null : parts.join(" · "),
-    actions: [...replace, "remove"],
+    actions: managed ? [] : [...replace, "remove"],
   };
 }

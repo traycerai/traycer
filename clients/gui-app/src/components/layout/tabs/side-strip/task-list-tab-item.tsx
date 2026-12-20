@@ -271,7 +271,7 @@ function TaskListTabItemRow(
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
             draft={row.draft}
-            unread={item.indicatorState.unreadDone}
+            unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
             peopleMark={props.peopleMark}
             needsYouCount={props.needsYouCount}
             agents={agents}
@@ -286,6 +286,7 @@ function TaskListTabItemRow(
             dropIndicator={presentation.dropIndicator}
             pairPreview={presentation.pairPreview}
             dragSource={presentation.dragSource}
+            lifted={pinnedSlot?.isDragging ?? false}
             card={taskCardFor({
               tab,
               row,

@@ -18,11 +18,13 @@ import { PermissionsSettingsPanel } from "@/components/settings/panels/permissio
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   configurationItem,
   controlTeamSignIn,
+  mountSignedInTeamPage,
   mountTeamPage,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
@@ -30,6 +32,7 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  teamPageSignedIn,
 } from "./team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -88,12 +91,12 @@ function pageDescription(): HTMLElement {
   return paragraph;
 }
 
-async function expectTitleMarkOnly(): Promise<void> {
+async function expectSkillsTitleAndReach(text: string): Promise<void> {
   const mark = await screen.findByRole("button", {
     name: "Instructions agents follow for a kind of task.",
   });
   expect(mark.closest("header")).not.toBeNull();
-  expect(headerDescription()).toBeNull();
+  await expectSentence(text, "Personal", false);
 }
 
 async function expectSentence(
@@ -138,6 +141,12 @@ describe("Environment page subtitles", () => {
     ],
   };
   const handlers = {
+    // Personal also checks the local computer, even with an empty registry.
+    "environment.status": () =>
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
     "environment.list": () => environments,
     "environment.configuration.items": () => ({ items: [] }),
     "environment.host.list": () => ({ hosts: [] }),
@@ -154,8 +163,8 @@ describe("Environment page subtitles", () => {
     {
       pageName: "Providers",
       page: <EnvironmentProviderSource key="p" />,
-      team: "Sign-ins, keys and tools for each coding agent.",
-      personal: "Sign-ins, keys and tools for each coding agent.",
+      team: "in Acme · no hosts yet",
+      personal: "in Personal · no hosts yet",
       teamSplit: false,
       personalSplit: false,
     },
@@ -171,10 +180,9 @@ describe("Environment page subtitles", () => {
     {
       pageName: "Variables & shells",
       page: <ShellSettingsPanel key="v" />,
-      team: "Plain values every host running Acme gets, and the shell agents run in.",
-      personal:
-        "Plain values every computer and sandbox running Personal gets, and the shell agents run in.",
-      teamSplit: true,
+      team: "in Acme · no hosts yet",
+      personal: "in Personal · no hosts yet",
+      teamSplit: false,
       personalSplit: false,
     },
   ])(
@@ -198,10 +206,15 @@ describe("Environment page subtitles", () => {
     },
   );
 
-  it("Skills says what skills are in a mark beside its title, and has no subtitle", async () => {
-    const harness = mountTeamPage(personalPoolSource(), handlers);
+  it("Skills says what skills are in a mark beside its title, and shows its reach line", async () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    const harness = mountSignedInTeamPage(personalPoolSource(), handlers);
+    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+      hosts: [],
+    });
+    await teamPageSignedIn();
     render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
-    await expectTitleMarkOnly();
+    await expectSkillsTitleAndReach("in Personal · no hosts yet");
   });
 
   it.each([
@@ -214,7 +227,6 @@ describe("Environment page subtitles", () => {
       environmentName: "Acme",
       sentence:
         "What agents may do without asking, on every host running Acme.",
-      split: false,
     },
     {
       pageTitle: "Variables & shells",
@@ -223,9 +235,7 @@ describe("Environment page subtitles", () => {
       source: poolSource("editor"),
       pick: { kind: "team", environmentId: "env-a" },
       environmentName: "Acme",
-      sentence:
-        "Plain values every host running Acme gets, and the shell agents run in.",
-      split: true,
+      sentence: "in Acme · no hosts yet",
     },
   ] as const)(
     "$pageTitle · $environmentName shows its environment once in the phone caption",
@@ -237,7 +247,6 @@ describe("Environment page subtitles", () => {
       pick,
       environmentName,
       sentence,
-      split,
     }) => {
       useSettingsEnvironmentPickStore.setState({
         pick,
@@ -261,11 +270,6 @@ describe("Environment page subtitles", () => {
         expect(scopeLine.textContent).toBe(environmentName);
         expect(pageDescription().textContent).toBe(sentence);
       });
-      if (split) {
-        const nameNode = within(pageDescription()).getByText(environmentName);
-        expect(nameNode.tagName).toBe("SPAN");
-        expect(nameNode.className).toContain("truncate");
-      }
       const heading = screen.getByRole("heading", {
         level: 1,
         name: pageTitle,

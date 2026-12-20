@@ -51,10 +51,7 @@ import {
 } from "../../../../../__tests__/create-fake-runner-host";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import {
-  ChatStatusReadOnlyContext,
-  ChatViewerContext,
-} from "@/components/chat/chat-status-capabilities";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -1368,27 +1365,27 @@ describe("the sandbox card of a create call", () => {
     ).toBe(false);
   });
 
-  it("lets a read-only surface open information and withholds every verb", async () => {
-    const readOnly = ["awake", "suspended", "stopped"] as const;
+  it("lets a viewer surface open information and withholds every verb", async () => {
+    const viewer = ["awake", "suspended", "stopped"] as const;
     serveList([
-      ...readOnly.map((state) => row(`sbx-readonly-${state}`, { state })),
+      ...viewer.map((state) => row(`sbx-viewer-${state}`, { state })),
       row("sbx-writable", {}),
     ]);
     mount(
       <>
-        <ChatStatusReadOnlyContext value>
-          {readOnly.map((state) => (
-            <CreateCallRegion key={state} sandboxId={`sbx-readonly-${state}`} />
+        <ChatViewerContext value>
+          {viewer.map((state) => (
+            <CreateCallRegion key={state} sandboxId={`sbx-viewer-${state}`} />
           ))}
-        </ChatStatusReadOnlyContext>
+        </ChatViewerContext>
         <CreateCallRegion sandboxId="sbx-writable" />
       </>,
     );
     await screen.findByRole("button", { name: "View usage for sbx-writable" });
 
-    expect(statesOf("sbx-readonly-awake")).toEqual(["Awake"]);
-    expect(readOnly.map((state) => buttonsOf(`sbx-readonly-${state}`))).toEqual(
-      readOnly.map((state) => [`View usage for sbx-readonly-${state}`]),
+    expect(statesOf("sbx-viewer-awake")).toEqual(["Awake"]);
+    expect(viewer.map((state) => buttonsOf(`sbx-viewer-${state}`))).toEqual(
+      viewer.map((state) => [`View usage for sbx-viewer-${state}`]),
     );
   });
 
@@ -1409,11 +1406,6 @@ describe("the sandbox card of a create call", () => {
       mount(
         <>
           <CreateCallRegion sandboxId={sandboxId} />
-          <ChatStatusReadOnlyContext value>
-            <section aria-label="read-only">
-              {createCall(stamp(sandboxId))}
-            </section>
-          </ChatStatusReadOnlyContext>
           <ChatViewerContext value>
             <section aria-label="viewer">
               {createCall(stamp(sandboxId))}
@@ -1434,10 +1426,8 @@ describe("the sandbox card of a create call", () => {
       expect(
         within(failure).getByRole("button", { name: "Details" }),
       ).toBeDefined();
-      for (const name of ["read-only", "viewer"]) {
-        expect(buttonsOf(name)).toEqual([`View usage for ${sandboxId}`]);
-        expect(region(name).queryByRole("alert")).toBeNull();
-      }
+      expect(buttonsOf("viewer")).toEqual([`View usage for ${sandboxId}`]);
+      expect(region("viewer").queryByRole("alert")).toBeNull();
     },
   );
 
@@ -1478,11 +1468,9 @@ describe("the sandbox card of a create call", () => {
     mount(
       <>
         <CreateCallRegion sandboxId={sandboxId} />
-        <ChatStatusReadOnlyContext value>
-          <section aria-label="read-only">
-            {createCall(stamp(sandboxId))}
-          </section>
-        </ChatStatusReadOnlyContext>
+        <ChatViewerContext value>
+          <section aria-label="viewer">{createCall(stamp(sandboxId))}</section>
+        </ChatViewerContext>
       </>,
     );
     await region(sandboxId).findByRole("button", {
@@ -1502,7 +1490,7 @@ describe("the sandbox card of a create call", () => {
     expect((await region(sandboxId).findByRole("status")).textContent).toBe(
       `Skipped ${sandboxId} · no longer idle, left as it is`,
     );
-    expect(region("read-only").queryByRole("status")).toBeNull();
+    expect(region("viewer").queryByRole("status")).toBeNull();
     expect(auth.destroySandbox).not.toHaveBeenCalled();
   });
 

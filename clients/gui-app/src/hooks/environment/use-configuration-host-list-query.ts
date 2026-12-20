@@ -4,7 +4,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -26,7 +26,7 @@ export function useConfigurationHostListQuery(args: {
   readonly enabled: boolean;
   readonly poll: boolean;
   readonly gcTime?: number | undefined;
-}): UseQueryResult<EnvironmentHostListResponseV12, HostRpcError> {
+}): UseQueryResult<EnvironmentHostListResponseV13, HostRpcError> {
   const { environmentId } = args;
   const cloud = useEnvironmentCloud();
   const answers = useEnvironmentCloudAnswers();
@@ -39,7 +39,7 @@ export function useConfigurationHostListQuery(args: {
     queryClient,
   ).pollOptionsFor(METHOD, args.poll);
   return useQuery(
-    queryOptions<EnvironmentHostListResponseV12, HostRpcError>({
+    queryOptions<EnvironmentHostListResponseV13, HostRpcError>({
       ...tablePolling,
       ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
       queryFn: () => answers().hostList(environmentId),

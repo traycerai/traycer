@@ -192,6 +192,7 @@ import type {
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
@@ -224,6 +225,10 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type {
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type {
   DesktopAppUpdateCheckIntent,
@@ -366,7 +371,7 @@ export interface DesktopPreloadBridge {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
@@ -456,6 +461,12 @@ export interface DesktopPreloadBridge {
   openMicrophoneSettings(): Promise<void>;
   openFullDiskAccessSettings(): Promise<void>;
   beginAuthAttempt(): void;
+  readonly connectorReturnScheme?: string | null;
+  readonly connectorReturnStore?: ConnectorReturnStore;
+  onConnectorReturn?(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable;
+  setConnectorReturnOwners?(attemptIds: readonly string[]): void;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -1589,7 +1600,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return answerOnceRecorded === true
@@ -1702,6 +1713,26 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   beginAuthAttempt(): void {
     this.bridge.beginAuthAttempt();
+  }
+
+  get connectorReturnStore(): ConnectorReturnStore | null {
+    return this.bridge.connectorReturnStore ?? null;
+  }
+
+  get connectorReturnScheme(): string | null {
+    return this.bridge.connectorReturnScheme ?? null;
+  }
+
+  onConnectorReturn(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable {
+    return (
+      this.bridge.onConnectorReturn?.(handler) ?? { dispose: () => undefined }
+    );
+  }
+
+  setConnectorReturnOwners(attemptIds: readonly string[]): void {
+    this.bridge.setConnectorReturnOwners?.(attemptIds);
   }
 
   onAuthCallback(handler: () => void): Disposable {

@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 // A split pair in the vertical strip, in real Chrome: one row of the split icon
 // and two halves, the current pair's row joined to the sheet, the drop preview
@@ -115,14 +116,15 @@ test("draws a pair as one 32px row of the split icon and two equal halves", asyn
   expect(right.x - (left.x + left.width)).toBeCloseTo(4, 0);
 });
 
-test("keeps inactive desktop split titles at the muted strength", async ({
+test("keeps inactive desktop split titles at the resting read-name tone", async ({
   page,
 }) => {
   await open(page, "");
   await page.mouse.move(1200, 850);
-  const muted = await page.evaluate(() => {
+  const readTone = await readNameToneColor(page);
+  const foreground = await page.evaluate(() => {
     const reference = document.createElement("span");
-    reference.className = "text-muted-foreground";
+    reference.className = "text-foreground";
     document.body.append(reference);
     const color = getComputedStyle(reference).color;
     reference.remove();
@@ -137,7 +139,10 @@ test("keeps inactive desktop split titles at the muted strength", async ({
     await expect(title).toBeVisible();
     await expect
       .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-      .toBe(muted);
+      .toBe(readTone);
+    expect(
+      await title.evaluate((node) => getComputedStyle(node).color),
+    ).not.toBe(foreground);
   }
 });
 

@@ -8139,6 +8139,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "costUsd": {
                                     "type": "number"
+                                  },
+                                  "costEstimated": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [

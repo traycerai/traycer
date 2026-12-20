@@ -82,6 +82,7 @@ import {
   cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
   destroySandboxViaHttp,
+  type SandboxDestroyGuard,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxViaHttp,
@@ -150,6 +151,15 @@ function assertBoolean(
 ): asserts value is boolean {
   if (typeof value !== "boolean") {
     throw new Error(`${context} requires a boolean argument`);
+  }
+}
+
+function assertDestroyGuard(
+  value: unknown,
+  context: string,
+): asserts value is SandboxDestroyGuard {
+  if (value !== "offline" && typeof value !== "boolean") {
+    throw new Error(`${context} requires a boolean or "offline" argument`);
   }
 }
 
@@ -1007,8 +1017,8 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     ) => {
       assertString(bearerToken, "destroySandbox.bearerToken");
       assertString(sandboxId, "destroySandbox.sandboxId");
-      const idle = onlyIfIdle === undefined ? false : onlyIfIdle;
-      assertBoolean(idle, "destroySandbox.onlyIfIdle");
+      const guard = onlyIfIdle === undefined ? false : onlyIfIdle;
+      assertDestroyGuard(guard, "destroySandbox.onlyIfIdle");
       if (answerOnceRecorded !== undefined)
         assertBoolean(answerOnceRecorded, "destroySandbox.answerOnceRecorded");
       const args = [
@@ -1016,7 +1026,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         sandboxId,
-        idle,
+        guard,
       ] as const;
       return answerOnceRecorded === true
         ? destroySandboxViaHttp(...args, true)

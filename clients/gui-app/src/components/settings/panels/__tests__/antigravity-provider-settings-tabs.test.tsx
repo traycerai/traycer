@@ -19,7 +19,7 @@ import {
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type {
   NativeListResultV1016,
   NativeMutationResult,
@@ -599,7 +599,7 @@ function unattachedHostBinding(): EnvironmentHostReadResponseV11 {
   };
 }
 
-function defaultStatusResponse(): EnvironmentStatusResponseV13 {
+function defaultStatusResponse(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({});
 }
 

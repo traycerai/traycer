@@ -98,6 +98,7 @@ export function CatalogueFixture(): ReactNode {
       connected: linearConnected,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Linear"
           catalogueId="linear"
           service={
@@ -149,6 +150,7 @@ export function CatalogueFixture(): ReactNode {
       connected: slackConnected,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Slack"
           catalogueId="slack"
           service={service(environmentId, slackConnected)}
@@ -183,6 +185,7 @@ export function CatalogueFixture(): ReactNode {
         </button>
       </div>
       <ConnectorCatalogueList
+        loading={false}
         rows={rows.filter(({ key }) =>
           key.includes(search.trim().toLowerCase()),
         )}

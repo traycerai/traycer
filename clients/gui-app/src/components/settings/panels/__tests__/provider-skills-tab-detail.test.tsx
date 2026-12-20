@@ -644,13 +644,18 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     fireEvent.click(remove);
     skillMocks.mutateIsPending = true;
     fireEvent.click(confirmAction());
+    expect(skillMocks.mutate).toHaveBeenCalledTimes(1);
 
-    const pendingRemove = screen.getByRole("button", { name: "Remove" });
-    expect(
-      pendingRemove instanceof HTMLButtonElement && pendingRemove.disabled,
-    ).toBe(true);
+    // The mutation never settles, so the confirmation stays open and Radix
+    // hides the skill dialog behind it: the pending Remove is the
+    // confirmation's. While pending it keeps its native `disabled` off and
+    // says so with `aria-disabled`, and a second press sends nothing.
+    const pendingRemove = confirmAction();
+    expect(pendingRemove.getAttribute("aria-disabled")).toBe("true");
     // Now it IS the pending operation, so the icon gives way to the spinner.
     expect(pendingRemove.querySelector("svg")).toBeNull();
+    fireEvent.click(pendingRemove);
+    expect(skillMocks.mutate).toHaveBeenCalledTimes(1);
   });
 
   it("blocks removal of a built-in skill and says why, under the same provider", () => {

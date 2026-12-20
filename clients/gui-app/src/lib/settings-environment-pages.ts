@@ -9,6 +9,7 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 export type EnvironmentPageId =
   | "providers"
   | "mcp-servers"
+  | "skills"
   | "permissions"
   | "agents"
   | "model-routing"
@@ -93,6 +94,7 @@ export function environmentPickValue(pick: EnvironmentPick): string {
 const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   providers: "providers",
   "mcp-servers": "mcp-servers",
+  skills: "skills",
   permissions: "permissions",
   agents: "agents",
   "model-routing": "fallback",
@@ -124,20 +126,16 @@ function isEnvironmentPageId(value: string): value is EnvironmentPageId {
 
 /**
  * Pages a kind of configuration does not offer. Personal and a Local row have
- * no members. A Local row keeps MCP servers, Skills, Sandboxes and Storage in
- * the rail although a computer that has not moved has none of them (they are
- * a cloud configuration's): each says what moving gives it
- * (`components/settings/environment/local-move-page.tsx`), so the rail does
- * not change shape when the computer moves.
- * A team offers every page; the sandboxes plan adds `sandboxes` here for a
- * team if a team without one should not show it.
+ * no members. A Local row also hides Sandboxes and Storage, which belong only
+ * to a cloud configuration; Connectors and Skills stay visible on Local and
+ * read that computer's own provider servers and folder skills.
  */
 const PAGES_HIDDEN_BY_PICK: Readonly<
   Record<EnvironmentPick["kind"], ReadonlySet<EnvironmentPageId>>
 > = {
   unresolved: new Set(["members"]),
   personal: new Set(["members"]),
-  local: new Set(["members"]),
+  local: new Set(["members", "sandboxes", "storage"]),
   team: new Set(),
 };
 

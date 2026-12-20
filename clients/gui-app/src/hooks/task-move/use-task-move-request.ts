@@ -29,7 +29,7 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly agentCount: number | null;
   /** The Admin who asked, by name; `null` until a name is known. */
   readonly askedBy: string | null;
-  /** When the request lapses; `null` from a server that does not say. */
+  /** When the request lapses; `null` once the move is not a request. */
   readonly expiresAt: number | null;
 } {
   const viewerId = useCloudChatViewerId();
@@ -77,12 +77,13 @@ function askedOf(
   }>,
 ): { readonly askedBy: string | null; readonly expiresAt: number | null } {
   if (move === null) return { askedBy: null, expiresAt: null };
-  const askedById = move.requestedByUserId ?? null;
-  const asker = members.find((member) => member.userId === askedById);
+  const asker = members.find(
+    (member) => member.userId === move.requestedByUserId,
+  );
   const name = asker?.displayName ?? "";
   return {
     askedBy: name.length > 0 ? name : null,
-    expiresAt: move.expiresAt ?? null,
+    expiresAt: move.expiresAt,
   };
 }
 
@@ -127,7 +128,12 @@ function acceptClosedLine(
       context.teamName ?? "the team",
     );
   }
-  if (move === null) return "This request is no longer open.";
+  if (move === null) {
+    return taskMoveRequestRefusalSentence(
+      "MOVE_ENDED",
+      context.teamName ?? "the team",
+    );
+  }
   if (move.state === "cancelled" && move.endReason === "cancelled") {
     return `${context.teamName ?? "The team"} cancelled the request.`;
   }

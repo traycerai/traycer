@@ -249,15 +249,19 @@ class FixtureRunnerHost extends MockRunnerHost {
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
     sandboxCreates.push(request);
-    const createdSandbox = sandboxSummaryFixture({
+    const creating = sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: HOST_B,
-      state: "awake",
+      state: "creating",
       environmentId: ENVIRONMENT_ID,
       os: "linux",
-      guestConfigured: true,
     });
-    sandbox = createdSandbox;
+    sandbox = {
+      ...creating,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    };
     const hostRow = sandboxHostListItemFixture(HOST_B, "awake", false);
     directoryEntries = [
       hostListItemToDirectoryEntry(
@@ -274,7 +278,7 @@ class FixtureRunnerHost extends MockRunnerHost {
       accepted: {
         sandboxId: SANDBOX_ID,
         hostId: HOST_B,
-        sandbox: { ...createdSandbox, state: "creating" },
+        sandbox: creating,
       },
     });
   }
@@ -521,6 +525,7 @@ recordNegotiatedHostManifest(HOST_A, {
   "epic.createChat": { major: 1, minor: 2 },
 });
 recordNegotiatedHostManifest(HOST_B, {
+  "environment.status": { major: 1, minor: 4 },
   "drafts.putBlob": { major: 1, minor: 2 },
   "epic.create": { major: 1, minor: 2 },
   "epic.createChat": { major: 1, minor: 2 },

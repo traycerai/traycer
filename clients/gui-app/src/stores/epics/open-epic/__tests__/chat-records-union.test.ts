@@ -1,5 +1,5 @@
 /** The projected chat table receives both list answers and stream deltas. */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatOldHistory,
   ChatRecordHeadStamp,
@@ -8,6 +8,7 @@ import type {
   ChatRecordSummaryV114,
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV112,
+  ChatRecordSummaryStreamV114,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   answeringWorkspaceContext,
@@ -15,6 +16,7 @@ import {
   emptyWorkspaceContext,
   laneTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
@@ -137,6 +139,7 @@ describe("chats.byId projects the host's listed records", () => {
       id: "swept",
       title: "Swept chat",
       parentId: "parent",
+      originThreadId: null,
       createdAt: 1,
       updatedAt: 2,
       userId: "user-a",
@@ -715,6 +718,47 @@ describe("pending chat creations", () => {
     expect(state.chats.byId["just-created"].title).toBe("Served title");
     expect(state.chats.byId["just-created"].hostId).toBe("served-host");
     expect(state.chats.byId["just-created"].parentId).toBeNull();
+    session.handle.dispose();
+  });
+
+  it("keeps the pending row reference when an identical unlabelled record takes over", () => {
+    signedInAs("user-a");
+    const createdAt = 123;
+    vi.spyOn(Date, "now").mockReturnValue(createdAt);
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store.getState().beginPendingChatCreation({
+      chatId: "just-created",
+      hostId: "submit-host",
+      parentChatId: null,
+      title: "",
+      ownerUserId: "user-a",
+    });
+    const pendingRow = store.getState().chats.byId["just-created"];
+    expect(pendingRow).toMatchObject({
+      createdAt,
+      updatedAt: createdAt,
+      title: "",
+      parentId: null,
+    });
+    expect(pendingRow.runSettingsSummary).toBeUndefined();
+
+    store.getState().applyChatRecords(
+      [
+        record({
+          chatId: "just-created",
+          title: "",
+          originHostId: "submit-host",
+          parentChatId: null,
+          createdAt,
+          updatedAt: createdAt,
+          runSettingsSummary: null,
+        }),
+      ],
+      null,
+    );
+
+    expect(store.getState().chats.byId["just-created"]).toBe(pendingRow);
     session.handle.dispose();
   });
 
@@ -1840,5 +1884,198 @@ describe("applyChatRecordEvictions watermark fencing", () => {
     expect(store.getState().evictedChatIds.has("chat-1")).toBe(true);
 
     session.handle.dispose();
+  });
+});
+
+describe("same-copy first-message-without-time evidence", () => {
+  function threadTable() {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    return {
+      session,
+      store,
+      current: () => store.getState().chats.byId["chat-1"],
+    };
+  }
+
+  function threadStream(
+    overrides: Partial<ChatRecordSummaryStreamV114>,
+  ): ChatRecordSummaryStreamV114 {
+    return streamRecord({
+      chatKind: "thread",
+      threadOf: "bot",
+      ...overrides,
+    });
+  }
+
+  function pushChatRecord(
+    store: LaneSession["handle"]["store"],
+    record: ChatRecordSummaryStreamV114,
+  ): void {
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record,
+    });
+  }
+
+  function emptyThreadStream() {
+    return {
+      ...threadStream({ revision: 7, title: "A", updatedAt: 19 }),
+      firstMessageAt: null,
+    };
+  }
+
+  it("keeps an untimed write visible through an empty registry answer and stream omission", () => {
+    const { session, store, current } = threadTable();
+    const stable = {
+      ...record({ revision: 7, title: "Thread", updatedAt: 19 }),
+      chatKind: "thread" as const,
+      threadOf: "bot",
+      firstMessageAt: null,
+    };
+    const stream = threadStream({ revision: stable.revision });
+
+    try {
+      store.getState().applyChatRecords([stable], null);
+      expect(threadWritten(current())).toBe(false);
+      const before = current();
+      expect(before.userId).toBe(stable.ownerUserId);
+      expect(before.hostId).toBe(stable.originHostId);
+      const held = {
+        title: before.title,
+        updatedAt: before.updatedAt,
+        userId: before.userId,
+        hostId: before.hostId,
+        ownedByViewer: before.ownedByViewer,
+      };
+
+      pushChatRecord(store, {
+        ...stream,
+        title: "New stream title",
+        updatedAt: 20,
+        firstMessageWithoutTime: true,
+      });
+      expect(current().firstMessageAt).toBeUndefined();
+      expect(threadWritten(current())).toBe(true);
+      expect(current()).toMatchObject(held);
+
+      const staleEmptyIssuedAtSeq = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecords([stable], staleEmptyIssuedAtSeq);
+      expect(current().firstMessageAt).toBeUndefined();
+      expect(threadWritten(current())).toBe(true);
+      expect(current()).toMatchObject(held);
+
+      pushChatRecord(store, stream);
+      expect(current().firstMessageAt).toBeUndefined();
+      expect(threadWritten(current())).toBe(true);
+      expect(current()).toMatchObject(held);
+
+      pushChatRecord(store, { ...stream, firstMessageAt: 0 });
+      expect(current().firstMessageAt).toBe(0);
+      expect(threadWritten(current())).toBe(true);
+      expect(current()).toMatchObject(held);
+    } finally {
+      session.handle.dispose();
+    }
+  });
+
+  it("refines a stream-first empty thread from its same-copy registry snapshot", () => {
+    const { session, store, current } = threadTable();
+    const emptyStream = emptyThreadStream();
+
+    try {
+      pushChatRecord(store, emptyStream);
+      expect(current().docResident).toBeNull();
+      expect(current().firstMessageAt).toBeNull();
+      expect(threadWritten(current())).toBe(false);
+
+      store.getState().applyChatRecordTouches([
+        {
+          id: "chat-1",
+          ownerUserId: emptyStream.ownerUserId,
+          updatedAt: 21,
+          revision: 8,
+        },
+      ]);
+      const snapshotIssuedAtSeq = store.getState().peekChatIngestSeq();
+      const registryRow = {
+        ...record({
+          revision: 7,
+          title: "B",
+          updatedAt: 20,
+          docResident: false,
+        }),
+        chatKind: "thread" as const,
+        threadOf: "bot",
+        firstMessageWithoutTime: true as const,
+      };
+      store.getState().applyChatRecords([registryRow], snapshotIssuedAtSeq);
+
+      expect(current().docResident).toBe(false);
+      expect(current().firstMessageAt).toBeUndefined();
+      expect(threadWritten(current())).toBe(true);
+      expect(current()).toMatchObject({ title: "A", updatedAt: 21 });
+
+      store.getState().applyChatRecordTouches([
+        {
+          id: "chat-1",
+          ownerUserId: emptyStream.ownerUserId,
+          updatedAt: 20,
+          revision: 8,
+        },
+      ]);
+      expect(current().updatedAt).toBe(21);
+    } finally {
+      session.handle.dispose();
+    }
+  });
+
+  it("rejects a lower-revision empty snapshot and replay while the row home is unknown", () => {
+    const { session, store, current } = threadTable();
+    const heldRow = emptyThreadStream();
+
+    try {
+      pushChatRecord(store, heldRow);
+      expect(current().docResident).toBeNull();
+      expect(threadWritten(current())).toBe(false);
+      const heldSeq = store.getState().peekChatIngestSeq();
+
+      store.getState().applyChatRecords(
+        [
+          {
+            ...record({
+              revision: 6,
+              title: "Stale snapshot",
+              updatedAt: 5,
+              docResident: false,
+            }),
+            chatKind: "thread" as const,
+            threadOf: "bot",
+            firstMessageAt: null,
+          },
+        ],
+        heldSeq,
+      );
+      pushChatRecord(store, {
+        ...threadStream({
+          revision: 6,
+          title: "Replay at 6",
+          updatedAt: 4,
+        }),
+        firstMessageWithoutTime: true,
+      });
+
+      expect(store.getState().peekChatIngestSeq()).toBe(heldSeq);
+      expect(current()).toMatchObject({
+        title: "A",
+        updatedAt: 19,
+        docResident: null,
+        firstMessageAt: null,
+      });
+      expect(threadWritten(current())).toBe(false);
+    } finally {
+      session.handle.dispose();
+    }
   });
 });

@@ -1,5 +1,5 @@
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
-import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/environment-schemas";
+import { environmentStatusResponseSchemaV14 } from "@traycer/protocol/host/environment-schemas";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -30,7 +30,7 @@ export const sendableCodexModel: GuiAgentModelOption = {
   metadata: {},
 };
 
-export const readyEnvironmentStatus = environmentStatusResponseSchemaV13.parse({
+export const readyEnvironmentStatus = environmentStatusResponseSchemaV14.parse({
   principal: { kind: "personal" },
   reachability: "connected",
   bindingGeneration: 1,

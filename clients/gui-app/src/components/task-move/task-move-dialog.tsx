@@ -20,6 +20,7 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import {
   buildMoveOverview,
+  endsTaskMoveRequest,
   INITIAL_MOVE_CHOICES,
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
@@ -115,16 +116,6 @@ export function TaskMoveDialogHost(): ReactNode {
 }
 
 /**
- * Refusals that mean the request is no longer this person's to answer: it
- * ended, it asks someone else, or the Admin who sent it lost the right to.
- */
-const REQUEST_REFUSALS: ReadonlySet<TaskMoveRefusalCode> = new Set([
-  "MOVE_ENDED",
-  "NOT_RECIPIENT",
-  "ADMIN_REQUIRED",
-]);
-
-/**
  * The request as its member opens it, then the overview of a move to their
  * own computer. Accepting is the start of the request's move: the freeze
  * begins there, not at the request.
@@ -147,17 +138,17 @@ function TaskMoveAcceptDialog(props: {
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const { startedByViewer } = request;
   useEffect(() => {
-    // While the start is out, the overview hands the move on with its plan.
+    // While the start is out, the overview hands the move on itself.
     if (!startedByViewer || starting) return;
     showStarted({
       taskId: target.taskId,
       moveId: target.moveId,
       teamName: "Personal",
-      plan: null,
+      bringUnpushedWork: null,
     });
   }, [startedByViewer, starting, showStarted, target.taskId, target.moveId]);
   const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
-    if (!REQUEST_REFUSALS.has(code)) return false;
+    if (!endsTaskMoveRequest(code)) return false;
     setEndedLine(
       taskMoveRequestRefusalSentence(code, request.teamName ?? "the team"),
     );
@@ -298,7 +289,7 @@ function TaskMoveOverviewDialog(props: {
 
   const send = useStartedMoveHandOff(target, current, {
     moveId,
-    plan: shownOverview.plan,
+    bringUnpushedWork: shownOverview.plan?.bringUnpushedWork ?? null,
     onRequestRefused: props.onRequestRefused,
   });
   const start = () => {
@@ -325,7 +316,6 @@ function TaskMoveOverviewDialog(props: {
   if (screen === "change" && !checking) {
     return (
       <TaskMoveChangeView
-        teamName={target.teamName}
         overview={shownOverview}
         focusCrumb
         onBack={() => setScreen("back")}
@@ -432,12 +422,12 @@ function useStartedMoveHandOff(
   current: TaskMoveRead | undefined,
   start: {
     readonly moveId: string;
-    readonly plan: TaskMovePlan | null;
+    readonly bringUnpushedWork: boolean | null;
     /** See `TaskMoveOverviewDialog`'s `onRequestRefused`. */
     readonly onRequestRefused: ((code: TaskMoveRefusalCode) => boolean) | null;
   },
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
-  const { moveId, plan, onRequestRefused } = start;
+  const { moveId, bringUnpushedWork, onRequestRefused } = start;
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
@@ -466,7 +456,12 @@ function useStartedMoveHandOff(
       toast("The move didn't start. Check it, then press Move again.");
       return;
     }
-    showStarted({ taskId, moveId, teamName, plan: call.body.plan });
+    showStarted({
+      taskId,
+      moveId,
+      teamName,
+      bringUnpushedWork: call.body.plan.bringUnpushedWork,
+    });
     openTask();
   });
   // A request's move is this move's id before it starts: only a start counts.
@@ -477,8 +472,8 @@ function useStartedMoveHandOff(
   // Showing it closes this dialog, so this runs once.
   useEffect(() => {
     if (!ownMoveSeen) return;
-    showStarted({ taskId, moveId, teamName, plan });
-  }, [ownMoveSeen, showStarted, taskId, moveId, teamName, plan]);
+    showStarted({ taskId, moveId, teamName, bringUnpushedWork });
+  }, [ownMoveSeen, showStarted, taskId, moveId, teamName, bringUnpushedWork]);
   return send;
 }
 

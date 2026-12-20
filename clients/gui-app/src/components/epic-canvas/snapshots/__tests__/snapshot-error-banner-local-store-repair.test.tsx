@@ -9,6 +9,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
+import { localStoreMutationKeys } from "@/lib/query-keys/local-store-mutation-keys";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 /**
@@ -82,14 +83,14 @@ const INCOMPATIBLE_ERROR: SnapshotFetchError = {
   upgradeGuidance: { hostShouldUpgrade: true, clientShouldUpgrade: false },
 };
 
-function renderBanner(): void {
-  renderBannerForError(LOCAL_STORE_ERROR, HOST_WITH_REBIND);
+function renderBanner(): QueryClient {
+  return renderBannerForError(LOCAL_STORE_ERROR, HOST_WITH_REBIND);
 }
 
 function renderBannerForError(
   error: SnapshotFetchError,
   sessionHostMethods: readonly string[],
-): void {
+): QueryClient {
   useDesktopDialogStore.getState().setReportIssueAvailable(true);
   if (mocks.sessionHostId !== null) {
     recordNegotiatedHostMethods(mocks.sessionHostId, sessionHostMethods);
@@ -102,6 +103,7 @@ function renderBannerForError(
       <SnapshotErrorBanner error={error} className={undefined} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 describe("SnapshotErrorBanner local-store repair", () => {
@@ -177,11 +179,19 @@ describe("SnapshotErrorBanner local-store repair", () => {
     const user = userEvent.setup();
     mocks.sessionHostId = "host-pending";
     mocks.isDirectoryLoading = true;
-    renderBanner();
+    const queryClient = renderBanner();
 
     await user.click(screen.getByTestId("local-store-rebind"));
+    const confirm = screen.getByRole<HTMLButtonElement>("button", {
+      name: "I’ve stopped the other host",
+    });
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    await user.click(confirm);
     expect(
-      screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-    ).toBe(true);
+      queryClient.getMutationCache().findAll({
+        mutationKey: localStoreMutationKeys.rebind(),
+      }),
+    ).toHaveLength(0);
   });
 });

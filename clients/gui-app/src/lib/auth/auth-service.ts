@@ -112,6 +112,7 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -4525,7 +4526,7 @@ export class AuthService
   /** One call to a task move route on traycer-server. */
   async taskMove(call: TaskMoveCall): Promise<TaskMoveResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
+    if (bearer === null) return { kind: "unavailable" };
     return this.runnerHost.taskMove(bearer, call);
   }
 
@@ -4986,7 +4987,7 @@ export class AuthService
 
   async destroySandbox(
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     const bearer = this.cloudBearer();

@@ -1,3 +1,4 @@
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useState, type ReactNode } from "react";
@@ -103,7 +104,7 @@ import {
   SANDBOX_STAND_IN_CLAUSE,
   sandboxHasBrokeredGrant,
   sandboxGrantViews,
-  sandboxGitHubLine,
+  sandboxGitHubReadLines,
   type SandboxGrantView,
 } from "@/lib/sandboxes/sandbox-grants-view";
 import { useSandboxRepairGuestConfiguration } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
@@ -122,6 +123,10 @@ import {
 import { openEnvironmentPage } from "@/components/settings/environment/open-environment-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 
 /**
  * Size, region, idle policy, last active, and the room line. Grants and the
@@ -699,7 +704,11 @@ function SandboxWithdrawalNotice(props: {
 function SandboxGuestConfigFailure(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const failure = sandboxGuestConfigFailure(props.summary);
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
+  const failure = sandboxGuestConfigFailure(summary);
   if (failure === null) return null;
   return (
     <p
@@ -896,7 +905,14 @@ function SandboxSecretsSection(props: {
     summary,
     props.hostState,
   );
+  // Query retains the last success on error. A previous list can include
+  // private names removed without a change to the grant set's version.
   const grantsSummary = grants.data ?? null;
+  const github = sandboxGitHubReadLines(
+    grantsSummary?.github ?? null,
+    grants.isError,
+    grants.fetchStatus === "paused",
+  );
   if (summary.phase === null && grantsSummary === null) return null;
   const configurationId = props.teamOwned
     ? summary.environmentId
@@ -938,6 +954,7 @@ function SandboxSecretsSection(props: {
           </div>
         ) : null}
         <SandboxGrantsList
+          github={github}
           summary={grantsSummary}
           routes={routes}
           readiness={readiness}
@@ -956,6 +973,7 @@ function SandboxSecretsSection(props: {
 }
 
 function SandboxGrantsList(props: {
+  readonly github: readonly string[];
   readonly summary: SandboxGrantsSummary | null;
   readonly readiness: SandboxSecretsReadiness | null;
   readonly routes: SandboxSummary["routes"];
@@ -964,7 +982,7 @@ function SandboxGrantsList(props: {
     props.summary === null
       ? []
       : sandboxGrantViews(props.summary, props.routes);
-  const github = props.summary?.github ?? null;
+  const { github } = props;
   return (
     <div
       className="flex min-w-0 flex-col gap-2"
@@ -1003,13 +1021,17 @@ function SandboxGrantsList(props: {
           ))}
         </ul>
       )}
-      {github === null ? null : (
-        <p
+      {github.length === 0 ? null : (
+        <div
           className="wrap-anywhere text-muted-foreground"
           data-testid="sandbox-card-github"
         >
-          {sandboxGitHubLine(github)}
-        </p>
+          <ul>
+            {github.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -1155,6 +1177,7 @@ function SandboxRepairAction(props: {
   readonly hostId: string;
   readonly guestConfigured: boolean | null | undefined;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const supported = useHostSupportsMethod(
     props.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1168,7 +1191,7 @@ function SandboxRepairAction(props: {
         type="button"
         variant="default"
         size="sm"
-        disabled={repair.isPending}
+        disabled={!canEdit || repair.isPending}
         data-testid="sandbox-card-repair"
         onClick={() => {
           repair.mutate(
@@ -1239,6 +1262,78 @@ function headerPendingVerb(
     : pendingVerb;
 }
 
+function buildSandboxPrimaryControl(input: {
+  readonly repair: boolean;
+  readonly summary: SandboxSummary;
+  readonly primary: SandboxRowVerb | null;
+  readonly canEdit: boolean;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly visiblePendingVerb: SandboxRowVerb | null;
+  readonly onRun: (action: SandboxCardAction) => void;
+}): ReactNode {
+  if (input.repair) {
+    return (
+      <SandboxRepairAction
+        hostId={input.summary.hostId}
+        guestConfigured={input.summary.guestConfigured}
+      />
+    );
+  }
+  const { primary } = input;
+  if (primary === null) return null;
+  const isPending = input.visiblePendingVerb === primary;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={!input.canEdit || input.pendingVerb !== null}
+      data-testid={`sandbox-card-${primary}`}
+      onClick={() => input.onRun(primary)}
+    >
+      {isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {isPending ? (
+        <span role="status">{sandboxVerbPendingLine(primary)}</span>
+      ) : (
+        SANDBOX_CARD_ACTION_LABEL[primary]
+      )}
+    </Button>
+  );
+}
+
+function buildSandboxMenuItems(input: {
+  readonly actions: readonly SandboxCardAction[];
+  readonly primary: SandboxRowVerb | null;
+  readonly canEdit: boolean;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly onRun: (action: SandboxCardAction) => void;
+}): ReactNode {
+  return input.actions
+    .filter((action) => action !== input.primary)
+    .map((action) => {
+      const busy =
+        action === "destroy"
+          ? input.pendingVerb === "destroy"
+          : input.pendingVerb !== null;
+      return (
+        <DropdownMenuItem
+          key={action}
+          variant={action === "destroy" ? "destructive" : "default"}
+          disabled={!input.canEdit || busy}
+          data-testid={`sandbox-card-${action}`}
+          onSelect={() => input.onRun(action)}
+        >
+          {SANDBOX_CARD_ACTION_LABEL[action]}
+        </DropdownMenuItem>
+      );
+    });
+}
+
 type HeaderDialog = "stop" | "destroy";
 
 /**
@@ -1253,7 +1348,6 @@ function useHeaderDialog(
   if (dialog !== null && !actions.includes(dialog)) setDialog(null);
   return [dialog, setDialog];
 }
-
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1263,7 +1357,13 @@ function SandboxHeaderActionSet(props: {
     | ((primary: ReactNode, menuItems: ReactNode) => ReactNode)
     | null;
 }): ReactNode {
-  const { summary, sandbox } = props;
+  const { sandbox } = props;
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
+  const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   const actions = sandboxCardActions(
     sandbox.state,
     sandbox.frozen,
@@ -1280,6 +1380,7 @@ function SandboxHeaderActionSet(props: {
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   const [dialog, setDialog] = useHeaderDialog(actions);
+  if (dialog !== null && !canEdit) setDialog(null);
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1305,37 +1406,6 @@ function SandboxHeaderActionSet(props: {
         toastSandboxVerbOutcome(action, outcome, summary.displayName),
     });
   };
-  let primaryControl: ReactNode = null;
-  if (repair)
-    primaryControl = (
-      <SandboxRepairAction
-        hostId={summary.hostId}
-        guestConfigured={summary.guestConfigured}
-      />
-    );
-  else if (primary !== null)
-    primaryControl = (
-      <Button
-        type="button"
-        size="sm"
-        disabled={pendingVerb !== null}
-        data-testid={`sandbox-card-${primary}`}
-        onClick={() => run(primary)}
-      >
-        {visiblePendingVerb === primary ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-        {visiblePendingVerb === primary ? (
-          <span role="status">{sandboxVerbPendingLine(primary)}</span>
-        ) : (
-          SANDBOX_CARD_ACTION_LABEL[primary]
-        )}
-      </Button>
-    );
   if (
     actions.length === 0 &&
     operation === null &&
@@ -1343,23 +1413,22 @@ function SandboxHeaderActionSet(props: {
     props.renderActions === null
   )
     return null;
-  const menuItems = actions
-    .filter((action) => action !== primary)
-    .map((action) => (
-      <DropdownMenuItem
-        key={action}
-        variant={action === "destroy" ? "destructive" : "default"}
-        disabled={
-          action === "destroy"
-            ? pendingVerb === "destroy"
-            : pendingVerb !== null
-        }
-        data-testid={`sandbox-card-${action}`}
-        onSelect={() => run(action)}
-      >
-        {SANDBOX_CARD_ACTION_LABEL[action]}
-      </DropdownMenuItem>
-    ));
+  const primaryControl = buildSandboxPrimaryControl({
+    repair,
+    summary,
+    primary,
+    canEdit,
+    pendingVerb,
+    visiblePendingVerb,
+    onRun: run,
+  });
+  const menuItems = buildSandboxMenuItems({
+    actions,
+    primary,
+    canEdit,
+    pendingVerb,
+    onRun: run,
+  });
   return (
     <>
       {props.renderActions === null ? (
@@ -1392,8 +1461,9 @@ function SandboxHeaderActionSet(props: {
         name={summary.displayName}
         hostId={summary.hostId}
         operation={operation}
-        busy={pendingVerb !== null}
+        busy={!canEdit || pendingVerb !== null}
         onRetry={(pressed) => {
+          if (!canEditNow()) return;
           const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
           if (confirmation !== null) setDialog(confirmation);
           else if (pressed === "destroy")

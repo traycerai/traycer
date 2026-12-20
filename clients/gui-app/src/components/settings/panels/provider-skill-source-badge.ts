@@ -9,10 +9,11 @@ import type { ProviderSkillSourceBadge } from "@traycer/protocol/host/provider-n
 export function skillSourceLabel(
   source: ProviderSkillSourceBadge,
   providerLabel: string,
+  localEnvironment: boolean,
 ): string {
   switch (source) {
     case "shared":
-      return "Shared";
+      return localEnvironment ? "Local" : "Shared";
     // Not "only": harnesses that read the same folder each list the skill.
     case "provider":
       return providerLabel;

@@ -4,11 +4,7 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import {
-  useEpicCollaboratorsQuery,
-  type EpicCollaboratorsView,
-} from "@/hooks/epics/use-epic-collaborators-query";
-import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
+import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
@@ -25,6 +21,7 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostBinding, useHostClient } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
   useTaskMoveDialogStore,
@@ -45,13 +42,10 @@ const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
  * An owner or editor reads it; a viewer only when a notice says the task's
  * team asks them to take it. `readAt` is when the move was last read: it
  * moves on with every poll, so a surface can act on the poll's cadence.
- * `switchedOff`: the server stopped answering the task's moves because moving
- * is off, which a move that was being followed does when it ends.
  */
 export function useTaskMove(taskId: string): {
   readonly move: TaskMove | null;
   readonly readAt: number;
-  readonly switchedOff: boolean;
 } {
   const editable = isEditableRole(useEpicPermissionRole());
   const asked = useMergedNotificationSelector((rows) =>
@@ -68,8 +62,6 @@ export function useTaskMove(taskId: string): {
   return {
     move: query.data?.kind === "move" ? query.data.move : null,
     readAt: query.dataUpdatedAt,
-    switchedOff:
-      query.data?.kind === "refused" && query.data.code === "FEATURE_OFF",
   };
 }
 
@@ -88,9 +80,7 @@ export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
  * method, to settle what it owes the move now rather than at its next timer.
  * Fire and forget: the move itself is read from Traycer cloud.
  */
-export function useTaskMoveNudge(
-  taskId: string,
-): (hostIds: ReadonlyArray<string>) => void {
+export function useTaskMoveNudge(): (hostIds: ReadonlyArray<string>) => void {
   const binding = useHostBinding();
   const directory = useHostDirectoryList().data ?? NO_ENTRIES;
   return useCallback(
@@ -101,34 +91,13 @@ export function useTaskMoveNudge(
         if (readHostMethodSupport(hostId, NUDGE_METHOD) === false) continue;
         const client = resolveNamedHostClient(binding, hostId);
         if (client === null) continue;
-        void client.request(NUDGE_METHOD, { epicId: taskId }).catch(() => {
+        void client.request(NUDGE_METHOD, {}).catch(() => {
           // An older or unreachable computer catches up on its own timer.
         });
       }
     },
-    [binding, directory, taskId],
+    [binding, directory],
   );
-}
-
-/** People by user id and teams by environment id, as the task names them. */
-function namesOf(
-  collaborators: EpicCollaboratorsView | undefined,
-  environments: EnvironmentListResponse["environments"],
-): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  // The owning team's members too: a request names the member it asks.
-  for (const person of [
-    ...(collaborators?.directUsers ?? []),
-    ...(collaborators?.ownerTeam?.members ?? []),
-  ]) {
-    // People are named by display name only, never by email.
-    if (person.userId === null || person.displayName.length === 0) continue;
-    names.set(person.userId, person.displayName);
-  }
-  for (const environment of environments) {
-    names.set(environment.environmentId, environment.label);
-  }
-  return names;
 }
 
 /** Where the move goes, by name; the started move's team before it reads. */
@@ -139,12 +108,12 @@ function toNameOf(
   viewerId: string,
 ): string {
   const to = move?.to ?? null;
-  if (to === null) return startedTeamName ?? "the team";
+  if (to === null || to.kind === "unknown")
+    return startedTeamName ?? "the team";
   if (to.kind === "personal") {
     if (to.userId === viewerId) return "Personal";
     return names.get(to.userId) ?? "a teammate";
   }
-  if (to.kind === "unknown") return startedTeamName ?? "the team";
   return names.get(to.environmentId) ?? startedTeamName ?? "the team";
 }
 
@@ -194,7 +163,7 @@ export function useTaskMoveSurroundings(
         directory.map((entry) => [entry.hostId, entry.label]),
       ),
       names,
-      plan: own ? started.plan : null,
+      bringUnpushedWork: own ? started.bringUnpushedWork : null,
       viewer: {
         userId: viewerId,
         adminOfEnvironmentIds: new Set(
@@ -217,49 +186,38 @@ export function useTaskMoveSurroundings(
   ]);
 }
 
-/**
- * Each moved chat's computer: `record` is what its record names now, `source`
- * what the record named while the move ran.
- */
-export interface MovedChatHosts {
-  readonly record: ReadonlyMap<string, string>;
-  readonly source: ReadonlyMap<string, string>;
-}
-
 /** Where a re-owned chat's open tabs belong, and which of them to swap. */
 interface MovedChatPlace {
   readonly ownerHostId: string;
-  /**
-   * Only tabs on these computers are swapped; `null` (the chat's source was
-   * not seen): every tab off the owner.
-   */
-  readonly fromHostIds: ReadonlyArray<string> | null;
+  /** Only tabs on these computers (the ones the chat has left) are swapped. */
+  readonly fromHostIds: ReadonlyArray<string>;
   /** The record still names the source: its sessions are not ended yet. */
   readonly behind: boolean;
 }
 
 /**
- * The chat's record names its computer, but it still names the source for a
- * while after the move ends (the target announces the adopted chat only when
- * its own pass learns `done`). A record host equal to the chat's source
- * (`sourceHosts`: the host the record named while the move ran) is therefore
- * not caught up: the chat is on the move's target, and only tabs still on the
- * source are swapped. A record host that differs from both is a later move:
- * it is followed, and only tabs on the source or on the move's target (the
- * computers the chat has left) are swapped, so a tab opened on purpose on
- * another computer stays. A chat whose record host is not known is left out.
+ * The chat's record (`records`: each chat's computer) names its computer, but
+ * it still names the source for a while after the move ends (the target
+ * announces the adopted chat only when its own pass learns `done`). A record
+ * host equal to the chat's `sourceHostId` (the move's own answer) is
+ * therefore not caught up: the chat is on the move's target, and only tabs
+ * still on the source are swapped. A record host that differs from both is a
+ * later move: it is followed, and only tabs on the source or on the move's
+ * target (the computers the chat has left) are swapped, so a tab opened on
+ * purpose on another computer stays. A chat whose record host is not known is
+ * left out.
  */
 function movedChatPlaces(
   move: TaskMove,
-  hosts: MovedChatHosts,
+  records: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, MovedChatPlace> {
   const places = new Map<string, MovedChatPlace>();
   for (const chat of move.chats) {
     if (chat.state !== "rekeyed") continue;
-    const recordHostId = hosts.record.get(chat.chatId);
+    const recordHostId = records.get(chat.chatId);
     if (recordHostId === undefined) continue;
     const { targetHostId } = move;
-    const sourceHostId = hosts.source.get(chat.chatId);
+    const { sourceHostId } = chat;
     if (targetHostId !== null && recordHostId === sourceHostId) {
       places.set(chat.chatId, {
         ownerHostId: targetHostId,
@@ -268,14 +226,11 @@ function movedChatPlaces(
       });
       continue;
     }
-    const left =
-      sourceHostId === undefined
-        ? null
-        : [sourceHostId, ...(targetHostId === null ? [] : [targetHostId])];
     places.set(chat.chatId, {
       ownerHostId: recordHostId,
-      fromHostIds:
-        left === null ? null : left.filter((id) => id !== recordHostId),
+      fromHostIds: [sourceHostId, targetHostId].filter(
+        (id): id is string => id !== null && id !== recordHostId,
+      ),
       behind: false,
     });
   }
@@ -293,9 +248,9 @@ export function movedChatTileOffTarget(
   state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
   epicId: string,
   move: TaskMove,
-  hosts: MovedChatHosts,
+  records: ReadonlyMap<string, string>,
 ): boolean {
-  const places = movedChatPlaces(move, hosts);
+  const places = movedChatPlaces(move, records);
   for (const tab of Object.values(state.tabsById)) {
     if (tab?.epicId !== epicId) continue;
     const canvas = state.canvasByTabId[tab.tabId];
@@ -305,7 +260,7 @@ export function movedChatTileOffTarget(
         const tile = canvas.tilesByInstanceId[instanceId];
         if (tile?.type !== "chat") continue;
         const place = places.get(tile.id);
-        if (place?.fromHostIds?.includes(tile.hostId) === true) return true;
+        if (place?.fromHostIds.includes(tile.hostId) === true) return true;
       }
     }
   }
@@ -318,26 +273,21 @@ export function movedChatTileOffTarget(
  * move's target while the record has not caught up (not the target
  * otherwise: the chat may have continued elsewhere since), and ends their
  * sessions on any other computer once the record agrees. A tab opened on
- * purpose on another computer stays. A chat whose source was not seen is
- * swapped by `unseenSources` alone: with no source named, every tab off its
- * computer counts, which only the first look at the move may judge. A chat
- * whose record host is not known yet is left alone. Answers whether any tab
- * was swapped.
+ * purpose on another computer stays. A chat whose record host is not known
+ * yet is left alone. Answers whether any tab was swapped.
  */
 export function swapMovedTaskTabs(input: {
   readonly epicId: string;
   readonly move: TaskMove;
   readonly titles: ReadonlyMap<string, string>;
-  readonly hosts: MovedChatHosts;
-  readonly unseenSources: boolean;
+  readonly records: ReadonlyMap<string, string>;
 }): boolean {
-  const { epicId, move, titles, hosts, unseenSources } = input;
+  const { epicId, move, titles, records } = input;
   let swapped = false;
   const owners = new Map<string, string>();
-  for (const [chatId, place] of movedChatPlaces(move, hosts)) {
-    if (place.fromHostIds === null && !unseenSources) continue;
+  for (const [chatId, place] of movedChatPlaces(move, records)) {
     const name = titles.get(chatId) ?? displayTitle("", "chat");
-    for (const sourceHostId of place.fromHostIds ?? [null]) {
+    for (const sourceHostId of place.fromHostIds) {
       swapped =
         replaceMovedChatTabs({
           epicId,

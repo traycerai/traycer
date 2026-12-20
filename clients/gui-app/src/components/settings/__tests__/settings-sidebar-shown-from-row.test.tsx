@@ -30,10 +30,7 @@ import { remoteEntry as fixtureRemoteEntry } from "@traycer-clients/shared/host-
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  CONFIGURATION_HOSTS_HIDDEN_LINE,
-  CONFIGURATION_HOSTS_HIDDEN_NOTICE,
-} from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
+import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -69,7 +66,7 @@ const harness = vi.hoisted(() => ({
   fleetHostIds: [] as string[],
   observeStatus: true,
   /** While set, X's `environment.status` read stays in flight until it settles. */
-  statusRead: null as PromiseWithResolvers<EnvironmentStatusResponseV13> | null,
+  statusRead: null as PromiseWithResolvers<EnvironmentStatusResponseV14> | null,
   showPanel: false,
   standInNotices: true,
   management: null as IHostManagement | null,
@@ -232,7 +229,6 @@ vi.mock(
         harness.personalMembershipHostIds.includes(hostId),
       thisComputerUnread: false,
       readFailed: harness.membershipState === "failed",
-      collisions: [],
       retry: () => undefined,
     });
     return {
@@ -241,7 +237,6 @@ vi.mock(
         state: "ready" as const,
         thisComputerUnread: false,
         readFailed: false,
-        collisions: [],
         retry: () => undefined,
       }),
       useHostsRunningConfiguration: membership,
@@ -342,6 +337,8 @@ vi.mock("@/hooks/host/use-hold-nobody-signed-in-session", () => ({
 
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
+  // The Overview's upgrade card counts the account's hosts.
+  useRegisteredHosts: () => ({ data: { hosts: [] } }),
 }));
 
 vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
@@ -413,9 +410,14 @@ vi.mock("@/providers/keybinding-context", () => ({
 vi.mock("@/components/onboarding/getting-started-checklist", () => ({
   useGettingStartedGuideIsComplete: () => true,
 }));
-vi.mock("@/components/settings/environment-picker", () => ({
-  EnvironmentPicker: () => null,
-}));
+vi.mock(
+  "@/components/settings/environment/environment-sidebar-switcher",
+  () => ({
+    EnvironmentSidebarGroupTop: (props: { readonly label: string }) => (
+      <h2>{props.label}</h2>
+    ),
+  }),
+);
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
   AddHostDialog: () => null,
 }));
@@ -432,7 +434,7 @@ import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   clearHostDoorState,
   hostDoorStateFor,
@@ -615,13 +617,11 @@ function healthLabel(): string {
   return screen.getByTestId("host-identity-health").textContent;
 }
 
-function expectSwitcherWord(word: string): void {
-  fireEvent.click(screen.getByTestId("settings-host-switcher"));
-  const row = screen.getByTestId(`settings-host-switcher-option-${X.hostId}`);
-  expect(screen.getByTestId("settings-host-switcher-status").textContent).toBe(
-    word,
-  );
-  expect(row.textContent).toContain(word);
+function expectNamesHostX(): void {
+  expect(
+    screen.getByTestId("host-identity-card").getAttribute("aria-label"),
+  ).toContain("Host X");
+  expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
 }
 
 function HostScopePage(): React.ReactNode {
@@ -756,19 +756,19 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     makeClients();
     await seedStatusError(queryClient);
     act(() => carryViewedHostIntoSettingsScope(X.hostId));
+    // The sidebar no longer names the computer. Naming it means the panel,
+    // and a refused status read stays idle until Try again either way.
+    harness.showPanel = true;
     renderPage(queryClient);
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-      ).toContain("Host X"),
-    );
+    await waitFor(() => expectNamesHostX());
     expect(harness.labelResolverHostIds).toEqual([]);
     expect(harness.scopedHostId).toBeNull();
     expect(harness.fleetHostIds).toEqual([]);
     expect(harness.statusCalls["host-x"]).toBe(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const tryAgain = screen.getAllByRole("button", { name: "Try again" });
+    fireEvent.click(tryAgain[0]);
     await waitFor(() => {
       const state = queryClient.getQueryState(
         queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
@@ -781,9 +781,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       expect(state?.status).toBe("error");
       expect(state?.fetchStatus).toBe("idle");
     });
-    expect(
-      screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-    ).toContain("Host X");
+    expectNamesHostX();
     expect(harness.statusCalls["host-x"]).toBe(1);
   });
 
@@ -800,9 +798,9 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       refuseXForGood();
     });
     harness.observeStatus = false;
+    harness.showPanel = true;
     renderPage(queryClient);
-    const trigger = screen.getByTestId("settings-host-switcher");
-    expect(trigger.getAttribute("aria-label")).toContain("Host X");
+    expectNamesHostX();
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
     expect(harness.labelResolverHostIds).toEqual([]);
     expect(harness.fleetHostIds).toEqual([]);
@@ -824,9 +822,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     });
     renderPage(queryClient);
 
-    expect(
-      screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-    ).toContain("Host X");
+    expectNamesHostX();
     expect(
       screen.getByText("Status, updates and maintenance for Host X."),
     ).not.toBeNull();
@@ -881,7 +877,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     renderPage(queryClient);
     await waitFor(() => expect(shownFromRow()).toBe("row"));
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
-    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const read = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = read;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
@@ -1141,7 +1137,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
     });
     await seedStatusError(queryClient);
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
     const fetches = recordStatusFetches(queryClient, X.hostId);
 
@@ -1168,7 +1164,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
     mountDoorClearStatusRead(queryClient);
     await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
     const fetches = recordStatusFetches(queryClient, X.hostId);
 
@@ -1268,13 +1264,13 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
     mountDoorClearStatusRead(queryClient);
     await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
-    const before = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const before = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = before;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
     expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
     expect(shownFromRow()).toBe("row");
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
 
     act(() => {
@@ -1311,7 +1307,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     const first = await pressTryAgainOnDemotedX(queryClient);
     expect(xStatusState(queryClient)?.status).toBe("pending");
     expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
 
     act(() => {
@@ -1413,7 +1409,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
         storedError ? "error" : "pending",
       );
       expect(harness.statusCalls["host-x"]).toBe(1);
-      const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
       harness.statusRead = answer;
       // Registered after the window's listener, so it runs after it.
       const heard = Promise.withResolvers<void>();
@@ -1555,7 +1551,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       carryViewedHostIntoSettingsScope(X.hostId);
       appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
     });
-    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const read = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = read;
     renderPage(queryClient);
     const retry = () => screen.getByTestId("host-overview-offline-retry");
@@ -1627,9 +1623,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
 
     act(() => carryViewedHostIntoSettingsScope(X.hostId));
     await waitFor(() => {
-      expect(
-        screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-      ).toContain("Host X");
+      expectNamesHostX();
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
       expect(
         screen.getByTestId("host-overview-installation-needs-connection")
@@ -1854,32 +1848,32 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(healthLabel()).toBe("Offline");
   });
 
-  it("words the rail row and the switcher trigger update required for a needs-update computer", () => {
+  it("words the identity health Update required for a needs-update computer", () => {
     const queryClient = newQueryClient();
     makeClients();
-    harness.observeStatus = false;
     act(() => {
       carryViewedHostIntoSettingsScope(X.hostId);
       markXOlderHost();
     });
-    renderPage(queryClient);
+    renderShownPanel(queryClient);
 
-    expectSwitcherWord("update required");
+    expect(healthLabel()).toBe("Update required");
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
-  it("words the rail row and the switcher trigger offline for a refused computer whose uplink is down", () => {
+  it("words the identity health Offline for a refused computer whose uplink is down", () => {
     mountAuthorityForX();
     harness.xItem = xRegistryItem("offline");
     const queryClient = newQueryClient();
     makeClients();
-    harness.observeStatus = false;
     act(() => {
       carryViewedHostIntoSettingsScope(X.hostId);
       refuseXForGood();
     });
-    renderPage(queryClient);
+    renderShownPanel(queryClient);
 
-    expectSwitcherWord("offline");
+    expect(healthLabel()).toBe("Offline");
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
   it("offers Switch account when the placed local computer refuses membership while online", () => {
@@ -1913,9 +1907,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(shownFromRow()).toBe("row");
     expect(healthLabel()).toBe("Restarting…");
     expect(screen.queryByTestId("host-overview-offline-notice")).toBeNull();
-    const installation = screen.getByTestId(
-      "host-overview-tab-panel-installation",
-    );
+    const installation = screen.getByTestId("host-overview-tab-panel-overview");
     expect(
       within(installation).getByTestId("host-scope-connecting"),
     ).not.toBeNull();
@@ -1931,10 +1923,6 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
   const NO_HOSTS_NOTICE =
     "No hosts yetInstall the Traycer host on a computer and sign in — it appears here on its own.";
 
-  function switcherEmptyLine(): HTMLElement {
-    return screen.getByTestId("settings-host-switcher-empty");
-  }
-
   it("says there are no hosts to show, not No hosts yet, and offers no removal while the account lists a computer Personal does not name", async () => {
     // The listed computer A is not in Personal: the account is not empty.
     harness.hostIds = ["host-a"];
@@ -1947,9 +1935,7 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     expect((await screen.findByTestId("host-scope-empty")).textContent).toBe(
       CONFIGURATION_HOSTS_HIDDEN_NOTICE.title,
     );
-    expect(
-      within(switcherEmptyLine()).getByText(CONFIGURATION_HOSTS_HIDDEN_LINE),
-    ).not.toBeNull();
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
     expect(management.installedRecord).not.toHaveBeenCalled();
     expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
   });
@@ -1966,12 +1952,10 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     expect(screen.getByTestId("host-scope-empty").textContent).toBe(
       NO_HOSTS_NOTICE,
     );
-    expect(
-      within(switcherEmptyLine()).getByText("No hosts yet"),
-    ).not.toBeNull();
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
-  it("reads Finding your hosts… in both places while the account's lists are loading", () => {
+  it("shows a loading status instead of an empty host notice on the first read", () => {
     harness.hostIds = [];
     harness.activeHostId = null;
     harness.personalMembershipHostIds = [];
@@ -1979,12 +1963,11 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     harness.showPanel = true;
     renderPage(newQueryClient());
 
-    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
-      "Finding your hosts…",
-    );
     expect(
-      within(switcherEmptyLine()).getByText("Finding your hosts…"),
+      screen.getByText("Loading hosts…").closest('[role="status"]'),
     ).not.toBeNull();
+    expect(screen.queryByTestId("host-scope-empty")).toBeNull();
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
   it.each(["loading", "failed"] as const)(

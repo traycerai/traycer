@@ -51,6 +51,8 @@ The overview shows what the move does before anything changes:
 
 All agents that move go to one computer of the team. A sandbox uses team credits while it is awake.
 
+Moving between two teams brings the agents and their history, but not their code.
+
 If a folder could not be checked for unpushed work, the overview says so. Check again before you move.
 
 Some agents may not have an account for their provider on the team's computer. The overview names them: they ask for a model on their next message.
@@ -59,8 +61,8 @@ Some agents may not have an account for their provider on the team's computer. T
 
 A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
 
-- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer.
-- **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
+- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer. An agent that moves from its last synced copy comes without its folder.
+- **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Ignored files, nested repositories, empty folders and files your computer can't read stay behind.
 - **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
 - **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
 
@@ -82,7 +84,9 @@ The overview tells you what to fix:
 - **None of the team's computers is on.** Turn one on, then move.
 - **An agent has never been synced.** Turn its computer on, or leave the agent with you.
 - **An agent hasn't finished syncing from its computer.** Keep that computer on, then try again.
-- **The new owner already has the agent in the Task.** The move can't start.
+- **The team already has one of these agents.** The move can't start.
+- **An agent already runs on the computer you picked.** Pick another computer.
+- **The Task already has a move or a request in progress.** Cancel it first, or wait for it to end.
 
 ## Unpushed Work
 
@@ -96,7 +100,7 @@ Only repositories on GitHub travel as repositories. Any other folder moves witho
 
 Files your repository ignores are not brought.
 
-Only the team's chosen computer can open your unpushed work. It is removed once it is applied there. Each agent goes back on the branch it was on. If the team's computer already uses that branch name for other work, the branch gets a new name.
+Each agent goes back on the branch it was on. If the team's computer already uses that branch name for other work, the branch gets a new name.
 
 Turn it off to leave your unpushed work on your computer. A folder you copy comes whole, with all its history, whatever this setting. What does not come along is listed in [What Does Not Move](#what-does-not-move).
 
@@ -123,6 +127,7 @@ The dialog reads **Moved to _team_**.
 - Open tabs of moved agents switch to the team's computer.
 - The Task appears for everyone in the team.
 - Your computer removes its old copies of the moved agents after 7 days, or sooner if an agent moves back to it. A computer that was off during the move does the same once it is on again. There is nothing for you to do.
+- You can move a Task back to a computer it came from at any time.
 - A Slack thread linked to a moved agent carries on if the new owner has connected the same Slack workspace and channel. Otherwise it is paused. A Jira issue is always paused, because a Jira site connects to one owner at a time. The dialog names the agents whose thread or issue is paused.
 
 ## Move a Task Out of a Team
@@ -163,15 +168,11 @@ In a repository, line endings follow the team computer's settings. A copied fold
 
 <AccordionGroup>
   <Accordion title="A folder could not be brought">
-    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder.
+    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder. If the team's computer does not have the commit an agent was on, you are asked to move without the code or cancel the move.
   </Accordion>
 
   <Accordion title="The move cancelled itself">
     A move that makes no progress for 24 hours stops and puts everything back as it was. The move dialog says "The move stopped because it could not finish. Everything is back as it was." Start the move again when the computers involved are on.
-  </Accordion>
-
-  <Accordion title="Moving back to the same computer">
-    You can move a task back to a computer it came from at any time.
   </Accordion>
 </AccordionGroup>
 

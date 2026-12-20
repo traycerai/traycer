@@ -1,3 +1,5 @@
+import { guestVisibleUrl } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../config";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { randomUUID } from "node:crypto";
 import { basename, extname, join } from "node:path";
@@ -207,7 +209,7 @@ export class BrowserViewDownloads {
       // can run code.
       item.cancel();
       log.info("[browser-view] dangerous download refused off screen", {
-        url: item.getURL(),
+        url: guestVisibleUrl(item.getURL(), config),
         filename,
         dangerType: identity.dangerType,
       });
@@ -304,7 +306,7 @@ export class BrowserViewDownloads {
         filename,
         mimeType: latest.mimeType,
         totalBytes: latest.totalBytes,
-        initiatedBy: webContents.getURL(),
+        initiatedBy: guestVisibleUrl(webContents.getURL(), config),
       });
     }
     this.emitChange(
@@ -525,7 +527,7 @@ export class BrowserViewDownloads {
 
 function snapshotOf(item: BrowserDownloadItem): DownloadSnapshot {
   return {
-    url: item.getURL(),
+    url: guestVisibleUrl(item.getURL(), config),
     filename: item.getFilename(),
     mimeType: item.getMimeType(),
     totalBytes: item.getTotalBytes(),

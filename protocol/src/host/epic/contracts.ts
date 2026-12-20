@@ -176,6 +176,7 @@ import {
 import {
   listCloudChatsResponseV13Schema,
   listCloudChatsResponseV14Schema,
+  listCloudChatsResponseV15Schema,
   resolveCloudChatHeadResponseV13Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
@@ -199,6 +200,7 @@ import {
   listChatRecordsResponseV112Schema,
   listChatRecordsResponseV113Schema,
   listChatRecordsResponseV114Schema,
+  listChatRecordsResponseV115Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1460,6 +1462,24 @@ export const epicListCloudChatsUpgradeV13ToV14 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// Adds positive evidence of writing without a known time. Request unchanged.
+export const epicListCloudChatsV15 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV15Schema,
+});
+
+export const epicListCloudChatsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicListCloudChatsV14,
+  typeof epicListCloudChatsV15
+>({
+  from: epicListCloudChatsV14.schemaVersion,
+  to: epicListCloudChatsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -1741,6 +1761,24 @@ export const epicListChatRecordsUpgradeV113ToV114 = defineUpgradePath<
 >({
   from: epicListChatRecordsV113.schemaVersion,
   to: epicListChatRecordsV114.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Adds positive evidence of writing without a known time. Request unchanged.
+export const epicListChatRecordsV115 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 15 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV115Schema,
+});
+
+export const epicListChatRecordsUpgradeV114ToV115 = defineUpgradePath<
+  typeof epicListChatRecordsV114,
+  typeof epicListChatRecordsV115
+>({
+  from: epicListChatRecordsV114.schemaVersion,
+  to: epicListChatRecordsV115.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

@@ -33,7 +33,7 @@ const TARGET_METHOD = "epic.move.nudge";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" | "failed" };
+  | { readonly state: "off" | "outdated" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   let timer: number | undefined;
@@ -46,8 +46,8 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
 }
 
 /**
- * One ask of a computer: `off` when it does not answer in time or is out of
- * reach, `failed` when it answers with an error that says neither.
+ * One ask of a computer: `off` when it does not answer in time, is out of
+ * reach or answers with an error.
  */
 async function askSourceFacts(
   client: HostClient<HostRpcRegistry>,
@@ -59,9 +59,12 @@ async function askSourceFacts(
     );
     return facts === null ? { state: "off" } : { state: "ok", facts };
   } catch (error) {
-    if (!(error instanceof HostRpcError)) return { state: "failed" };
-    if (isUnservedMethodCode(error.code)) return { state: "outdated" };
-    return { state: error.code === "E_HOST_UNREACHABLE" ? "off" : "failed" };
+    return {
+      state:
+        error instanceof HostRpcError && isUnservedMethodCode(error.code)
+          ? "outdated"
+          : "off",
+    };
   }
 }
 
@@ -69,16 +72,13 @@ async function askSourceFacts(
  * What each of the person's computers that run the task's chats says about
  * them (`epic.move.sourceFacts`). A computer without the method is
  * `outdated`; one that does not answer twice is `off`; one that answers
- * twice with an error is `off` too, and `failed` says so: it could not be
- * checked, which is not the same as switched off. Read once per open dialog.
+ * twice with an error is `off` too: the person gets the same choices as for
+ * a switched-off one. Read once per open dialog.
  */
 export function useTaskMoveSourceComputers(
   taskId: string,
   hostIds: ReadonlyArray<string>,
-): {
-  readonly computers: ReadonlyArray<SourceComputer>;
-  readonly failed: boolean;
-} {
+): ReadonlyArray<SourceComputer> {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
   const labels = useHostLabels();
@@ -99,30 +99,20 @@ export function useTaskMoveSourceComputers(
           if (client === null) return { state: "off" };
           // A computer that is on can miss one ask: it is asked twice.
           const first = await askSourceFacts(client, taskId);
-          return first.state === "off" || first.state === "failed"
-            ? askSourceFacts(client, taskId)
-            : first;
+          return first.state === "off" ? askSourceFacts(client, taskId) : first;
         },
       }),
     ),
   });
-  const computers = hostIds.map((hostId, index): SourceComputer => {
+  return hostIds.map((hostId, index): SourceComputer => {
     const label = labels.get(hostId) ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
     if (answer.state === "ok") {
       return { hostId, label, state: "ok", facts: answer.facts };
     }
-    return {
-      hostId,
-      label,
-      state: answer.state === "outdated" ? "outdated" : "off",
-    };
+    return { hostId, label, state: answer.state };
   });
-  return {
-    computers,
-    failed: answers.some((answer) => answer.data?.state === "failed"),
-  };
 }
 
 /**

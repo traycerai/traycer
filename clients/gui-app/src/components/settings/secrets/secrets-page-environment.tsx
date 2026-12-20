@@ -1,3 +1,4 @@
+import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import {
   useCallback,
   useLayoutEffect,
@@ -126,6 +127,25 @@ function addEditorFace(
 } {
   const adding = { kind: "add" } as const;
   if (result === null) return { mode: adding, problem: null };
+  // A list refresh can identify a managed key after Add already offered Replace.
+  if (
+    result.kind !== "problem" &&
+    secrets.some(
+      (secret) =>
+        isManagedGithubSecret(secret) &&
+        (secret.secretId === result.entry.secretId ||
+          secret.name === result.entry.name),
+    )
+  ) {
+    return {
+      mode: adding,
+      problem: {
+        kind: "validation",
+        field: "name",
+        message: secretNameTakenMessage(result.entry.name),
+      },
+    };
+  }
   switch (result.kind) {
     case "offer":
       return {
@@ -158,7 +178,10 @@ function addEditorFace(
         problem: {
           kind: "validation",
           field: "name",
-          message: secrets.some((secret) => secret.name === problem.name)
+          message: secrets.some(
+            (secret) =>
+              secret.name === problem.name && !isManagedGithubSecret(secret),
+          )
             ? secretNameTakenByRowMessage(problem.name)
             : secretNameTakenMessage(problem.name),
         },

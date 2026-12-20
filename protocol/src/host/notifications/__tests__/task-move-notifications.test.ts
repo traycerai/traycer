@@ -10,9 +10,9 @@ import { formatHostNotificationPresentation } from "@traycer/protocol/host/notif
 
 const ENDED = {
   kind: "task_move_ended",
-  moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
   to: "team",
   endReason: "moved",
+  readerLostAccess: false,
 } as const;
 
 function endedEntry(payload: unknown): Record<string, unknown> {
@@ -51,6 +51,21 @@ describe("task.move.ended", () => {
       endedEntry({ ...ENDED, endReason }),
     );
     expect(formatHostNotificationPresentation(entry).title).toBe(title);
+  });
+
+  it("names where it went to a reader who lost access", () => {
+    for (const [to, body] of [
+      ["team", "It moved to another team"],
+      ["personal", "It moved to another person"],
+    ] as const) {
+      const entry = hostNotificationCloudEntrySchemaV213.parse(
+        endedEntry({ ...ENDED, to, readerLostAccess: true }),
+      );
+      expect(formatHostNotificationPresentation(entry)).toEqual({
+        title: "Task moved",
+        body,
+      });
+    }
   });
 
   it("says only that a move ended when the payload does not parse", () => {

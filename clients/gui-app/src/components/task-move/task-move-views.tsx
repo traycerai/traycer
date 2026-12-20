@@ -66,7 +66,7 @@ export function TaskMoveDialogContent(props: {
   );
 }
 
-export interface TaskMoveOverviewActions {
+interface TaskMoveOverviewActions {
   readonly onChange: () => void;
   readonly onOfflineAnswer: (chatId: string, answer: "sync" | "leave") => void;
   readonly onFolderAnswer: (
@@ -128,7 +128,6 @@ export function TaskMoveOverviewView(props: {
         ) : (
           <OverviewBody
             overview={overview}
-            teamName={teamName}
             bringUnpushedWork={props.bringUnpushedWork}
             focusChange={props.focusChange}
             actions={actions}
@@ -176,7 +175,6 @@ export function TaskMoveOverviewView(props: {
 
 function OverviewBody(props: {
   readonly overview: MoveOverview;
-  readonly teamName: string;
   readonly bringUnpushedWork: boolean;
   readonly focusChange: boolean;
   readonly actions: TaskMoveOverviewActions;
@@ -328,123 +326,134 @@ function choiceKey(row: MoveChoiceRow): string {
     : `${row.kind}:${row.folderKey}`;
 }
 
+function ChoiceGroup(props: {
+  readonly question: string;
+  readonly value: string | null;
+  readonly onValueChange: (value: string) => void;
+  /** The line under the options that asks to check again. */
+  readonly footer: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  const questionId = useId();
+  return (
+    <OverviewRow label="Your choice" action={null}>
+      <p id={questionId}>{props.question}</p>
+      <RadioGroup
+        aria-labelledby={questionId}
+        value={props.value ?? ""}
+        onValueChange={props.onValueChange}
+        className="mt-2"
+      >
+        {props.children}
+      </RadioGroup>
+      {props.footer}
+    </OverviewRow>
+  );
+}
+
 function ChoiceRow(props: {
   readonly row: MoveChoiceRow;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
   const { row, actions } = props;
-  const questionId = useId();
   switch (row.kind) {
     case "offline-agent":
       return (
-        <OverviewRow label="Your choice" action={null}>
-          <p id={questionId}>{row.question}</p>
-          <RadioGroup
-            aria-labelledby={questionId}
-            value={row.answer ?? ""}
-            onValueChange={(value) => {
-              if (value === "sync" || value === "leave") {
-                actions.onOfflineAnswer(row.chatId, value);
-              }
-            }}
-            className="mt-2"
-          >
-            <RadioOption
-              value="sync"
-              label="Move its last synced copy"
-              sub={`Newer work on ${row.computerLabel} stays there.`}
-            />
-            <RadioOption
-              value="leave"
-              label="Leave it with me"
-              sub={row.leaveSub}
-            />
-          </RadioGroup>
-        </OverviewRow>
+        <ChoiceGroup
+          question={row.question}
+          value={row.answer}
+          onValueChange={(value) => {
+            if (value === "sync" || value === "leave") {
+              actions.onOfflineAnswer(row.chatId, value);
+            }
+          }}
+          footer={null}
+        >
+          <RadioOption
+            value="sync"
+            label="Move its last synced copy"
+            sub={`Newer work on ${row.computerLabel} stays there.`}
+          />
+          <RadioOption
+            value="leave"
+            label="Leave it with me"
+            sub={row.leaveSub}
+          />
+        </ChoiceGroup>
       );
     case "no-remote":
       return (
-        <OverviewRow label="Your choice" action={null}>
-          <p id={questionId}>{row.question}</p>
-          <RadioGroup
-            aria-labelledby={questionId}
-            value={row.answer ?? ""}
-            onValueChange={(value) => {
-              if (value === "bring" || value === "leave") {
-                actions.onFolderAnswer(row.folderKey, value);
-              }
-            }}
-            className="mt-2"
-          >
-            <RadioOption
-              value="bring"
-              label={row.copyLabel}
-              sub={row.copySub}
-            />
-            <RadioOption
-              value="leave"
-              label={row.leaveLabel}
-              sub={row.leaveSub}
-            />
-          </RadioGroup>
-        </OverviewRow>
+        <ChoiceGroup
+          question={row.question}
+          value={row.answer}
+          onValueChange={(value) => {
+            if (value === "bring" || value === "leave") {
+              actions.onFolderAnswer(row.folderKey, value);
+            }
+          }}
+          footer={null}
+        >
+          <RadioOption value="bring" label={row.copyLabel} sub={row.copySub} />
+          <RadioOption
+            value="leave"
+            label={row.leaveLabel}
+            sub={row.leaveSub}
+          />
+        </ChoiceGroup>
       );
     case "repo-missing":
       return (
-        <OverviewRow label="Your choice" action={null}>
-          <p id={questionId}>{row.question}</p>
-          <RadioGroup
-            aria-labelledby={questionId}
-            value={row.answer ?? ""}
-            onValueChange={(value) => {
-              if (value === "leave")
-                actions.onFolderAnswer(row.folderKey, value);
-              else if (row.sandbox !== null) {
-                actions.onPickTarget(row.sandbox.hostId);
-              }
-            }}
-            className="mt-2"
-          >
-            {row.sandbox === null ? null : (
-              <RadioOption
-                value="sandbox"
-                label={`Use ${row.sandbox.label}`}
-                sub={row.sandbox.sub}
-              />
-            )}
-            <RadioOption
-              value="leave"
-              label="Move its agents without code"
-              sub={row.withoutCodeSub}
+        <ChoiceGroup
+          question={row.question}
+          value={row.answer}
+          onValueChange={(value) => {
+            if (value === "leave") actions.onFolderAnswer(row.folderKey, value);
+            else if (row.sandbox !== null) {
+              actions.onPickTarget(row.sandbox.hostId);
+            }
+          }}
+          footer={
+            <CheckAgainLine
+              text={row.addFirst}
+              onClick={actions.onCheckAgain}
             />
-          </RadioGroup>
-          <CheckAgainLine text={row.addFirst} onClick={actions.onCheckAgain} />
-        </OverviewRow>
+          }
+        >
+          {row.sandbox === null ? null : (
+            <RadioOption
+              value="sandbox"
+              label={`Use ${row.sandbox.label}`}
+              sub={row.sandbox.sub}
+            />
+          )}
+          <RadioOption
+            value="leave"
+            label="Move its agents without code"
+            sub={row.withoutCodeSub}
+          />
+        </ChoiceGroup>
       );
     case "folder-busy":
       return (
-        <OverviewRow label="Your choice" action={null}>
-          <p id={questionId}>{row.question}</p>
-          <RadioGroup
-            aria-labelledby={questionId}
-            value={row.answer ?? ""}
-            onValueChange={(value) => {
-              if (value === "leave")
-                actions.onFolderAnswer(row.folderKey, value);
-            }}
-            className="mt-2"
-          >
-            <RadioOption
-              value="leave"
-              label="Move its agents without code"
-              sub="Its unpushed work stays where it is."
+        <ChoiceGroup
+          question={row.question}
+          value={row.answer}
+          onValueChange={(value) => {
+            if (value === "leave") actions.onFolderAnswer(row.folderKey, value);
+          }}
+          footer={
+            <CheckAgainLine
+              text={row.finishFirst}
+              onClick={actions.onCheckAgain}
             />
-          </RadioGroup>
-          <CheckAgainLine
-            text={row.finishFirst}
-            onClick={actions.onCheckAgain}
+          }
+        >
+          <RadioOption
+            value="leave"
+            label="Move its agents without code"
+            sub="Its unpushed work stays where it is."
           />
-        </OverviewRow>
+        </ChoiceGroup>
       );
   }
 }
@@ -582,7 +591,6 @@ export function Sub(props: { readonly children: ReactNode }): ReactNode {
 }
 
 export function TaskMoveChangeView(props: {
-  readonly teamName: string;
   readonly overview: MoveOverview;
   readonly onBack: () => void;
   readonly onPickTarget: (hostId: string) => void;
@@ -711,7 +719,7 @@ export function TaskMoveChangeView(props: {
                       >
                         <SelectTrigger
                           className="w-full"
-                          aria-label={`${folder.name} on the team computer`}
+                          aria-label={folder.name}
                         >
                           <SelectValue placeholder="Not chosen yet" />
                         </SelectTrigger>

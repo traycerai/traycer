@@ -65,7 +65,7 @@ const DEPICTION_FILE = path.join(EDITOR_DIR, "region-depiction.tsx");
 /**
  * How a region is drawn, and against which values.
  *
- * `values` is `null` for the shipped defaults; the five dock rows name both
+ * `values` is `null` for the shipped defaults; the six dock rows name both
  * of their sizes, because a chip and a full row are two different real
  * components and a table naming one would leave the other unguarded.
  */

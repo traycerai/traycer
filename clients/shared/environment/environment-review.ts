@@ -14,6 +14,7 @@ import {
   authnUndoResponseSchema,
   type AuthnNoticeRow,
 } from "./authn-environment-schemas";
+import { configurationItemOs } from "./configuration-item-os";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
@@ -107,7 +108,7 @@ export async function readNotices(
       noticeId: noticeIdOf(row),
       kind: kind.data,
       key: row.key,
-      os: row.os ?? "any",
+      os: configurationItemOs(row.os),
       source: row.source,
       from: changedByOf(row.hostId, row.hostName),
       writtenAt: row.writtenAt,

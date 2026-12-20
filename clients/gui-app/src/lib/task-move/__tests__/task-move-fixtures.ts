@@ -1,4 +1,42 @@
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { MoveInputs } from "../task-move-overview";
+import type { TaskMoveSurroundings } from "../task-move-progress";
+
+export const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
+
+/** A person's own task moving to a team, being prepared. */
+export function baseMove(overrides: Partial<TaskMove>): TaskMove {
+  return {
+    moveId: MOVE_ID,
+    from: { kind: "personal", userId: "user-me" },
+    to: { kind: "team", environmentId: "env-acme" },
+    targetHostId: "host-box",
+    state: "preparing",
+    endReason: null,
+    chats: [],
+    folders: [],
+    requestedByUserId: null,
+    expiresAt: null,
+    pausedThreads: [],
+    ...overrides,
+  };
+}
+
+export function surroundingsOf(
+  overrides: Partial<TaskMoveSurroundings>,
+): TaskMoveSurroundings {
+  return {
+    toName: "Acme",
+    agentTitles: new Map([["chat-1", "Find the p99 regression"]]),
+    agentHosts: new Map([["chat-1", "host-laptop"]]),
+    busyChatIds: new Set(),
+    hostLabels: new Map([["host-box", "build-box-01"]]),
+    names: new Map(),
+    viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
+    bringUnpushedWork: null,
+    ...overrides,
+  };
+}
 
 export const LAPTOP = "host-laptop";
 export const MINI = "host-mini";
@@ -52,15 +90,13 @@ export const INPUTS: MoveInputs = {
       state: "ok",
       facts: {
         chats: [
-          { chatId: "c-api", busy: false, folderPaths: ["/code/checkout-api"] },
+          { chatId: "c-api", folderPaths: ["/code/checkout-api"] },
           {
             chatId: "c-notes",
-            busy: false,
             folderPaths: ["/code/latency-notes"],
           },
           {
             chatId: "c-scratch",
-            busy: false,
             folderPaths: ["/code/checkout-api"],
           },
         ],
@@ -109,6 +145,8 @@ export const INPUTS: MoveInputs = {
     stayingChats: 1,
     attachmentBytes: 0,
     repos: [{ repo: { owner: "acme", repo: "checkout-api" }, covered: true }],
+    foldersNotBrought: [],
+    reposNeededOnTarget: [],
   },
   names: new Map([["user-priya", "priya@contoso.com"]]),
 };

@@ -1,0 +1,654 @@
+import { describe, expect, it } from "vitest";
+import {
+  connectorReturnCapabilitiesSchema,
+  connectorReturnChooseBodySchema,
+  connectorReturnEnvelopeReaderSchema,
+  connectorReturnEnvelopeSchema,
+  connectorReturnErrorReaderSchema,
+  connectorReturnPrepareBodySchema,
+  connectorReturnRelaunchBodySchema,
+  connectorReturnRedeemBodySchema,
+  connectorReturnSelectionSchema,
+  connectorReturnStartBodySchema,
+  matchesConnectorReturnAuthorization,
+} from "../connector-returns";
+
+const ATTEMPT_ID = "550e8400-e29b-41d4-a716-446655440000";
+const PHASE_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+const SERVER_ID = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
+const PROOF = "A".repeat(43);
+const SELECTION_VERSION = "a".repeat(64);
+const SNAPSHOT = { tools: null, install: null } as const;
+const LINK_ID = "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3";
+const GENERATION = "1b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const INSTALL_KEY = `github:${"b".repeat(64)}`;
+
+const baseSelection = {
+  catalogueId: "linear",
+  part: "events",
+  offer: { tools: null, events: "disconnected" },
+  actionSnapshot: SNAPSHOT,
+  serverId: null,
+} as const;
+
+function envelope(result: unknown) {
+  return {
+    attemptId: ATTEMPT_ID,
+    phaseId: PHASE_ID,
+    expiresAtMs: 1_800_000_000_000,
+    result,
+  };
+}
+
+describe("connector return wire schemas", () => {
+  it("requires strict prepare and start writes, including the nested action snapshot", () => {
+    const prepare = {
+      attemptId: ATTEMPT_ID,
+      challenge: PROOF,
+      scheme: "traycer-staging",
+      purpose: "install",
+      selection: baseSelection,
+    };
+    expect(connectorReturnPrepareBodySchema.parse(prepare)).toEqual(prepare);
+    expect(
+      connectorReturnPrepareBodySchema.safeParse({ ...prepare, userId: "x" })
+        .success,
+    ).toBe(false);
+    expect(
+      connectorReturnPrepareBodySchema.safeParse({
+        ...prepare,
+        selection: {
+          ...baseSelection,
+          actionSnapshot: { ...SNAPSHOT, credential: "secret" },
+        },
+      }).success,
+    ).toBe(false);
+
+    const start = { attemptId: ATTEMPT_ID, verifier: PROOF };
+    expect(connectorReturnStartBodySchema.parse(start)).toEqual(start);
+    expect(
+      connectorReturnStartBodySchema.safeParse({ ...start, replay: true })
+        .success,
+    ).toBe(false);
+    expect(
+      connectorReturnStartBodySchema.safeParse({
+        ...start,
+        verifier: `${"A".repeat(42)}B`,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires GitHub selections to be exactly events or person with a lowercase version, an events offer and no tools or install", () => {
+    const valid = {
+      catalogueId: "github",
+      part: "events",
+      offer: { tools: null, events: "disconnected" },
+      actionSnapshot: SNAPSHOT,
+      serverId: null,
+      selectionVersion: SELECTION_VERSION,
+    } as const;
+    for (const part of ["events", "person"] as const) {
+      expect(
+        connectorReturnSelectionSchema.safeParse({ ...valid, part }).success,
+      ).toBe(true);
+    }
+    const refusedGithub = [
+      { ...valid, part: "tools" },
+      { ...valid, part: "combined" },
+      { ...valid, serverId: SERVER_ID },
+      { ...valid, offer: { tools: "disconnected", events: "disconnected" } },
+      { ...valid, offer: { tools: null, events: null } },
+      {
+        ...valid,
+        actionSnapshot: {
+          tools: { serverId: SERVER_ID, updatedAt: "2026-12-20T00:00:00.000Z" },
+          install: null,
+        },
+      },
+      {
+        ...valid,
+        actionSnapshot: {
+          tools: null,
+          install: {
+            installKey: "00000000-0000-4000-8000-000000000001",
+            ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+            credentialRevision: 3,
+          },
+        },
+      },
+      {
+        catalogueId: valid.catalogueId,
+        part: valid.part,
+        offer: valid.offer,
+        actionSnapshot: valid.actionSnapshot,
+        serverId: valid.serverId,
+      },
+      { ...valid, selectionVersion: SELECTION_VERSION.toUpperCase() },
+      { ...valid, selectionVersion: SELECTION_VERSION.slice(1) },
+    ];
+    for (const selection of refusedGithub) {
+      expect(connectorReturnSelectionSchema.safeParse(selection).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("refuses a selection version or a person part on any other catalogue", () => {
+    expect(
+      connectorReturnSelectionSchema.safeParse(baseSelection).success,
+    ).toBe(true);
+    expect(
+      connectorReturnSelectionSchema.safeParse({
+        ...baseSelection,
+        selectionVersion: SELECTION_VERSION,
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorReturnSelectionSchema.safeParse({
+        ...baseSelection,
+        part: "person",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("ties the prepare purpose to the selection part", () => {
+    const prepare = {
+      attemptId: ATTEMPT_ID,
+      challenge: PROOF,
+      scheme: null,
+    };
+    const github = {
+      catalogueId: "github",
+      offer: { tools: null, events: "connected" },
+      actionSnapshot: SNAPSHOT,
+      serverId: null,
+      selectionVersion: SELECTION_VERSION,
+    } as const;
+    const events = { ...github, part: "events" } as const;
+    const person = { ...github, part: "person" } as const;
+    expect(
+      connectorReturnPrepareBodySchema.safeParse({
+        ...prepare,
+        purpose: "install",
+        selection: events,
+      }).success,
+    ).toBe(true);
+    expect(
+      connectorReturnPrepareBodySchema.safeParse({
+        ...prepare,
+        purpose: "person-link",
+        selection: person,
+      }).success,
+    ).toBe(true);
+    for (const refused of [
+      { purpose: "install", selection: person },
+      { purpose: "person-link", selection: events },
+      { purpose: "tools", selection: events },
+      { purpose: "tools", selection: person },
+    ] as const) {
+      expect(
+        connectorReturnPrepareBodySchema.safeParse({ ...prepare, ...refused })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      connectorReturnPrepareBodySchema.safeParse({
+        ...prepare,
+        purpose: "person-link",
+        selection: baseSelection,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps capabilities closed to unknown write providers and never lists GitHub as a fixed MCP client", () => {
+    expect(
+      connectorReturnCapabilitiesSchema.safeParse({
+        version: 1,
+        providers: ["slack", "github", "mcp"],
+        fixedMcpCatalogueIds: ["asana"],
+      }).success,
+    ).toBe(true);
+    expect(
+      connectorReturnCapabilitiesSchema.safeParse({
+        version: 1,
+        providers: ["slack", "mcp"],
+        fixedMcpCatalogueIds: ["github"],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorReturnCapabilitiesSchema.safeParse({
+        version: 1,
+        providers: ["future-provider"],
+        fixedMcpCatalogueIds: [],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("strictly validates receipt, code, preview and relaunch proof shapes", () => {
+    const receipt = {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    };
+    expect(connectorReturnRedeemBodySchema.safeParse(receipt).success).toBe(
+      true,
+    );
+    expect(
+      connectorReturnRedeemBodySchema.safeParse({
+        verifier: PROOF,
+        proof: { kind: "code", code: "01234567", phaseId: PHASE_ID },
+      }).success,
+    ).toBe(true);
+    expect(
+      connectorReturnRedeemBodySchema.safeParse({
+        verifier: PROOF,
+        proof: { kind: "code", code: "01234567" },
+      }).success,
+    ).toBe(false);
+    const relaunch = { verifier: PROOF, phaseId: PHASE_ID };
+    expect(connectorReturnRelaunchBodySchema.parse(relaunch)).toEqual(relaunch);
+    expect(
+      connectorReturnRelaunchBodySchema.safeParse({ ...relaunch, code: "x" })
+        .success,
+    ).toBe(false);
+
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({ kind: "preview", workspaceLabel: null }),
+      ).success,
+    ).toBe(true);
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({ kind: "preview", workspaceLabel: "Workspace", code: "raw" }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("projects additive nested response fields at every level, preserving status", () => {
+    const source = envelope({
+      kind: "choose-site",
+      sites: [
+        {
+          cloudId: "cloud-1",
+          name: "Example",
+          url: "https://example.atlassian.net",
+          providerData: { raw: "private" },
+        },
+      ],
+      futureResult: true,
+    });
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse({
+        ...source,
+        futureEnvelope: true,
+      }),
+    ).toEqual(
+      envelope({
+        kind: "choose-site",
+        sites: [
+          {
+            cloudId: "cloud-1",
+            name: "Example",
+            url: "https://example.atlassian.net",
+          },
+        ],
+      }),
+    );
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({ kind: "awaiting_approval", future: "ignored" }),
+      ).result,
+    ).toEqual({ kind: "awaiting_approval" });
+    expect(
+      connectorReturnErrorReaderSchema.parse({
+        statusCode: 409,
+        error: "private remote copy",
+        code: "revision_conflict",
+        reason: "selection_changed",
+        internal: true,
+      }),
+    ).toEqual({
+      statusCode: 409,
+      code: "revision_conflict",
+      reason: "selection_changed",
+    });
+  });
+
+  it("projects committed direct stamps and strips additive fields at every level", () => {
+    const snapshot = {
+      tools: null,
+      install: {
+        installKey: "00000000-0000-4000-8000-000000000001",
+        ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+        credentialRevision: 3,
+      },
+    };
+    const source = envelope({
+      kind: "connected",
+      actionSnapshot: { ...snapshot, futureStamp: true },
+      githubLink: null,
+      futureResult: true,
+    });
+    expect(connectorReturnEnvelopeSchema.safeParse(source).success).toBe(false);
+    expect(connectorReturnEnvelopeReaderSchema.parse(source)).toEqual(
+      envelope({
+        kind: "connected",
+        actionSnapshot: snapshot,
+        githubLink: null,
+      }),
+    );
+  });
+
+  it("carries a GitHub connection only as a committed link with a null snapshot", () => {
+    const link = {
+      linkId: LINK_ID,
+      ownershipGeneration: GENERATION,
+      revision: 7,
+      installKey: INSTALL_KEY,
+    };
+    const connected = envelope({
+      kind: "connected",
+      actionSnapshot: SNAPSHOT,
+      githubLink: link,
+    });
+    expect(connectorReturnEnvelopeSchema.parse(connected)).toEqual(connected);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({
+          kind: "connected",
+          actionSnapshot: { ...SNAPSHOT, future: 1 },
+          githubLink: {
+            ...link,
+            kind: "connected",
+            vendorAccountId: "private",
+          },
+          futureResult: true,
+        }),
+      ),
+    ).toEqual(connected);
+    for (const refusedLink of [
+      { ...link, kind: "connected" },
+      { ...link, vendorAccountId: "private" },
+      { ...link, linkId: "link-1" },
+      { ...link, ownershipGeneration: "generation-1" },
+      { ...link, revision: 0 },
+      { ...link, revision: -1 },
+      { ...link, revision: 1.5 },
+      { ...link, installKey: "00000000-0000-4000-8000-000000000001" },
+      { ...link, installKey: `github:${"B".repeat(64)}` },
+      { ...link, installKey: `github:${"b".repeat(63)}` },
+      { ...link, installKey: null },
+    ]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(
+          envelope({
+            kind: "connected",
+            actionSnapshot: SNAPSHOT,
+            githubLink: refusedLink,
+          }),
+        ).success,
+      ).toBe(false);
+    }
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({
+          kind: "connected",
+          actionSnapshot: {
+            tools: null,
+            install: {
+              installKey: "00000000-0000-4000-8000-000000000001",
+              ownershipGeneration: GENERATION,
+              credentialRevision: 3,
+            },
+          },
+          githubLink: link,
+        }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("requires a GitHub choice to offer a candidate or another account", () => {
+    const candidate = {
+      installationId: "42",
+      accountLogin: "traycerai",
+      accountType: "Organization",
+    };
+    for (const accepted of [
+      { candidates: [candidate], allowAnother: false },
+      { candidates: [candidate], allowAnother: true },
+      { candidates: [], allowAnother: true },
+    ]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(
+          envelope({ kind: "choose-github", ...accepted }),
+        ).success,
+      ).toBe(true);
+    }
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({
+          kind: "choose-github",
+          candidates: [],
+          allowAnother: false,
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      connectorReturnEnvelopeReaderSchema.safeParse(
+        envelope({
+          kind: "choose-github",
+          candidates: [],
+          allowAnother: false,
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({
+          kind: "choose-github",
+          candidates: [{ ...candidate, token: "private" }],
+          allowAnother: false,
+          future: true,
+        }),
+      ).result,
+    ).toEqual({
+      kind: "choose-github",
+      candidates: [candidate],
+      allowAnother: false,
+    });
+  });
+
+  it("accepts only the approved GitHub choices", () => {
+    const base = { verifier: PROOF, phaseId: PHASE_ID };
+    for (const choice of [
+      { kind: "github", installationId: "42" },
+      { kind: "github-another" },
+      { kind: "jira", cloudId: "cloud-1" },
+    ]) {
+      expect(
+        connectorReturnChooseBodySchema.safeParse({ ...base, choice }).success,
+      ).toBe(true);
+    }
+    for (const choice of [
+      { kind: "github", installationId: "" },
+      { kind: "github-another", installationId: "42" },
+      { kind: "github", accountLogin: "traycerai" },
+      { kind: "slack" },
+    ]) {
+      expect(
+        connectorReturnChooseBodySchema.safeParse({ ...base, choice }).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("connector return GitHub refusal labels", () => {
+  const refusal = (extra: Record<string, unknown>) =>
+    envelope({ kind: "refused", reason: null, ...extra });
+
+  it("allows a label only on the refusal code it explains", () => {
+    for (const accepted of [
+      { code: "github_identity_mismatch", linkedLogin: "traycer-ai" },
+      { code: "github_owner_required", accountLogin: "traycerai" },
+      { code: "github_identity_mismatch" },
+      { code: "github_owner_required" },
+      { code: "connector_access_denied" },
+    ]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(refusal(accepted)).success,
+      ).toBe(true);
+    }
+    for (const refused of [
+      { code: "github_owner_required", linkedLogin: "traycerai" },
+      { code: "github_identity_mismatch", accountLogin: "traycerai" },
+      { code: "connector_access_denied", linkedLogin: "traycerai" },
+      { code: "connector_access_denied", accountLogin: "traycerai" },
+    ]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(refusal(refused)).success,
+      ).toBe(false);
+    }
+  });
+
+  it("accepts only a GitHub login as a label", () => {
+    const code = "github_identity_mismatch";
+    for (const login of ["a", "traycerai", "traycer-ai", "a".repeat(39)]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(
+          refusal({ code, linkedLogin: login }),
+        ).success,
+      ).toBe(true);
+    }
+    for (const login of [
+      "",
+      "a".repeat(40),
+      "-traycer",
+      "has space",
+      "traycer_ai",
+      "https://github.com/traycerai",
+      "traycerai\n",
+    ]) {
+      expect(
+        connectorReturnEnvelopeSchema.safeParse(
+          refusal({ code, linkedLogin: login }),
+        ).success,
+      ).toBe(false);
+    }
+  });
+
+  it("drops a misplaced or invalid label when reading and keeps the refusal", () => {
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        refusal({
+          code: "github_identity_mismatch",
+          linkedLogin: "traycer-ai",
+          accountLogin: "traycerai",
+        }),
+      ).result,
+    ).toEqual({
+      kind: "refused",
+      code: "github_identity_mismatch",
+      reason: null,
+      linkedLogin: "traycer-ai",
+    });
+    for (const misplaced of [
+      { code: "github_owner_required", linkedLogin: "traycerai" },
+      { code: "connector_access_denied", accountLogin: "traycerai" },
+      { code: "github_identity_mismatch", linkedLogin: "https://github.com/x" },
+      { code: "github_owner_required", accountLogin: "a".repeat(40) },
+    ]) {
+      expect(
+        connectorReturnEnvelopeReaderSchema.parse(refusal(misplaced)).result,
+      ).toEqual({
+        kind: "refused",
+        code: misplaced.code,
+        reason: null,
+      });
+    }
+  });
+});
+
+describe("connector return authorization destinations", () => {
+  it("matches fixed provider origins and paths, including Teams tenants", () => {
+    expect(
+      matchesConnectorReturnAuthorization("teams", {
+        url: "https://login.microsoftonline.com/organizations/v2.0/adminconsent",
+      }),
+    ).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("teams", {
+        url: "https://login.microsoftonline.com/01234567-89ab-cdef-0123-456789abcdef/oauth2/v2.0/authorize",
+      }),
+    ).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("teams", {
+        url: "https://login.microsoftonline.com.attacker.test/organizations/v2.0/adminconsent",
+      }),
+    ).toBe(false);
+    expect(
+      matchesConnectorReturnAuthorization("slack", {
+        url: "https://slack.com/oauth/v2/authorize#fragment",
+      }),
+    ).toBe(false);
+  });
+
+  it("matches GitHub's authorize and installation paths and nothing else", () => {
+    for (const url of [
+      "https://github.com/login/oauth/authorize?client_id=app&state=opaque",
+      "https://github.com/apps/traycer/installations/new",
+      "https://github.com/apps/traycer/installations/new?state=opaque",
+    ]) {
+      expect(matchesConnectorReturnAuthorization("github", { url })).toBe(true);
+    }
+    for (const url of [
+      "https://github.com/apps/traycer/installations/new/extra",
+      "https://github.com/login/oauth/authorize/",
+      "https://github.com/login/oauth/access_token",
+      "https://github.com.attacker.test/apps/traycer/installations/new",
+      "https://gist.github.com/login/oauth/authorize",
+      "https://user:secret@github.com/login/oauth/authorize",
+      "https://github.com/login/oauth/authorize#state",
+      "http://github.com/login/oauth/authorize",
+    ]) {
+      expect(matchesConnectorReturnAuthorization("github", { url })).toBe(
+        false,
+      );
+    }
+    expect(
+      matchesConnectorReturnAuthorization("github", {
+        url: "https://github.com/login/oauth/authorize",
+        authorizationEndpoint: "https://github.com/login/oauth/authorize",
+      }),
+    ).toBe(false);
+  });
+
+  it("binds MCP to the independently supplied endpoint origin and path", () => {
+    const result = {
+      url: "https://mcp.example.test/oauth/authorize?client_id=app",
+      authorizationEndpoint: "https://mcp.example.test/oauth/authorize",
+    };
+    expect(matchesConnectorReturnAuthorization("mcp", result)).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("mcp", {
+        url: result.url,
+        authorizationEndpoint: "https://other.example.test/oauth/authorize",
+      }),
+    ).toBe(false);
+    expect(
+      matchesConnectorReturnAuthorization("mcp", {
+        url: result.url,
+        authorizationEndpoint: "https://mcp.example.test/oauth/other",
+      }),
+    ).toBe(false);
+    expect(
+      matchesConnectorReturnAuthorization("mcp", {
+        url: result.url,
+      }),
+    ).toBe(false);
+    expect(
+      matchesConnectorReturnAuthorization("linear", {
+        url: "https://linear.app/oauth/authorize",
+        authorizationEndpoint: "https://linear.app/oauth/authorize",
+      }),
+    ).toBe(false);
+  });
+});

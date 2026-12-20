@@ -98,4 +98,32 @@ describe("secretKeyRowModel", () => {
       actions: ["remove"],
     });
   });
+  it.each([
+    {
+      mode: "environment",
+      access: {
+        accessMode: "environment",
+        destinationPatterns: ["api.github.com"],
+        accessRevision: 1,
+      },
+    },
+    { mode: "fixed", access: FIXED },
+  ] as const)(
+    "offers no action on a managed GitHub key in $mode mode",
+    ({ access }) => {
+      const model = secretKeyRowModel({
+        secret: secretRowFixture({
+          name: "GH_TOKEN",
+          kind: "github",
+          currentVersionId: "ver-1",
+        }),
+        access,
+        configurationName: "Personal",
+        servers: [],
+        currentValueSavedAt: SAVED_AT,
+      });
+
+      expect(model.actions).toEqual([]);
+    },
+  );
 });

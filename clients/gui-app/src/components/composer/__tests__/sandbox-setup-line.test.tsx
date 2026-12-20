@@ -58,6 +58,7 @@ const onStop = vi.fn();
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
+  onWaitCancelled: null,
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: vi.fn(),
@@ -80,6 +81,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxStoppable: true,
     sandboxResting: false,
     sandboxWakeRefusalMessage: null,
+    terminalOnly: false,
   };
 }
 
@@ -156,6 +158,31 @@ function buttonLabels(line: HTMLElement): string[] {
     .getAllByRole("button")
     .map((button) => button.textContent);
 }
+
+it.each([true, false])(
+  "keeps Stop on a held setup and offers withdrawal only for a message (terminalOnly=%s)",
+  (terminalOnly) => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={created()}
+        name="api-refactor"
+        facts={{ ...facts(false), setupHeld: "held", terminalOnly }}
+        actions={{ ...ACTIONS, onOpenTerminal: vi.fn() }}
+        withdrawalAllowed
+      />,
+    );
+
+    const line = screen.getByTestId("sandbox-setup-line");
+    expect(buttonLabels(line)).toEqual([
+      "Stop",
+      "Use This computer",
+      ...(terminalOnly ? [] : ["Cancel the message"]),
+      "Details",
+    ]);
+    fireEvent.click(within(line).getByRole("button", { name: "Stop" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  },
+);
 
 describe("withdrawing a message from every refusal or failure", () => {
   const failures: readonly StagedSandboxFailure[] = [
@@ -961,7 +988,7 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const lines = within(detail)
       .getAllByText(/./, { selector: "p" })
       .map((line) => line.textContent);
-    expect(lines).not.toContain("Compute is charged while it is awake.");
+    expect(lines).not.toContain("You pay while it is awake.");
     expect(lines).toContain(sandboxSettingsStepsLine(STEPS));
     expect(detail.textContent).not.toMatch(
       /permission_denied|ANTHROPIC_API_KEY|envelope-delivery/,

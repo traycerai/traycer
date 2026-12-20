@@ -13,6 +13,7 @@ import {
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 
 import {
+  appendArtifactMentionToDraft,
   appendArtifactQuoteToDraft,
   appendArtifactQuoteToNewConversationDraft,
   buildArtifactQuoteBlocks,
@@ -160,6 +161,45 @@ describe("appendArtifactQuoteToDraft", () => {
     // `selection: null` is the composer's focus-at-end signal, and the bumped
     // `resetEpoch` is what makes a mounted composer pick the quote up. Nothing
     // here submits: the draft is where the message stays until the user sends.
+    expect(draft.selection).toBeNull();
+    expect(draft.resetEpoch).toBeGreaterThan(0);
+  });
+});
+
+describe("appendArtifactMentionToDraft", () => {
+  it("appends only the artifact mention chip after an existing draft", () => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        epic1Chat("chat-1"),
+        { type: "doc", content: [paragraph("already typing")] },
+        null,
+      );
+
+    appendArtifactMentionToDraft(epic1Chat("chat-1"), {
+      epicId: "epic-1",
+      artifactId: "artifact-9",
+      artifactKind: "html",
+      artifactTitle: "Onboarding page",
+      artifactStatus: null,
+    });
+
+    const draft = readComposerDraftSnapshot(epic1Chat("chat-1"));
+    const blocks = draft.content.content ?? [];
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toEqual(paragraph("already typing"));
+    expect(blocks[1]?.type).toBe("paragraph");
+    expect(blocks[1]?.content?.[0]?.type).toBe("mention");
+    expect(
+      mentionAttachmentFromAttrs(blocks[1]?.content?.[0]?.attrs),
+    ).toMatchObject({
+      contextType: "html",
+      path: "html:epic-1/artifact-9",
+      epicId: "epic-1",
+      artifactId: "artifact-9",
+      artifactType: "html",
+      label: "Onboarding page",
+    });
     expect(draft.selection).toBeNull();
     expect(draft.resetEpoch).toBeGreaterThan(0);
   });

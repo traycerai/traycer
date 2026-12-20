@@ -45,13 +45,16 @@ export function ResolvedTaskChatMarkIcon(props: {
 
 /**
  * A chat tab's icon in every tab surface: the canvas tab strip and the
- * phone's front tab, tile bar and open-tabs menu. `worker` is the surface's
- * own status icon with the worker mark at rest, for an agent; `fallback` is
- * the surface's ordinary icon, for a tab no mark decides.
+ * phone's front tab, tile bar and open-tabs menu. `thread` is the surface's
+ * live status icon with the thread mark at rest (`null` for the plain thread
+ * mark); `worker` is the surface's own status icon with the worker mark at
+ * rest, for an agent; `fallback` is the surface's ordinary icon, for a tab no
+ * mark decides.
  */
 export function TaskChatTabIcon(props: {
   readonly epicId?: string;
   readonly tab: TaskChatTabIdentity;
+  readonly thread: ReactNode | null;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
   /**
@@ -69,18 +72,14 @@ export function TaskChatTabIcon(props: {
   const mark = useResolvedTaskChatMark(handle, props.tab);
   const first = useNewTaskHandoff(props.epicId ?? null);
   const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
+  const mascotSize = props.mascotSize ?? "xs";
   if (mark === null) {
-    const opening =
-      first?.chatId === props.tab.chatId && first.hostId === props.tab.hostId;
-    if (
-      props.tab.ownerUserId === null &&
-      (opening || unlisted?.chatId === props.tab.chatId)
-    ) {
+    if (isOpeningTaskBot(props.tab, first, unlisted?.chatId ?? null)) {
       return (
         <BotMascot
           chatId={props.tab.chatId}
           appearance={null}
-          size={props.mascotSize ?? "xs"}
+          size={mascotSize}
         />
       );
     }
@@ -88,13 +87,13 @@ export function TaskChatTabIcon(props: {
   }
   switch (mark.kind) {
     case "thread":
-      return <ThreadMark className="size-3.5" />;
+      return props.thread ?? <ThreadMark className="size-3.5" />;
     case "bot": {
       const mascot = (
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
-          size={props.mascotSize ?? "xs"}
+          size={mascotSize}
         />
       );
       if (props.botStateTile === null) return mascot;
@@ -103,6 +102,21 @@ export function TaskChatTabIcon(props: {
     case "agent":
       return props.worker;
   }
+}
+
+function isOpeningTaskBot(
+  tab: TaskChatTabIdentity,
+  first: {
+    readonly chatId: string | null;
+    readonly hostId: string | null;
+  } | null,
+  unlistedChatId: string | null,
+): boolean {
+  if (tab.ownerUserId !== null) return false;
+  return (
+    (first?.chatId === tab.chatId && first.hostId === tab.hostId) ||
+    unlistedChatId === tab.chatId
+  );
 }
 
 /**
