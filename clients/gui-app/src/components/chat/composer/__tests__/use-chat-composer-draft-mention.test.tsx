@@ -11,6 +11,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatMention } from "./chat-mention-fixture";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { editorOf } from "./composer-editor-dom-support";
@@ -67,6 +68,11 @@ async function editorShown(): Promise<void> {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
+  // Task drafts are kept per account: the person typing is signed in.
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
   useComposerDraftStore.setState({ drafts: {} });
 });
 
@@ -75,6 +81,7 @@ afterEach(() => {
   takeComposerMention(BOT);
   takeComposerMention(OTHER_BOT);
   useComposerDraftStore.setState({ drafts: {} });
+  useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
 });
 

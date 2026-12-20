@@ -1,12 +1,17 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   browserAnnotationRecordSchema,
   canvasAnnotationRecordSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 const CHAT_ID = "chat-1";
@@ -85,6 +90,7 @@ async function relaunchAs(windowId: string): Promise<void> {
   window.localStorage.clear();
   for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
   await useComposerDraftStore.persist.rehydrate();
+  await withAccountStorageLock(() => undefined);
 }
 
 function annotationIds(): readonly string[] {
@@ -94,12 +100,22 @@ function annotationIds(): readonly string[] {
   ).map((record) => record.annotationId);
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-canvas-windows",
+      username: "user-canvas-windows",
+    },
+  });
 });
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "runnerHost");
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -115,7 +131,15 @@ describe("canvas annotations in the shared composer drafts", () => {
     store.addBrowserAnnotation(ADDRESS, BROWSER);
     store.addBrowserAnnotation(ADDRESS, CANVAS);
 
-    const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
+    const browserRowKey = recordMapStorageKey(
+      recordMapStorageKey(STORAGE_KEY, "user-canvas-windows"),
+      JSON.stringify([
+        "drafts",
+        stampDraftKey("user-canvas-windows", chatDraftKey(ADDRESS)),
+      ]),
+    );
+    await withAccountStorageLock(() => undefined);
+    const shared = window.localStorage.getItem(browserRowKey) ?? "";
     expect(shared).toContain("browser-ann");
     expect(shared).not.toContain("canvas-ann");
     expect(shared).not.toContain("canvas note");

@@ -1,4 +1,7 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { renderHook } from "@testing-library/react";
 import type {
   NavigateOptions,
@@ -74,6 +77,8 @@ function makeNavigate() {
   return { calls, navigate };
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(async () => {
   window.localStorage.clear();
   useComposerDraftStore.setState({
@@ -96,6 +101,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -137,7 +147,17 @@ describe("the start page's drafts list after chat drafts are keyed by task", () 
         },
       }),
     );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
   }
 
   it("lists every chat draft with its text, including two drafts of one chat id in different tasks and one migrated from today's build", async () => {

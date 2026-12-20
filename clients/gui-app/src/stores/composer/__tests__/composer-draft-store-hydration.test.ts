@@ -1,3 +1,7 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { legacyComposerDraftId } from "@/lib/drafts/draft-ids";
 
@@ -7,6 +11,7 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
@@ -55,10 +60,17 @@ const MENTION_DRAFT: DraftState = {
   epicTitle: null,
 };
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-hydration", username: "user-hydration" },
+  });
 });
 afterEach(() => {
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -85,6 +97,7 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("task1"))];
@@ -98,6 +111,7 @@ describe("composer draft store hydration", () => {
 
   it("leaves drafts map empty on first-ever load", async () => {
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
     expect(useComposerDraftStore.getState().drafts).toEqual({});
   });
 
@@ -136,6 +150,7 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
     expect(
       useComposerDraftStore.getState().drafts[
         chatDraftKey(epic1Chat("detached"))
@@ -163,10 +178,12 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
     const first =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("legacy"))]
         ?.draftId;
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
     const second =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("legacy"))]
         ?.draftId;
@@ -199,6 +216,7 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const hydrated =
       useComposerDraftStore.getState().drafts[
@@ -248,15 +266,25 @@ describe("composer draft store hydration", () => {
         draftId,
         "host-a",
       );
-    const persisted = window.localStorage.getItem(STORAGE_KEY);
-    expect(persisted).not.toBeNull();
+    const receiptKey = recordMapStorageKey(
+      recordMapStorageKey(STORAGE_KEY, "user-hydration"),
+      JSON.stringify([
+        "pendingSubmittedDraftDeletes",
+        stampDraftKey("user-hydration", draftId),
+      ]),
+    );
+    await withAccountStorageLock(() => undefined);
+    const persisted = window.localStorage.getItem(receiptKey);
 
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
     });
-    if (persisted !== null) window.localStorage.setItem(STORAGE_KEY, persisted);
+    await withAccountStorageLock(() => undefined);
+    if (persisted === null) throw new Error("Missing receipt");
+    window.localStorage.setItem(receiptKey, persisted);
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
@@ -280,7 +308,7 @@ describe("composer draft store hydration", () => {
             [chatDraftKey(epic1Chat("edited"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
-              draftId: legacy,
+              draftId: "legacy-composer-legacy",
               hostRevision: 2,
             },
             [chatDraftKey(epic1Chat("forkedFromLegacy"))]: {
@@ -309,13 +337,11 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const state = useComposerDraftStore.getState();
     expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.draftId).toBe(
-      derived,
-    );
-    expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.draftId).toBe(
-      legacyComposerDraftId("7f1c1d2a-9b4e-4d8e-8f2a-3c5b6d7e8f90"),
+      legacyComposerDraftId("legacy"),
     );
     expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.hostRevision).toBe(
       2,
@@ -331,6 +357,15 @@ describe("composer draft store hydration", () => {
     );
     expect(state.pendingSubmittedDraftDeletes).toEqual({
       [derived]: { hostId: "host-a", retract: false },
+      "d-other": { hostId: "host-b", retract: true },
+    });
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(derived);
+    await withAccountStorageLock(() => undefined);
+    await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
+    expect(
+      useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
+    ).toEqual({
       "d-other": { hostId: "host-b", retract: true },
     });
   });
@@ -359,6 +394,7 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const drafts = useComposerDraftStore.getState().drafts;
     expect(drafts[chatDraftKey(epic1Chat("forked"))]?.supersedes).toBe("d-old");
@@ -382,6 +418,7 @@ describe("composer draft store: pending submitted draft retract entries", () => 
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
@@ -566,6 +603,7 @@ describe("composer draft store revision (CAS token)", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("task1"))];
@@ -597,6 +635,7 @@ describe("composer draft store revision (CAS token)", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft =
       useComposerDraftStore.getState().drafts[

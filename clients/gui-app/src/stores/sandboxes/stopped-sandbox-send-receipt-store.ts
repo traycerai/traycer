@@ -159,13 +159,12 @@ function recordReturnedSandboxSend(
     return;
   let restored: RestoredMessage;
   if (returned.kind === "task") {
-    restored = {
-      ...returned,
-      draftId:
-        useNewConversationModalStore.getState().draftPatchesByEpicId[
-          send.epicId
-        ]?.draftId ?? null,
-    };
+    const visibleId =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId]
+        ?.draftId ?? null;
+    if (typeof returned.draftId === "string" && returned.draftId !== visibleId)
+      return;
+    restored = { ...returned, draftId: returned.draftId ?? visibleId };
   } else if (returned.kind === "chat") {
     restored = { ...returned, draftId: null };
   } else {

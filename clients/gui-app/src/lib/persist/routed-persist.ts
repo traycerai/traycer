@@ -64,13 +64,19 @@ function isStorageValue<S>(
  * `toJSON`. Neither side changes a value after handing it over; a read is
  * shared with the window's copy.
  */
-export function routedRecordStorage<S>(): PersistStorage<S> {
+export function routedRecordStorage<S>(
+  gate: {
+    readonly isEnabled: () => boolean;
+  } | null,
+): PersistStorage<S> {
   const storage: PersistStorage<S> = {
     getItem: (name) => {
+      if (gate !== null && !gate.isEnabled()) return null;
       const record = preferenceStorage.getRecord(name);
       return isStorageValue<S>(record) ? record : null;
     },
     setItem: (name, { state, version }) => {
+      if (gate !== null && !gate.isEnabled()) return;
       if (!isRecordValue(state)) {
         throw new Error(`a routed record's state is not an object: ${name}`);
       }
@@ -80,6 +86,7 @@ export function routedRecordStorage<S>(): PersistStorage<S> {
       );
     },
     removeItem: (name) => {
+      if (gate !== null && !gate.isEnabled()) return;
       preferenceStorage.removeItem(name);
     },
   };

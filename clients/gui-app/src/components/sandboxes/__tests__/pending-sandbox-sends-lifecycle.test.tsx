@@ -131,6 +131,7 @@ import {
   endPendingSandboxSend,
   handPendingSandboxSend,
   returnPendingSandboxSend,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxSendToSandbox,
   recoverPendingSandboxSendsAfterTaskLoss,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -148,7 +149,13 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
@@ -160,6 +167,8 @@ import {
 import {
   recordCancelledSandboxSend,
   recordStoppedSandboxSend,
+  useStoppedSandboxSendReceiptStore,
+  type StoppedSandboxSendReceipt,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 import {
@@ -1702,6 +1711,230 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     await settleAsyncWork();
     expect(document.body.textContent).toContain("you pay while it is awake");
   }
+
+  const taskDraftKey = recordMapStorageKey(
+    recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+    JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+  );
+  const pendingKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    SEND_ID,
+  );
+
+  async function suspendWithBlockedSave(mode: "hold" | "deny") {
+    openTask(true, ["chat-1"]);
+    await mountTimedOut();
+    const locks = installFakeWebLocks();
+    const restoreOuter = restoreLocks;
+    restoreLocks = () => {
+      locks.restore();
+      restoreOuter();
+    };
+    const release =
+      mode === "hold" ? locks.holdGrants() : locks.refuseRequests();
+    onTestFinished(release);
+    const writes: StoppedSandboxSendReceipt[] = [];
+    onTestFinished(
+      useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+        const receipt = next.receipts[SEND_ID];
+        if (
+          Object.hasOwn(next.receipts, SEND_ID) &&
+          receipt !== prior.receipts[SEND_ID]
+        )
+          writes.push(receipt);
+      }),
+    );
+    answerSandboxRows([rowIn("suspended")], FRESH + 1);
+    const draft =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    if (!draft?.draftId) throw new Error("Expected the returned task draft");
+    expect(draft.content).toEqual(MESSAGE_CONTENT);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+    ).toMatchObject({ saveInDrafts: false });
+    expect(localStorage.getItem(taskDraftKey)).toBeNull();
+    return {
+      release,
+      writes,
+      draft,
+      draftId: draft.draftId,
+      attempt: resumePendingSandboxMessageReturn(SEND_ID),
+    };
+  }
+
+  it("keeps Open draft off a sibling's message when the suspended return is a conflict", async () => {
+    const { release, writes, draft, draftId, attempt } =
+      await suspendWithBlockedSave("hold");
+    const sibling = {
+      ...draft,
+      draftId: "sibling",
+      content: OCCUPIED_NEW_CHAT_CONTENT,
+      generation: draft.generation + 1,
+      revision: draft.revision + 1,
+      returnedSandbox: undefined,
+    };
+    const raw = JSON.stringify({
+      state: { draftPatchesByEpicId: { "@user-1/epic-1": sibling } },
+    });
+    localStorage.setItem(taskDraftKey, raw);
+    await act(async () => {
+      release();
+      await attempt;
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(localStorage.getItem(taskDraftKey)).toBe(raw);
+    const modal = useNewConversationModalStore;
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      "sibling",
+    );
+    expect(writes).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Open draft" })).toBeNull();
+    await act(async () => {
+      modal.getState().clearDraft("epic-1", null);
+      await requireAccountStorageLock(() => undefined);
+    });
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+      draftId,
+      content: MESSAGE_CONTENT,
+      returnedSandbox: { target: { sandboxId: SANDBOX_ID } },
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  async function refusedSuspension() {
+    const warning = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      warning.mockRestore();
+    });
+    const { release, writes, draftId, attempt } =
+      await suspendWithBlockedSave("deny");
+    await act(async () => {
+      expect(await attempt).toEqual({ kind: "none" });
+    });
+    const notice = warning.mock.calls.find(
+      ([, options]) => options?.id === "phone-draft-save-failed",
+    );
+    const action = notice?.[1]?.action;
+    if (
+      !action ||
+      typeof action !== "object" ||
+      !("onClick" in action) ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Missing draft save Retry");
+    const clickRetry = () => {
+      Reflect.apply(action.onClick, action, [
+        new MouseEvent("click", { cancelable: true }),
+      ]);
+    };
+    expect(writes).toEqual([]);
+    expect(localStorage.getItem(pendingKey)).toContain("returnRequested");
+    return { release, writes, draftId, clickRetry };
+  }
+
+  it.each(["original", "rehydrated"] as const)(
+    "records the suspended task once after draft save Retry with the %s pending send",
+    async (mode) => {
+      const { release, writes, draftId, clickRetry } =
+        await refusedSuspension();
+      if (mode === "rehydrated") {
+        const source = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        await act(async () => {
+          await usePendingSandboxSendStore.persist.rehydrate();
+        });
+        const decoded = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        expect(decoded).not.toBe(source);
+        expect(decoded.returnRequested).toEqual(source.returnRequested);
+      }
+      const saved = Promise.withResolvers<void>();
+      afterPhoneDraftSave(draftId, saved.resolve);
+      release();
+      await act(async () => {
+        clickRetry();
+        clickRetry();
+        await saved.promise;
+      });
+      expect(localStorage.getItem(taskDraftKey)).toContain(draftId);
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(writes).toMatchObject([
+        { id: SEND_ID, kind: "rested", returned: { kind: "task", draftId } },
+      ]);
+      const line = screen.getByTestId("sandbox-stopped-line");
+      expect(line.textContent).toContain(
+        "build-box is suspended · your next message resumes it",
+      );
+      fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
+      expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
+        { epicId: "epic-1", tabId: "tab-1" },
+      );
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({ draftId, content: MESSAGE_CONTENT });
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("discards the old receipt callback when the owner signs out before Retry", async () => {
+    const { release, writes, clickRetry, draftId } = await refusedSuspension();
+    const hold = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(hold.release);
+    expect(await hold.ready).toBe(true);
+    const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    cleanup();
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-2", userName: "Other", email: "other@example.test" },
+          { userId: "user-2", username: "Other" },
+          [],
+        );
+    });
+    release();
+    await act(async () => {
+      clickRetry();
+      await requireAccountStorageLock(() => undefined);
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+    expect(localStorage.getItem(pendingKey)).toContain("returnRequested");
+    act(() => userSignedIn());
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(original);
+    await resumePendingSandboxMessageReturn(SEND_ID);
+    expect(localStorage.getItem(taskDraftKey)).toContain(draftId);
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(writes).toEqual([]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("rechecks the task draft when Open draft dismisses the receipt", async () => {
+    openTask(true, ["chat-1"]);
+    await mountTimedOut();
+    answerSandboxRows([rowIn("suspended")], FRESH + 1);
+    const line = await screen.findByTestId("sandbox-stopped-line");
+    const modal = useNewConversationModalStore;
+    const previous = modal.getState().draftPatchesByEpicId["epic-1"]?.draftId;
+    onTestFinished(
+      useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+        if (
+          Object.hasOwn(prior.receipts, SEND_ID) &&
+          !Object.hasOwn(next.receipts, SEND_ID)
+        ) {
+          modal.getState().clearDraft("epic-1", null);
+          modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+        }
+      }),
+    );
+    fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
+    const current = modal.getState().draftPatchesByEpicId["epic-1"];
+    expect(current?.content).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    expect(current?.draftId).not.toBe(previous);
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
 
   it("ends the create line, gives the message back on that sandbox and says it is suspended", async () => {
     await mountTimedOut();
@@ -6873,7 +7106,10 @@ describe("a task with no chat whose message came back to its own composer on a s
     },
   );
 
-  it("says it again after the draft is rehydrated as a reload would", async () => {
+  it("says it again after the draft is rehydrated as a reload would", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(installImmediateExclusiveLocks());
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");

@@ -389,6 +389,12 @@ describe("desktop preference routing", () => {
     const bridge = new RecordingBridge();
     await openDesktopPreferences(bridge);
 
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "route-probe-user", username: "route-probe" },
+    });
+
     const themes = await import("@/stores/settings/theme-library-store");
     expect(themes.useThemeLibraryStore.getState().error).toBeNull();
     expect(

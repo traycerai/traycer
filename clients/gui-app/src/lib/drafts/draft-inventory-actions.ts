@@ -1,4 +1,8 @@
 import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import {
   blobClientOnPress,
   sendOnPress,
   writePressEnded,
@@ -35,8 +39,10 @@ import {
   currentDesktopClearRevision,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
+import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
+  captureDraftMirrorApplyLifetime,
   composerBoundHostId,
   deleteLandingDraftThroughHost,
   hasDraftMirrorSession,
@@ -59,7 +65,7 @@ import {
 } from "@/lib/tab-navigation/intents";
 import {
   applyComposerHostDeleteAtAddress,
-  applyComposerHostDocument,
+  applyComposerHostDocumentForOwner,
   readComposerDraftSnapshot,
   useComposerDraftStore,
   type DraftState,
@@ -69,7 +75,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   applyNewChatHostDelete,
-  applyNewChatHostDocument,
+  applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
@@ -115,11 +121,14 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
  */
 /** An undo offered before a clear in any window restores nothing after it. */
 function untilCleared(
+  signal: AbortSignal,
   undo: (press: WritePress) => boolean,
 ): (press: WritePress) => boolean {
   const offeredAt = preferenceStorage.writeClearRevision();
   return (press) =>
-    preferenceStorage.writeClearRevision() === offeredAt && undo(press);
+    preferenceStorage.writeClearRevision() === offeredAt &&
+    draftMirrorWriteIsCurrent(signal) &&
+    undo(press);
 }
 
 export type DraftRowDeleteOutcome =
@@ -345,6 +354,7 @@ function deleteLandingDraftWithUndo(
     : undefined;
   const retirement =
     key === undefined ? undefined : offerDesktopLandingUndo(draft);
+  const signal = draftMirrorWriteSignal();
   if (!current()) return { deleted: false };
   try {
     remove();
@@ -361,7 +371,7 @@ function deleteLandingDraftWithUndo(
   let undoAvailable = true;
   return {
     deleted: true,
-    undo: untilCleared(() => {
+    undo: untilCleared(signal, () => {
       if (!undoAvailable || !canRestore()) return false;
       const restoredId = restoreLandingDraft(draft, key, canRestore);
       if (restoredId === null) return false;
@@ -547,7 +557,13 @@ export function deleteComposerDraftRow(
   client: DraftClient,
 ): DraftRowDeleteOutcome {
   const address = { epicId: row.epicId, chatId: row.chatId };
+  // A sibling Clear can precede its storage event. Synchronize before
+  // taking the snapshot that Undo would restore.
+  const signal = draftMirrorWriteSignal();
+  if (currentDraftOwner() === null) return { deleted: false };
   const before = readComposerDraftSnapshot(address);
+  if (before.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
+    return { deleted: false };
   const store = useComposerDraftStore.getState();
   store.clearDraft(address);
   // Retire the id before any host round trip: `clearDraft` keeps it, so an
@@ -563,7 +579,7 @@ export function deleteComposerDraftRow(
   const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign
     ? null
-    : untilCleared((press) => {
+    : untilCleared(signal, (press) => {
         if (readComposerDraftSnapshot(address) !== cleared) return false;
         restoreComposerDraft(address, before, {
           hostId: row.ownerHostId,
@@ -577,14 +593,15 @@ export function deleteComposerDraftRow(
     store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
     if (client !== null) {
       settleComposerDelete(
-        client.requestAsVersion(
-          "drafts.retract",
-          { draftId: row.draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-          },
-        ),
+        () =>
+          client.requestAsVersion(
+            "drafts.retract",
+            { draftId: row.draftId },
+            {
+              ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+              ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+            },
+          ),
         row.draftId,
       );
     }
@@ -599,14 +616,15 @@ export function deleteComposerDraftRow(
   }
   if (client !== null) {
     settleComposerDelete(
-      client.requestAsVersion(
-        "drafts.delete",
-        { draftId: row.draftId },
-        {
-          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-        },
-      ),
+      () =>
+        client.requestAsVersion(
+          "drafts.delete",
+          { draftId: row.draftId },
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          },
+        ),
       row.draftId,
     );
   }
@@ -645,7 +663,7 @@ function restoreComposerDraft(
   if (composerBoundHostId(address) !== null) return;
   const after = readComposerDraftSnapshot(address);
   if (after.draftId === null) return;
-  void publishRestoredDraft(
+  publishRestoredDraft(
     { hostId: ownerHostId, client, press },
     composerDraftWrite({
       draftId: after.draftId,
@@ -665,8 +683,17 @@ function restoreComposerDraft(
       closed: false,
       supersedes: after.supersedes,
     }),
-    applyComposerHostDocument,
-    () => composerBoundHostId(address) === null,
+    applyComposerHostDocumentForOwner,
+    () => {
+      const live = readComposerDraftSnapshot(address);
+      return (
+        composerBoundHostId(address) === null &&
+        live.draftId === after.draftId &&
+        live.generation === after.generation &&
+        live.supersedes === after.supersedes &&
+        sameDraftHostContent(live.content, after.content)
+      );
+    },
   );
 }
 
@@ -675,50 +702,64 @@ function restoreComposerDraft(
  * answer. Best-effort, like every other unmounted-surface write here: a
  * failure leaves a dirty local row for the next session that binds it.
  */
-async function publishRestoredDraft(
+function publishRestoredDraft(
   owner: {
     readonly hostId: string;
     readonly client: VersionedHostRequester<HostRpcRegistry>;
     readonly press: WritePress;
   },
   write: DraftWrite,
-  apply: (document: DraftDocument) => void,
-  stillUnmounted: () => boolean,
-): Promise<void> {
+  apply: (document: DraftDocument, sessionOwner: string | null) => void,
+  ownsRestore: () => boolean,
+): void {
   const { hostId, client, press } = owner;
+  const accountOwner = currentDraftBlobOwnerId();
+  const lifetime = captureDraftMirrorApplyLifetime();
+  const sameOwner = (): boolean =>
+    lifetime() && currentDraftBlobOwnerId() === accountOwner;
   const signal = draftMirrorWriteSignal();
-  try {
-    await putDraftBlobsForWrite(
-      hostId,
-      blobClientOnPress(press, client),
-      write,
-      {
-        ownerUserId: currentDraftBlobOwnerId(),
-        lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
-      },
-    );
-    // Blob upload yielded: a mounted session may now own this write.
-    if (
-      !draftMirrorWriteIsCurrent(signal) ||
-      !stillUnmounted() ||
-      writePressEnded(press)
-    )
-      return;
-    const response = await sendOnPress(press, "drafts.upsert", null, () =>
-      upsertMirroredDraft(owner, write, signal),
-    );
-    if (draftMirrorWriteIsCurrent(signal) && !writePressEnded(press))
-      apply(response.draft);
-  } catch (error: unknown) {
-    if (
-      !draftMirrorWriteIsCurrent(signal) ||
-      writePressEnded(press) ||
-      isDraftsCapabilityMissing(error)
-    )
-      return;
-    appLogger.warn("[drafts] restoring a draft on its owner host failed", {
-      error: describeLogError(error),
-    });
+  const ready = () =>
+    sameOwner() &&
+    draftMirrorWriteIsCurrent(signal) &&
+    ownsRestore() &&
+    !writePressEnded(press) &&
+    pendingPhoneDraftWrite(write.draftId) === null;
+  // Capture the original press and owner above. A refused grant keeps
+  // this one continuation until the replacement is durable or cancelled.
+  afterPhoneDraftSave(write.draftId, () => {
+    void publish();
+  });
+
+  async function publish(): Promise<void> {
+    try {
+      if (!ready()) return;
+      await putDraftBlobsForWrite(
+        hostId,
+        blobClientOnPress(press, client),
+        write,
+        {
+          ownerUserId: accountOwner,
+          lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
+        },
+      );
+      // Blob upload yielded: a mounted session may now own this write.
+      if (!ready()) return;
+      const response = await sendOnPress(press, "drafts.upsert", null, () =>
+        upsertMirroredDraft(owner, write, signal),
+      );
+      if (ready()) apply(response.draft, accountOwner);
+    } catch (error: unknown) {
+      if (
+        !sameOwner() ||
+        !draftMirrorWriteIsCurrent(signal) ||
+        writePressEnded(press) ||
+        isDraftsCapabilityMissing(error)
+      )
+        return;
+      appLogger.warn("[drafts] restoring a draft on its owner host failed", {
+        error: describeLogError(error),
+      });
+    }
   }
 }
 
@@ -728,21 +769,36 @@ async function publishRestoredDraft(
  * nothing to owe; anything else leaves the receipt pending, for whichever
  * session for that host mounts next to retry.
  */
-function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
-  void answer.then(
-    () => {
-      useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-    },
-    (error: unknown) => {
-      if (isDraftsCapabilityMissing(error)) {
+function settleComposerDelete(
+  send: () => Promise<unknown>,
+  draftId: string,
+): void {
+  const accountOwner = currentDraftBlobOwnerId();
+  const lifetime = captureDraftMirrorApplyLifetime();
+  const sameOwner = (): boolean =>
+    lifetime() && currentDraftBlobOwnerId() === accountOwner;
+  afterPhoneDraftSave(draftId, () => {
+    if (!sameOwner()) return;
+    const answer = send();
+    void answer.then(
+      () => {
+        if (!sameOwner()) return;
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-        return;
-      }
-      appLogger.warn("[drafts] direct chat draft delete failed", {
-        error: describeLogError(error),
-      });
-    },
-  );
+      },
+      (error: unknown) => {
+        if (!sameOwner()) return;
+        if (isDraftsCapabilityMissing(error)) {
+          useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftId);
+          return;
+        }
+        appLogger.warn("[drafts] direct chat draft delete failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  });
 }
 
 /**
@@ -770,36 +826,44 @@ export function deleteNewChatDraftRow(
   client: DraftClient,
   press: WritePress,
 ): DraftRowDeleteOutcome {
+  const signal = draftMirrorWriteSignal();
+  if (currentDraftOwner() === null) return { deleted: false };
   const boundHostId = newChatBoundHostId(row.epicId);
   const routed = boundHostId !== null && hasDraftMirrorSession(boundHostId);
   const before =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId] ??
     null;
+  if (before?.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
+    return { deleted: false };
   useNewConversationModalStore.getState().clearDraft(row.epicId, press);
   const cleared =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId];
   if (!routed && client !== null && row.ownerHostId !== null) {
-    void client
-      .requestAsVersion(
-        "drafts.delete",
-        { draftId: row.draftId },
-        {
-          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-        },
-      )
-      .catch((error: unknown) => {
-        if (isDraftsCapabilityMissing(error)) return;
-        appLogger.warn("[drafts] direct new-chat draft delete failed", {
-          error: describeLogError(error),
+    const current = captureDraftMirrorApplyLifetime();
+    afterPhoneDraftSave(row.draftId, () => {
+      if (!current() || findNewChatByDraftId(row.draftId) !== null) return;
+      void client
+        .requestAsVersion(
+          "drafts.delete",
+          { draftId: row.draftId },
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          },
+        )
+        .catch((error: unknown) => {
+          if (isDraftsCapabilityMissing(error)) return;
+          appLogger.warn("[drafts] direct new-chat draft delete failed", {
+            error: describeLogError(error),
+          });
         });
-      });
+    });
   }
-  const content = before?.content ?? null;
-  if (before === null || content === null) return { deleted: true, undo: null };
+  const content = before.content;
+  if (content === null) return { deleted: true, undo: null };
   return {
     deleted: true,
-    undo: untilCleared((press) => {
+    undo: untilCleared(signal, (press) => {
       if (
         useNewConversationModalStore.getState().draftPatchesByEpicId[
           row.epicId
@@ -849,7 +913,7 @@ function restoreNewChatDraft(
   if (after === undefined || after.draftId === null || after.content === null) {
     return;
   }
-  void publishRestoredDraft(
+  publishRestoredDraft(
     { hostId: ownerHostId, client, press },
     composerDraftWrite({
       draftId: after.draftId,
@@ -865,7 +929,26 @@ function restoreNewChatDraft(
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,
     }),
-    applyNewChatHostDocument,
-    () => newChatBoundHostId(epicId) === null,
+    applyNewChatHostDocumentForOwner,
+    () => {
+      // Recovery can preserve this edit under a different ID while the
+      // original address remains occupied by another unsent document.
+      const live =
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+      return (
+        newChatBoundHostId(epicId) === null &&
+        live !== undefined &&
+        live.draftId === after.draftId &&
+        live.generation === after.generation &&
+        live.content !== null &&
+        after.content !== null &&
+        sameDraftHostContent(live.content, after.content) &&
+        sameNullableChatRunSettings(live.settings, after.settings) &&
+        (live.workspace === after.workspace ||
+          (live.workspace !== null &&
+            after.workspace !== null &&
+            sameLandingDraftWorkspace(live.workspace, after.workspace)))
+      );
+    },
   );
 }
