@@ -1956,24 +1956,24 @@ const THREAD_ROW_ELBOW_CLASS =
 const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
 
 /**
- * A later row's elbow in a bot with nested threads, on a touch-sized row: it
- * reaches up past the 1px gap to the middle of the 44px row above, as the
- * rails beside it do, so the lines that run past a branch stay unbroken.
+ * A later row's elbow in a bot with nested threads: it reaches up past the
+ * middle of the row above (28px, or 44px on a touch-sized row) onto the
+ * straight part of the line there, above the rounded corner where that line
+ * turns, as the rails beside it do, so the lines that run past a branch are
+ * painted unbroken.
  */
-const THREAD_TREE_TOUCH_REACH_CLASS =
-  "pointer-coarse:before:-top-6 pointer-coarse:before:h-[calc(50%+1.5rem)]";
+const THREAD_TREE_REACH_CLASS =
+  "before:-top-6 before:h-[calc(50%+1.5rem)] pointer-coarse:before:-top-8 pointer-coarse:before:h-[calc(50%+2rem)]";
 
 /**
  * A live thread row's elbow: the first under its parent starts at the parent's
- * row, a later one runs on from the row above, across a touch-sized row too
- * when the bot's threads are nested (`inTree`).
+ * row, a later one runs on from the row above, past that line's rounded
+ * corner when the bot's threads are nested (`inTree`).
  */
 function threadElbowClass(startsAtParent: boolean, inTree: boolean): string {
   return cn(
     THREAD_ROW_ELBOW_CLASS,
-    startsAtParent
-      ? THREAD_FIRST_CLASS
-      : inTree && THREAD_TREE_TOUCH_REACH_CLASS,
+    startsAtParent ? THREAD_FIRST_CLASS : inTree && THREAD_TREE_REACH_CLASS,
   );
 }
 
@@ -1985,12 +1985,13 @@ const THREAD_LEVEL_SPACING = 6.75;
 
 /**
  * An ancestor's line carried past a row to that ancestor's later sibling: the
- * upright of an elbow at the ancestor's level, without the turn, from the row
- * above's middle to this row's, a touch-sized row's too. On the row's wrapper,
- * below the `pt-px` every row after the first carries.
+ * upright of an elbow at the ancestor's level, without the turn, from above the
+ * rounded corner of the line it joins in the row above (as
+ * `THREAD_TREE_REACH_CLASS`) to this row's middle. On the row's wrapper, below
+ * the `pt-px` every row after the first carries.
  */
 const THREAD_RAIL_CLASS =
-  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1rem)] h-[calc(50%+1rem-0.5px)] pointer-coarse:top-[calc(1px-1.5rem)] pointer-coarse:h-[calc(50%+1.5rem-0.5px)] border-s-[1.5px] border-border";
+  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1.5rem)] h-[calc(50%+1.5rem-0.5px)] pointer-coarse:top-[calc(1px-2rem)] pointer-coarse:h-[calc(50%+2rem-0.5px)] border-s-[1.5px] border-border";
 
 /** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =

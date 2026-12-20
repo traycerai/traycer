@@ -3,157 +3,266 @@ import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { hitAreaOf } from "./support/hit-area.ts";
 
-test.use({
-  viewport: { width: 800, height: 900 },
-  isMobile: true,
-  hasTouch: true,
-});
+type PaintedTreeKind = "tree" | "deep" | "drawer-tree" | "drawer-deep";
 
-interface VerticalSegment {
+interface PaintedLine {
+  readonly label: string;
+  readonly x: number;
   readonly top: number;
   readonly bottom: number;
 }
 
-interface ThreadLineMeasurement {
-  readonly rows: ReadonlyArray<{
-    readonly id: string;
-    readonly level: number;
-    readonly elbow: VerticalSegment;
-    readonly elbowStart: number;
-    readonly elbowX: number;
-    readonly middle: number;
-    readonly rails: ReadonlyArray<{
-      readonly level: number;
-      readonly x: number;
-      readonly segment: VerticalSegment;
-    }>;
-  }>;
+interface PaintedTree {
+  readonly lines: ReadonlyArray<PaintedLine>;
+  readonly background: { readonly x: number; readonly y: number };
 }
 
-async function measureTree(page: Page): Promise<ThreadLineMeasurement> {
-  return page.evaluate(() => {
-    const rows = [
-      { id: "thread-billing", level: 1 },
-      { id: "thread-rollback", level: 2 },
-      { id: "thread-signoff", level: 3 },
-      { id: "thread-flags", level: 2 },
-      { id: "thread-invoice", level: 1 },
-    ];
-    return {
-      rows: rows.map(({ id, level }) => {
-        const button = document.querySelector<HTMLElement>(
-          `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${id}"]`,
-        );
-        if (button === null) throw new Error(`no row ${id}`);
-        let elbow = button.parentElement;
-        while (elbow !== null && !elbow.classList.contains("before:-start-3"))
-          elbow = elbow.parentElement;
-        if (elbow === null) throw new Error(`no elbow for ${id}`);
-        let place = elbow.parentElement;
-        while (place !== null && !place.classList.contains("ms-5.5"))
-          place = place.parentElement;
-        if (place === null) throw new Error(`no place for ${id}`);
+interface PaintedLineCheck {
+  readonly label: string;
+  readonly x: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly firstGap: number | null;
+}
 
-        const rect = elbow.getBoundingClientRect();
-        const style = getComputedStyle(elbow, "::before");
-        const top = rect.top + Number.parseFloat(style.top);
-        const height = Number.parseFloat(style.height);
-        const rowRect = button.getBoundingClientRect();
-        return {
-          id,
-          level,
-          elbow: { top, bottom: top + height },
-          elbowStart: top,
-          elbowX: rect.left + Number.parseFloat(style.left),
-          middle: rowRect.top + rowRect.height / 2,
-          rails: Array.from(
-            place.querySelectorAll<HTMLElement>(
-              'span[aria-hidden][class*="border-s"]',
-            ),
-            (rail) => {
-              const railRect = rail.getBoundingClientRect();
-              const value = rail.style.getPropertyValue("--thread-rail");
-              const amount = Number.parseFloat(
-                value.match(/([0-9.]+)\)/)?.[1] ?? "NaN",
-              );
-              return {
-                level: Math.round(amount / 6.75) + 1,
-                x: railRect.left,
-                segment: { top: railRect.top, bottom: railRect.bottom },
-              };
-            },
-          ),
-        };
-      }),
+async function paintedTree(
+  page: Page,
+  kind: PaintedTreeKind,
+): Promise<PaintedTree> {
+  return page.evaluate((treeKind) => {
+    const row = (id: string): HTMLElement => {
+      const element = document.querySelector<HTMLElement>(
+        `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${id}"]`,
+      );
+      if (element === null) throw new Error(`no thread row ${id}`);
+      return element;
     };
+    const elbow = (id: string) => {
+      const button = row(id);
+      let element = button.parentElement;
+      while (element !== null && !element.classList.contains("before:-start-3"))
+        element = element.parentElement;
+      if (element === null) throw new Error(`no elbow for ${id}`);
+      const rect = element.getBoundingClientRect();
+      const before = getComputedStyle(element, "::before");
+      return {
+        x:
+          rect.left +
+          Number.parseFloat(before.left) +
+          Number.parseFloat(before.borderLeftWidth) / 2,
+        top: rect.top + Number.parseFloat(before.top),
+        middle:
+          button.getBoundingClientRect().top +
+          button.getBoundingClientRect().height / 2,
+      };
+    };
+    const column = document.querySelector<HTMLElement>(
+      '[data-testid="panel-column"]',
+    );
+    if (column === null) throw new Error("no thread column");
+    const columnRect = column.getBoundingClientRect();
+    const beforeRoundedTurn = (middle: number) => middle - 6;
+    const billing = elbow("thread-billing");
+    const rollback = elbow("thread-rollback");
+    const flags = elbow("thread-flags");
+    const invoice = elbow("thread-invoice");
+    const lines: PaintedLine[] = [
+      {
+        label: "outside line, billing to invoice",
+        x: billing.x,
+        top: billing.top,
+        bottom: beforeRoundedTurn(invoice.middle),
+      },
+      {
+        label: "level-two line, rollback to flags",
+        x: rollback.x,
+        top: rollback.top,
+        bottom: beforeRoundedTurn(flags.middle),
+      },
+    ];
+
+    if (treeKind === "deep" || treeKind === "drawer-deep") {
+      const signoff = elbow("thread-signoff");
+      const depthFour = elbow("thread-depth-4");
+      if (treeKind === "drawer-deep") {
+        lines.push({
+          label: "capped continuation through depth three and four",
+          x: rollback.x,
+          top: signoff.top,
+          bottom: beforeRoundedTurn(depthFour.middle),
+        });
+        if (
+          Math.abs(signoff.x - rollback.x) > 0.5 ||
+          Math.abs(depthFour.x - rollback.x) > 0.5
+        ) {
+          throw new Error("the capped rows do not share the level-two line");
+        }
+      } else {
+        lines.push({
+          label: "level-three line below sign-off",
+          x: signoff.x,
+          top: signoff.top,
+          bottom: beforeRoundedTurn(signoff.middle),
+        });
+      }
+    } else if (treeKind === "tree") {
+      const signoff = elbow("thread-signoff");
+      lines.push({
+        label: "level-three line below sign-off",
+        x: signoff.x,
+        top: signoff.top,
+        bottom: beforeRoundedTurn(signoff.middle),
+      });
+    } else {
+      const signoff = elbow("thread-signoff");
+      if (Math.abs(signoff.x - rollback.x) > 0.5)
+        throw new Error("the capped sign-off row left the level-two line");
+    }
+
+    return {
+      lines,
+      background: { x: columnRect.right - 3, y: billing.middle },
+    };
+  }, kind);
+}
+
+async function findPaintedLineGaps(
+  page: Page,
+  input: {
+    readonly screenshot: Buffer;
+    readonly lines: ReadonlyArray<PaintedLine>;
+    readonly backgroundPoint: { readonly x: number; readonly y: number };
+    readonly deviceScaleFactor: number;
+  },
+): Promise<ReadonlyArray<PaintedLineCheck>> {
+  return page.evaluate(
+    async (input) => {
+      const image = new Image();
+      await new Promise<void>((resolve, reject) => {
+        image.addEventListener("load", () => resolve(), { once: true });
+        image.addEventListener(
+          "error",
+          () => reject(new Error("PNG decode failed")),
+          { once: true },
+        );
+        image.src = `data:image/png;base64,${input.base64}`;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("no screenshot canvas context");
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const rgbAt = (
+        x: number,
+        y: number,
+      ): readonly [number, number, number] => {
+        const offset = (y * pixels.width + x) * 4;
+        return [
+          pixels.data[offset] ?? 0,
+          pixels.data[offset + 1] ?? 0,
+          pixels.data[offset + 2] ?? 0,
+        ];
+      };
+      const background = rgbAt(
+        Math.round(input.backgroundPoint.x * input.deviceScaleFactor - 0.5),
+        Math.round(input.backgroundPoint.y * input.deviceScaleFactor - 0.5),
+      );
+      return input.lines.map((line) => {
+        const x = Math.round(line.x * input.deviceScaleFactor - 0.5);
+        const top = Math.max(0, Math.ceil(line.top * input.deviceScaleFactor));
+        const bottom = Math.min(
+          pixels.height - 1,
+          Math.floor(line.bottom * input.deviceScaleFactor),
+        );
+        let firstGap: number | null = null;
+        for (let y = top; y <= bottom; y += 1) {
+          const pixel = rgbAt(x, y);
+          const difference = pixel.reduce(
+            (sum, channel, index) =>
+              sum + Math.abs(channel - (background[index] ?? 0)),
+            0,
+          );
+          if (difference < 12) {
+            firstGap = y / input.deviceScaleFactor;
+            break;
+          }
+        }
+        return {
+          label: line.label,
+          x: line.x,
+          top: top / input.deviceScaleFactor,
+          bottom: bottom / input.deviceScaleFactor,
+          firstGap,
+        };
+      });
+    },
+    {
+      base64: input.screenshot.toString("base64"),
+      lines: input.lines,
+      backgroundPoint: input.backgroundPoint,
+      deviceScaleFactor: input.deviceScaleFactor,
+    },
+  );
+}
+
+const POINTER_CONFIGS = [
+  { name: "fine pointer", isMobile: false, hasTouch: false },
+  { name: "coarse pointer", isMobile: true, hasTouch: true },
+] as const;
+
+const COLUMN_WIDTHS = [256, 320, 390] as const;
+const TREE_CASES = [
+  { kind: "tree", query: "nested=tree" },
+  { kind: "deep", query: "nested=deep&depth=4" },
+  { kind: "drawer-tree", query: "nested=tree&drawer=1" },
+  { kind: "drawer-deep", query: "nested=deep&depth=4&drawer=1" },
+] as const;
+
+for (const pointer of POINTER_CONFIGS) {
+  test.describe(`painted thread lines with a ${pointer.name}`, () => {
+    for (const columnWidth of COLUMN_WIDTHS) {
+      test.describe(`${String(columnWidth)}px column`, () => {
+        test.use({
+          viewport: { width: columnWidth + 64, height: 900 },
+          isMobile: pointer.isMobile,
+          hasTouch: pointer.hasTouch,
+          deviceScaleFactor: 2,
+        });
+
+        for (const treeCase of TREE_CASES) {
+          test(`${treeCase.kind} keeps every vertical thread line painted`, async ({
+            page,
+          }) => {
+            const query = `${treeCase.query}&col=${String(columnWidth)}&theme=dark`;
+            await page.goto(`${fixture("task-panel-bot-row")}?${query}`);
+            await page.waitForFunction("window.__botRowProbe?.ready === true");
+            await expect(
+              page.getByText("Invoice email wording", { exact: true }),
+            ).toBeVisible();
+            await nextFrames(page, 3);
+
+            const tree = await paintedTree(page, treeCase.kind);
+            const screenshot = await page.screenshot();
+            const checks = await findPaintedLineGaps(page, {
+              screenshot,
+              lines: tree.lines,
+              backgroundPoint: tree.background,
+              deviceScaleFactor: 2,
+            });
+            for (const check of checks) {
+              expect(
+                check.firstGap,
+                `${check.label} at x=${String(check.x)} CSS px over y=${String(check.top)}–${String(check.bottom)} CSS px: first background-colored pixel at y=${String(check.firstGap)}`,
+              ).toBeNull();
+            }
+          });
+        }
+      });
+    }
   });
 }
-
-function expectContinuous(segments: ReadonlyArray<VerticalSegment>): void {
-  const ordered = [...segments].sort((left, right) => left.top - right.top);
-  expect(ordered.length).toBeGreaterThan(0);
-  for (let index = 1; index < ordered.length; index += 1) {
-    const previous = ordered[index - 1];
-    const current = ordered[index];
-    expect(current.top - previous.bottom <= 1).toBe(true);
-  }
-}
-
-test("coarse pointer thread rails meet each elbow across 44px rows", async ({
-  page,
-}) => {
-  await page.goto(`${fixture("task-panel-bot-row")}?nested=tree&col=384`);
-  await page.waitForFunction("window.__botRowProbe?.ready === true");
-  await expect(
-    page.getByText("Invoice email wording", { exact: true }),
-  ).toBeVisible();
-  await nextFrames(page, 3);
-
-  const tree = await measureTree(page);
-  for (const row of tree.rows) {
-    const element = page.locator(
-      `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${row.id}"]`,
-    );
-    const box = await element.boundingBox();
-    if (box === null) throw new Error(`${row.id} has no layout box`);
-    expect(box.height).toBeGreaterThanOrEqual(43.5);
-  }
-
-  for (const level of [1, 2]) {
-    const lineRows = tree.rows.filter((row) => row.level === level);
-    const segments = [
-      ...lineRows.map((row) => row.elbow),
-      ...tree.rows.flatMap((row) =>
-        row.rails
-          .filter((rail) => rail.level === level)
-          .map((rail) => rail.segment),
-      ),
-    ];
-    expectContinuous(segments);
-    const firstId = level === 1 ? "thread-billing" : "thread-rollback";
-    const lastId = level === 1 ? "thread-invoice" : "thread-flags";
-    const firstRow = lineRows.find((row) => row.id === firstId);
-    const lastRow = lineRows.find((row) => row.id === lastId);
-    if (firstRow === undefined || lastRow === undefined)
-      throw new Error(`line level ${level} has no endpoint rows`);
-    for (const row of tree.rows) {
-      for (const rail of row.rails.filter((item) => item.level === level)) {
-        expect(Math.abs(rail.x - firstRow.elbowX)).toBeLessThanOrEqual(0.5);
-      }
-    }
-    const touchesElbowStart = segments.some(
-      (segment) =>
-        segment.top <= firstRow.elbowStart + 1 &&
-        segment.bottom >= firstRow.elbowStart - 1,
-    );
-    expect(touchesElbowStart).toBe(true);
-    expect(
-      Math.abs(
-        Math.max(...segments.map((segment) => segment.bottom)) - lastRow.middle,
-      ),
-    ).toBeLessThanOrEqual(1);
-  }
-});
 
 test.describe("phone drawer at the level-two indent cap", () => {
   test.use({
@@ -167,7 +276,7 @@ test.describe("phone drawer at the level-two indent cap", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("task-panel-bot-row")}?nested=deep&depth=4&drawer=1&col=262.4`,
+      `${fixture("task-panel-bot-row")}?nested=deep&depth=4&drawer=1&col=261.4`,
     );
     await page.waitForFunction("window.__botRowProbe?.ready === true");
     await expect(
@@ -211,13 +320,22 @@ test.describe("phone drawer at the level-two indent cap", () => {
         while (elbow !== null && !elbow.classList.contains("before:-start-3"))
           elbow = elbow.parentElement;
         if (elbow === null) throw new Error("thread row has no elbow");
-        return elbow.getBoundingClientRect().left;
+        const before = getComputedStyle(elbow, "::before");
+        return (
+          elbow.getBoundingClientRect().left +
+          Number.parseFloat(before.left) +
+          Number.parseFloat(before.borderLeftWidth) / 2
+        );
       });
     };
+    const billingStart = await rowStart("thread-billing");
+    const rollbackStart = await rowStart("thread-rollback");
+    expect(rollbackStart - billingStart).toBeCloseTo(27, 1);
     expect(
-      Math.abs(
-        (await rowStart("thread-signoff")) - (await rowStart("thread-depth-4")),
-      ),
+      Math.abs(rollbackStart - (await rowStart("thread-signoff"))),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs(rollbackStart - (await rowStart("thread-depth-4"))),
     ).toBeLessThanOrEqual(0.5);
 
     const depthFour = page.locator(
@@ -237,20 +355,45 @@ test.describe("phone drawer at the level-two indent cap", () => {
     const box = await depthFour.boundingBox();
     if (box === null) throw new Error("depth-four row has no box");
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    await depthFour.dispatchEvent("pointerdown", {
-      pointerType: "touch",
-      pointerId: 8,
-      isPrimary: true,
-      clientX: point.x,
-      clientY: point.y,
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: point.x, y: point.y, id: 1 }],
     });
-    await expect(page.getByRole("menu")).toBeVisible();
-    await depthFour.dispatchEvent("pointerup", {
-      pointerType: "touch",
-      pointerId: 8,
-      isPrimary: true,
-      clientX: point.x,
-      clientY: point.y,
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
     });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+
+    const billing = page.locator(
+      '[data-testid="task-panel-thread-row"][data-sidebar-node-id="thread-billing"]',
+    );
+    const billingBox = await billing.boundingBox();
+    if (billingBox === null) throw new Error("billing row has no box");
+    const billingPoint = {
+      x: billingBox.x + billingBox.width / 2,
+      y: billingBox.y + billingBox.height / 2,
+    };
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: billingPoint.x, y: billingPoint.y, id: 2 }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.__botRowProbe?.openedChatIds().includes("thread-billing") ??
+            false,
+        ),
+      )
+      .toBe(true);
+    await touch.detach();
   });
 });

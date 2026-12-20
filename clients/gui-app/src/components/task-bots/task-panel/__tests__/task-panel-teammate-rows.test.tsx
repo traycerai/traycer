@@ -558,7 +558,9 @@ describe("a teammate's bot in the Bots list", () => {
       useTaskPanelStore.getState().setThreadFilter(TAB, "all");
     });
 
-    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    const rows = screen.getAllByRole("button", {
+      name: /Title of same-(?:source|child|sibling)/,
+    });
     const placements = rows.map((row) => {
       const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
       const place = placeOf(row);
@@ -623,7 +625,9 @@ describe("a teammate's bot in the Bots list", () => {
       useTaskPanelStore.getState().setThreadFilter(TAB, "all");
     });
 
-    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    const rows = screen.getAllByRole("button", {
+      name: /Title of (?:new|middle|old)-thread/,
+    });
     expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
       "new-thread",
       "middle-thread",
@@ -636,7 +640,7 @@ describe("a teammate's bot in the Bots list", () => {
     }
   });
 
-  it("keeps teammate thread rows flat in the drawer even when their source is listed", () => {
+  it("nests teammate rows in drawer tree order and caps a four-thread chain", () => {
     renderTabIn(
       "bots",
       [
@@ -651,7 +655,31 @@ describe("a teammate's bot in the Bots list", () => {
           chatKind: "thread",
           threadOf: "their-bot",
           parentChatId: "drawer-source",
+          createdAt: 200,
+        }),
+        cloudRow("drawer-grandchild", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-child",
           createdAt: 300,
+        }),
+        cloudRow("drawer-great-grandchild", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-grandchild",
+          createdAt: 400,
+        }),
+        cloudRow("drawer-child-sibling", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-source",
+          createdAt: 150,
+        }),
+        cloudRow("drawer-root-sibling", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "their-bot",
+          createdAt: 50,
         }),
       ],
       () => undefined,
@@ -660,18 +688,40 @@ describe("a teammate's bot in the Bots list", () => {
       useTaskPanelStore.getState().setThreadFilter(TAB, "all");
     });
 
-    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    const rows = screen.getAllByRole("button", {
+      name: /Title of drawer-/,
+    });
     expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
-      "drawer-child",
       "drawer-source",
+      "drawer-child",
+      "drawer-grandchild",
+      "drawer-great-grandchild",
+      "drawer-child-sibling",
+      "drawer-root-sibling",
     ]);
-    for (const row of rows) {
+
+    const indent = "calc(var(--spacing) * 6.75)";
+    for (const [index, row] of rows.entries()) {
       const place = placeOf(row);
-      expect(place.classList.contains("ps-(--thread-indent)")).toBe(false);
-      expect(
-        place.querySelector('span[aria-hidden][class*="border-s"]'),
-      ).toBeNull();
+      expect(place.style.getPropertyValue("--thread-indent")).toBe(
+        index === 0 || index === 5 ? "" : indent,
+      );
     }
+    const rails = rows.flatMap((row) =>
+      Array.from(
+        placeOf(row).querySelectorAll<HTMLElement>(
+          'span[aria-hidden][class*="border-s"]',
+        ),
+      ),
+    );
+    expect(rails.length).toBeGreaterThan(0);
+    expect(
+      rails.every(
+        (rail) =>
+          rail.style.getPropertyValue("--thread-rail") ===
+          "calc(var(--spacing) * 0)",
+      ),
+    ).toBe(true);
   });
 });
 
