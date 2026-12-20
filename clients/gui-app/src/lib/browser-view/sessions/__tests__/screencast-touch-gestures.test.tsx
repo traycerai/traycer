@@ -902,16 +902,16 @@ describe("clipboard", () => {
 
   it("sends the clipboard's text with paste and closes the menu at the press", async () => {
     const mounted = mountPhone();
-    stubClipboard({ readText: () => Promise.resolve("pasted") });
+    const clipboardRead = Promise.resolve("pasted");
+    stubClipboard({ readText: () => clipboardRead });
     mounted.controller.noteTouchGestureFrame(editableMenuFrame(VIEW));
 
     mounted.controller.chooseTouchMenuAction("paste");
     expect(lastState(mounted).menu).toBeNull();
-    await vi.waitFor(() =>
-      expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
-        { action: "paste", text: "pasted", armEpoch: 1 },
-      ]),
-    );
+    await clipboardRead;
+    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+      { action: "paste", text: "pasted", armEpoch: 1 },
+    ]);
   });
 });
 
@@ -1058,6 +1058,39 @@ describe("a delayed touch paste", () => {
     expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
       { action: "paste", text: "fresh", armEpoch: resume.armEpoch },
     ]);
+  });
+
+  it.each([
+    {
+      change: "a same-URL reload starts and ends",
+      navigate: (mounted: MountedController) => {
+        mounted.controller.noteNavState("https://example.com/a", true);
+        mounted.controller.noteNavState("https://example.com/a", false);
+      },
+    },
+    {
+      change: "the URL changes without loading",
+      navigate: (mounted: MountedController) =>
+        mounted.controller.noteNavState("https://example.com/b", false),
+    },
+    {
+      change: "an outbound reload has no host echo yet",
+      navigate: (mounted: MountedController) => {
+        mounted.controller.requestNav({ kind: "reload" });
+        expect(framesOf(mounted, "reload")).toHaveLength(1);
+      },
+    },
+  ])("drops a tokenless pending paste after $change", async ({ navigate }) => {
+    const mounted = mountPhone();
+    mounted.controller.noteNavState("https://example.com/a", false);
+    mounted.controller.noteTouchGestureFrame(editableMenuFrame(VIEW));
+    const read = startPaste(mounted);
+
+    navigate(mounted);
+    read.resolve("stale");
+    await read.promise;
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
   });
 
   it("accepts a fresh sample of the same field", async () => {

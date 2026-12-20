@@ -442,6 +442,31 @@ describe("BrowserPeekTile opening on the phone's size", () => {
       },
     );
 
+    it("keeps the rotation deadline through a Fit owner echo", () => {
+      const pane = { width: 390, height: 800 };
+      const start = { ...initial, nativeShape: true };
+      const { show, reports, viewerId } = openInPane(start, FIRST_LAYOUT, pane);
+      pane.width = 800;
+      pane.height = 390;
+      act(() => {
+        window.dispatchEvent(new Event("orientationchange"));
+      });
+      wait(120);
+      show({ ...start, fitOwnerId: viewerId, revision: 7 }, visible);
+      wait(229);
+      expect(reports).toHaveLength(1);
+      wait(1);
+      const landscape = { width: 800, height: 390, touch: true };
+      expect(reports.slice(1)).toMatchObject([
+        { claim: false, geometry: landscape },
+      ]);
+      wait(5000);
+      fireEvent.click(screen.getByRole("button", { name: "Retry Fit" }));
+      expect(reports.slice(2)).toMatchObject([
+        { claim: true, geometry: landscape },
+      ]);
+    });
+
     it("uses the last reported shape when resize beats orientation and retires retry on ownership loss", () => {
       const { pane, button, resize, rotate, reports, held, show } =
         rotatingPhone();
