@@ -1,4 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
+import { presentLiveFrame } from "./browser-peek-tile-live-frame";
+
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -67,7 +69,7 @@ function sessionsState(
         sessionId: PEEK_NODE.sessionId,
         tabId: PEEK_NODE.tabId,
         intent: { mode: "fit" },
-        applied: null,
+        applied: { width: 800, height: 600, dpr: 1 },
         revision: 1,
         source: "user",
         fitOwnerId: native ? "other-viewer" : null,
@@ -98,6 +100,9 @@ function renderTile(native: boolean): {
       framesBefore: stream?.sentFrames.length ?? 0,
     });
   }, native);
+  // Opening in the background leaves Fit with the existing viewer.
+  // Restore window focus before the first deliberate press.
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   renderPeekTile(
     <BrowserSessionsContext.Provider value={sessions}>
       <PaneSurfaceActivityContext.Provider
@@ -117,45 +122,10 @@ function renderTile(native: boolean): {
   );
   stream = fixtureLiveStream(hookState);
   presentLiveFrame(stream);
+  focus.mockRestore();
+
   reports.length = 0;
   return { stream, reports };
-}
-
-function presentLiveFrame(stream: FakeStreamSession): void {
-  act(() => {
-    stream.emit(
-      {
-        kind: "started",
-        hasBinaryPayload: false,
-        frameWidth: 800,
-        frameHeight: 600,
-        deviceScaleFactor: 1,
-      },
-      null,
-    );
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence: 7,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: 1,
-        },
-      },
-      new Uint8Array([1, 2, 3]),
-    );
-  });
-  const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
-  vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, 600),
-  );
-  fireEvent.load(image);
 }
 
 function presentJpegFrame(
