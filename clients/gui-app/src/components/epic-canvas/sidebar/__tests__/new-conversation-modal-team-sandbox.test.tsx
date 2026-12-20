@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ModelOption } from "@/components/home/data/landing-options";
 
@@ -1047,6 +1048,7 @@ function draftSurvived(): boolean {
   return patch?.content !== undefined && patch.content !== null;
 }
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   testState.beforeStagedSend.mockReset();
   testState.beforeStagedSend.mockImplementation(() =>

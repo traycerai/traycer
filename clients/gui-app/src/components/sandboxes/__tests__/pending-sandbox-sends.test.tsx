@@ -193,6 +193,7 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 
 import {
   PendingSandboxSendsDriver,
@@ -4413,6 +4414,15 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       usePendingSandboxSendStore.getState().sends[SEND_ID],
     ).toBeUndefined();
 
+    const ownerKey = recordMapStorageKey(
+      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+      JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+    );
+    const saved = await requireAccountStorageLock(() =>
+      localStorage.getItem(ownerKey),
+    );
+    if (saved === null) throw new Error("No durable new-chat draft");
+
     act(() => {
       useAuthStore.getState().setSignedOut();
       useAuthStore
@@ -4424,12 +4434,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         );
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
-    const ownerKey = recordMapStorageKey(
-      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
-      JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
-    );
-    const saved = localStorage.getItem(ownerKey);
-    if (saved === null) throw new Error("No durable new-chat draft");
+    expect(localStorage.getItem(ownerKey)).toBe(saved);
     await act(async () => {
       useNewConversationModalStore.getState().resetForTests();
       localStorage.setItem(ownerKey, saved);
