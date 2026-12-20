@@ -1737,9 +1737,12 @@ describe("Connect GitHub from an unreadable private repository", () => {
       const started = only(
         page.requests(from, "POST", "connector-returns/github/start"),
       );
-      for (const request of [freshRead, prepared, started]) {
+      expect(headerOf(freshRead, GITHUB_CAPABILITY_HEADER.name)).toBe(
+        "github-connect,connector-return",
+      );
+      for (const request of [prepared, started]) {
         expect(headerOf(request, GITHUB_CAPABILITY_HEADER.name)).toBe(
-          GITHUB_CAPABILITY_HEADER.value,
+          "github-connect",
         );
       }
       expect(prepared.body).toEqual({

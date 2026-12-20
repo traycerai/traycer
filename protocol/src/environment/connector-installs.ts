@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** The app uses connector returns. The dashboard can still offer its token form. */
+export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
 
 const connectorActionToolsSchema = lazySchema(() =>
   z.strictObject({

@@ -5,6 +5,7 @@ import {
   connectorInstallStartResponseReaderSchema,
   connectorServiceDisconnectBodySchema,
   connectorServiceDisconnectResponseReaderSchema,
+  CONNECTOR_RETURN_CAPABILITY,
   environmentConnectorsResponseReaderSchema,
   GITHUB_CONNECT_CAPABILITY,
   githubConnectorAccountSchema,
@@ -96,7 +97,7 @@ export async function listConfigurationConnectors(
   const answer = await readSettings(
     cloud,
     `${environmentPath(environmentId)}/connector-services`,
-    [GITHUB_CONNECT_CAPABILITY],
+    [GITHUB_CONNECT_CAPABILITY, CONNECTOR_RETURN_CAPABILITY],
     null,
   );
   if (

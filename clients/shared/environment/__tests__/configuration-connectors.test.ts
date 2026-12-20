@@ -300,7 +300,7 @@ describe("listConfigurationConnectors", () => {
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-services`,
     );
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect",
+      "github-connect,connector-return",
     );
     expect(requests[0]?.body).toBeNull();
   });
@@ -325,7 +325,7 @@ describe("listConfigurationConnectors", () => {
       listConfigurationConnectors(cloud, ENVIRONMENT_ID),
     ).resolves.toEqual({ connectors: [githubConnector] });
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect",
+      "github-connect,connector-return",
     );
   });
 
