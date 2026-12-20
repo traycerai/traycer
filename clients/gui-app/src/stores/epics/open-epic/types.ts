@@ -29,7 +29,6 @@ import type {
   ChatRecordRemovalReason,
   ChatRecordSummary,
   ChatRecordSummaryV112,
-  ChatRecordSummaryV114,
   ChatRecordWatermark,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -137,8 +136,7 @@ export interface ChatProjection {
   readonly description?: string | undefined;
   /**
    * When the chat's host first accepted a message into it; `null` when it
-   * never has. Absent on a row from a host that does not say, which reads as
-   * written.
+   * never has. Absent when no time is stated, which reads as written.
    */
   readonly firstMessageAt?: number | null | undefined;
   readonly createdAt: number;
@@ -229,6 +227,9 @@ export interface ChatsSlice {
   readonly allIds: readonly string[];
 }
 
+/** Retained evidence of a write whose acceptance time could not be stated. */
+export const FIRST_MESSAGE_WITHOUT_TIME = -2;
+
 /**
  * One chat record as the CLIENT holds it: the wire row plus the home the plane
  * that delivered it stated.
@@ -254,8 +255,9 @@ export interface HeldChatRecordRow
       | "oldHistory"
       | "external"
       | "description"
-    >,
-    Pick<ChatRecordSummaryV114, "firstMessageAt"> {
+    > {
+  /** Acceptance time, untimed writing, confirmed empty (null), or unknown. */
+  readonly firstMessageAt?: number | null | undefined;
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

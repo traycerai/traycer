@@ -4,6 +4,8 @@ import {
   chatKindSchema,
   chatOldHistorySchema,
   chatRecordFirstMessageAtSchema,
+  chatRecordFirstMessageWithoutTimeSchema,
+  refineChatRecordFirstMessage,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   cloudChatSummarySchema,
@@ -73,6 +75,23 @@ export const listCloudChatsResponseV14Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV14 = z.infer<
   typeof listCloudChatsResponseV14Schema
+>;
+
+/** The @1.4 cloud row plus positive evidence of writing without a known time. */
+export const cloudChatSummaryV15Schema = lazySchema(() =>
+  cloudChatSummaryV14Schema
+    .extend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type CloudChatSummaryV15 = z.infer<typeof cloudChatSummaryV15Schema>;
+
+export const listCloudChatsResponseV15Schema = lazySchema(() =>
+  z.object({ chats: z.array(cloudChatSummaryV15Schema) }),
+);
+export type ListCloudChatsResponseV15 = z.infer<
+  typeof listCloudChatsResponseV15Schema
 >;
 
 export const resolveCloudChatHeadResponseV13Schema = lazySchema(() =>

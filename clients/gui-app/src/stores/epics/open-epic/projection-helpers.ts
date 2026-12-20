@@ -62,6 +62,7 @@ import {
   EMPTY_ARRAY,
   EMPTY_CHATS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  FIRST_MESSAGE_WITHOUT_TIME,
 } from "./types";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { displayTitle } from "@/lib/display-title";
@@ -546,7 +547,10 @@ export function chatProjectionFromRecord(
     chatKind: record.chatKind,
     oldHistory: record.oldHistory,
     description: record.description,
-    firstMessageAt: record.firstMessageAt,
+    firstMessageAt:
+      record.firstMessageAt === FIRST_MESSAGE_WITHOUT_TIME
+        ? undefined
+        : record.firstMessageAt,
   };
 }
 
