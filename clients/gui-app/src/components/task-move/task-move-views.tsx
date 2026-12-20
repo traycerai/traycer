@@ -344,7 +344,7 @@ function ChoiceRow(props: {
             <RadioOption
               value="leave"
               label="Leave it with me"
-              sub={`It stays on ${row.computerLabel} as your own agent.`}
+              sub={row.leaveSub}
             />
           </RadioGroup>
         </OverviewRow>

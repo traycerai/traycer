@@ -18,7 +18,9 @@ import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-sche
 
 const idSchema = lazySchema(() => z.string().min(1).max(255));
 const pathSchema = lazySchema(() => z.string().min(1).max(2_048));
-const MAX_ITEMS = 1_000;
+/** The most agents a task can have and still move: every answer list holds this many. */
+export const TASK_MOVE_MAX_ITEMS = 1_000;
+const MAX_ITEMS = TASK_MOVE_MAX_ITEMS;
 
 /** Reads an answer's value outside `values` as `fallback`. */
 function lenient<
@@ -130,6 +132,7 @@ const TASK_MOVE_FOLDER_STATES = [
  * - `FEATURE_OFF`: moving tasks is not available.
  * - `CHAT_NOT_MOVABLE`: a chat that must move cannot now; the preview names
  *   it and why.
+ * - `TOO_MANY_CHATS`: the task has more agents than one move can carry.
  */
 const TASK_MOVE_REFUSAL_CODES = [
   "NOT_OWNER",
@@ -145,6 +148,7 @@ const TASK_MOVE_REFUSAL_CODES = [
   "MOVE_ENDED",
   "FEATURE_OFF",
   "CHAT_NOT_MOVABLE",
+  "TOO_MANY_CHATS",
 ] as const;
 /** A refusal as an answer reads it: an unknown code is `UNKNOWN`. */
 export const taskMoveRefusalCodeSchema = lazySchema(() =>
@@ -161,6 +165,8 @@ export type TaskMoveRefusalCode = z.infer<typeof taskMoveRefusalCodeSchema>;
  * - `kind-unsettled`: its computer has not said yet what kind of chat it is.
  * - `transfer-open`, `repair-open`, `quarantined`: the cloud is still
  *   settling the chat itself.
+ * - `owner-clash`: the new owner already holds a chat with this id in the
+ *   task.
  * - `no-synced-copy`: chosen to move from its last synced copy, but its
  *   computer never synced it; turn that computer on, or leave it.
  *
@@ -182,6 +188,7 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
           "transfer-open",
           "repair-open",
           "quarantined",
+          "owner-clash",
           "no-synced-copy",
         ],
         "unknown",

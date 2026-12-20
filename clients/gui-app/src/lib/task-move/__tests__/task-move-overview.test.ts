@@ -672,6 +672,24 @@ describe("buildMoveOverview blockers", () => {
     ]);
   });
 
+  it("tells an agent its computer has not typed, one the destination already holds, and a task with too many agents, each in its own words", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        refusals: ["TOO_MANY_CHATS"],
+        blockingChats: [
+          { chatId: "c-pool", reason: "kind-unsettled" },
+          { chatId: "c-api", reason: "owner-clash" },
+        ],
+      }),
+      { ...ANSWERED, offline: { "c-pool": "sync" } },
+    );
+    expect(overview.blockers).toEqual([
+      "This task has more than 1,000 agents. A task this large can't be moved yet.",
+      "Acme Platform already has Find the p99 regression in this task.",
+      "Compare pool sizes hasn't finished syncing from Mac mini. Keep Mac mini on, then try again.",
+    ]);
+  });
+
   it("blocks when no team computer is on, and names a team that loses access by its environment label", () => {
     const overview = buildMoveOverview(
       {

@@ -26,6 +26,7 @@ A move is refused while:
 - A co-owner of the Task is not in the team. Add them to the team or remove them as owner first.
 - The team has no paid plan. See [Pricing](/account/pricing).
 - The Task is still saving to Traycer cloud. Try again in a moment.
+- The Task has more than 1,000 agents. A Task this large can't be moved yet.
 
 ## Start a Move
 
@@ -41,10 +42,10 @@ Traycer checks the Task first, then opens the overview.
 
 The overview shows what the move does before anything changes:
 
-- **Goes to**: the team, and the computer the agents will run on. Click **Change** to pick another of the team's computers.
+- **Goes to**: the team, and the computer the agents will run on. Click **Change** to pick another of the team's computers. A computer that needs an update is listed but can't be picked.
 - **Comes along**: the agents and their folders. Click **Change** to see where each folder goes.
 - **Bring my unpushed work**: see [Unpushed Work](#unpushed-work).
-- **Stays with you**: your private agents, and any agent you chose to leave behind.
+- **Stays with you**: your private agents, and any agent you chose to leave behind. A left-behind agent stays yours and private: the team never sees it.
 - **Loses access**: the people and teams that lose access when the move completes.
 - **Stays behind**: unpushed work that can't come along, such as stashes or Git LFS files.
 
@@ -58,7 +59,7 @@ Some agents may not have an account for their provider on the team's computer. T
 
 A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
 
-- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent. Work the agent did after its last sync stays on that computer.
+- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer.
 - **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
 - **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
 - **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
@@ -80,6 +81,8 @@ The overview tells you what to fix:
 - **An agent's history is too large to move.** Delete the agent or make it private, then move.
 - **None of the team's computers is on.** Turn one on, then move.
 - **An agent has never been synced.** Turn its computer on, or leave the agent with you.
+- **An agent hasn't finished syncing from its computer.** Keep that computer on, then try again.
+- **The new owner already has the agent in the Task.** The move can't start.
 
 ## Unpushed Work
 
@@ -110,7 +113,7 @@ The move dialog shows each agent:
 
 Click **Hide** to work in the rest of the app. A bar above the Task's tabs keeps showing the progress; click **Show** to open the dialog again.
 
-Until the last step, **Cancel move** puts everything back as it was. The person who started the move or an Admin of the team that owns the Task can cancel. Once the dialog reads **Finishing the move**, the move can no longer be cancelled.
+Until the last step, **Cancel move** puts everything back as it was, and removes only the folders the move itself placed. The person who started the move or an Admin of the team that owns the Task can cancel. Once the dialog reads **Finishing the move**, the move can no longer be cancelled.
 
 ## When It Is Done
 
@@ -138,7 +141,7 @@ An Admin of the team that owns a Task can give it to one of the team's members, 
   </Step>
 </Steps>
 
-While the request waits, the Task shows "Waiting for _name_ to accept the move". An Admin of the team can click **Cancel request**. The member can **Decline**.
+While the request waits, the Task shows "Waiting for _name_ to accept the move". An Admin of the team can click **Cancel request**. The member can **Decline**. Cancel the request before you ask someone else.
 
 When the move completes, the member owns the Task and pays for it. The team and everyone in it lose access.
 

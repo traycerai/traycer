@@ -125,6 +125,7 @@ export type MoveChoiceRow =
       readonly chatId: string;
       readonly question: string;
       readonly computerLabel: string;
+      readonly leaveSub: string;
       readonly answer: "sync" | "leave" | null;
     }
   | {
@@ -389,6 +390,8 @@ export function taskMoveRefusalSentence(
       return "Moving tasks isn't available yet.";
     case "CHAT_NOT_MOVABLE":
       return "An agent can't move right now. Check the list below, then try again.";
+    case "TOO_MANY_CHATS":
+      return "This task has more than 1,000 agents. A task this large can't be moved yet.";
     case "UNKNOWN":
       return "This task can't be moved right now.";
   }
@@ -1185,6 +1188,26 @@ function staysWithYouOf(
   };
 }
 
+/** Agents whose computer has not yet said what kind of agent each is. */
+function kindBlockers(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+): ReadonlyArray<string> {
+  const unsettled = new Set(
+    (inputs.preview?.blockingChats ?? [])
+      .filter((blocking) => blocking.reason === "kind-unsettled")
+      .map((blocking) => blocking.chatId),
+  );
+  return moving
+    .filter((chat) => unsettled.has(chat.chatId))
+    .map((chat) => {
+      const label =
+        inputs.sources.find((source) => source.hostId === chat.hostId)?.label ??
+        "its computer";
+      return `${chat.title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`;
+    });
+}
+
 /** Chats that cannot move because they were never synced from a switched-off computer. */
 function placeBlockers(
   inputs: MoveInputs,
@@ -1206,18 +1229,18 @@ function placeBlockers(
     });
 }
 
-function blockersOf(
-  inputs: MoveInputs,
-  moving: ReadonlyArray<MoveChat>,
-  target: TargetComputer | null,
-): ReadonlyArray<string> {
-  const team = inputs.teamName;
-  const destination = destinationOf(inputs);
-  const blockers = (inputs.preview?.refusals ?? []).map((code) =>
-    taskMoveRefusalSentence(code, team),
-  );
+type BlockingChatGroups = {
+  readonly tooLarge: ReadonlyMap<string, number>;
+  readonly unsettled: ReadonlySet<string>;
+  readonly held: ReadonlySet<string>;
+  readonly unknown: ReadonlySet<string>;
+};
+
+/** The preview's blocking chats by the sentence each group gets. */
+function blockingChatGroups(inputs: MoveInputs): BlockingChatGroups {
   const tooLarge = new Map<string, number>();
   const unsettled = new Set<string>();
+  const held = new Set<string>();
   // A reason this build does not know names no cause.
   const unknown = new Set<string>();
   for (const blocking of inputs.preview?.blockingChats ?? []) {
@@ -1225,10 +1248,28 @@ function blockersOf(
       tooLarge.set(blocking.chatId, blocking.historyBytes);
     } else if (blocking.reason === "unknown") {
       unknown.add(blocking.chatId);
-    } else if (blocking.reason !== "no-synced-copy") {
+    } else if (blocking.reason === "owner-clash") {
+      held.add(blocking.chatId);
+    } else if (
+      blocking.reason !== "no-synced-copy" &&
+      blocking.reason !== "kind-unsettled"
+    ) {
       unsettled.add(blocking.chatId);
     }
   }
+  return { tooLarge, unsettled, held, unknown };
+}
+
+function blockersOf(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+  target: TargetComputer | null,
+): ReadonlyArray<string> {
+  const destination = destinationOf(inputs);
+  const blockers = (inputs.preview?.refusals ?? []).map((code) =>
+    taskMoveRefusalSentence(code, inputs.teamName),
+  );
+  const { tooLarge, unsettled, held, unknown } = blockingChatGroups(inputs);
   const large = moving.filter((chat) => tooLarge.has(chat.chatId));
   if (large.length > 0) {
     const sizes = listWords(
@@ -1249,13 +1290,22 @@ function blockersOf(
       `${listWords(settling.map((chat) => chat.title))} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
+  const clashing = moving.filter((chat) => held.has(chat.chatId));
+  if (clashing.length > 0) {
+    blockers.push(
+      `${destination.name} already has ${listWords(clashing.map((chat) => chat.title))} in this task.`,
+    );
+  }
   const stuck = moving.filter((chat) => unknown.has(chat.chatId));
   if (stuck.length > 0) {
     blockers.push(
       `${listWords(stuck.map((chat) => chat.title))} can't move right now. Try again later.`,
     );
   }
-  blockers.push(...placeBlockers(inputs, moving));
+  blockers.push(
+    ...kindBlockers(inputs, moving),
+    ...placeBlockers(inputs, moving),
+  );
   if (target === null) {
     blockers.push(noTargetBlocker(inputs, destination));
   }
@@ -1662,6 +1712,7 @@ export function buildMoveOverview(
         chatId: root.chatId,
         question: `${root.title} is on ${label}, which is off.`,
         computerLabel: label,
+        leaveSub: `It stays on ${label} as your own agent. ${destination.name} won't see it.`,
         answer: choices.offline[root.chatId] ?? null,
       };
     }),
