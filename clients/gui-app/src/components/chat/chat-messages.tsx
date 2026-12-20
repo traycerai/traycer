@@ -1801,6 +1801,19 @@ function awaitScrollSettle(
   };
 }
 
+function rowIntersectsViewport(row: Element, viewport: DOMRect): boolean {
+  const box = row.getBoundingClientRect();
+  return (
+    row.isConnected &&
+    box.height > 0 &&
+    box.width > 0 &&
+    box.bottom > viewport.top &&
+    box.top < viewport.bottom &&
+    box.right > viewport.left &&
+    box.left < viewport.right
+  );
+}
+
 /**
  * Schedules `callback` two animation frames out - the reveal pass's own
  * post-layout timing convention (waits for LegendList's measurement pass to
@@ -8369,21 +8382,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (empty) return finish("empty");
           const viewport = getScroller()?.getBoundingClientRect();
           if (!viewport) return;
+          let hidden = false;
           for (const row of rows) {
-            const box = row.getBoundingClientRect();
-            if (
-              row.isConnected &&
-              box.height > 0 &&
-              box.width > 0 &&
-              box.bottom > viewport.top &&
-              box.top < viewport.bottom &&
-              box.right > viewport.left &&
-              box.left < viewport.right
-            ) {
+            if (rowIntersectsViewport(row, viewport)) {
+              // The list measures intersecting rows under opacity zero. Revealing
+              // them need not change their intersection or the tile paint hold.
+              if (
+                typeof row.checkVisibility === "function" &&
+                !row.checkVisibility({
+                  opacityProperty: true,
+                  visibilityProperty: true,
+                })
+              ) {
+                hidden = true;
+                continue;
+              }
               finish(foldOnly ? "folded" : "painted");
               return;
             }
           }
+          if (hidden) check();
         });
       };
       // LegendList mounts buffered rows too. Let the browser intersect actual
