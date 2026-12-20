@@ -158,6 +158,7 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
         workerActivity: "idle",
         needsYou: null,
         failed: false,
+        workerFailed: false,
         failedHostIds: [],
       },
     ],

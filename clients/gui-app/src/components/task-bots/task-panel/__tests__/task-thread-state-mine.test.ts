@@ -61,6 +61,7 @@ describe("inMyThreads", () => {
       workerActivity: "idle",
       needsYou: null,
       failed: false,
+      workerFailed: false,
       failedHostIds: [],
     };
 

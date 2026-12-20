@@ -110,7 +110,7 @@ function threadSummary(
   overrides: Partial<
     Pick<
       TaskThreadSummary,
-      "activity" | "workerActivity" | "needsYou" | "failed"
+      "activity" | "workerActivity" | "needsYou" | "failed" | "workerFailed"
     >
   >,
 ): TaskThreadSummary {
@@ -136,20 +136,23 @@ function threadSummary(
     workerActivity: "idle",
     needsYou: null,
     failed: false,
+    workerFailed: false,
     failedHostIds: [],
     ...overrides,
   };
 }
 
 describe("threadTabStates", () => {
-  it("keys threads with child-worker activity, prompts or failures, omitting threads whose own activity alone is running", () => {
+  it("keys threads with child-worker activity, prompts or child-worker failures, omitting threads with only their own activity or failure", () => {
     const bot: TaskBotSummary = {
       ...summary("bot", "host-a", state({}), "owner-a"),
       threads: [
         threadSummary("idle", "host-a", "owner-a", {}),
-        threadSummary("own-working-only", "host-a", "owner-a", {
+        threadSummary("own-only", "host-a", "owner-a", {
           activity: "working",
           workerActivity: "idle",
+          failed: true,
+          workerFailed: false,
         }),
         threadSummary("working", "host-a", "owner-a", {
           activity: "working",
@@ -161,6 +164,7 @@ describe("threadTabStates", () => {
         }),
         threadSummary("failed", "host-b", "owner-b", {
           failed: true,
+          workerFailed: true,
           needsYou: "approval",
         }),
       ],

@@ -12,6 +12,7 @@ import { useAgentActivityCoverage } from "@/stores/agent-activity-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -210,12 +211,11 @@ function mergeChatProgressRollup(
   if (rollup === null) {
     return { indicatorState, running };
   }
-  const workerFailure = !indicatorState.unreadFailure && rollup.failed;
   const mergedIndicator: NotificationIndicatorState = {
     ...indicatorState,
     unreadFailure: indicatorState.unreadFailure || rollup.failed,
     unreadNonTerminalFailure:
-      (indicatorState.unreadNonTerminalFailure ?? false) || workerFailure,
+      hasUnreadNonTerminalFailure(indicatorState) || rollup.failed,
     pendingInterview:
       indicatorState.pendingInterview || rollup.needsYou === "reply",
     pendingApproval:

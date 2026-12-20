@@ -95,8 +95,9 @@ export const BotTabStatesContext = createContext<StoreApi<BotTabStates> | null>(
 
 /**
  * A thread's rolled-up status for its desktop canvas tab, with the host and
- * owner its row reads under. `activity` comes from child workers alone so the
- * thread's own awareness entry cannot override its live session's running tier.
+ * owner its row reads under. `activity` and `failed` come from child workers
+ * alone so the thread's own awareness or terminal-failure state cannot be
+ * distorted by merging with its own indicator.
  */
 export interface ThreadTabState {
   readonly activity: TaskBotActivity;
@@ -106,15 +107,17 @@ export interface ThreadTabState {
   readonly ownerUserId: string | null;
 }
 
-/** Each thread with child-worker activity, a prompt, or a failure by chat id. */
+/** Each thread with child-worker activity, a prompt, or a child-worker failure by chat id. */
 export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
 
 /**
  * The rolled-up states of a task's threads, from the summaries its Bots panel
  * rows read, so a thread's desktop canvas tab reflects child workers just as
- * its side-panel row does. `activity` is read from `workerActivity` alone so a
- * thread's own awareness cannot override its session's authoritative running
- * state; threads with idle workers, no prompt, and no failure are omitted.
+ * its side-panel row does. `activity` and `failed` are read from child workers
+ * alone (`workerActivity` and `workerFailed`) so the thread's own awareness
+ * cannot override its session's running state and its own terminal failure is
+ * not promoted to non-terminal; threads with idle workers, no prompt, and no
+ * worker failure are omitted.
  */
 export function threadTabStates(
   bots: ReadonlyArray<TaskBotSummary>,
@@ -125,14 +128,14 @@ export function threadTabStates(
       if (
         thread.workerActivity === "idle" &&
         thread.needsYou === null &&
-        !thread.failed
+        !thread.workerFailed
       ) {
         continue;
       }
       states.set(thread.chat.id, {
         activity: thread.workerActivity,
         needsYou: thread.needsYou,
-        failed: thread.failed,
+        failed: thread.workerFailed,
         hostId: thread.chat.hostId,
         ownerUserId: thread.chat.userId,
       });

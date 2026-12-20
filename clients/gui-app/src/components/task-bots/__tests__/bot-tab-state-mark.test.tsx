@@ -12,6 +12,7 @@ import {
   resetChatRemoteDeletionRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
@@ -160,6 +161,10 @@ afterEach(() => {
   resetChatRemoteDeletionRegistryForTesting();
   unreachableHostIds.clear();
   failureAnswers.byHost.clear();
+  act(() => {
+    useAppLocalNotificationsStore.getState().reset();
+    useAppLocalNotificationsStore.getState().deactivateIdentity();
+  });
 });
 
 function renderIcon(
@@ -1157,5 +1162,72 @@ describe("thread tab child worker rollup", () => {
     expect(
       within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
     ).not.toBeNull();
+  });
+
+  it("keeps a child-worker failure visible while running even when the thread already has a terminal failure", () => {
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer-a");
+      local.upsert({
+        id: "thread-terminal-failure",
+        originHostId: "host-a",
+        updatedAt: 10,
+        readAt: null,
+        kind: "terminal.crashed",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC, chatId: "thread" },
+        message: "Thread terminal crashed",
+        detail: null,
+      });
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread", "worker"], turn: ["thread", "worker"] } },
+      "local",
+      "connected",
+    );
+    failureAnswers.byHost.set("host-a", {
+      epics: {},
+      chats: { worker: FAILED },
+      complete: true,
+    });
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-failure-thread"),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+  });
+
+  it("lets a running turn own the thread tab when only the thread itself has a terminal failure", () => {
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer-a");
+      local.upsert({
+        id: "thread-terminal-failure",
+        originHostId: "host-a",
+        updatedAt: 10,
+        readAt: null,
+        kind: "terminal.crashed",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC, chatId: "thread" },
+        message: "Thread terminal crashed",
+        detail: null,
+      });
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
   });
 });

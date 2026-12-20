@@ -31,6 +31,7 @@ function thread(
     workerActivity: "idle",
     needsYou: null,
     failed: false,
+    workerFailed: false,
     failedHostIds: [],
   };
 }

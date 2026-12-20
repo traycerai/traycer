@@ -152,6 +152,7 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
               workerActivity: "idle",
               needsYou: null,
               failed: false,
+              workerFailed: false,
               failedHostIds: [],
             },
           ],

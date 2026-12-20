@@ -140,6 +140,8 @@ export interface TaskThreadSummary {
   readonly needsYou: NeedsYouReason | null;
   /** The thread or a non-archived worker under it has an unread failure. */
   readonly failed: boolean;
+  /** A non-archived child worker under this thread has an unread failure. */
+  readonly workerFailed: boolean;
   /**
    * The hosts of the thread and its workers that show the failure behind
    * `failed`. A surface bound to one host shows Failed only for a failure
@@ -319,6 +321,9 @@ export function summarizeTaskBots(input: {
         const threadFailedChats = [thread, ...threadWorkers].filter((entry) =>
           failedIds.has(entry.id),
         );
+        const workerFailed = threadWorkers.some((entry) =>
+          failedIds.has(entry.id),
+        );
         return {
           chat: thread,
           botId: chat.id,
@@ -326,6 +331,7 @@ export function summarizeTaskBots(input: {
           workerActivity: runActivity(agentIds, input.activity),
           needsYou: firstNeedsYou(ids, input.needsYou),
           failed: threadFailedChats.length > 0,
+          workerFailed,
           failedHostIds: uniqueHostIds(threadFailedChats),
         };
       });
