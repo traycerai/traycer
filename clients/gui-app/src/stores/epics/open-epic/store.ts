@@ -1927,6 +1927,31 @@ function absentIdsLessHeld(
     : { absentIds: new Set(remaining) };
 }
 
+/** A current scoped stream row can restore presence without being projected. */
+function scopedStreamPresence(
+  state: OpenEpicState,
+  delta: ChatRecordDelta,
+): Partial<Pick<OpenEpicState, "absentIds">> {
+  if (delta.kind !== "upsert" || state.chatListCoverage !== "unarchived")
+    return {};
+  const { chatId, ownerUserId, originHostId } = delta.record;
+  if (
+    !state.absentIds.has(chatId) ||
+    Object.hasOwn(state.chatRetractions, chatId) ||
+    Object.hasOwn(state.chatRecordRefs.removedAt, chatId) ||
+    state.confirmedChatDeletions.some(
+      (deletion) =>
+        deletion.chatId === chatId &&
+        deletion.ownerUserId === ownerUserId &&
+        deletion.originHostId === originHostId,
+    )
+  )
+    return {};
+  const absentIds = new Set(state.absentIds);
+  absentIds.delete(chatId);
+  return { absentIds };
+}
+
 /**
  * The title the projection currently shows for a node on any of the three
  * record planes, `null` when none holds it. Read by the rename-in-flight
@@ -6722,16 +6747,18 @@ export function createOpenEpicStore(
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
+            const current = get();
             set({
+              ...scopedStreamPresence(current, delta),
               chatRecordRefs:
                 delta.kind === "upsert"
                   ? applyChatRecordRefUpsert(
-                      get().chatRecordRefs,
+                      current.chatRecordRefs,
                       delta.record,
                       Object.hasOwn(delta.record, "publicId"),
                     )
                   : applyChatRecordRefRemoval(
-                      get().chatRecordRefs,
+                      current.chatRecordRefs,
                       delta.chatId,
                     ),
             });

@@ -154,6 +154,7 @@ interface ScopedRefreshDemand {
   readonly target: ScopedChatRefreshTarget;
   readonly refsStamp: string;
   failure: Extract<Settlement, { kind: "failed" | "refused" }> | null;
+  declined: boolean;
 }
 
 interface InFlightRead {
@@ -441,7 +442,6 @@ function needsLookup(
 ): boolean {
   if (
     id.length === 0 ||
-    state.absentIds.has(id) ||
     Object.hasOwn(state.chatRetractions, id) ||
     reader.queued.has(id) ||
     reader.inFlight?.sent.ids.includes(id) === true
@@ -456,11 +456,15 @@ function needsLookup(
   const refresh = currentRefresh(reader, state, id);
   if (refresh !== undefined) {
     return (
-      refresh.failure === null ||
-      !settlementHolds(reader, refresh.failure, state, id)
+      !refresh.declined &&
+      (refresh.failure === null ||
+        !settlementHolds(reader, refresh.failure, state, id))
     );
   }
-  if (Object.hasOwn(state.chats.byId, id)) return false;
+  // An ordinary absence can leave a listed ref behind. Only its exact
+  // omission refresh can reconcile that ref, even with the absence held.
+  if (state.absentIds.has(id) || Object.hasOwn(state.chats.byId, id))
+    return false;
   if (settlement === undefined) return true;
   if (settlementHolds(reader, settlement, state, id)) return false;
   reader.settled.delete(id);
@@ -540,7 +544,12 @@ export function refreshOmittedChats(
       }
       continue;
     }
-    reader.refreshes.set(chatId, { target, refsStamp, failure: null });
+    reader.refreshes.set(chatId, {
+      target,
+      refsStamp,
+      failure: null,
+      declined: false,
+    });
     reader.queued.add(chatId);
   }
   if (reader.queued.size > 0) schedulePump(reader);
@@ -1335,6 +1344,18 @@ async function settleScopedOutcomes(
     },
     (settled) => acceptScopedVerdicts(reader, sent, settled, sender),
   );
+  const current = reader.store.getState();
+  if (!acceptsLookupAuthority(current, sent)) return;
+  for (const {
+    target: { chatId },
+  } of outcomes) {
+    // Accepted outcomes removed their demand. A worker decline, such as a
+    // different host winning the read, stands until this row's evidence moves.
+    const refresh = currentRefresh(reader, current, chatId);
+    if (refresh !== undefined && refresh === sent.refreshes.get(chatId)) {
+      refresh.declined = true;
+    }
+  }
 }
 
 function acceptScopedVerdicts(
@@ -1354,11 +1375,17 @@ function acceptScopedVerdicts(
       reader.refreshes.delete(chatId);
     }
     if (outcome.kind === "row") {
-      reader.settled.set(chatId, {
-        kind: "row",
-        authority: sent.authority,
-        snapshotSequence: answered.chatRecordSnapshotSequence,
-      });
+      // A projected row already prevents a duplicate. Its own delete can
+      // expose another host's winner within the same list period.
+      if (Object.hasOwn(answered.chats.byId, chatId)) {
+        reader.settled.delete(chatId);
+      } else {
+        reader.settled.set(chatId, {
+          kind: "row",
+          authority: sent.authority,
+          snapshotSequence: answered.chatRecordSnapshotSequence,
+        });
+      }
       continue;
     }
     if (

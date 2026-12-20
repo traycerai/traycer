@@ -749,6 +749,197 @@ describe("the lists and senders around a refresh", () => {
   });
 });
 
+describe("ordinary demands, other hosts and archived winners around a refresh", () => {
+  it("keeps a foreign-only list ref until its exact refresh leaves, when an ordinary read was already out before the omission", async () => {
+    const release = gated();
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {}), foreignB({})], null),
+    );
+    ensureChatsHeld(rig.store, ["b"]);
+    await expect.poll(() => release.length).toBe(1);
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    release[0](allAbsent(["b"]));
+    await expect.poll(() => release.length).toBe(2);
+    expect(
+      rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY],
+    ).toBeDefined();
+
+    release[1](allAbsent(["b"]));
+    await expect
+      .poll(() => rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY])
+      .toBeUndefined();
+    expect(chatLookupVerdict(rig.store, "b")).toBe("gone");
+  });
+
+  it("asks again for a different host's row with the same id after its own row was confirmed deleted, while the snapshot sequence stays fixed", async () => {
+    rig.host.answer = () =>
+      rowsReply(lookupRow("b", { revision: 2, title: "positive" }));
+    await omitB();
+    await afterRefreshReplied();
+    expect(readsOfB()).toEqual([["b"]]);
+
+    rig.store.getState().applyConfirmedChatMutation({
+      kind: "remove",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      chatId: "b",
+    });
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    rig.host.answer = (ids) =>
+      rowsReply(
+        ...ids.map((id) =>
+          id === "b"
+            ? lookupRow("b", { originHostId: "host-2", title: "other host" })
+            : lookupRow(id, {}),
+        ),
+      );
+    ensureChatsHeld(rig.store, ["b"]);
+    ensureChatsHeld(rig.store, ["barrier-2"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+      .toBe("held");
+
+    expect(readsOfB()).toHaveLength(2);
+    expect(
+      Object.values(rig.store.getState().chatRecordRefs.byKey).some(
+        (ref) => ref.chatId === "b" && ref.hostId === "host-2",
+      ),
+    ).toBe(true);
+  });
+
+  it("restores a foreign-only row withdrawn by an absent answer through a real archived upsert and ref delta, without projecting it", async () => {
+    rig.host.answer = allAbsent;
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {}), foreignB({})], null),
+    );
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    await expect
+      .poll(() => rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY])
+      .toBeUndefined();
+
+    applyStreamFrame(rig.store, {
+      kind: "upsert",
+      epicId: EPIC,
+      record: foreignB({ archived: true, archivedAt: 9, revision: 6 }),
+    });
+
+    expect(
+      rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY],
+    ).toBeDefined();
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(chatLookupVerdict(rig.store, "b")).toBe("held");
+    expect(rig.store.getState().absentIds.has("b")).toBe(false);
+  });
+
+  it("does not read b again after the worker declined an archived winner from another host, until changed evidence and a later omission", async () => {
+    const archivedElsewhere = lookupRow("b", {
+      originHostId: "host-2",
+      archived: true,
+      archivedAt: 9,
+      revision: 2,
+    });
+    rig.host.answer = (ids) =>
+      rowsReply(
+        ...ids.map((id) =>
+          id === "b" ? archivedElsewhere : lookupRow(id, {}),
+        ),
+      );
+    await omitB();
+    await afterRefreshReplied();
+    expect(readsOfB()).toEqual([["b"]]);
+    expect(rig.store.getState().chats.byId.b).toBeDefined();
+
+    applyStreamFrame(rig.store, {
+      kind: "upsert",
+      epicId: EPIC,
+      record: lookupRow("y", {}),
+    });
+    ensureChatsHeld(rig.store, ["b"]);
+    ensureChatsHeld(rig.store, ["barrier-2"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+      .toBe("held");
+    expect(readsOfB()).toEqual([["b"]]);
+    expect(rig.store.getState().chats.byId.b).toBeDefined();
+    expect(chatLookupVerdict(rig.store, "b")).toBe("held");
+
+    applyStreamFrame(rig.store, {
+      kind: "upsert",
+      epicId: EPIC,
+      record: lookupRow("b", { revision: 3, title: "changed" }),
+    });
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    await expect.poll(() => readsOfB().length).toBe(2);
+  });
+
+  it("keeps a withdrawn row out when a list's refs dispatch is stale but its worker fence is current", async () => {
+    const release = gated();
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-1", 1),
+      ),
+    );
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 2),
+      ),
+    );
+    await expect.poll(() => release.length).toBe(1);
+    const staleRefs = dispatchFactsOf(rig.store);
+    release[0](allAbsent(["b"]));
+    await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe("gone");
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 3),
+      ),
+    );
+
+    expect(
+      await applyScoped(
+        rig.store,
+        scopedSnapshot(
+          rig.store,
+          {
+            ...staleRefs,
+            issuedAtSeq: dispatchFactsOf(rig.store).issuedAtSeq,
+          },
+          [lookupRow("a", {}), lookupRow("b", {})],
+          unarchivedStamp("epoch-1", 3),
+        ),
+      ),
+    ).toBe(false);
+
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(
+      rig.store.getState().chatRecordRefs.byKey[
+        chatRecordKey(LOOKUP_VIEWER, "b")
+      ],
+    ).toBeUndefined();
+  });
+});
+
 describe("a stream removal", () => {
   it("keeps the row withdrawn through a later list that omits it, with no read for it", async () => {
     await applyScoped(
