@@ -33,6 +33,7 @@ import {
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
+import { tileHeadsThread } from "@/components/courier/thread-tile-chat";
 import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
 import { useNewBotUnwritten } from "@/components/task-bots/new-bot-conversation";
 import { transcriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -61,7 +62,6 @@ import {
   courierHasMessages,
   useMarkCourierChatSeen,
   OpeningBotContext,
-  type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -779,16 +779,6 @@ interface ChatTileSessionViewProps {
    * synthesized loaded and never waits.
    */
   readonly preContent: ChatTilePreContentFrame | null;
-}
-
-/**
- * A published copy heads a thread only when its tile names both the computer
- * and the person whose chat it is; an unnamed owner could be anyone's thread.
- */
-function copyOwnerKnown(owner: TileChatOwner): boolean {
-  return (
-    owner.hostId !== null && owner.hostId.length > 0 && owner.userId !== null
-  );
 }
 
 /**
@@ -2533,8 +2523,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       live: props.isLiveSession,
       owner: tileChatOwner,
       sessionHostId: hostId,
+      instanceId: view.node.instanceId,
     }),
-    [hostId, props.isLiveSession, tileChatOwner],
+    [hostId, props.isLiveSession, tileChatOwner, view.node.instanceId],
   );
   // The BUILD, not just the id: a host can be upgraded in place under the same
   // `hostId`, and a verdict keyed by it retires on the upgrade.
@@ -3276,7 +3267,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 className="flex h-full min-h-0 flex-col"
                 onPointerDownCapture={clearComposerHighlight}
               >
-                {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
+                {tileHeadsThread(threadStartTile) ? (
                   <CourierThreadHeader
                     taskId={view.currentEpicId}
                     chatId={view.node.id}

@@ -11,20 +11,18 @@ import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import {
+  openBotChat,
+  threadMatchesTile,
+  threadTitleAddress,
+  type ThreadTitleOwner,
+} from "@/components/courier/thread-tile-chat";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { Button } from "@/components/ui/button";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useOpenLink } from "@/lib/links/open-link";
-import {
-  readChatTitleOwner,
-  useChatTitleOwner,
-} from "@/lib/chats/chat-open-expectations";
-import {
-  openInBotsPaneOnLeft,
-  taskChatTileRef,
-} from "@/lib/bots-in-tasks/open-task-pane";
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { displayTitle } from "@/lib/display-title";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ExternalThreadOrigin } from "@traycer/protocol/host/epic/chat-records";
@@ -175,93 +173,6 @@ function ExternalThreadLink(props: {
 }
 
 /**
- * Brings the bot's own chat back as its tab in the task's bots pane, which
- * opens on the left when the task has none.
- */
-function openBotChat(input: {
-  readonly taskId: string;
-  readonly threadChatId: string;
-  readonly botChatId: string;
-  readonly sessionHostId: string;
-  readonly owner: TileChatOwner;
-  readonly instanceId: string;
-}): void {
-  const { taskId, threadChatId, botChatId, sessionHostId, owner } = input;
-  const titleOwner = readChatTitleOwner(
-    threadTitleAddress(taskId, threadChatId, sessionHostId, owner),
-    input.instanceId,
-    owner.userId ?? undefined,
-  );
-  if (titleOwner.withheld) return;
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
-  const state = handle.store.getState();
-  const chats = state.chats.byId;
-  if (!Object.hasOwn(chats, botChatId)) return;
-  if (!hasThreadHeader(state, threadChatId, owner)) return;
-  const thread = chats[threadChatId];
-  const bot = chats[botChatId];
-  if (
-    thread.threadOf !== botChatId ||
-    !threadMatchesTile(thread, sessionHostId, owner, titleOwner) ||
-    knownChatAuthorityMismatch(thread, bot)
-  )
-    return;
-  openInBotsPaneOnLeft(
-    taskId,
-    taskChatTileRef({
-      taskId,
-      chatId: bot.id,
-      name: displayTitle(bot.title, "bot"),
-      ownerHostId: bot.hostId,
-      ownerUserId: bot.userId,
-      sessionHostId: handle.hostId,
-    }),
-  );
-}
-
-/**
- * The address the tile's open-expectation is filed under: the thread's owning
- * computer when the tile names one, else the host its tab is bound to.
- */
-function threadTitleAddress(
-  taskId: string,
-  chatId: string,
-  sessionHostId: string,
-  owner: TileChatOwner,
-): {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-} {
-  return { epicId: taskId, chatId, hostId: owner.hostId ?? sessionHostId };
-}
-
-/**
- * Whether the record is the tile's chat: not while an unconfirmed open
- * withholds the tile, and not when its computer or its owner is known to be
- * another.
- */
-function threadMatchesTile(
-  chat: ChatProjection,
-  sessionHostId: string,
-  owner: TileChatOwner,
-  titleOwner: {
-    readonly ownerUserId: string | null;
-    readonly withheld: boolean;
-  },
-): boolean {
-  const tileHostId = owner.hostId ?? sessionHostId;
-  return (
-    !titleOwner.withheld &&
-    (chat.hostId === null || chat.hostId === tileHostId) &&
-    (titleOwner.ownerUserId === null ||
-      chat.userId === null ||
-      titleOwner.ownerUserId === chat.userId)
-  );
-}
-
-/**
  * The thread's external origin, only when its computer and its owner are both
  * known and both the tile's: a vendor link is never shown for a record the
  * tile cannot prove is its own.
@@ -285,10 +196,7 @@ function threadHeaderFacts(
     readonly sessionHostId: string;
     readonly owner: TileChatOwner;
   },
-  titleOwner: {
-    readonly ownerUserId: string | null;
-    readonly withheld: boolean;
-  },
+  titleOwner: ThreadTitleOwner,
 ): ThreadHeaderFacts | null {
   const { chatId, sessionHostId, owner } = tile;
   if (!hasThreadHeader(s, chatId, owner)) return null;

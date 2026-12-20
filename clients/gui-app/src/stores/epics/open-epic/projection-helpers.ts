@@ -492,8 +492,9 @@ export function threadBotId(threadOf: string | undefined): string | null {
  * or deleting that thread neither takes this one along nor answers for it.
  *
  * The start is kept apart as `originThreadId` when it is a chat other than the
- * bot, and `null` otherwise. Only the Bots list reads it, and whether it names
- * a thread of the same bot is that list's to decide. Every other row keeps its
+ * bot, and `null` otherwise. Only the Bots list and a thread's opening path
+ * read it, and whether it names a thread of the same bot is the list's rule to
+ * decide (`threadDisplayParents`). Every other row keeps its
  * stored parent and has no origin: a worker's parent is the chat that started
  * it, and a row whose kind says thread but names no `threadOf` has no bot to
  * put in its place.

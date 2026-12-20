@@ -14,6 +14,7 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
+import { findAddressTile } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -61,6 +62,29 @@ export function openThread(taskId: string, chatId: string): void {
       sessionHostId: handle.hostId,
     }),
   );
+}
+
+/**
+ * Open a task's chat by its row, with the host and owner that hold it, as a
+ * tab in the task's side pane ({@link openInSidePane}). A tab at the chat's
+ * address tagged with another owner is another person's chat under the same
+ * id: nothing is opened then, as an open by address places nothing there
+ * (`TileOpenIntent.addressOwnerUserId`).
+ */
+export function openTaskChatInSidePane(open: TaskChatOpen): void {
+  const node = taskChatTileRef(open);
+  if (open.ownerUserId !== null) {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.resolveTabIdForEpic(open.taskId);
+    const canvas = tabId === null ? undefined : store.canvasByTabId[tabId];
+    if (
+      canvas !== undefined &&
+      findAddressTile(canvas, node, open.ownerUserId).foreign
+    ) {
+      return;
+    }
+  }
+  openInSidePane(open.taskId, node);
 }
 
 /** How long a created thread is waited on to reach the task's rows. */

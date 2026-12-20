@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import {
@@ -8,6 +8,7 @@ import {
 import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
+import { ThreadStartTileContext } from "@/components/courier/thread-start-tile-context";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -16,9 +17,9 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 /**
  * Around a bot chat's or thread's conversation: the bot its bubbles act for
- * and, in a thread, how the thread started at the top of the list, its chip
- * kept in step with what is drawn here, and where a thread started from one of
- * its bubbles is forked.
+ * and, in a thread, how the thread started at the top of the list, drawn for
+ * the chat the tile shows, its chip kept in step with what is drawn here, and
+ * where a thread started from one of its bubbles is forked.
  */
 export function CourierConversationScope(props: {
   readonly taskId: string;
@@ -57,6 +58,8 @@ export function CourierConversationScope(props: {
     transcriptWindow,
   });
   const hasMessages = courierHasMessages(props.messages, transcriptWindow);
+  const tileOf = use(ThreadStartTileContext);
+  const tile = tileOf !== null && tileOf.chatId === chatId ? tileOf.tile : null;
   // One element per thread, so the list header is not rebuilt per message.
   const threadStart = useMemo(
     () =>
@@ -66,9 +69,10 @@ export function CourierConversationScope(props: {
           chatId={chatId}
           sessionHostId={sessionHostId}
           hasMessages={hasMessages}
+          tile={tile}
         />
       ) : null,
-    [chatId, hasMessages, isThread, sessionHostId, taskId],
+    [chatId, hasMessages, isThread, sessionHostId, taskId, tile],
   );
   const siblingThreads = useCourierSiblingThreadsValue({
     taskId,

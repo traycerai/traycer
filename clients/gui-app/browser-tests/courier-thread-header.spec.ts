@@ -186,3 +186,73 @@ test.describe("desktop", () => {
     expect(Math.abs(normal - detailed)).toBeLessThanOrEqual(1);
   });
 });
+
+test.describe("the opening path on a narrow phone", () => {
+  test.use({
+    viewport: { width: 320, height: 720 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("keeps every path line tall enough to tap and its title within two lines", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("courier-thread-header")}?path=4&long=1`);
+    const navigation = page.getByRole("navigation", { name: "Started from" });
+    await expect(navigation).toBeVisible();
+    const lines = navigation.getByRole("button");
+    await expect(lines).toHaveCount(4);
+    await nextFrames(page, 3);
+
+    for (const line of await lines.all()) {
+      const lineBox = await box(line);
+      expect(lineBox.height).toBeGreaterThanOrEqual(44);
+      const title = line.locator("span.line-clamp-2");
+      const titleBox = await box(title);
+      const dimensions = await title.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          lineHeight: Number.parseFloat(style.lineHeight),
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+        };
+      });
+      expect(titleBox.height).toBeLessThanOrEqual(
+        dimensions.lineHeight * 2 + 1,
+      );
+      expect(dimensions.scrollWidth).toBeLessThanOrEqual(
+        dimensions.clientWidth + 1,
+      );
+    }
+  });
+
+  test("caps the indent after the third thread level", async ({ page }) => {
+    await page.goto(`${fixture("courier-thread-header")}?path=6`);
+    const navigation = page.getByRole("navigation", { name: "Started from" });
+    const lines = navigation.getByRole("button");
+    await expect(lines).toHaveCount(6);
+    const boxes = await Promise.all((await lines.all()).map(box));
+    expect(boxes[5].x).toBeCloseTo(boxes[4].x, 0);
+  });
+
+  test("mirrors the indent in RTL and keeps keyboard order bot then threads", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("courier-thread-header")}?path=4&dir=rtl`);
+    const navigation = page.getByRole("navigation", { name: "Started from" });
+    const lines = navigation.getByRole("button");
+    await expect(lines).toHaveCount(4);
+    const boxes = await Promise.all((await lines.all()).map(box));
+    expect(boxes[1].x + boxes[1].width).toBeLessThan(
+      boxes[0].x + boxes[0].width,
+    );
+
+    await lines.first().focus();
+    await expect(lines.first()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(lines.nth(1)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(lines.nth(2)).toBeFocused();
+  });
+});

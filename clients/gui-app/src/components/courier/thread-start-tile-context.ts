@@ -14,6 +14,8 @@ export type ThreadStartTile = {
   readonly owner: TileChatOwner;
   /** The host the tile's tab is bound to. */
   readonly sessionHostId: string;
+  /** The tile's instance, which an unconfirmed open of the chat withholds. */
+  readonly instanceId: string;
 };
 
 /** The tile's one answer for its thread, shared by the opening line and the header. */
@@ -23,5 +25,15 @@ export type ThreadStartAnswer = {
 };
 
 export const ThreadStartAnswerContext = createContext<ThreadStartAnswer | null>(
+  null,
+);
+
+/** The tile drawing the chat `chatId`, for that chat's opening line. */
+export type ThreadStartTileOf = {
+  readonly chatId: string;
+  readonly tile: ThreadStartTile;
+};
+
+export const ThreadStartTileContext = createContext<ThreadStartTileOf | null>(
   null,
 );

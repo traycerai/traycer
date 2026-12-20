@@ -69,6 +69,7 @@ const TILE: ThreadStartTile = {
   live: true,
   owner: OWNER,
   sessionHostId: HOST,
+  instanceId: "thread-eye-tile",
 };
 
 function inTile(children: ReactNode): ReactNode {

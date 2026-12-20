@@ -10,6 +10,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  isSettledBot,
   settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
@@ -48,7 +49,8 @@ export interface TaskChatRow {
   readonly anchorMessageId?: string | undefined;
   /**
    * The chat id of the thread this thread was started from, which the Bots
-   * list draws it under; `null` or absent when it was not started from one.
+   * list draws it under and its opening path names; `null` or absent when it
+   * was not started from one.
    */
   readonly originThreadId?: string | null | undefined;
 }
@@ -222,7 +224,8 @@ export function taskChatRowOf(
 /**
  * The id of the thread `chat` was started from; `null` when it was not
  * started from one. The only place the app reads where that is stored: the
- * projection's `originThreadId` (`chatProjectionFromRecord`).
+ * projection's `originThreadId` (`chatProjectionFromRecord`), for the Bots
+ * list and a thread's opening path.
  */
 function threadOriginOf(chat: ChatProjection): string | null {
   return chat.originThreadId ?? null;
@@ -776,6 +779,39 @@ function archivedThreadsByBot(
     );
   }
   return byBot;
+}
+
+/**
+ * The threads of the bot `botId` a thread's opening path can name, in the
+ * order of `chats`: each the Bots list lists under that bot, a written one
+ * that is not archived or an archived one, whoever started it, and the
+ * thread `threadId` itself. None while the bot is not listed. Where each sits
+ * is the list's own rule (`threadDisplayParents`), so an archived thread,
+ * which the list draws apart, can still be named above a thread it started.
+ */
+export function threadPathCandidates(input: {
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly census: TaskChatCensus;
+  readonly botId: string;
+  readonly threadId: string;
+}): ReadonlyArray<TaskChatRow> {
+  const { census, botId, threadId } = input;
+  const bot = input.chats.find((chat) => chat.id === botId);
+  if (
+    bot === undefined ||
+    bot.archivedAt !== null ||
+    !isSettledBot(classifiableChat(bot), census)
+  ) {
+    return [];
+  }
+  return input.chats.filter((chat) => {
+    if (chat.threadOf !== botId || !hasThreadParent(chat, bot)) return false;
+    if (chat.id === threadId) return true;
+    if (chat.archivedAt !== null) {
+      return settledTaskChatRole(classifiableChat(chat), census) === "thread";
+    }
+    return roleOf(chat, census) === "thread" && threadWritten(chat);
+  });
 }
 
 /** Threads whose bot is not among the task's bots stay out. */

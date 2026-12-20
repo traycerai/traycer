@@ -9,6 +9,9 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
+import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
+import { CourierThreadPath } from "@/components/courier/courier-thread-path";
+import { useThreadPath } from "@/components/courier/thread-path";
 
 const BOT_NAME_FALLBACK = "Bot";
 
@@ -20,23 +23,39 @@ interface ThreadStartFacts {
   readonly createdAt: number;
   readonly anchorMessageId: string | null;
   readonly anchorAt: number | null;
+  /** Whether it was started from a chat other than its bot. */
+  readonly fromThread: boolean;
 }
 
 /**
  * The top of a thread's conversation: its title and how it started, over a
- * rule. A thread with nothing in it yet says what it is, in the middle of the
- * conversation. Nothing for any other chat.
+ * rule. A thread started from another thread rather than from a message
+ * names where it was started, from its bot down, when the tile shows that
+ * thread as the task holds it. A thread with nothing in it yet says what it
+ * is, in the middle of the conversation. Nothing for any other chat.
  */
 export function CourierThreadStart(props: {
   readonly taskId: string;
   readonly chatId: string;
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
+  /** The tile the thread is drawn in; `null` outside one, with no path. */
+  readonly tile: ThreadStartTile | null;
 }): ReactNode {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
   );
   const start = useThreadStart(props.chatId);
+  const path = useThreadPath({
+    taskId: props.taskId,
+    chatId: props.chatId,
+    tile: props.tile,
+    asked:
+      facts !== null &&
+      facts.fromThread &&
+      facts.anchorMessageId === null &&
+      props.hasMessages,
+  });
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -59,7 +78,16 @@ export function CourierThreadStart(props: {
         </h2>
         <p className="m-0 text-ui-sm text-muted-foreground">
           <StartedLine facts={facts} start={start} />
+          {path === null ? null : ", from"}
         </p>
+        {path === null || props.tile === null ? null : (
+          <CourierThreadPath
+            taskId={props.taskId}
+            chatId={props.chatId}
+            tile={props.tile}
+            path={path}
+          />
+        )}
       </div>
     </div>
   );
@@ -117,5 +145,6 @@ function threadStartFacts(
     createdAt: chat.createdAt,
     anchorMessageId: chat.anchorMessageId ?? null,
     anchorAt: chat.anchorAt ?? null,
+    fromThread: (chat.originThreadId ?? null) !== null,
   };
 }

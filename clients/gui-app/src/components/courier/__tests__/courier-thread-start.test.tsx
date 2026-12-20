@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   within,
   type RenderResult,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { QueryClient } from "@tanstack/react-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -26,6 +28,7 @@ import { CourierThreadHeader } from "@/components/courier/courier-thread-header"
 import { ThreadStartProviders } from "@/components/courier/__tests__/thread-start-providers";
 import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   chatProjection,
@@ -43,6 +46,19 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import {
+  summarizeTaskBots,
+  writtenThreadsOnly,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import { threadDisplayRows } from "@/components/task-bots/task-panel/thread-display-rows";
+import { taskChatRows } from "@/components/task-bots/task-panel/use-task-bots";
+import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
 
 const THREAD_ID = "thread-1";
 const DELETED = "Started from a deleted message";
@@ -228,6 +244,7 @@ const LIVE_TILE: ThreadStartTile = {
   live: true,
   owner: { hostId: HOST_ID, userId: OWNER_ID },
   sessionHostId: HOST_ID,
+  instanceId: "thread-start-tile",
 };
 const OTHER_HOST = "host-other";
 const OLD_HEAD = "a".repeat(64);
@@ -237,6 +254,10 @@ interface ThreadSetup {
   /** The thread records in the task; each starts from the anchor unless `null`. */
   readonly threadIds: ReadonlyArray<string>;
   readonly anchorMessageId: string | null;
+  readonly origins?: Readonly<Record<string, string>>;
+  readonly archived?: ReadonlyArray<string>;
+  readonly unwritten?: ReadonlyArray<string>;
+  readonly titles?: Readonly<Record<string, string>>;
   /** The bot's record: `null` leaves it out of the task, as a hidden one is. */
   readonly bot: {
     readonly hostId: string | null;
@@ -266,12 +287,15 @@ function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
         ]),
     ...setup.threadIds.map((id) =>
       chatProjection(id, {
-        title: "Thread",
+        title: setup.titles?.[id] ?? "Thread",
         userId: OWNER_ID,
         hostId: HOST_ID,
         chatKind: "thread",
         threadOf: BOT_CHAT_ID,
         createdAt: ANCHOR_AT,
+        originThreadId: setup.origins?.[id] ?? null,
+        archivedAt: setup.archived?.includes(id) ? ANCHOR_AT : null,
+        firstMessageAt: setup.unwritten?.includes(id) ? null : 1,
         ...(setup.anchorMessageId === null
           ? {}
           : { anchorMessageId: setup.anchorMessageId, anchorAt: ANCHOR_AT }),
@@ -355,6 +379,7 @@ function tilesTreeWithVisibility(input: {
                 chatId={id}
                 sessionHostId={HOST_ID}
                 hasMessages
+                tile={input.tile}
               />
             </div>
           </div>
@@ -370,6 +395,71 @@ function mountTiles(
   tile: ThreadStartTile,
 ): void {
   render(tilesTree(newThreadStartQueryClient(), session, threadIds, tile));
+}
+
+function openTaskCanvas(): string {
+  return useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+}
+
+function canvasFor(tabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error("expected task canvas");
+  return canvas;
+}
+
+function threadTile(
+  id: string,
+  hostId: string,
+  ownerUserId: string,
+  instanceId: string,
+): EpicCanvasTileRef {
+  return {
+    id,
+    instanceId,
+    type: "chat",
+    name: "Thread",
+    hostId,
+    ownerUserId,
+  };
+}
+
+function openingTree(
+  session: OpenEpicStoreHandle,
+  chatId: string,
+  tile: ThreadStartTile | null,
+): ReactNode {
+  return (
+    <EpicSessionContext value={session}>
+      <ThreadStartProviders
+        queryClient={newThreadStartQueryClient()}
+        taskId={EPIC_ID}
+        chatId={chatId}
+        tile={LIVE_TILE}
+        visible
+      >
+        <CourierThreadStart
+          taskId={EPIC_ID}
+          chatId={chatId}
+          sessionHostId={HOST_ID}
+          hasMessages
+          tile={tile}
+        />
+      </ThreadStartProviders>
+    </EpicSessionContext>
+  );
+}
+
+function renderOpening(
+  session: OpenEpicStoreHandle,
+  chatId: string,
+  tile: ThreadStartTile | null,
+): RenderResult {
+  return render(openingTree(session, chatId, tile));
+}
+
+function baselineOpeningMarkup(): string {
+  const mark = renderToStaticMarkup(<ThreadMark className="size-5" />);
+  return `<div class="mx-auto w-full max-w-3xl px-4 pt-6 pb-4"><div class="flex flex-col items-start gap-1.5 border-b border-input pb-3.5"><span class="flex size-12 items-center justify-center rounded-full bg-foreground/6 text-muted-foreground">${mark}</span><h2 class="m-0 mt-1.5 text-title-md font-bold text-foreground">Rollback steps</h2><p class="m-0 text-ui-sm text-muted-foreground">Started by <b class="font-semibold text-foreground/80">you</b> at ${courierClockLabel(1_700_000_100_000)}</p></div></div>`;
 }
 
 /** Notes whether the deletion is drawn anywhere from now on, at any moment. */
@@ -415,6 +505,7 @@ function renderEmptyThreadStart(): void {
           chatId={THREAD_ID}
           sessionHostId={HOST_ID}
           hasMessages={false}
+          tile={LIVE_TILE}
         />
       </ThreadStartProviders>
     </EpicSessionContext>,
@@ -457,14 +548,402 @@ afterEach(() => {
   botTileOpen.value = false;
   __getChatSessionRegistryForTests().disposeAll();
   coolAllEpics();
+  __resetChatOpenExpectationsForTests();
 });
 
 beforeEach(() => {
   botTileOpen.value = false;
   threadStartHost.reset();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("how a thread's opening line and header say it started", () => {
+  it("keeps main's opening markup for direct and vanished-source threads, with and without a tile", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection("bot-1", {
+        title: "Release helper",
+        chatKind: "bot",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        createdAt: 1_700_000_000_000,
+      }),
+      chatProjection("thread-1", {
+        title: "Rollback steps",
+        chatKind: "thread",
+        threadOf: "bot-1",
+        parentId: "bot-1",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        createdAt: 1_700_000_100_000,
+        originThreadId: null,
+      }),
+    ]);
+    const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (session === null) throw new Error("expected the task session");
+    handleHostIds.set(session, HOST_ID);
+    const expected = baselineOpeningMarkup();
+    const view = renderOpening(session, "thread-1", LIVE_TILE);
+    expect(view.container.innerHTML).toBe(expected);
+
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "thread-1": {
+              ...state.chats.byId["thread-1"],
+              originThreadId: "thread-gone",
+            },
+          },
+        },
+      }));
+    });
+    expect(view.container.innerHTML).toBe(expected);
+
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "thread-1": {
+              ...state.chats.byId["thread-1"],
+              originThreadId: null,
+            },
+          },
+        },
+      }));
+    });
+    view.rerender(openingTree(session, "thread-1", null));
+    expect(view.container.innerHTML).toBe(expected);
+
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "thread-1": {
+              ...state.chats.byId["thread-1"],
+              originThreadId: "thread-gone",
+            },
+          },
+        },
+      }));
+    });
+    expect(view.container.innerHTML).toBe(expected);
+  });
+
+  it("renders a resolved path as an ordered sibling navigation", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    const container = opening(THREAD_ID);
+    const paragraph = within(container)
+      .getByText(/Started by/)
+      .closest("p");
+    const navigation = within(container).getByRole("navigation", {
+      name: "Started from",
+    });
+    expect(paragraph?.nextElementSibling).toBe(navigation);
+    expect(paragraph?.textContent).toContain(", from");
+    expect(
+      within(navigation)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Open bot Deploy bot", "Open thread Thread"]);
+  });
+
+  it("renders an archived ancestor as muted text with its accessible status", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+      archived: ["ancestor"],
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    const navigation = within(opening(THREAD_ID)).getByRole("navigation", {
+      name: "Started from",
+    });
+    const archivedName = within(navigation).getByText("Thread", {
+      exact: true,
+    });
+    expect(archivedName.parentElement?.textContent).toContain(", archived");
+    expect(within(navigation).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("does not add a path to an anchored nested thread", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: ANCHOR_BLOCK_ID,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+    expect(
+      within(opening(THREAD_ID)).queryByRole("navigation", {
+        name: "Started from",
+      }),
+    ).toBeNull();
+  });
+
+  it("opens the bot line in the task's bots pane", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    const tabId = openTaskCanvas();
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    fireEvent.click(
+      within(opening(THREAD_ID)).getByRole("button", {
+        name: "Open bot Deploy bot",
+      }),
+    );
+
+    expect(paneLayout(canvasFor(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_CHAT_ID] },
+    ]);
+  });
+
+  it("opens a thread line with its projected host in the side pane", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    const tabId = openTaskCanvas();
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    fireEvent.click(
+      within(opening(THREAD_ID)).getByRole("button", {
+        name: "Open thread Thread",
+      }),
+    );
+
+    const canvas = canvasFor(tabId);
+    expect(paneLayout(canvas)).toEqual([
+      { role: "threads", tabs: ["ancestor"] },
+    ]);
+    expect(
+      Object.values(canvas.tilesByInstanceId).some(
+        (tile) => tile?.id === "ancestor" && tile.hostId === HOST_ID,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the list's archived split while the path names its archived ancestor", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+      archived: ["ancestor"],
+    });
+    const state = session.store.getState();
+    const rows = taskChatRows(state.chats, state.chatRecordStarters);
+    const bots = writtenThreadsOnly(
+      summarizeTaskBots({
+        chats: rows,
+        census: taskChatCensus(state),
+        activity: EMPTY_EPIC_AGENT_ACTIVITY,
+        needsYou: new Map(),
+        failures: new Map(),
+      }),
+    );
+    const displayed = threadDisplayRows(bots[0].threads);
+    expect(
+      displayed.map(({ thread, depth }) => ({ id: thread.chat.id, depth })),
+    ).toEqual([{ id: THREAD_ID, depth: 1 }]);
+
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+    const nav = within(opening(THREAD_ID)).getByRole("navigation", {
+      name: "Started from",
+    });
+    expect(
+      within(nav)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Open bot Deploy bot"]);
+    expect(
+      within(nav).getByText("Thread", { exact: true }).parentElement
+        ?.textContent,
+    ).toContain(", archived");
+  });
+
+  it("omits a known-unwritten ancestor from a path read from live task rows", () => {
+    const session = warmThreads({
+      threadIds: ["unwritten", "written", "deepest"],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { written: "unwritten", deepest: "written" },
+      unwritten: ["unwritten"],
+    });
+    mountTiles(session, ["deepest"], LIVE_TILE);
+
+    const nav = within(opening("deepest")).getByRole("navigation", {
+      name: "Started from",
+    });
+    expect(
+      within(nav)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Open bot Deploy bot", "Open thread Thread"]);
+  });
+
+  it("does not draw a path for a teammate copy or a published copy without an owner", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    const view = render(
+      tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], {
+        ...LIVE_TILE,
+        owner: { hostId: HOST_ID, userId: "teammate" },
+      }),
+    );
+    expect(
+      within(opening(THREAD_ID)).queryByRole("navigation", {
+        name: "Started from",
+      }),
+    ).toBeNull();
+
+    view.unmount();
+    mountTiles(session, [THREAD_ID], {
+      ...LIVE_TILE,
+      live: false,
+      owner: { hostId: HOST_ID, userId: null },
+    });
+    expect(
+      within(opening(THREAD_ID)).queryByRole("navigation", {
+        name: "Started from",
+      }),
+    ).toBeNull();
+  });
+
+  it("does not draw a path without a projected thread", () => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    const view = render(
+      tilesTree(
+        newThreadStartQueryClient(),
+        session,
+        ["cloud-only"],
+        LIVE_TILE,
+      ),
+    );
+    expect(opening("cloud-only").childElementCount).toBe(0);
+    view.unmount();
+  });
+
+  it.each([
+    { kind: "host", hostId: OTHER_HOST, userId: OWNER_ID },
+    { kind: "owner", hostId: HOST_ID, userId: "other-owner" },
+  ])("handles a same-id $kind twin according to its address", (twin) => {
+    const session = warmThreads({
+      threadIds: ["ancestor", THREAD_ID],
+      anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
+      origins: { [THREAD_ID]: "ancestor" },
+    });
+    const tabId = openTaskCanvas();
+    const twinTile = threadTile("ancestor", twin.hostId, twin.userId, "twin");
+    useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, twinTile);
+    const before = canvasFor(tabId);
+    const beforeInstances = Object.keys(before.tilesByInstanceId).sort();
+    const beforeActive = collectPanes(before.root).map(
+      (pane) => pane.activeTabId,
+    );
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+
+    fireEvent.click(
+      within(opening(THREAD_ID)).getByRole("button", {
+        name: "Open thread Thread",
+      }),
+    );
+
+    const after = canvasFor(tabId);
+    if (twin.kind === "owner") {
+      expect(Object.keys(after.tilesByInstanceId).sort()).toEqual(
+        beforeInstances,
+      );
+      expect(collectPanes(after.root).map((pane) => pane.activeTabId)).toEqual(
+        beforeActive,
+      );
+      return;
+    }
+    const matches = Object.values(after.tilesByInstanceId).filter(
+      (tile) => tile?.id === "ancestor" && tile.hostId === HOST_ID,
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.instanceId).not.toBe("twin");
+    expect(after.tilesByInstanceId.twin?.hostId).toBe(OTHER_HOST);
+  });
+
+  it.each(["another owner", "another host", "removed"] as const)(
+    "does not open an ancestor changed to %s between render and press",
+    (change) => {
+      const session = warmThreads({
+        threadIds: ["ancestor", THREAD_ID],
+        anchorMessageId: null,
+        bot: { hostId: HOST_ID, userId: OWNER_ID },
+        origins: { [THREAD_ID]: "ancestor" },
+      });
+      const tabId = openTaskCanvas();
+      mountTiles(session, [THREAD_ID], LIVE_TILE);
+      const staleLine = within(opening(THREAD_ID)).getByRole("button", {
+        name: "Open thread Thread",
+      });
+
+      act(() => {
+        session.store.setState((state) => {
+          const byId = { ...state.chats.byId };
+          if (change === "removed") {
+            delete byId.ancestor;
+          } else {
+            byId.ancestor = {
+              ...byId.ancestor,
+              hostId: change === "another host" ? OTHER_HOST : HOST_ID,
+              userId: change === "another owner" ? "other-owner" : OWNER_ID,
+            };
+          }
+          return {
+            chats: {
+              allIds: state.chats.allIds.filter(
+                (id) => change !== "removed" || id !== "ancestor",
+              ),
+              byId,
+            },
+          };
+        });
+      });
+      fireEvent.click(staleLine);
+
+      expect(
+        Object.values(canvasFor(tabId).tilesByInstanceId).filter(
+          (tile) => tile?.id === "ancestor",
+        ),
+      ).toHaveLength(0);
+    },
+  );
+
   it("says deleted in both when the thread's computer says removed, from one request", async () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread(DEFAULT_SETUP, LIVE_TILE);
@@ -1038,6 +1517,7 @@ describe("what a thread's start costs", () => {
                   chatId={THREAD_ID}
                   sessionHostId={HOST_ID}
                   hasMessages
+                  tile={LIVE_TILE}
                 />
               </div>
             ) : null}
@@ -1288,5 +1768,8 @@ describe("the empty start of a new thread", () => {
     renderEmptyThreadStart();
 
     expect(screen.queryByText(/Started by/)).toBeNull();
+    expect(
+      screen.queryByRole("navigation", { name: "Started from" }),
+    ).toBeNull();
   });
 });
