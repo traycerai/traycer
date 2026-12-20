@@ -457,8 +457,13 @@ async function redeemAnswer(state: WireState): Promise<WireAnswer> {
   );
 }
 
-const routeRedeem: WireRoute = ({ path }, state) =>
-  path.endsWith(`/${state.attemptId}/redeem`) ? redeemAnswer(state) : null;
+const routeRedeem: WireRoute = ({ path }, state) => {
+  const attemptId = [
+    state.attemptId,
+    ...(state.options.otherAttemptIds ?? []),
+  ].find((candidate) => path.endsWith(`/${candidate}/redeem`));
+  return attemptId === undefined ? null : redeemAnswer({ ...state, attemptId });
+};
 
 // The first route to claim a call answers it; the connected-server reads
 // come before the plain ones, as they overlap.
@@ -715,12 +720,17 @@ describe("unified connector return broker", () => {
         }),
       ).toBe(true);
       await vi.waitFor(() =>
-        expect(
-          test.requests.filter(({ path }) =>
-            path.endsWith(`/${SECOND_ATTEMPT_ID}/redeem`),
-          ),
-        ).toHaveLength(1),
+        expect(returnView(key)).toMatchObject({
+          state: { kind: "pending" },
+          busy: false,
+        }),
       );
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(
+        test.requests.filter(({ path }) =>
+          path.endsWith(`/${SECOND_ATTEMPT_ID}/redeem`),
+        ),
+      ).toHaveLength(1);
     });
 
     it("keeps an active earlier attempt as the one owner and never reads the later one", async () => {
