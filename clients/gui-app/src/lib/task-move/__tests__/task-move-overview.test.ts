@@ -501,7 +501,7 @@ describe("buildMoveOverview questions", () => {
     sandbox: false,
     clonePaths: new Map(),
     providerIds: null,
-    outdated: false,
+    off: false,
   };
   const sandbox: TargetComputer = {
     hostId: "host-sbx",
@@ -509,28 +509,33 @@ describe("buildMoveOverview questions", () => {
     sandbox: true,
     clonePaths: null,
     providerIds: null,
-    outdated: false,
+    off: false,
   };
 
-  it("never picks a computer that needs an update, and lists it as not available", () => {
-    const old: TargetComputer = { ...physical, outdated: true };
-    const only = buildMoveOverview(
-      { ...INPUTS, targets: [old] },
+  it("lets a computer that is off take a move that brings it no folder, never picks it for the person, and refuses it when a folder must travel", () => {
+    const off: TargetComputer = { ...physical, off: true };
+    const noFolders: MoveInputs = { ...INPUTS, sources: [] };
+    const unpicked = buildMoveOverview(
+      { ...noFolders, targets: [off, sandbox] },
       INITIAL_MOVE_CHOICES,
     );
-    expect(only.target).toBeNull();
-    expect(only.plan).toBeNull();
-    const named = buildMoveOverview(
-      { ...INPUTS, targets: [old, sandbox] },
-      { ...ANSWERED, targetHostId: old.hostId },
+    expect(unpicked.target?.hostId).toBe("host-sbx");
+    const picked = buildMoveOverview(
+      { ...noFolders, targets: [off, sandbox] },
+      { ...ANSWERED, targetHostId: off.hostId },
     );
-    expect(named.target?.hostId).toBe("host-sbx");
-    expect(named.targetOptions[0]).toEqual({
-      hostId: "host-desk",
-      label: "desk-01",
-      note: "needs an update to take part",
-      pickable: false,
+    expect(picked.target?.hostId).toBe("host-desk");
+    expect(picked.runsOn).toBe("Agents arrive on desk-01 when it is next on.");
+    expect(picked.targetOptions[0]).toMatchObject({
+      note: "is off",
+      pickable: true,
     });
+    const withFolder = buildMoveOverview(
+      { ...INPUTS, targets: [off, sandbox] },
+      { ...ANSWERED, targetHostId: off.hostId },
+    );
+    expect(withFolder.target?.hostId).toBe("host-sbx");
+    expect(withFolder.targetOptions[0]?.pickable).toBe(false);
   });
 
   it("asks for a repo a physical target lacks, offering the team sandbox and 'without code'", () => {

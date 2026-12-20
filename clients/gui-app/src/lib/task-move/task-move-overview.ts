@@ -78,7 +78,9 @@ export type SourceComputer =
     };
 
 /**
- * A computer of the target team that is on. `clonePaths`: each repo (by
+ * A computer of the target team. `off`: it is not on now; it can take a move
+ * that brings it no folder, and its agents arrive when it is next on.
+ * `clonePaths`: each repo (by
  * `owner/repo`) a physical computer already holds and where; `null` while
  * that read is out. A sandbox clones what it needs.
  */
@@ -89,8 +91,7 @@ export interface TargetComputer {
   readonly clonePaths: ReadonlyMap<string, string> | null;
   /** Providers it holds an account for; `null` while unread or unknown. */
   readonly providerIds: ReadonlySet<string> | null;
-  /** It does not offer the task-move methods: it cannot be picked. */
-  readonly outdated: boolean;
+  readonly off: boolean;
 }
 
 /** The answers the person gave. Every field starts empty. */
@@ -488,12 +489,14 @@ function pickTarget(
     target.sandbox || target.clonePaths === null
       ? 0
       : repos.filter((repo) => target.clonePaths?.has(repo) === true).length;
-  const physical = targets.filter((target) => !target.sandbox);
+  // A computer that is off is never picked for the person.
+  const on = targets.filter((target) => !target.off);
+  const physical = on.filter((target) => !target.sandbox);
   const complete = physical.find(
     (target) => repos.length > 0 && held(target) === repos.length,
   );
   if (complete !== undefined) return complete;
-  const sandbox = targets.find((target) => target.sandbox);
+  const sandbox = on.find((target) => target.sandbox);
   if (sandbox !== undefined) return sandbox;
   const best = [...physical].sort((a, b) => held(b) - held(a));
   return best.length > 0 ? best[0] : null;
@@ -504,7 +507,7 @@ function targetNote(
   repos: ReadonlyArray<string>,
   credits: string,
 ) {
-  if (target.outdated) return "needs an update to take part";
+  if (target.off) return "is off";
   if (target.sandbox) return `uses ${credits} while awake`;
   if (repos.length === 0 || target.clonePaths === null) return "";
   const held = repos.filter((repo) => target.clonePaths?.has(repo)).length;
@@ -1718,6 +1721,7 @@ function losesAccessOf(inputs: MoveInputs): string | null {
 
 function runsOnOf(target: TargetComputer | null, credits: string): string {
   if (target === null) return "";
+  if (target.off) return `Agents arrive on ${target.label} when it is next on.`;
   return target.sandbox
     ? `Runs on ${target.label}, which uses ${credits} while awake`
     : `Runs on ${target.label}`;
@@ -1768,7 +1772,14 @@ export function buildMoveOverview(
       ),
     ),
   ];
-  const pickable = inputs.targets.filter((candidate) => !candidate.outdated);
+  // A computer that is off takes a move only when no folder has to travel to
+  // it: the owner switch does not wait on it, a folder's staging does.
+  const foldersTravel = sourceFolders.some(
+    (entry) => !notBrought.has(entry.key),
+  );
+  const pickable = inputs.targets.filter(
+    (candidate) => !candidate.off || !foldersTravel,
+  );
   const target = pickTarget(pickable, repos, choices.targetHostId);
   const targetName = target?.label ?? destination.fallbackComputer;
   const folders = planFolders(
@@ -1833,7 +1844,7 @@ export function buildMoveOverview(
       hostId: candidate.hostId,
       label: candidate.label,
       note: targetNote(candidate, repos, destination.credits),
-      pickable: !candidate.outdated,
+      pickable: !candidate.off || !foldersTravel,
     })),
     // A computer of the person's not in Personal yet is on but cannot be
     // picked, so the picker says which computers it means.

@@ -163,21 +163,20 @@ function taskMoveAgentStatus(
       return surroundings.busyChatIds.has(chat.chatId)
         ? { status: "Finishing its turn", working: false, canStop: true }
         : { status: "Waiting", working: false, canStop: false };
-    // Taken in by the target computer before the owner changes (`adopted`)
-    // or after (`rekeyed`): the agent has arrived either way.
-    case "adopted":
+    case "copied":
+      return { status: "Ready", working: false, canStop: false };
     case "rekeyed":
       return { status: "Moved", working: false, canStop: false };
     case "published":
     case "copying":
-    case "copied":
     case "unknown":
       return { status: "Moving", working: true, canStop: false };
   }
 }
 
-function arrived(chat: TaskMove["chats"][number]): boolean {
-  return chat.state === "adopted" || chat.state === "rekeyed";
+/** Everything of the agent is in Traycer cloud. */
+function saved(chat: TaskMove["chats"][number]): boolean {
+  return chat.state === "copied" || chat.state === "rekeyed";
 }
 
 /** "Setting up web and bringing your unpushed work". */
@@ -239,7 +238,9 @@ export function buildTaskMoveMovingModel(
   // A skipped folder is not set up: its agents move without the code, which
   // the overview said before the move and the final view says after it.
   const brought = move.folders.filter((folder) => folder.state !== "skipped");
-  const ready = brought.filter((folder) => folder.state === "ready");
+  const ready = brought.filter(
+    (folder) => folder.state === "ready" || folder.state === "placed",
+  );
   const problems = undoing
     ? []
     : move.folders
@@ -255,6 +256,7 @@ export function buildTaskMoveMovingModel(
     move.folders.some(
       (folder) =>
         folder.state !== "ready" &&
+        folder.state !== "placed" &&
         folder.state !== "skipped" &&
         folder.state !== "failed",
     );
@@ -262,7 +264,7 @@ export function buildTaskMoveMovingModel(
     title: `Moving to ${surroundings.toName}`,
     description: movingDescription(move, surroundings),
     undoing,
-    moved: undoing ? 0 : move.chats.filter(arrived).length,
+    moved: undoing ? 0 : move.chats.filter(saved).length,
     total: move.chats.length,
     prep:
       brought.length === 0
@@ -331,8 +333,8 @@ export interface TaskMoveSlowSteps {
   /** Putting everything back has shown for more than two minutes. */
   readonly undoingLong: boolean;
   /**
-   * Every agent has arrived and the move has not finished, for more than two
-   * minutes.
+   * Every agent is saved and every folder is ready, and the move has not
+   * finished, for more than two minutes.
    */
   readonly finishingLong: boolean;
 }
@@ -443,10 +445,12 @@ export function buildTaskMoveFinalModel(
     move.targetHostId === null
       ? "its new computer"
       : (surroundings.hostLabels.get(move.targetHostId) ?? "its new computer");
-  const count = move.chats.length;
-  const agents = `${String(count)} ${count === 1 ? "agent now runs" : "agents now run"}`;
+  const one = move.chats.length === 1;
   const withoutCode = move.folders
     .filter((folder) => folder.state === "skipped")
+    .map(moveFolderName);
+  const settingUp = move.folders
+    .filter((folder) => folder.state !== "skipped" && folder.state !== "placed")
     .map(moveFolderName);
   let owns = `${surroundings.toName} owns this task from now on.`;
   if (move.to.kind === "team") {
@@ -458,11 +462,20 @@ export function buildTaskMoveFinalModel(
     withoutCode.length === 0
       ? ""
       : ` ${listWords(withoutCode)} moved without ${withoutCode.length === 1 ? "its" : "their"} code.`;
+  const settingUpLine =
+    settingUp.length === 0 ? "" : ` Setting up ${listWords(settingUp)} on it.`;
+  const none = move.chats.length === 0;
+  const arrival = none
+    ? `${owns} Its computer is `
+    : `${owns} ${one ? "Its agent arrives" : "Its agents arrive"} on `;
+  const arrivalEnd = none
+    ? "."
+    : ` as soon as it is on, and ${one ? "opens once it has" : "open once they have"}.`;
   return {
     title: `Moved to ${surroundings.toName}`,
-    before: `${owns} ${agents} on `,
+    before: arrival,
     where,
-    after: `.${codeLine}`,
+    after: `${arrivalEnd}${codeLine}${settingUpLine}`,
     paused: pausedLines(move, surroundings),
   };
 }

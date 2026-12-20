@@ -229,7 +229,7 @@ const INPUTS: MoveInputs = {
         ["acme/web", "/srv/code/web"],
       ]),
       providerIds: new Set(["claude-code"]),
-      outdated: false,
+      off: false,
     },
     {
       hostId: "host-ci",
@@ -237,7 +237,7 @@ const INPUTS: MoveInputs = {
       sandbox: false,
       clonePaths: new Map(),
       providerIds: null,
-      outdated: false,
+      off: false,
     },
     {
       hostId: "host-sandbox",
@@ -245,7 +245,7 @@ const INPUTS: MoveInputs = {
       sandbox: true,
       clonePaths: new Map(),
       providerIds: null,
-      outdated: false,
+      off: false,
     },
   ],
   viewerUserId: "user-viewer",
@@ -287,7 +287,7 @@ const PERSON_INPUTS: MoveInputs = {
         ["acme/web", "/Users/anurag/code/web"],
       ]),
       providerIds: new Set(["claude-code", "codex"]),
-      outdated: false,
+      off: false,
     },
     {
       hostId: "host-me-sandbox",
@@ -295,7 +295,7 @@ const PERSON_INPUTS: MoveInputs = {
       sandbox: true,
       clonePaths: new Map(),
       providerIds: null,
-      outdated: false,
+      off: false,
     },
   ],
   viewerUserId: "user-viewer",
@@ -600,29 +600,29 @@ const WEB_PACKED: TaskMove["folders"] = [FOLDERS_READY[0], webFolder("packed")];
 
 /**
  * Each state as the server can answer it: before the owner changes, agents
- * reach `adopted` at most; `rekeyed` comes only after (`committed`, `done`).
+ * reach `copied` at most; `rekeyed` comes only after (`committed`, `done`).
  */
 const MOVE_DONE_BASE = sampleMove(
   "done",
   ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
-  [FOLDERS_READY[0], webFolder("skipped")],
+  [{ ...FOLDERS_READY[0], state: "placed" }, webFolder("skipped")],
 );
 
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
   Object.entries({
     moving: sampleMove(
       "preparing",
-      ["adopted", "adopted", "pending", "copying", "pending"],
+      ["copied", "copied", "pending", "copying", "pending"],
       WEB_PACKED,
     ),
     stop: sampleMove(
       "preparing",
-      ["adopted", "copied", "pending", "pending", "pending"],
+      ["copied", "copied", "pending", "pending", "pending"],
       FOLDERS_READY,
     ),
     problem: sampleMove(
       "preparing",
-      ["adopted", "adopted", "pending", "published", "pending"],
+      ["copied", "copied", "pending", "published", "pending"],
       [FOLDERS_READY[0], webFolder("failed")],
     ),
     undoing: sampleMove(
@@ -637,7 +637,7 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
     ),
     "finish-long": sampleMove(
       "preparing",
-      ["adopted", "adopted", "adopted", "adopted", "adopted"],
+      ["copied", "copied", "copied", "copied", "copied"],
       FOLDERS_READY,
     ),
     stuck: sampleMove(
@@ -647,12 +647,12 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
     ),
     hidden: sampleMove(
       "preparing",
-      ["adopted", "adopted", "pending", "copying", "pending"],
+      ["copied", "copied", "pending", "copying", "pending"],
       WEB_PACKED,
     ),
     finishing: sampleMove(
       "committed",
-      ["rekeyed", "rekeyed", "adopted", "adopted", "adopted"],
+      ["rekeyed", "rekeyed", "copied", "copied", "copied"],
       FOLDERS_READY,
     ),
     done: MOVE_DONE_BASE,
@@ -793,7 +793,7 @@ function MovingFixture(): ReactElement {
 }
 
 /**
- * The walk as the server answers it: agents published, copied and adopted
+ * The walk as the server answers it: agents published and copied
  * before the owner changes (Cancel still offered), then re-owned after it
  * (finishing, no Cancel), then done.
  */
@@ -811,23 +811,23 @@ const WALK_STEPS: ReadonlyArray<{
   },
   {
     state: "preparing",
-    chats: ["adopted", "copying", "copying", "published", "pending"],
+    chats: ["copied", "copying", "copying", "published", "pending"],
   },
   {
     state: "preparing",
-    chats: ["adopted", "adopted", "adopted", "copying", "copying"],
+    chats: ["copied", "copied", "copied", "copying", "copying"],
   },
   {
     state: "preparing",
-    chats: ["adopted", "adopted", "adopted", "adopted", "adopted"],
+    chats: ["copied", "copied", "copied", "copied", "copied"],
   },
   {
     state: "committed",
-    chats: ["rekeyed", "rekeyed", "adopted", "adopted", "adopted"],
+    chats: ["rekeyed", "rekeyed", "copied", "copied", "copied"],
   },
   {
     state: "committed",
-    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "adopted"],
+    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "copied"],
   },
   {
     state: "done",

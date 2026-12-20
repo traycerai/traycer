@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
@@ -6,7 +6,6 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useMergedNotificationSelector } from "@/stores/notifications/merged-notifications";
 import {
@@ -19,8 +18,7 @@ import { releaseMovedChatSessions } from "@/lib/registries/chat-session-registry
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useHostBinding, useHostClient } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useHostClient } from "@/lib/host";
 import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
@@ -33,20 +31,15 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-const NUDGE_METHOD = "epic.move.nudge";
 const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
 
 /**
  * The task's newest move, read every 2 seconds while it freezes the task.
  * The task's own `get` answers it, so a reopened app finds a move under way.
  * An owner or editor reads it; a viewer only when a notice says the task's
- * team asks them to take it. `readAt` is when the move was last read: it
- * moves on with every poll, so a surface can act on the poll's cadence.
+ * team asks them to take it.
  */
-export function useTaskMove(taskId: string): {
-  readonly move: TaskMove | null;
-  readonly readAt: number;
-} {
+export function useTaskMove(taskId: string): TaskMove | null {
   const editable = isEditableRole(useEpicPermissionRole());
   const asked = useMergedNotificationSelector((rows) =>
     rows.some(
@@ -59,10 +52,7 @@ export function useTaskMove(taskId: string): {
     editable || asked ? taskId : null,
     "while-moving",
   );
-  return {
-    move: query.data?.kind === "move" ? query.data.move : null,
-    readAt: query.dataUpdatedAt,
-  };
+  return query.data?.kind === "move" ? query.data.move : null;
 }
 
 /**
@@ -73,28 +63,6 @@ export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
   return useTaskMoveDialogStore(
     (state) => state.frozenTasks.get(taskId) ?? null,
   );
-}
-
-/**
- * Asks every computer of the move this person can reach, that has the
- * method, to settle what it owes the move now rather than at its next timer.
- * Fire and forget: the move itself is read from Traycer cloud.
- */
-export function useTaskMoveNudge(hostIds: ReadonlyArray<string>): () => void {
-  const binding = useHostBinding();
-  const directory = useHostDirectoryList().data ?? NO_ENTRIES;
-  return useCallback(() => {
-    const known = new Set(directory.map((entry) => entry.hostId));
-    for (const hostId of new Set(hostIds)) {
-      if (!known.has(hostId)) continue;
-      if (readHostMethodSupport(hostId, NUDGE_METHOD) === false) continue;
-      const client = resolveNamedHostClient(binding, hostId);
-      if (client === null) continue;
-      void client.request(NUDGE_METHOD, {}).catch(() => {
-        // An older or unreachable computer catches up on its own timer.
-      });
-    }
-  }, [binding, directory, hostIds]);
 }
 
 /** Where the move goes, by name; the started move's team before it reads. */
@@ -183,26 +151,22 @@ export function useTaskMoveSurroundings(
   ]);
 }
 
-/** Where a re-owned chat's open tabs belong, and which of them to swap. */
+/** Where a re-owned chat's open tabs belong: every tab elsewhere is swapped. */
 interface MovedChatPlace {
   readonly ownerHostId: string;
-  /** Only tabs on these computers (the ones the chat has left) are swapped. */
-  readonly fromHostIds: ReadonlyArray<string>;
-  /** The record still names the source: its sessions are not ended yet. */
+  /** The record has not caught up: its sessions are not ended yet. */
   readonly behind: boolean;
 }
 
 /**
  * The chat's record (`records`: each chat's computer) names its computer, but
- * it still names the source for a while after the move ends (the target
- * announces the adopted chat only when its own pass learns `done`). A record
- * host equal to the chat's `sourceHostId` (the move's own answer) is
- * therefore not caught up: the chat is on the move's target, and only tabs
- * still on the source are swapped. A record host that differs from both is a
- * later move: it is followed, and only tabs on the source or on the move's
- * target (the computers the chat has left) are swapped, so a tab opened on
- * purpose on another computer stays. A chat whose record host is not known is
- * left out.
+ * it may still name the source for a while after the move ends (until the
+ * computers have told the cloud where the chat runs), or name nothing yet. A
+ * record host equal to the chat's `sourceHostId` (the move's own answer), or
+ * none, is therefore not caught up: the chat is on the move's target. A record
+ * host that differs from the source is a later move and is followed. A
+ * re-owned chat lives on exactly one computer, so a tab on any other computer
+ * is swapped to it.
  */
 function movedChatPlaces(
   move: TaskMove,
@@ -212,31 +176,21 @@ function movedChatPlaces(
   for (const chat of move.chats) {
     if (chat.state !== "rekeyed") continue;
     const recordHostId = records.get(chat.chatId);
-    if (recordHostId === undefined) continue;
-    const { targetHostId } = move;
-    const { sourceHostId } = chat;
-    if (targetHostId !== null && recordHostId === sourceHostId) {
+    if (recordHostId !== undefined && recordHostId !== chat.sourceHostId) {
+      places.set(chat.chatId, { ownerHostId: recordHostId, behind: false });
+    } else if (move.targetHostId !== null) {
       places.set(chat.chatId, {
-        ownerHostId: targetHostId,
-        fromHostIds: [recordHostId],
+        ownerHostId: move.targetHostId,
         behind: true,
       });
-      continue;
     }
-    places.set(chat.chatId, {
-      ownerHostId: recordHostId,
-      fromHostIds: [sourceHostId, targetHostId].filter(
-        (id): id is string => id !== null && id !== recordHostId,
-      ),
-      behind: false,
-    });
   }
   return places;
 }
 
 /**
  * Whether an open tab of a chat `move` re-owned, in `epicId`'s task tabs,
- * still names another computer: one opened after the swap, from a
+ * still names another computer than its owner: one opened after the swap, from a
  * notification sent before the move, a reopened closed tab or a restored
  * layout. A boolean, so a selector over it changes only when such a tab
  * appears or goes.
@@ -257,7 +211,8 @@ export function movedChatTileOffTarget(
         const tile = canvas.tilesByInstanceId[instanceId];
         if (tile?.type !== "chat") continue;
         const place = places.get(tile.id);
-        if (place?.fromHostIds.includes(tile.hostId) === true) return true;
+        if (place !== undefined && tile.hostId !== place.ownerHostId)
+          return true;
       }
     }
   }
@@ -265,13 +220,11 @@ export function movedChatTileOffTarget(
 }
 
 /**
- * Swaps the open tabs of every chat `move` re-owned that sit on a computer
- * the chat has left onto the computer the chat's record names now, or the
- * move's target while the record has not caught up (not the target
- * otherwise: the chat may have continued elsewhere since), and ends their
- * sessions on any other computer once the record agrees. A tab opened on
- * purpose on another computer stays. A chat whose record host is not known
- * yet is left alone. Answers whether any tab was swapped.
+ * Swaps the open tabs of every chat `move` re-owned, on whatever computer
+ * they sit, onto the computer the chat's record names now, or the move's
+ * target while the record has not caught up (not the target otherwise: the
+ * chat may have continued elsewhere since), and ends their sessions on any
+ * other computer once the record agrees. Answers whether any tab was swapped.
  */
 export function swapMovedTaskTabs(input: {
   readonly epicId: string;
@@ -284,16 +237,14 @@ export function swapMovedTaskTabs(input: {
   const owners = new Map<string, string>();
   for (const [chatId, place] of movedChatPlaces(move, records)) {
     const name = titles.get(chatId) ?? displayTitle("", "chat");
-    for (const sourceHostId of place.fromHostIds) {
-      swapped =
-        replaceMovedChatTabs({
-          epicId,
-          chatId,
-          sourceHostId,
-          ownerHostId: place.ownerHostId,
-          name,
-        }) || swapped;
-    }
+    swapped =
+      replaceMovedChatTabs({
+        epicId,
+        chatId,
+        sourceHostId: null,
+        ownerHostId: place.ownerHostId,
+        name,
+      }) || swapped;
     if (!place.behind) owners.set(chatId, place.ownerHostId);
   }
   releaseMovedChatSessions(epicId, owners);

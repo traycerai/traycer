@@ -108,8 +108,8 @@ test("the moving dialog says where each agent is", async ({
     "2 of 5 agents",
   );
   await expect(dialog.getByTestId("task-move-agent-status")).toHaveText([
-    "Moved",
-    "Moved",
+    "Ready",
+    "Ready",
     "Finishing its turn",
     "Moving",
     "Waiting",
@@ -208,7 +208,7 @@ test("a finished move says where it went", async ({ page }, testInfo) => {
   const dialog = page.getByRole("dialog", { name: "Moved to Acme Platform" });
   await expect(dialog).toContainText("Moved to Acme Platform");
   await expect(dialog).toContainText(
-    "Acme Platform owns this task and pays for it from now on. 5 agents now run on build-box-01. web moved without its code.",
+    "Acme Platform owns this task and pays for it from now on. Its agents arrive on build-box-01 as soon as it is on, and open once they have. web moved without its code.",
   );
   await expect(dialog).not.toContainText("Lost access");
   await expect(page.getByTestId("sample-composer")).toContainText(

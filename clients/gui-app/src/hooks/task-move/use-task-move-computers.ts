@@ -28,8 +28,6 @@ import type {
 const ANSWER_TIMEOUT_MS = 10_000;
 
 const SOURCE_METHOD = "epic.move.sourceFacts";
-// A computer that answers the nudge runs a move; one that does not cannot take it.
-const TARGET_METHOD = "epic.move.nudge";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
@@ -116,9 +114,10 @@ export function useTaskMoveSourceComputers(
 }
 
 /**
- * The target team's computers that are on, each physical one with the repos
+ * The target team's computers, each physical one that is on with the repos
  * it already holds (`workspace.resolvePathsByRepoIdentifiers`). A sandbox
- * clones what it needs, so it is not asked.
+ * clones what it needs, and a computer that is off cannot be asked: neither
+ * is.
  */
 export function useTaskMoveTargetComputers(
   hosts: ReadonlyArray<EnvironmentHostRecordV11>,
@@ -126,10 +125,9 @@ export function useTaskMoveTargetComputers(
 ): ReadonlyArray<TargetComputer> {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
-  const on = hosts.filter((host) => host.reachable);
   const repoList = [...repos].sort().join("\n");
   const answers = useQueries({
-    queries: on.map((host) =>
+    queries: hosts.map((host) =>
       // `binding` is the session of the viewer the key already names.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions({
@@ -138,7 +136,8 @@ export function useTaskMoveTargetComputers(
           host.hostId,
           repoList,
         ),
-        enabled: host.kind !== "sandbox" && repoList.length > 0,
+        enabled:
+          host.reachable && host.kind !== "sandbox" && repoList.length > 0,
         retry: false,
         staleTime: 0,
         queryFn: async (): Promise<ReadonlyMap<string, string>> => {
@@ -168,11 +167,12 @@ export function useTaskMoveTargetComputers(
   // Which providers each holds an account for: an agent whose provider has
   // none there asks for a model on its next message.
   const accounts = useQueries({
-    queries: on.map((host) =>
+    queries: hosts.map((host) =>
       // `binding` is the session of the viewer the key already names.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions({
         queryKey: taskMoveQueryKeys.targetAccounts(viewerId, host.hostId),
+        enabled: host.reachable,
         retry: false,
         staleTime: 0,
         queryFn: async (): Promise<ReadonlySet<string> | null> => {
@@ -191,18 +191,18 @@ export function useTaskMoveTargetComputers(
       }),
     ),
   });
-  return on.map((host, index): TargetComputer => {
+  return hosts.map((host, index): TargetComputer => {
     const sandbox = host.kind === "sandbox";
     return {
       hostId: host.hostId,
       label: host.hostLabel ?? (sandbox ? "Team sandbox" : "Team computer"),
       sandbox,
+      off: !host.reachable,
       clonePaths: clonePathsOf(
-        sandbox || repoList.length === 0,
+        sandbox || !host.reachable || repoList.length === 0,
         answers[index],
       ),
       providerIds: accounts[index]?.data ?? null,
-      outdated: readHostMethodSupport(host.hostId, TARGET_METHOD) === false,
     };
   });
 }

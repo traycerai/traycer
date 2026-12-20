@@ -188,24 +188,18 @@ describe("useTaskMoveTargetComputers", () => {
     expect(silent.result.current[0]?.providerIds).toBeNull();
   });
 
-  it("marks a computer that does not offer the task-move methods as outdated, and one not yet known as taking part", () => {
-    harness.supports.set("host-box", false);
-    const old = renderHook(() => useTaskMoveTargetComputers([BOX], []), {
-      wrapper,
-    });
-    expect(old.result.current[0]?.outdated).toBe(true);
-    harness.supports.clear();
-    const unknown = renderHook(() => useTaskMoveTargetComputers([BOX], []), {
-      wrapper,
-    });
-    expect(unknown.result.current[0]?.outdated).toBe(false);
-  });
-
-  it("leaves a computer that is off out", () => {
+  it("lists a computer that is off as off and asks it nothing", async () => {
     const view = renderHook(
-      () => useTaskMoveTargetComputers([{ ...BOX, reachable: false }], []),
+      () => useTaskMoveTargetComputers([{ ...BOX, reachable: false }], ["a/b"]),
       { wrapper },
     );
-    expect(view.result.current).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.result.current[0]).toMatchObject({
+      hostId: "host-box",
+      off: true,
+      clonePaths: new Map(),
+      providerIds: null,
+    });
+    expect(harness.request).not.toHaveBeenCalled();
   });
 });

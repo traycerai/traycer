@@ -133,7 +133,7 @@ export const INPUTS: MoveInputs = {
       sandbox: false,
       clonePaths: new Map([["acme/checkout-api", "/srv/code/checkout-api"]]),
       providerIds: null,
-      outdated: false,
+      off: false,
     },
   ],
   viewerUserId: "user-recipient",

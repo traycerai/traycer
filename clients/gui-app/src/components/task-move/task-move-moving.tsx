@@ -3,7 +3,6 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import {
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -30,7 +29,6 @@ import {
   swapMovedTaskTabs,
   useTaskMove,
   useTaskMoveFreeze,
-  useTaskMoveNudge,
   useTaskMoveSurroundings,
 } from "@/hooks/task-move/use-task-move-progress";
 import { useHostBinding } from "@/lib/host";
@@ -362,7 +360,7 @@ export function TaskMoveSurfaceLayer(props: {
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const { move, readAt } = useTaskMove(epicId);
+  const move = useTaskMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
@@ -370,12 +368,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     (state) => move !== null && state.hiddenMoveIds.has(move.moveId),
   );
   const surroundings = useTaskMoveSurroundings(epicId, move, started);
-  const hostKey = moveHostKey(move, surroundings.agentHosts);
-  const hostIds = useMemo(
-    () => (hostKey.length === 0 ? [] : hostKey.split("\n")),
-    [hostKey],
-  );
-  const nudge = useTaskMoveNudge(hostIds);
   const frozen = taskMoveFreezes(move);
   const movingModel =
     move !== null && frozen
@@ -383,7 +375,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
-  useMoveNudges(move, readAt, hidden, nudge);
   const final = useWatchedMoveEnd(epicId, move, hidden, surroundings.toName);
   useMovedTabSwap({
     epicId,
@@ -391,7 +382,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     titles: surroundings.agentTitles,
     agentHosts: surroundings.agentHosts,
   });
-  const moving = useMovingActions(epicId, move, surroundings, nudge);
+  const moving = useMovingActions(epicId, move, surroundings);
   const slow = useSlowMoveSteps(move);
   const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
   const showFinal = move?.state === "done" && final;
@@ -418,9 +409,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
 
 const SLOW_STEP_MS = 2 * 60 * 1000;
 
-/** How long a move that is still waiting goes before its computers are asked again. */
-const NUDGE_AGAIN_MS = 30_000;
-
 /**
  * When each agent was first seen waiting at its first step, and when the undo
  * was first seen, read against the app's minute clock: no timer of its own.
@@ -434,7 +422,7 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
           .map((chat) => chat.chatId)
           .join("\n");
   const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  // Every agent arrived and every folder is settled (ready or left behind), so
+  // Every agent is saved and every folder is settled (ready or left behind), so
   // only the owner change is left. A failed folder waits for the person and a
   // folder still being brought has its own row, so neither counts; the step is
   // new when the last of them settles, and the clock starts there. The owner
@@ -445,10 +433,13 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
     move.state !== "rolling_back" &&
     move.chats.length > 0 &&
     move.chats.every(
-      (chat) => chat.state === "adopted" || chat.state === "rekeyed",
+      (chat) => chat.state === "copied" || chat.state === "rekeyed",
     ) &&
     move.folders.every(
-      (folder) => folder.state === "ready" || folder.state === "skipped",
+      (folder) =>
+        folder.state === "ready" ||
+        folder.state === "placed" ||
+        folder.state === "skipped",
     )
       ? `finish\n${move.moveId}`
       : "";
@@ -487,74 +478,11 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
   };
 }
 
-/** The move's computers, as one key so the nudge stays the same callback. */
-function moveHostKey(
-  move: TaskMove | null,
-  agentHosts: ReadonlyMap<string, string>,
-): string {
-  if (move === null) return "";
-  const hosts = move.chats.flatMap((chat) => {
-    const hostId = agentHosts.get(chat.chatId);
-    return hostId === undefined ? [] : [hostId];
-  });
-  if (move.targetHostId !== null) hosts.push(move.targetHostId);
-  return hosts.join("\n");
-}
-
-/**
- * Asks the move's computers to catch up while the move prepares or rolls
- * back, again every `NUDGE_AGAIN_MS` on the move's own poll until it leaves
- * that state, once when it first reads `committed` or `done` (so the target
- * announces the adopted chats now, not at its next pass), and each time its
- * hidden dialog is shown again. A nudge that did not get through is tried
- * again after `NUDGE_AGAIN_MS`.
- */
-function useMoveNudges(
-  move: TaskMove | null,
-  readAt: number,
-  hidden: boolean,
-  nudge: () => void,
-): void {
-  const last = useRef<{ readonly key: string; readonly at: number } | null>(
-    null,
-  );
-  const repeats =
-    move !== null &&
-    (move.state === "preparing" || move.state === "rolling_back");
-  const key =
-    move !== null &&
-    (repeats || move.state === "committed" || move.state === "done")
-      ? `${move.moveId}:${move.state}`
-      : null;
-  useEffect(() => {
-    if (key === null) {
-      last.current = null;
-      return;
-    }
-    const now = Date.now();
-    if (
-      last.current !== null &&
-      last.current.key === key &&
-      (!repeats || now - last.current.at < NUDGE_AGAIN_MS)
-    ) {
-      return;
-    }
-    last.current = { key, at: now };
-    nudge();
-  }, [key, repeats, readAt, nudge]);
-  const wasHidden = useRef(hidden);
-  useEffect(() => {
-    if (wasHidden.current && !hidden) nudge();
-    wasHidden.current = hidden;
-  }, [hidden, nudge]);
-}
-
 /** Cancel, Hide, Stop now and a folder problem's answers, for the dialog. */
 function useMovingActions(
   epicId: string,
   move: TaskMove | null,
   surroundings: TaskMoveSurroundings,
-  nudge: () => void,
 ): { readonly actions: TaskMoveMovingActions; readonly cancelling: boolean } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
   const binding = useHostBinding();
@@ -580,7 +508,7 @@ function useMovingActions(
       if (client === null) return;
       client
         .request("agent.stop", { epicId, agentId: chatId, cascade: false })
-        .then(nudge, (error: unknown) => {
+        .catch((error: unknown) => {
           if (error instanceof HostRpcError) {
             toastFromHostError(error, "Couldn't stop the agent.");
           } else {
@@ -590,19 +518,16 @@ function useMovingActions(
     },
     onProblem: (problem, answer) => {
       if (moveId === null) return;
-      send.mutate(
-        {
-          op: "problem",
-          body: {
-            taskId: epicId,
-            moveId,
-            sourceHostId: problem.sourceHostId,
-            folderPath: problem.folderPath,
-            answer,
-          },
+      send.mutate({
+        op: "problem",
+        body: {
+          taskId: epicId,
+          moveId,
+          sourceHostId: problem.sourceHostId,
+          folderPath: problem.folderPath,
+          answer,
         },
-        { onSuccess: nudge },
-      );
+      });
     },
   };
   return { actions, cancelling: send.isPending };
@@ -845,13 +770,13 @@ function rereadMovedTask(
 }
 
 /**
- * On `done`, every open tab of a moved chat that still sits on a computer the
- * chat has left is swapped for one on the computer its record names, and the
- * task's lists are read again so nothing shows the old owner. It runs when the
- * move ends, when a moved chat's record host changes and when such a tab
- * opens later (a notification sent before the move, a reopened closed tab, a
- * restored layout), in any window, and never touches a tab on another
- * computer.
+ * On `done`, every open tab of a moved chat that sits on another computer than
+ * the one its record names (the move's target while the record still names
+ * the source or nothing) is swapped for one on that computer, whichever
+ * computer the tab was on, and the task's lists are read again so nothing
+ * shows the old owner. It runs when the move ends, when a moved chat's record
+ * host changes and when such a tab opens later (a notification sent before
+ * the move, a reopened closed tab, a restored layout), in any window.
  */
 function useMovedTabSwap(input: {
   readonly epicId: string;
