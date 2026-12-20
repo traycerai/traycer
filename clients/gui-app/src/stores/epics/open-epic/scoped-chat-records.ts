@@ -107,9 +107,14 @@ export function createScopedChatRecordApplication(
   async function apply(answer: ScopedChatListSnapshot): Promise<boolean> {
     const replacing = replacesAuthority(answer);
     if (replacing) {
+      const current = store.getState();
+      // Without a stream epoch on these refs, a cut cannot displace writes
+      // that arrived while it was in flight. The next request captures them.
+      if (current.chatRecordRefs.seq !== answer.refsIssuedAtSeq) {
+        store.setState({ scopedChatListStamp: null });
+        return false;
+      }
       store.setState({
-        absentIds: new Set(),
-        absentIdsGeneration: store.getState().absentIdsGeneration + 1,
         scopedChatListStamp: null,
         scopedChatSnapshotReplacing: true,
       });
@@ -136,9 +141,7 @@ export function createScopedChatRecordApplication(
   ): Promise<boolean> {
     const start = store.getState();
     const generation = start.absentIdsGeneration;
-    const refsFence = replacing
-      ? start.chatRecordRefs.seq
-      : answer.refsIssuedAtSeq;
+    const refsFence = answer.refsIssuedAtSeq;
     const receipt = await worker.applySnapshot({
       records: answer.records,
       answerSequence: answer.answerSequence,
@@ -168,6 +171,9 @@ export function createScopedChatRecordApplication(
     lastAppliedSequence = answer.answerSequence;
     const records = answer.records.filter((_, index) => observed.has(index));
     store.setState({
+      ...(replacing
+        ? { absentIds: new Set<string>(), absentIdsGeneration: generation + 1 }
+        : {}),
       ...scopedChatSnapshotPlanes(
         current,
         { ...answer, records },
@@ -200,7 +206,7 @@ export function createScopedChatRecordApplication(
       store.getState().chatRecordRefs,
       refsFence,
     );
-    refreshOmitted(omitted, generation);
+    refreshOmitted(omitted, replacing ? generation + 1 : generation);
     return true;
   }
 
@@ -273,8 +279,11 @@ export function createScopedChatRecordApplication(
       ({ target }) =>
         accepted.has(target.chatId) &&
         currentRefs.get(target.chatId) === refs.get(target.chatId) &&
-        current.chatRecordRefs.removedAt[target.chatId] ===
-          start.chatRecordRefs.removedAt[target.chatId],
+        sameScopedRefWithdrawal(
+          start.chatRecordRefs,
+          current.chatRecordRefs,
+          target,
+        ),
     );
     if (settled.length === 0) return;
     store.setState(
@@ -301,9 +310,21 @@ function currentScopedOmissions(
       ref !== undefined &&
       (ref?.deltaSeq ?? 0) <= refsFence &&
       afterRefs.get(target.chatId) === ref &&
-      before.removedAt[target.chatId] === after.removedAt[target.chatId]
+      sameScopedRefWithdrawal(before, after, target)
     );
   });
+}
+
+function sameScopedRefWithdrawal(
+  before: ChatRecordRefs,
+  after: ChatRecordRefs,
+  target: ScopedChatRefreshTarget,
+): boolean {
+  const key = chatRecordKey(target.ownerUserId, target.chatId);
+  return (
+    before.removedAt[target.chatId] === after.removedAt[target.chatId] &&
+    before.withdrawnAt[key] === after.withdrawnAt[key]
+  );
 }
 
 function scopedStampAfterApply(
@@ -462,7 +483,19 @@ export function scopedChatRefreshPlanes(
   const held = state.chatRecordRefs;
   const byKey = dropKeys(held.byKey, dropped);
   const refs =
-    byKey === held.byKey ? held : { ...held, byKey, seq: held.seq + 1 };
+    dropped.size === 0
+      ? held
+      : {
+          ...held,
+          byKey,
+          seq: held.seq + 1,
+          withdrawnAt: {
+            ...held.withdrawnAt,
+            ...Object.fromEntries(
+              [...dropped].map((key) => [key, held.seq + 1]),
+            ),
+          },
+        };
   const evicted = [...droppedIds].some((id) => state.evictedChatIds.has(id))
     ? new Set([...state.evictedChatIds].filter((id) => !droppedIds.has(id)))
     : state.evictedChatIds;

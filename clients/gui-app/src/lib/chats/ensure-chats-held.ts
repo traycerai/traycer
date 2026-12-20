@@ -29,6 +29,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
   currentViewerGeneration,
   subscribeViewerGeneration,
@@ -152,6 +153,7 @@ interface SentBatch {
 interface ScopedRefreshDemand {
   readonly target: ScopedChatRefreshTarget;
   readonly refsStamp: string;
+  failure: Extract<Settlement, { kind: "failed" | "refused" }> | null;
 }
 
 interface InFlightRead {
@@ -249,7 +251,10 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     }
     noteMoved(reader, state, previous);
     noteJoined(reader, state, previous);
-    if (state.chats.byId !== previous.chats.byId) {
+    if (
+      state.chats.byId !== previous.chats.byId ||
+      state.chatRecordRefs.byKey !== previous.chatRecordRefs.byKey
+    ) {
       for (const [id, refresh] of reader.refreshes) {
         if (!holdsRefreshTarget(state, refresh.target))
           reader.refreshes.delete(id);
@@ -385,10 +390,11 @@ function notChatEvidence(
   reader: ChatLookupReader,
   state: OpenEpicState,
   id: string,
+  sender: string,
 ): string {
   return JSON.stringify([
     authorityOf(state),
-    senderKeyOf(reader),
+    sender,
     refsStampOf(reader, state, id),
   ]);
 }
@@ -406,7 +412,10 @@ function settlementHolds(
         settlement.snapshotSequence === state.chatRecordSnapshotSequence
       );
     case "notChat":
-      return settlement.evidence === notChatEvidence(reader, state, id);
+      return (
+        settlement.evidence ===
+        notChatEvidence(reader, state, id, senderKeyOf(reader))
+      );
     case "failed":
       return (
         settlement.authority === authorityOf(state) &&
@@ -473,17 +482,19 @@ function holdsRefreshTarget(
   state: OpenEpicState,
   target: ScopedChatRefreshTarget,
 ): boolean {
-  if (
-    !Object.hasOwn(state.chats.byId, target.chatId) ||
-    Object.hasOwn(state.chatRetractions, target.chatId)
-  )
-    return false;
-  const chat = state.chats.byId[target.chatId];
-  return (
-    chat.userId === target.ownerUserId &&
-    chat.hostId === target.originHostId &&
-    chat.archivedAt === null
-  );
+  const { chatId, ownerUserId, originHostId } = target;
+  if (Object.hasOwn(state.chatRetractions, chatId)) return false;
+  if (Object.hasOwn(state.chats.byId, chatId)) {
+    const chat = state.chats.byId[chatId];
+    return (
+      chat.userId === ownerUserId &&
+      chat.hostId === originHostId &&
+      chat.archivedAt === null
+    );
+  }
+  const key = chatRecordKey(ownerUserId, chatId);
+  const { byKey } = state.chatRecordRefs;
+  return Object.hasOwn(byKey, key) && byKey[key].hostId === originHostId;
 }
 
 /** An omitted scoped row needs one refresh for its current evidence even when held. */
@@ -508,9 +519,15 @@ export function refreshOmittedChats(
     if (!holdsRefreshTarget(state, target)) continue;
     const refsStamp = refsStampOf(reader, state, chatId);
     const prior = reader.refreshes.get(chatId);
-    if (prior?.target.rowSeq === target.rowSeq && prior.refsStamp === refsStamp)
+    if (
+      prior?.target.token === target.token &&
+      prior.refsStamp === refsStamp &&
+      (prior.failure === null ||
+        settlementHolds(reader, prior.failure, state, chatId))
+    ) {
       continue;
-    reader.refreshes.set(chatId, { target, refsStamp });
+    }
+    reader.refreshes.set(chatId, { target, refsStamp, failure: null });
     reader.queued.add(chatId);
   }
   if (reader.queued.size > 0) schedulePump(reader);
@@ -1122,7 +1139,17 @@ function stillSending(reader: ChatLookupReader, sent: SentBatch): boolean {
     sameSender(transport, sent.sender) &&
     sendsForViewer(transport, readHostReadiness(transport.client)) &&
     !state.scopedChatSnapshotReplacing &&
-    state.chatListCoverage !== "whole" &&
+    acceptsLookupAuthority(state, sent)
+  );
+}
+
+function acceptsLookupAuthority(
+  state: OpenEpicState,
+  sent: SentBatch,
+): boolean {
+  return (
+    !state.writeSessionEnded &&
+    state.chatListCoverage === "unarchived" &&
     sent.authority === authorityOf(state)
   );
 }
@@ -1225,7 +1252,7 @@ function settle(
   for (const id of notChat) {
     reader.settled.set(id, {
       kind: "notChat",
-      evidence: notChatEvidence(reader, answered, id),
+      evidence: notChatEvidence(reader, answered, id, senderKeyOf(reader)),
     });
     reader.walkDemand.delete(id);
   }
@@ -1285,13 +1312,14 @@ async function settleScopedOutcomes(
       outcomes.push({ kind: "notChat", target: refresh.target });
   }
   if (outcomes.length === 0 || !stillSending(reader, sent)) return;
+  const sender = senderKeyOf(reader);
   await state.settleScopedChatRefresh(
     {
       outcomes,
       issuedAtSeq: sent.issuedAtSeq,
       answeredForViewer: sent.sender.viewerUserId,
     },
-    (settled) => acceptScopedVerdicts(reader, sent, settled),
+    (settled) => acceptScopedVerdicts(reader, sent, settled, sender),
   );
 }
 
@@ -1299,9 +1327,12 @@ function acceptScopedVerdicts(
   reader: ChatLookupReader,
   sent: SentBatch,
   settled: readonly ScopedChatRefreshOutcome[],
+  sender: string,
 ): void {
-  if (!stillSending(reader, sent)) return;
   const answered = reader.store.getState();
+  // The sender was checked before the worker applied the outcome. A surface
+  // can unmount while its publication arrives without ending this authority.
+  if (!acceptsLookupAuthority(answered, sent)) return;
   const absent: string[] = [];
   for (const outcome of settled) {
     const { chatId } = outcome.target;
@@ -1315,7 +1346,7 @@ function acceptScopedVerdicts(
     if (outcome.kind === "notChat") {
       reader.settled.set(chatId, {
         kind: "notChat",
-        evidence: notChatEvidence(reader, answered, chatId),
+        evidence: notChatEvidence(reader, answered, chatId, sender),
       });
     }
   }
@@ -1387,7 +1418,7 @@ function markUnanswered(
   lasting: boolean,
 ): void {
   const state = reader.store.getState();
-  const settlement: Settlement = lasting
+  const settlement: ScopedRefreshDemand["failure"] = lasting
     ? {
         kind: "refused",
         authority: sent.authority,
@@ -1405,7 +1436,11 @@ function markUnanswered(
   // attempts a failed batch has are not renewed by one.
   const unknown: string[] = [];
   for (const id of sent.ids) {
-    if (sent.refreshes.has(id)) continue;
+    const refresh = sent.refreshes.get(id);
+    if (refresh !== undefined) {
+      if (reader.refreshes.get(id) === refresh) refresh.failure = settlement;
+      continue;
+    }
     if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
       unknown.push(id);
     } else {

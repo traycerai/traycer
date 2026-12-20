@@ -1169,7 +1169,8 @@ export function createChatRecordTable(
     }
     if (
       request.answerSequence < lastScopedAnswerSequence ||
-      request.issuedAtSeq < scopedAuthoritySeq
+      request.issuedAtSeq < scopedAuthoritySeq ||
+      (request.replaceAuthority && request.issuedAtSeq < table.ingestSeq())
     ) {
       return null;
     }
@@ -1227,26 +1228,20 @@ export function createChatRecordTable(
       return { publication, receipt: { observed, omitted: [] } };
     }
     const namedIds = new Set(records.map((row) => row.chatId));
-    const visible = table.current().byId;
-    const omitted: ScopedChatRefreshTarget[] = [];
+    const omissions = new Map<string, ScopedChatRefreshTarget | null>();
     const publication = applyRecords(records, issuedAtSeq, {
       kind: "partial",
       onObserved,
       onOmitted: (row, rowSeq) => {
-        const projected = Object.hasOwn(visible, row.chatId)
-          ? visible[row.chatId]
-          : undefined;
-        if (
-          row.archived ||
-          namedIds.has(row.chatId) ||
-          projected?.userId !== row.ownerUserId ||
-          projected.hostId !== row.originHostId
-        ) {
+        if (namedIds.has(row.chatId)) return;
+        if (omissions.has(row.chatId) || row.archived) {
+          omissions.set(row.chatId, null);
+          refreshTargets.delete(row.chatId);
           return;
         }
         const current = refreshTargets.get(row.chatId);
         if (current?.rowSeq === rowSeq) {
-          omitted.push(current);
+          omissions.set(row.chatId, current);
           return;
         }
         const target = {
@@ -1258,9 +1253,10 @@ export function createChatRecordTable(
           token: ++nextRefreshToken,
         };
         refreshTargets.set(row.chatId, target);
-        omitted.push(target);
+        omissions.set(row.chatId, target);
       },
     });
+    const omitted = [...omissions.values()].filter((target) => target !== null);
     return { publication, receipt: { observed, omitted } };
   }
 
@@ -1297,7 +1293,8 @@ export function createChatRecordTable(
       const count = rowCounts.get(row.chatId);
       if (count !== undefined) rowCounts.set(row.chatId, count + 1);
     });
-    let publication: RecordTablePublication<ChatsSlice> | null = null;
+    const rows: HeldChatRecordRow[] = [];
+    const withdrawals: string[] = [];
     const accepted: string[] = [];
     for (const outcome of outcomes) {
       const { target } = outcome;
@@ -1320,20 +1317,19 @@ export function createChatRecordTable(
         ) {
           continue;
         }
-        refreshTargets.delete(target.chatId);
-        const landed = preserveEqualRevisionCreatorPointRead(
-          row,
-          table.retainedRow(key),
+        rows.push(
+          preserveEqualRevisionCreatorPointRead(row, table.retainedRow(key)),
         );
-        publication = table.applyPointRead(landed) ?? publication;
       } else {
-        scopedReplay = null;
-        refreshTargets.delete(target.chatId);
         pendingExternalConfirmation.delete(key);
-        publication = table.removeRow(key) ?? publication;
+        withdrawals.push(key);
       }
+      refreshTargets.delete(target.chatId);
       accepted.push(target.chatId);
     }
+    if (accepted.length === 0) return { publication: null, accepted };
+    scopedReplay = null;
+    const publication = table.applyScopedRefresh(rows, withdrawals);
     return { publication: published(publication), accepted };
   }
 
@@ -1361,6 +1357,7 @@ export function createChatRecordTable(
 
     applyConfirmedMutation: (mutation) => {
       observeViewer();
+      if (lastScopedAnswerSequence > 0) table.advanceIngestFence();
       scopedReplay = null;
       refreshTargets.delete(
         mutation.kind === "upsert" ? mutation.record.chatId : mutation.chatId,
@@ -1450,6 +1447,9 @@ export function createChatRecordTable(
 
     applyDelta: (delta) => {
       observeViewer();
+      // The stream does not give this table an epoch. Even a replay can be
+      // newer than an in-flight replacement and must make it ask afresh.
+      if (lastScopedAnswerSequence > 0) table.advanceIngestFence();
       if (delta.kind === "remove") {
         for (const [key, chatId] of pendingExternalConfirmation) {
           if (chatId === delta.chatId) pendingExternalConfirmation.delete(key);

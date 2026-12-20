@@ -43,6 +43,8 @@ export interface ChatRecordRefs {
   readonly byKey: Readonly<Record<string, ChatRecordRef>>;
   /** The counter at each chat's last stream removal, while a snapshot asked before it may still land. */
   readonly removedAt: Readonly<Record<string, number>>;
+  /** Ref writes withdrawn by a scoped refresh, keyed by owner and chat id. */
+  readonly withdrawnAt: Readonly<Record<string, number>>;
   /** Advanced by a stream, point, or scoped list write. */
   readonly seq: number;
   /**
@@ -64,6 +66,7 @@ export interface ChatRecordRefRow {
 export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
   byKey: Object.freeze({}),
   removedAt: Object.freeze({}),
+  withdrawnAt: Object.freeze({}),
   seq: 0,
   viewerGeneration: 0,
 });
@@ -133,6 +136,7 @@ export function chatRecordRefsFromSnapshot(
   const next: ChatRecordRefs = {
     byKey,
     removedAt,
+    withdrawnAt: EMPTY_CHAT_RECORD_REFS.withdrawnAt,
     seq: held.seq,
     viewerGeneration: held.viewerGeneration,
   };
@@ -180,6 +184,9 @@ export function chatRecordRefsFromScopedSnapshot(
           Object.entries(held.removedAt).filter(([, at]) => at > issuedAtSeq),
         )
       : held.removedAt,
+    withdrawnAt: options.replaceAuthority
+      ? EMPTY_CHAT_RECORD_REFS.withdrawnAt
+      : withoutWithdrawnRefs(held.withdrawnAt, Object.keys(byKey)),
     seq: received ? seq : held.seq,
     viewerGeneration: held.viewerGeneration,
   };
@@ -196,9 +203,28 @@ export function scopedSnapshotMayObserveRef(
   const current = Object.hasOwn(held.byKey, key) ? held.byKey[key] : null;
   return (
     (current?.deltaSeq ?? 0) <= issuedAtSeq &&
+    (!Object.hasOwn(held.withdrawnAt, key) ||
+      held.withdrawnAt[key] <= issuedAtSeq) &&
     (!Object.hasOwn(held.removedAt, row.chatId) ||
       held.removedAt[row.chatId] <= issuedAtSeq)
   );
+}
+
+function withoutWithdrawnRefs(
+  held: ChatRecordRefs["withdrawnAt"],
+  restored: Iterable<string>,
+): ChatRecordRefs["withdrawnAt"] {
+  if (held === EMPTY_CHAT_RECORD_REFS.withdrawnAt) return held;
+  let next: Record<string, number> | null = null;
+  for (const key of restored) {
+    if (!Object.hasOwn(held, key)) continue;
+    next ??= { ...held };
+    delete next[key];
+  }
+  if (next === null) return held;
+  return Object.keys(next).length === 0
+    ? EMPTY_CHAT_RECORD_REFS.withdrawnAt
+    : next;
 }
 
 /** A stream upsert's own row, stated at the stream's negotiated minor. */
@@ -213,10 +239,10 @@ export function applyChatRecordRefUpsert(
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
   return {
+    ...held,
     byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq, null) },
-    removedAt: held.removedAt,
+    withdrawnAt: withoutWithdrawnRefs(held.withdrawnAt, [key]),
     seq,
-    viewerGeneration: held.viewerGeneration,
   };
 }
 
@@ -240,6 +266,7 @@ export function applyChatRecordRefPointReads(
   reads: Iterable<ChatRecordRefPointRead>,
 ): ChatRecordRefs {
   let byKey: Record<string, ChatRecordRef> | null = null;
+  const restored: string[] = [];
   let seq = held.seq;
   for (const { row, readById } of reads) {
     const key = chatRecordKey(row.ownerUserId, row.chatId);
@@ -259,14 +286,15 @@ export function applyChatRecordRefPointReads(
     }
     byKey ??= { ...held.byKey };
     byKey[key] = ref;
+    restored.push(key);
     seq += 1;
   }
   if (byKey === null) return held;
   return {
+    ...held,
     byKey,
-    removedAt: held.removedAt,
+    withdrawnAt: withoutWithdrawnRefs(held.withdrawnAt, restored),
     seq,
-    viewerGeneration: held.viewerGeneration,
   };
 }
 
@@ -284,10 +312,8 @@ export function withoutChatRecordRefPointReads(
   );
   if (kept.length === Object.keys(held.byKey).length) return held;
   return {
+    ...held,
     byKey: Object.fromEntries(kept),
-    removedAt: held.removedAt,
-    seq: held.seq,
-    viewerGeneration: held.viewerGeneration,
   };
 }
 
@@ -302,6 +328,7 @@ export function chatRecordRefsForNewViewer(
   return {
     byKey: {},
     removedAt: {},
+    withdrawnAt: EMPTY_CHAT_RECORD_REFS.withdrawnAt,
     seq: held.seq + 1,
     viewerGeneration: held.viewerGeneration + 1,
   };
@@ -318,15 +345,19 @@ export function applyChatRecordRefRemoval(
     if (ref.chatId !== chatId) byKey[key] = ref;
   }
   return {
+    ...held,
     byKey,
     removedAt: { ...held.removedAt, [chatId]: seq },
     seq,
-    viewerGeneration: held.viewerGeneration,
   };
 }
 
 function sameRefs(a: ChatRecordRefs, b: ChatRecordRefs): boolean {
-  if (a.seq !== b.seq || a.viewerGeneration !== b.viewerGeneration) {
+  if (
+    a.seq !== b.seq ||
+    a.viewerGeneration !== b.viewerGeneration ||
+    a.withdrawnAt !== b.withdrawnAt
+  ) {
     return false;
   }
   const aKeys = Object.keys(a.byKey);

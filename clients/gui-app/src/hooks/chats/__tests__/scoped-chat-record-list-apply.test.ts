@@ -277,6 +277,103 @@ describe("a stream removal and a replaced epoch", () => {
   });
 });
 
+describe("an epoch replacement requested before a stream frame", () => {
+  async function listEpoch1(): Promise<void> {
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-1", 1),
+      ),
+    );
+  }
+
+  it.each([
+    { planes: "both planes", viaStream: true },
+    { planes: "the record table only", viaStream: false },
+  ])(
+    "is declined after a real removal through $planes, keeps the retraction, and a fresh cut of the new epoch applies",
+    async ({ viaStream }) => {
+      await listEpoch1();
+      const facts = dispatchFactsOf(rig.store);
+      const frame = {
+        kind: "remove",
+        epicId: "epic-scoped-apply",
+        chatId: "b",
+        reason: "deleted",
+      } as const;
+      if (viaStream) applyStreamFrame(rig.store, frame);
+      else rig.store.getState().applyChatRecordDelta(frame);
+
+      const stale = scopedSnapshot(
+        rig.store,
+        facts,
+        [lookupRow("a", {}), lookupRow("b", { revision: 9, title: "stale" })],
+        unarchivedStamp("epoch-2", 1),
+      );
+      expect(await applyScoped(rig.store, stale)).toBe(false);
+      expect(rig.store.getState().chatRetractions.b).toBe("deleted");
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+      expect(rig.store.getState().scopedChatListStamp).toBeNull();
+
+      const fresh = listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", { revision: 10, title: "fresh" })],
+        unarchivedStamp("epoch-2", 1),
+      );
+      expect(await applyScoped(rig.store, fresh)).toBe(true);
+      expect(rig.store.getState().scopedChatListStamp).toEqual(fresh.stamp);
+      expect(rig.store.getState().chatRetractions.b).toBeUndefined();
+      expect(rig.store.getState().chats.byId.b.title).toBe("fresh");
+    },
+  );
+
+  it.each([
+    { planes: "both planes", viaStream: true },
+    { planes: "the record table only", viaStream: false },
+  ])(
+    "is declined after a real upsert through $planes, keeps the pushed row, and a fresh cut of the new epoch applies",
+    async ({ viaStream }) => {
+      await listEpoch1();
+      const facts = dispatchFactsOf(rig.store);
+      const pushed = lookupRow("c", { revision: 3, title: "pushed" });
+      const frame = {
+        kind: "upsert",
+        epicId: "epic-scoped-apply",
+        record: pushed,
+      } as const;
+      if (viaStream) applyStreamFrame(rig.store, frame);
+      else rig.store.getState().applyChatRecordDelta(frame);
+
+      const stale = scopedSnapshot(
+        rig.store,
+        facts,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-2", 1),
+      );
+      expect(await applyScoped(rig.store, stale)).toBe(false);
+      expect(rig.store.getState().chats.byId.c.title).toBe("pushed");
+      expect(
+        Object.hasOwn(
+          rig.store.getState().chatRecordRefs.byKey,
+          chatRecordKey(LOOKUP_VIEWER, "c"),
+        ),
+      ).toBe(viaStream);
+      expect(rig.store.getState().scopedChatListStamp).toBeNull();
+
+      const fresh = listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", {}), pushed],
+        unarchivedStamp("epoch-2", 1),
+      );
+      expect(await applyScoped(rig.store, fresh)).toBe(true);
+      expect(rig.store.getState().scopedChatListStamp).toEqual(fresh.stamp);
+      expect(rig.store.getState().chats.byId.c.title).toBe("pushed");
+    },
+  );
+});
+
 describe("a delta that lands while a scoped list is in flight", () => {
   it("is not overwritten by the older row the list carries, and the list's stamp is not held", async () => {
     await applyScoped(

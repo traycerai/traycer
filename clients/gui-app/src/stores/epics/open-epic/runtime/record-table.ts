@@ -463,6 +463,8 @@ export interface RecordTable<TRow, TSlice> {
    * accepted row write advances it.
    */
   ingestSeq(): number;
+  /** Fences an in-flight scoped cut on a write that may leave no retained row. */
+  advanceIngestFence(): void;
   /**
    * How many snapshot applies have ended up holding a row set the answer did
    * not describe - monotonic, per session. See the module doc's "Declining a
@@ -527,6 +529,11 @@ export interface RecordTable<TRow, TSlice> {
   ): RecordTablePublication<TSlice> | null;
   /** A single authoritative list row, retaining snapshot supersession rules. */
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
+  /** Applies one admitted refresh batch and derives the slice once. */
+  applyScopedRefresh(
+    rows: readonly TRow[],
+    withdrawals: readonly string[],
+  ): RecordTablePublication<TSlice> | null;
   /** Remove a retained identity without announcing an id-wide retraction. */
   removeRow(rowKey: string): RecordTablePublication<TSlice> | null;
   applyRemoval(
@@ -682,6 +689,29 @@ export function createRecordTable<TRow, TSlice>(
     recencyRevision.delete(key);
   }
 
+  function withdrawRow(key: string): void {
+    if (!rows.has(key)) return;
+    dropRow(key);
+    // The ID read postdates any snapshot dispatched before this write.
+    // Retain only the exact key's fence, with no terminal retraction.
+    const size = retainedValueSize(key);
+    rowSizes.set(key, size);
+    rawBytes += size.rawBytes;
+    estimatedHeapBytes += size.estimatedHeapBytes + 64;
+    rowSeq.set(key, ++ingestSeq);
+  }
+
+  function ingestPointRead(row: TRow): boolean {
+    if (retractions.has(plane.retractionIdOf(row))) return false;
+    hooks.onRowServed(row);
+    const key = plane.rowKey(row);
+    const held = rows.get(key);
+    if (held === undefined || plane.supersedesOnSnapshot(row, held)) {
+      setRow(key, plane.landedRow(row, held, "snapshot"));
+    }
+    return true;
+  }
+
   /** The newest revision anything has told this table about `key`'s recency. */
   function heldRecencyRevision(
     key: string,
@@ -745,7 +775,7 @@ export function createRecordTable<TRow, TSlice>(
   ): RecordTablePublication<TSlice> | null {
     const replaced = scope?.kind === "replace";
     if (replaced) {
-      for (const key of rows.keys()) dropRow(key);
+      for (const key of rowSeq.keys()) dropRow(key);
       forgetRetractions();
       // Even an empty replacement must fence reads dispatched under the
       // previous authority.
@@ -768,31 +798,17 @@ export function createRecordTable<TRow, TSlice>(
     for (const [key, row] of admitted) {
       hooks.onRowServed(row);
       const held = rows.get(key);
-      if (held !== undefined) {
-        // THE FENCE AGAIN, on the carried half - see rule 1. An answer cannot
-        // know about a write that landed after it was issued, and that is
-        // true of a row it CARRIES A STALE COPY OF exactly as it is of one it
-        // omits. Ahead of the revision guard, not instead of it: the guard
-        // still decides between two versions this answer could have seen.
-        //
-        // Load-bearing because rule 2 is waivable and rule 1 is not. A plane
-        // that narrows `supersedesOnSnapshot` - both of ours do - was left
-        // with NO protection at all against a slow answer overwriting a
-        // newer push: an upsert seeding `docResident: null` at revision 6,
-        // then a list answer issued before it landing at revision 5, rolled
-        // the row back with nothing owed to restore it until the next poll.
-        //
-        // "Until the next poll" is what `snapshotIncompleteSeq` keeps true
-        // now that a poll can answer `unchanged`: the skip stands, and the
-        // caller declines this answer's stamp so the next poll is a snapshot.
-        if ((rowSeq.get(key) ?? 0) > fence) {
-          fenceHeldBack = true;
-          continue;
-        }
-        if (!plane.supersedesOnSnapshot(row, held)) {
-          scope?.onObserved(row, held);
-          continue;
-        }
+      // A carried row has the same dispatch fence as an omission, including
+      // a row since withdrawn by a point read. Check it before letting the
+      // revision guard compare versions the answer could have observed.
+      // A skip makes the answer ineligible for a reusable stamp.
+      if ((rowSeq.get(key) ?? 0) > fence) {
+        fenceHeldBack = true;
+        continue;
+      }
+      if (held !== undefined && !plane.supersedesOnSnapshot(row, held)) {
+        scope?.onObserved(row, held);
+        continue;
       }
       scope?.onObserved(row, row);
       setRow(key, plane.landedRow(row, held, "snapshot"));
@@ -831,6 +847,9 @@ export function createRecordTable<TRow, TSlice>(
       }
     },
     ingestSeq: () => ingestSeq,
+    advanceIngestFence: () => {
+      ingestSeq += 1;
+    },
     snapshotIncompleteSeq: () => snapshotIncompleteSeq,
     deltaIncompleteSeq: () => deltaIncompleteSeq,
     isRetracted: (retractionId) => retractions.has(retractionId),
@@ -904,14 +923,11 @@ export function createRecordTable<TRow, TSlice>(
       hooks.onUpsertAdmitted(row);
       return recompute(false);
     },
-    applyPointRead(row) {
-      if (retractions.has(plane.retractionIdOf(row))) return null;
-      hooks.onRowServed(row);
-      const key = plane.rowKey(row);
-      const held = rows.get(key);
-      if (held === undefined || plane.supersedesOnSnapshot(row, held)) {
-        setRow(key, plane.landedRow(row, held, "snapshot"));
-      }
+    applyPointRead: (row) => (ingestPointRead(row) ? recompute(false) : null),
+
+    applyScopedRefresh(served, withdrawals) {
+      for (const row of served) ingestPointRead(row);
+      for (const key of withdrawals) withdrawRow(key);
       return recompute(false);
     },
     removeRow(rowKey) {

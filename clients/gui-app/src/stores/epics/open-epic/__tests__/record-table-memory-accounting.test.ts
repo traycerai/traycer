@@ -143,3 +143,54 @@ describe("record table retained-row accounting", () => {
     expect(table.retainedRowSize()).toEqual(baseline);
   });
 });
+
+describe("a scoped refresh settled in one call", () => {
+  it("derives the published slice once for a row outcome and an absent outcome together", () => {
+    const viewer = "owner-accounting";
+    let derivations = 0;
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      onBeforePublish: () => {
+        derivations += 1;
+      },
+      now: () => 0,
+    });
+    const first = chatRecord({ chatId: "chat-1" });
+    const second = chatRecord({ chatId: "chat-2" });
+    const request = (
+      records: readonly ChatRecordSummaryV17[],
+      answerSequence: number,
+    ) => ({
+      records,
+      answerSequence,
+      issuedAtSeq: table.ingestSeq(),
+      answeredForViewer: viewer,
+      replaceAuthority: false,
+    });
+    table.applyScopedRecords(request([first, second], 1));
+    const omitted = table.applyScopedRecords(request([], 2));
+    const targets = omitted?.receipt.omitted ?? [];
+    const targetOf = (chatId: string) =>
+      targets.filter((target) => target.chatId === chatId);
+    expect(targets).toHaveLength(2);
+    const before = derivations;
+
+    const settled = table.settleScopedRefresh(
+      [
+        {
+          kind: "row",
+          target: targetOf("chat-1")[0],
+          row: { ...first, revision: 2, title: "Refreshed" },
+        },
+        { kind: "absent", target: targetOf("chat-2")[0] },
+      ],
+      viewer,
+      table.ingestSeq(),
+    );
+
+    expect([...settled.accepted].sort()).toEqual(["chat-1", "chat-2"]);
+    expect(derivations - before).toBe(1);
+    expect(table.current().byId["chat-1"].title).toBe("Refreshed");
+    expect(table.current().byId["chat-2"]).toBeUndefined();
+  });
+});

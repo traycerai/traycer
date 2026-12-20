@@ -3,15 +3,18 @@
  * row stays while its one read by id is out, and the read's outcome decides
  * it. The list's own apply rules are `scoped-chat-record-list-apply.test.ts`.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  attachChatLookupTransport,
   chatLookupVerdict,
   ensureChatsHeld,
+  type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import {
   allAbsent,
+  createLookupHost,
   LOOKUP_VIEWER,
   lookupFailure,
   lookupRow,
@@ -36,6 +39,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   rig.dispose();
 });
 
@@ -330,6 +334,211 @@ describe("coalescing", () => {
       }
     },
   );
+});
+
+describe("the lists and senders around a refresh", () => {
+  it.each<{
+    readonly name: string;
+    readonly reply: LookupReply;
+    readonly verdict: ChatLookupVerdict;
+  }>([
+    { name: "absent", reply: allAbsent(["b"]), verdict: "gone" },
+    {
+      name: "notChat",
+      reply: { kind: "rows", chats: [], absent: [], notChat: ["b"] },
+      verdict: "notChat",
+    },
+  ])(
+    "keeps a row withdrawn by a $name answer withdrawn when a same-epoch list requested before the answer arrives after it, and a fresh list restores it",
+    async ({ reply, verdict }) => {
+      const release = gated();
+      await applyScoped(
+        rig.store,
+        listUnarchived(
+          rig.store,
+          [lookupRow("a", {}), lookupRow("b", {})],
+          unarchivedStamp("epoch-1", 1),
+        ),
+      );
+      await applyScoped(
+        rig.store,
+        listUnarchived(
+          rig.store,
+          [lookupRow("a", {})],
+          unarchivedStamp("epoch-1", 2),
+        ),
+      );
+      await expect.poll(() => release.length).toBe(1);
+      const facts = dispatchFactsOf(rig.store);
+      release[0](reply);
+      await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe(verdict);
+
+      await applyScoped(
+        rig.store,
+        scopedSnapshot(
+          rig.store,
+          facts,
+          [lookupRow("a", {}), lookupRow("b", {})],
+          unarchivedStamp("epoch-1", 2),
+        ),
+      );
+
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+      expect(
+        rig.store.getState().chatRecordRefs.byKey[
+          chatRecordKey(LOOKUP_VIEWER, "b")
+        ],
+      ).toBeUndefined();
+      expect(chatLookupVerdict(rig.store, "b")).toBe(verdict);
+
+      await applyScoped(
+        rig.store,
+        listUnarchived(
+          rig.store,
+          [lookupRow("a", {}), lookupRow("b", { revision: 5, title: "back" })],
+          unarchivedStamp("epoch-1", 3),
+        ),
+      );
+      expect(rig.store.getState().chats.byId.b.title).toBe("back");
+      expect(rig.store.getState().absentIds.has("b")).toBe(false);
+    },
+  );
+
+  it("reads a previously listed foreign-only row that a list drops, and withdraws its exact ref on an absent answer", async () => {
+    rig.host.answer = allAbsent;
+    const foreignKey = chatRecordKey("user-b", "b");
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [
+          lookupRow("a", {}),
+          lookupRow("b", {
+            origin: "foreign",
+            ownerUserId: "user-b",
+            originHostId: "host-2",
+          }),
+        ],
+        null,
+      ),
+    );
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(rig.store.getState().chatRecordRefs.byKey[foreignKey]).toBeDefined();
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+
+    await expect.poll(() => rig.host.requests).toEqual([["b"]]);
+    await expect
+      .poll(() => rig.store.getState().chatRecordRefs.byKey[foreignKey])
+      .toBeUndefined();
+  });
+
+  it("reads again on the next valid omission list after a transient failure ends, with a bounded number of attempts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rig.host.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+    await omitB();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const attempts = rig.host.requests.length;
+    expect(attempts).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rig.host.requests.length).toBe(attempts);
+    expect(rig.store.getState().chats.byId.b).toBeDefined();
+
+    rig.host.answer = allAbsent;
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(rig.host.requests.length).toBe(attempts + 1);
+    expect(chatLookupVerdict(rig.store, "b")).toBe("gone");
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+  });
+
+  it("settles an absent answer exactly once when the last sender detaches as the row leaves the projection", async () => {
+    rig.host.answer = allAbsent;
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {}), lookupRow("b", {})], null),
+    );
+    expect(Object.hasOwn(rig.store.getState().chats.byId, "b")).toBe(true);
+    let detached = false;
+    const unsubscribe = rig.store.subscribe((state) => {
+      if (detached || Object.hasOwn(state.chats.byId, "b")) return;
+      detached = true;
+      rig.detachReader();
+    });
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe("gone");
+    unsubscribe();
+
+    expect(detached).toBe(true);
+    expect(rig.store.getState().absentIds.has("b")).toBe(true);
+    expect(
+      rig.store.getState().chatRecordRefs.byKey[
+        chatRecordKey(LOOKUP_VIEWER, "b")
+      ],
+    ).toBeUndefined();
+    expect(rig.host.requests).toEqual([["b"]]);
+  });
+
+  it("does not read b again for a fresh omission under the same sender after a lasting refusal", async () => {
+    rig.host.answer = () => {
+      throw lookupFailure("FORBIDDEN");
+    };
+    await omitB();
+    await afterRefreshReplied();
+    const answerB = rig.host.answer;
+    rig.host.answer = (ids) =>
+      ids.includes("barrier-2")
+        ? rowsReply(lookupRow("barrier-2", {}))
+        : answerB(ids);
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    ensureChatsHeld(rig.store, ["barrier-2"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+      .toBe("held");
+
+    expect(rig.host.requests.filter((ids) => ids.includes("b"))).toEqual([
+      ["b"],
+    ]);
+    expect(rig.store.getState().chats.byId.b).toBeDefined();
+  });
+
+  it("keeps the row and its absence in agreement when the last sender detaches after the read left, and a later sender settles it", async () => {
+    const release = gated();
+    await omitB();
+    await expect.poll(() => release.length).toBe(1);
+    rig.detachReader();
+    release[0](allAbsent(["b"]));
+
+    const later = createLookupHost(13, LOOKUP_VIEWER);
+    later.answer = allAbsent;
+    const detachLater = attachChatLookupTransport(rig.store, later.transport);
+    try {
+      await expect.poll(() => later.requests).toEqual([["b"]]);
+      await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe("gone");
+      expect(rig.store.getState().chats.byId.b).toBeUndefined();
+      expect(rig.store.getState().absentIds.has("b")).toBe(true);
+    } finally {
+      detachLater();
+      later.queryClient.clear();
+    }
+  });
 });
 
 describe("a stream removal", () => {

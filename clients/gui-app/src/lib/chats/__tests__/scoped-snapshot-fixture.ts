@@ -28,6 +28,8 @@ export interface ScopedRig {
   readonly session: OpenedStoreForTest;
   readonly store: StoreApi<OpenEpicState>;
   readonly host: LookupHost;
+  /** Detaches the rig's reader transport, as the last sender going away does. */
+  readonly detachReader: () => void;
   /** Ends the rig: detaches the reader, closes the session, signs out. */
   readonly dispose: () => void;
 }
@@ -45,6 +47,7 @@ export function openScopedRig(epicId: string): ScopedRig {
     session,
     store: session.store,
     host,
+    detachReader: detach,
     dispose: () => {
       detach();
       session.dispose();
