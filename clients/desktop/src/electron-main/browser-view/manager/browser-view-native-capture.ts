@@ -1,3 +1,8 @@
+import {
+  CONNECTOR_GUEST_REFUSAL,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../../config";
 import type {
   BrowserDialogAnsweredBy,
   NativeCaptureParams,
@@ -31,6 +36,30 @@ import {
  * claim alike; a burst of presses or keys is one gesture.
  */
 const INTERACTION_MIN_INTERVAL_MS = 500;
+
+// Remote viewers see the guest pixels, not the desktop's toast. This is
+// presentation only: the page shares the DOM and can hide the notice.
+// Keep both the lifetime and single-instance check in their own world.
+const REFUSAL_WORLD_ID = 1_012;
+const REFUSAL_INTERVAL_MS = 4_000;
+const REFUSAL_SCRIPT = `(() => {
+  const active = Symbol.for("traycer.connectorRefusal");
+  if (globalThis[active] || !document.documentElement) return;
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({mode:"closed"});
+  host.style.cssText = "all:initial!important;pointer-events:none!important;position:fixed!important;inset:1em 0 auto!important;z-index:2147483647!important;display:flex!important;justify-content:center!important";
+  const message = document.createElement("div");
+  message.setAttribute("role","status");
+  message.style.cssText = "max-width:90%;box-sizing:border-box;padding:.65em 1em;border-radius:.6em;background:#222;color:white;font:500 16px system-ui;text-align:center;pointer-events:none";
+  shadow.append(message);
+  document.documentElement.append(host);
+  message.textContent = ${JSON.stringify(CONNECTOR_GUEST_REFUSAL)};
+  globalThis[active] = true;
+  setTimeout(() => {
+    host.remove();
+    globalThis[active] = false;
+  }, 3500);
+})()`;
 
 export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
 
@@ -125,6 +154,7 @@ export class BrowserViewNativeCapture {
     NavigationState
   >();
   private readonly relays = new WeakMap<BrowserViewEntry, NativeDialogRelay>();
+  private readonly nextRefusalAt = new WeakMap<BrowserViewEntry, number>();
   private readonly dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
   >();
@@ -244,6 +274,30 @@ export class BrowserViewNativeCapture {
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
       newestViewGeneration: () => source.newestViewGeneration(),
     };
+  }
+
+  showConnectorRefusal(entry: BrowserViewEntry): void {
+    if (
+      !this.captures.has(entry) ||
+      this.relays.get(entry)?.hasOpenDialog === true
+    )
+      return;
+    // The previous document can disappear without answering. Pace repeated
+    // popup refusals independently of the renderer's promise.
+    const now = performance.now();
+    if (now < (this.nextRefusalAt.get(entry) ?? 0)) return;
+    this.nextRefusalAt.set(entry, now + REFUSAL_INTERVAL_MS);
+    try {
+      void entry.webContents
+        .executeJavaScriptInIsolatedWorld(
+          REFUSAL_WORLD_ID,
+          [{ code: REFUSAL_SCRIPT }],
+          false,
+        )
+        .catch(() => {});
+    } catch {
+      // A renderer swap can invalidate the target synchronously.
+    }
   }
 
   setDialogOwner(
@@ -435,7 +489,7 @@ export class BrowserViewNativeCapture {
           this.options.dialogInputHeldChanged(entry, held);
         },
       },
-      () => entry.currentUrl,
+      () => guestVisibleUrl(entry.currentUrl, config),
     );
     this.relays.set(entry, relay);
     return relay;

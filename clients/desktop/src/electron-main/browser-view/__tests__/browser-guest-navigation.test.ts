@@ -56,6 +56,7 @@ describe("isAllowedGuestNavigationUrl", () => {
     "javascript:alert(1)",
     "data:text/html,<script>1</script>",
     "traycer://internal/settings",
+    "traycer://connector/return?code=synthetic-test",
     "not a url",
   ])("refuses %s - a page must never pivot itself here", (url) => {
     expect(isAllowedGuestNavigationUrl(url)).toBe(false);
@@ -159,7 +160,8 @@ describe("guestNavigationGuards external routing", () => {
   });
 
   it("routes a gesture-backed will-navigate straight to the OS", () => {
-    const guards = guestNavigationGuards(() => true);
+    const onConnectorRefusal = vi.fn();
+    const guards = guestNavigationGuards(() => true, onConnectorRefusal);
     let prevented = 0;
     guards["will-navigate"](
       { url: "mailto:a@b.example", preventDefault: () => (prevented += 1) },
@@ -169,10 +171,12 @@ describe("guestNavigationGuards external routing", () => {
     expect(securityMock.launchExternalFromGuest).toHaveBeenCalledWith(
       "mailto:a@b.example",
     );
+    expect(onConnectorRefusal).not.toHaveBeenCalled();
   });
 
   it("confirms a gesture-less will-redirect to a safe scheme", () => {
-    const guards = guestNavigationGuards(() => false);
+    const onConnectorRefusal = vi.fn();
+    const guards = guestNavigationGuards(() => false, onConnectorRefusal);
     let prevented = 0;
     guards["will-redirect"](
       { url: "mailto:a@b.example", preventDefault: () => (prevented += 1) },
@@ -183,10 +187,12 @@ describe("guestNavigationGuards external routing", () => {
       "mailto:a@b.example",
     );
     expect(securityMock.launchExternalFromGuest).not.toHaveBeenCalled();
+    expect(onConnectorRefusal).not.toHaveBeenCalled();
   });
 
   it("does NOT route a hidden subframe (will-frame-navigate) externally", () => {
-    const guards = guestNavigationGuards(() => true);
+    const onConnectorRefusal = vi.fn();
+    const guards = guestNavigationGuards(() => true, onConnectorRefusal);
     let prevented = 0;
     guards["will-frame-navigate"]({
       url: "mailto:a@b.example",
@@ -195,5 +201,33 @@ describe("guestNavigationGuards external routing", () => {
     expect(prevented).toBe(1);
     expect(securityMock.launchExternalFromGuest).not.toHaveBeenCalled();
     expect(securityMock.confirmAndLaunchExternalScheme).not.toHaveBeenCalled();
+    expect(onConnectorRefusal).not.toHaveBeenCalled();
+  });
+
+  it("reports a denied main-frame redirect but stays quiet for a hidden subframe", () => {
+    const onConnectorRefusal = vi.fn();
+    const guards = guestNavigationGuards(() => false, onConnectorRefusal);
+    const url = "https://authn.dev.traycer.ai/api/connector-returns/launch";
+    let mainPrevented = 0;
+    guards["will-redirect"](
+      {
+        url,
+        isMainFrame: true,
+        preventDefault: () => (mainPrevented += 1),
+      },
+      url,
+    );
+    expect(mainPrevented).toBe(1);
+    expect(onConnectorRefusal).toHaveBeenCalledOnce();
+
+    onConnectorRefusal.mockClear();
+    let framePrevented = 0;
+    guards["will-frame-navigate"]({
+      url,
+      isMainFrame: false,
+      preventDefault: () => (framePrevented += 1),
+    });
+    expect(framePrevented).toBe(1);
+    expect(onConnectorRefusal).not.toHaveBeenCalled();
   });
 });

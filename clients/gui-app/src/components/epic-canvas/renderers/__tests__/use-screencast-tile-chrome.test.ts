@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { SyntheticEvent } from "react";
 import type { BrowserNavState } from "@traycer/protocol/host/browser/contracts";
 import {
@@ -12,6 +13,9 @@ const URL_A = "https://example.com/a";
 const URL_B = "https://example.com/b";
 const DRAFT_URL = "https://draft.example/path";
 const SUBMITTED_URL = "https://submitted.example/";
+const toastNotice = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+vi.mock("sonner", () => ({ toast: toastNotice }));
 
 interface ChromeHookProps {
   readonly navState: BrowserNavState;
@@ -89,6 +93,7 @@ function submitEvent(): SyntheticEvent<HTMLFormElement, SubmitEvent> {
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
 });
 
 describe("useScreencastTileChrome", () => {
@@ -215,6 +220,44 @@ describe("useScreencastTileChrome", () => {
     });
     expect(result.current.controller.addressValue).toBe(URL_B);
   });
+
+  it.each(["typed", "pasted"] as const)(
+    "refuses a private callback URL from the remote address bar before dispatch when %s",
+    (source) => {
+      const { result, onNavigateUrl, onReload, focusPage } = renderChrome(
+        idleNav(URL_A),
+        INITIAL_URL,
+      );
+      const url =
+        "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test";
+
+      let accepted = true;
+      act(() => {
+        if (source === "typed") {
+          result.current.onAddressFocusChange(true);
+          result.current.controller.onAddressChange(url);
+        } else {
+          accepted = result.current.navigateToUrl(url);
+        }
+      });
+
+      if (source === "typed") {
+        expect(result.current.controller.addressValue).toBe(url);
+        act(() => {
+          result.current.controller.onNavigate(submitEvent());
+        });
+      } else {
+        expect(accepted).toBe(false);
+      }
+
+      expect(onNavigateUrl).not.toHaveBeenCalled();
+      expect(onReload).not.toHaveBeenCalled();
+      expect(focusPage).not.toHaveBeenCalled();
+      expect(result.current.controller.addressValue).toBe(URL_A);
+      expect(toastNotice).toHaveBeenCalledOnce();
+      expect(toastNotice).toHaveBeenCalledWith(CONNECTOR_GUEST_REFUSAL);
+    },
+  );
 
   it("exposes nav-only chrome capabilities", () => {
     const { result } = renderChrome(idleNav(URL_A), INITIAL_URL);

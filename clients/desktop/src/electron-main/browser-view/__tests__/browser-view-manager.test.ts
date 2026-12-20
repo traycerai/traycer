@@ -1806,6 +1806,91 @@ async function openRemoteOwnedDialog(harness: Harness) {
 }
 
 describe("BrowserViewManager native tab lifecycle", () => {
+  it("reports private popup returns locally and paces the active capture notice", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_TILE_KEY,
+      "https://example.com/",
+    );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a popup handler");
+    const execute = vi.fn(() => new Promise<unknown>(() => undefined));
+    Object.assign(view, { executeJavaScriptInIsolatedWorld: execute });
+    const denied = {
+      url: "https://authn.traycer.ai/api/connector-returns/launch?state=synthetic-value",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
+
+    expect(handler(denied)).toEqual({ action: "deny" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(harness.nativeTabStatuses.at(-1)?.reason).toBe(
+      "Return to the app and try again.",
+    );
+
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    let now = 1_000;
+    const restoreMonotonic = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => now);
+    let managerDisposed = false;
+    try {
+      handler(denied);
+      now = 4_999;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(1);
+      now = 5_000;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenNthCalledWith(
+        1,
+        1_012,
+        [
+          {
+            code: expect.stringContaining(
+              'message.setAttribute("role","status")',
+            ),
+          },
+        ],
+        false,
+      );
+      expect(JSON.stringify(execute.mock.calls)).not.toContain(
+        "synthetic-value",
+      );
+
+      view.emit(
+        "-run-dialog",
+        { dialogType: "alert", messageText: "Synthetic dialog" },
+        () => undefined,
+      );
+      now = 9_000;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+
+      source.stop();
+      harness.manager.dispose();
+      managerDisposed = true;
+      handler(denied);
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      source.stop();
+      if (!managerDisposed) harness.manager.dispose();
+      restoreMonotonic.mockRestore();
+    }
+  });
+
   describe("a person's press on the guest as an interaction", () => {
     function emitMouse(
       view: FakeWebContents,
