@@ -340,11 +340,13 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
  * - `archived`: as `tree`, with the billing question archived;
  * - `mine`: as `tree`, with the rollback steps started by a teammate, so My
  *   threads hides it;
- * - `deep`: as `tree`, with a chain of seven older threads started one from
- *   the next under who signs off, "Sign-off follow-up at depth 4" to "… 10".
+ * - `deep`: as `tree`, with a chain of older threads started one from the
+ *   next under who signs off, "Sign-off follow-up at depth 4" down to
+ *   `&depth=<n>` (10 when absent).
  */
 const NESTED = PARAMS.get("nested");
 const NESTED_BOT_ID = "bot-nested";
+const DEEPEST = Number(PARAMS.get("depth") ?? "10");
 
 interface NestedThread {
   readonly id: string;
@@ -355,7 +357,7 @@ interface NestedThread {
 
 const DEEP_THREADS: ReadonlyArray<NestedThread> =
   NESTED === "deep"
-    ? Array.from({ length: 7 }, (_, index) => ({
+    ? Array.from({ length: Math.max(0, DEEPEST - 3) }, (_, index) => ({
         id: `thread-depth-${String(index + 4)}`,
         title: `Sign-off follow-up at depth ${String(index + 4)}`,
         from:

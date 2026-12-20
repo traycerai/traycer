@@ -125,7 +125,6 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotTab } from "./task-panel-open";
 import {
-  flatThreadRows,
   threadDisplayRows,
   type ThreadDisplayRow,
   type ThreadLine,
@@ -332,8 +331,10 @@ function TaskBotsList(
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
   });
-  // The phone's drawer lists every thread directly under its bot.
-  const levels = useTaskPanelDrawerClose() !== null ? 1 : DESKTOP_THREAD_LEVELS;
+  const levels =
+    useTaskPanelDrawerClose() === null
+      ? DESKTOP_THREAD_LEVELS
+      : DRAWER_THREAD_LEVELS;
   const live = liveBotSection({
     epicId,
     tabId,
@@ -375,8 +376,7 @@ function TaskBotsList(
     () =>
       teammateBots.map((bot): BotRowBlock => {
         const shown = threadFilter === "all" ? bot.threads : [];
-        const threads =
-          levels > 1 ? teammateThreadRows(shown) : flatThreadRows(shown);
+        const threads = teammateThreadRows(shown);
         const inTree = threads.some((row) => row.depth > 1);
         return {
           rank: {
@@ -721,11 +721,9 @@ function pushArchivedThreads(
 /**
  * The task's bots, each with its threads under it: those the person started
  * under My threads, every one under All threads. Every bot is listed either
- * way, since its row is where a thread is started. With more than one of
- * `levels`, a thread is drawn under the thread it was started from while that
- * one is listed too (`threadDisplayRows`), indented at most `levels - 1`
- * levels; with one, every thread is directly under its bot, newest started
- * first.
+ * way, since its row is where a thread is started. A thread is drawn under the
+ * thread it was started from while that one is listed too
+ * (`threadDisplayRows`), indented at most `levels - 1` levels.
  */
 function liveBotSection(
   input: RowPlace & {
@@ -763,8 +761,7 @@ function liveBotSection(
         const shown = threads.map((thread) =>
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
-        const displayRows =
-          levels > 1 ? threadDisplayRows(threads) : flatThreadRows(threads);
+        const displayRows = threadDisplayRows(threads);
         const inTree = displayRows.some((row) => row.depth > 1);
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         rows.push({
@@ -856,6 +853,12 @@ function liveBotSection(
  * title keeps its room in a narrow column.
  */
 const DESKTOP_THREAD_LEVELS = 4;
+
+/**
+ * The same for the phone's drawer, whose column is narrower: a thread at level
+ * 3 or deeper keeps about 120px of title at 320px wide.
+ */
+const DRAWER_THREAD_LEVELS = 2;
 
 /**
  * `row` as a list drawing `levels` levels draws it. A deeper thread stays in

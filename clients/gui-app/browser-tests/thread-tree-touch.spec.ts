@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { hitAreaOf } from "./support/hit-area.ts";
 
 test.use({
   viewport: { width: 800, height: 900 },
@@ -154,26 +155,102 @@ test("coarse pointer thread rails meet each elbow across 44px rows", async ({
   }
 });
 
-test("coarse pointer keeps the flat bot's elbow classes unchanged", async ({
-  page,
-}) => {
-  await page.goto(`${fixture("task-panel-bot-row")}?nested=flat&col=384`);
-  await page.waitForFunction("window.__botRowProbe?.ready === true");
-  await expect(
-    page.getByText("Invoice email wording", { exact: true }),
-  ).toBeVisible();
-  await nextFrames(page, 3);
-  const nestedTouchClass = "pointer-coarse:before:-top-6";
-  const rows = page.getByTestId("task-panel-thread-row");
-  await expect(rows).toHaveCount(5);
-  for (const row of await rows.all()) {
-    const classes = await row.evaluate((button) => {
-      let elbow = button.parentElement;
-      while (elbow !== null && !elbow.classList.contains("before:-start-3"))
-        elbow = elbow.parentElement;
-      if (elbow === null) throw new Error("thread row has no elbow");
-      return [...elbow.classList];
+test.describe("phone drawer at the level-two indent cap", () => {
+  test.use({
+    viewport: { width: 320, height: 568 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("keeps the capped rows and their touch controls inside the drawer", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?nested=deep&depth=4&drawer=1&col=262.4`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await expect(
+      page.getByText("Sign-off follow-up at depth 4", { exact: true }),
+    ).toBeVisible();
+    await nextFrames(page, 3);
+
+    const column = page.getByTestId("panel-column");
+    const columnBox = await column.boundingBox();
+    if (columnBox === null) throw new Error("drawer thread column has no box");
+    const rows = page.getByTestId("task-panel-thread-row");
+    const rowIds = await rows.evaluateAll((buttons) =>
+      buttons.map((button) => button.getAttribute("data-sidebar-node-id")),
+    );
+    expect(rowIds).toContain("thread-signoff");
+    expect(rowIds).toContain("thread-depth-4");
+
+    for (const row of await rows.all()) {
+      const box = await row.boundingBox();
+      if (box === null) throw new Error("drawer thread row has no box");
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(columnBox.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        columnBox.x + columnBox.width + 0.5,
+      );
+    }
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+
+    const rowStart = async (id: string): Promise<number> => {
+      const row = page.locator(
+        `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${id}"]`,
+      );
+      return row.evaluate((button) => {
+        let elbow = button.parentElement;
+        while (elbow !== null && !elbow.classList.contains("before:-start-3"))
+          elbow = elbow.parentElement;
+        if (elbow === null) throw new Error("thread row has no elbow");
+        return elbow.getBoundingClientRect().left;
+      });
+    };
+    expect(
+      Math.abs(
+        (await rowStart("thread-signoff")) - (await rowStart("thread-depth-4")),
+      ),
+    ).toBeLessThanOrEqual(0.5);
+
+    const depthFour = page.locator(
+      '[data-testid="task-panel-thread-row"][data-sidebar-node-id="thread-depth-4"]',
+    );
+    const title = depthFour.locator("span.truncate").first();
+    const titleBox = await title.boundingBox();
+    if (titleBox === null) throw new Error("depth-four title has no box");
+    expect(titleBox.width).toBeGreaterThanOrEqual(120);
+    await expect(depthFour).toHaveClass(/\bpe-10\b/u);
+
+    const more = page.getByTestId("epic-sidebar-more-thread-depth-4");
+    const menuArea = await hitAreaOf(more);
+    expect(menuArea.width).toBe(36);
+    expect(menuArea.height).toBe(26);
+
+    const box = await depthFour.boundingBox();
+    if (box === null) throw new Error("depth-four row has no box");
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await depthFour.dispatchEvent("pointerdown", {
+      pointerType: "touch",
+      pointerId: 8,
+      isPrimary: true,
+      clientX: point.x,
+      clientY: point.y,
     });
-    expect(classes).not.toContain(nestedTouchClass);
-  }
+    await expect(page.getByRole("menu")).toBeVisible();
+    await depthFour.dispatchEvent("pointerup", {
+      pointerType: "touch",
+      pointerId: 8,
+      isPrimary: true,
+      clientX: point.x,
+      clientY: point.y,
+    });
+  });
 });
