@@ -91,7 +91,7 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
   ArchivedTaskBot,
@@ -269,7 +269,10 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
-  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const whole = useMaybeEpicStore(
+    (state) => state.chatListCoverage === "whole",
+    false,
+  );
   const canEdit = isEditableRole(useEpicPermissionRole()) && whole;
   const sessionHostId = useEpicSessionHostId();
   const live = liveBotSection({
