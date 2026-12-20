@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectorAttemptRecord,
@@ -13,6 +13,7 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
+import { useUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
   connectorKey,
   retireSignedOutConnections,
@@ -105,6 +106,8 @@ class ScopedReturnStore implements ConnectorReturnStore {
     }
   >();
   constructor(private readonly events: string[]) {}
+  /** When set, a restore answers only once this settles. */
+  restoreGate: Promise<void> | null = null;
 
   seed(scope: ConnectorAttemptScope, record: ConnectorAttemptRecord): void {
     this.records.set(record.attemptId, { scope: { ...scope }, record });
@@ -138,8 +141,12 @@ class ScopedReturnStore implements ConnectorReturnStore {
           saved.userId === scope.userId && saved.familyId === scope.familyId,
       )
       .map(({ record }) => structuredClone(record));
-    this.events.push("restore:end");
-    return Promise.resolve(records);
+    const finish = () => {
+      this.events.push("restore:end");
+      return records;
+    };
+    const gate = this.restoreGate;
+    return gate === null ? Promise.resolve(finish()) : gate.then(finish);
   }
 }
 
@@ -262,6 +269,16 @@ function requestsTo(suffix: string) {
   );
 }
 
+/** Whether the proposal card's Connect is registered, as the card reads it. */
+function ConnectProbe() {
+  const connect = useUnifiedConnectorConnect();
+  return (
+    <p data-testid="proposal-connect">
+      {connect === null ? "withdrawn" : "published"}
+    </p>
+  );
+}
+
 function renderMount(
   runner: ConnectorMountRunner,
   client: QueryClient,
@@ -273,7 +290,10 @@ function renderMount(
     <QueryClientProvider client={client}>
       <RunnerHostContext.Provider value={runner.runner}>
         <OwnEnvironmentAuthProvider binding={authRuntime.binding}>
-          <UnifiedConnectorConnectMount />
+          <>
+            <UnifiedConnectorConnectMount />
+            <ConnectProbe />
+          </>
         </OwnEnvironmentAuthProvider>
       </RunnerHostContext.Provider>
     </QueryClientProvider>
@@ -487,6 +507,68 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     expect(events.filter((event) => event === "restore:begin")).toHaveLength(2);
     expect(requestsTo("/status")).toHaveLength(0);
     expect(requestsTo("/redeem")).toHaveLength(0);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("keeps the proposal Connect withdrawn until the initial restoration finishes", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const restoring = Promise.withResolvers<void>();
+    store.restoreGate = restoring.promise;
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() => expect(events).toContain("restore:begin"));
+
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+    restoring.resolve();
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("withdraws the proposal Connect when the sign-in resets and publishes it again after the next restoration", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+    const restoring = Promise.withResolvers<void>();
+    store.restoreGate = restoring.promise;
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    await waitFor(() =>
+      expect(events.filter((event) => event === "restore:begin")).toHaveLength(
+        2,
+      ),
+    );
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+
+    restoring.resolve();
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
     mounted.unmount();
     client.clear();
   });

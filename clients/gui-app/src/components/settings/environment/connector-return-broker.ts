@@ -174,6 +174,14 @@ async function restoredServerName(
 
 // This module lives in one renderer. Only the presentation crosses into React.
 const owners = new Map<string, Connection>();
+
+function activeOwner(key: string): Connection | undefined {
+  const owner = owners.get(key);
+  return owner?.live() && owner.view.state.kind !== "failed"
+    ? owner
+    : undefined;
+}
+
 export async function restoreConnectorReturns(
   app: ConnectorRuntime,
   cloud: EnvironmentCloud,
@@ -208,7 +216,7 @@ async function restoreRecord(
     selection.part === "person"
       ? githubPersonKey(environmentId)
       : connectorKey(environmentId, selection.catalogueId, selection.serverId);
-  if (owners.has(key)) return;
+  if (activeOwner(key)) return;
   if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
     await app.store.remove(app.scope, record.attemptId).catch(() => undefined);
     return;
@@ -217,7 +225,7 @@ async function restoreRecord(
     selection.catalogueId === null
       ? await restoredServerName(cloud, record)
       : connectorCatalogueName(selection.catalogueId);
-  if (!name || !app.stillCurrent(cloud) || owners.has(key)) return;
+  if (!name || !app.stillCurrent(cloud) || activeOwner(key)) return;
   const current = () => app.stillCurrent(cloud);
   const owner = new Connection(
     key,
@@ -386,6 +394,7 @@ function requireCustomServer(
   if (
     !current() ||
     !server ||
+    server.updatedAt === undefined ||
     server.updatedAt !== Date.parse(target.updatedAt)
   )
     throw new SetupRefusal("revision_conflict", null);
@@ -1500,8 +1509,8 @@ export async function beginConnector(
           target.kind === "custom" ? null : target.row.catalogueId,
           target.kind === "custom" ? target.serverId : null,
         );
-  const prior = owners.get(key);
-  if (prior?.live() && prior.view.state.kind !== "failed") {
+  const prior = activeOwner(key);
+  if (prior) {
     prior.refresh();
     return;
   }

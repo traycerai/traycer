@@ -670,6 +670,83 @@ describe("MobileLinkLoginDeepLinks", () => {
       );
     });
 
+    it("keeps suppressing a delivered link after the clock moves back, within the original 24 hour bound", async () => {
+      vi.useFakeTimers();
+      const historyMs = 24 * 60 * 60 * 1000;
+      const now = Date.UTC(2026, 0, 1);
+      vi.setSystemTime(now);
+      const url = connectorReturnUrl(0x71);
+      const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
+      await returns.checkRegistration({
+        hasReturnScheme: async () => ({ registered: true }),
+      });
+      const receive = vi.fn();
+      returns.onConnectorReturn(receive);
+      returns.offer(url);
+      const [digest] = connectorHistory.value.split(" ");
+      const firstWrite = connectorHistory.write.mock.results[0];
+      if (firstWrite?.type !== "return") {
+        throw new Error("history write did not start");
+      }
+      await firstWrite.value;
+
+      vi.setSystemTime(now - 60_000);
+      returns.offer(url);
+      expect(receive).toHaveBeenCalledTimes(1);
+
+      // Another delivery prunes the history under the adjusted clock.
+      returns.offer(connectorReturnUrl(0x72));
+      expect(receive).toHaveBeenCalledTimes(2);
+      const lines = connectorHistory.value.split("\n");
+      expect(lines.map((line) => line.split(" ")[0])).toContain(digest);
+      for (const line of lines) {
+        expect(line).toMatch(/^[a-f0-9]{64} \d{1,16}$/);
+        expect(Number(line.split(" ")[1])).toBeLessThanOrEqual(now + historyMs);
+      }
+
+      returns.offer(url);
+      expect(receive).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(now + historyMs + 1);
+      returns.offer(url);
+      expect(receive).toHaveBeenCalledTimes(3);
+      expect(receive).toHaveBeenLastCalledWith(connectorReturnDelivery(0x71));
+    });
+
+    it("persists a far-future delivery deadline clamped to 24 hours when the app is recreated", async () => {
+      vi.useFakeTimers();
+      const historyMs = 24 * 60 * 60 * 1000;
+      const now = Date.UTC(2026, 0, 1);
+      vi.setSystemTime(now);
+      const url = connectorReturnUrl(0x73);
+      const firstReturns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
+      await firstReturns.checkRegistration({
+        hasReturnScheme: async () => ({ registered: true }),
+      });
+      firstReturns.onConnectorReturn(vi.fn());
+      firstReturns.offer(url);
+      const [digest] = connectorHistory.value.split(" ");
+      connectorHistory.value = `${digest} ${now + 30 * historyMs}`;
+
+      const restartedReturns = new MobileConnectorReturns(
+        CONNECTOR_RETURN_CONFIG,
+      );
+      await restartedReturns.checkRegistration({
+        hasReturnScheme: async () => ({ registered: true }),
+      });
+      expect(connectorHistory.value).toBe(`${digest} ${now + historyMs}`);
+      const restartedReceive = vi.fn();
+      restartedReturns.onConnectorReturn(restartedReceive);
+      restartedReturns.offer(url);
+      expect(restartedReceive).not.toHaveBeenCalled();
+
+      vi.setSystemTime(now + historyMs + 1);
+      restartedReturns.offer(url);
+      expect(restartedReceive).toHaveBeenCalledWith(
+        connectorReturnDelivery(0x73),
+      );
+    });
+
     it("stores only digests and deadlines for at most 128 delivered links", async () => {
       vi.useFakeTimers();
       const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);

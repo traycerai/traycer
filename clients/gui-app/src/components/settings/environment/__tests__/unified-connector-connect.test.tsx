@@ -123,6 +123,8 @@ interface HarnessOptions {
   readonly capabilities: unknown;
   readonly startResult: unknown;
   readonly statusResult: unknown;
+  /** What a status answers for one attempt id, ahead of `statusResult`. */
+  readonly statusResults: ReadonlyMap<string, unknown>;
   readonly statusPhaseId: string;
   readonly previewError: {
     readonly statusCode: number;
@@ -163,7 +165,7 @@ interface HarnessOptions {
   readonly customServer: {
     readonly serverId: string;
     readonly url: string;
-    readonly updatedAt: number;
+    readonly updatedAt: number | undefined;
   };
 }
 
@@ -391,7 +393,8 @@ const routeStatus: WireRoute = ({ path }, state) => {
   if (attemptId === undefined) return null;
   return envelope(
     { ...state, attemptId },
-    state.options.statusResult ?? { kind: "waiting" },
+    state.options.statusResults?.get(attemptId) ??
+      state.options.statusResult ?? { kind: "waiting" },
     state.options.statusPhaseId ?? state.phaseId,
   );
 };
@@ -657,6 +660,87 @@ describe("unified connector return broker", () => {
     expect(returnView(key)?.state).toEqual({ kind: "waiting", copied: false });
   });
 
+  describe("two stored attempts for one connector", () => {
+    const SECOND_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
+    const RECEIPT = "E".repeat(43);
+
+    function storeBoth(test: Harness): void {
+      for (const attemptId of [ATTEMPT_ID, SECOND_ATTEMPT_ID]) {
+        test.store.records.set(attemptId, {
+          environmentId: ENVIRONMENT_ID,
+          provider: "slack",
+          attemptId,
+          verifier: "A".repeat(43),
+          selection: {
+            catalogueId: "slack",
+            part: "events",
+            serverId: null,
+            offer: { tools: null, events: "disconnected" },
+            actionSnapshot: { tools: null, install: null },
+          },
+          phaseId: PHASE_ID,
+          expiresAtMs: expiry(),
+          copies: 0,
+        });
+      }
+    }
+
+    function statusAttempts(test: Harness) {
+      return test.requests
+        .filter(({ path }) => path.endsWith("/status"))
+        .map(({ path }) => path.split("/").at(-2));
+    }
+
+    it("restores the later attempt over an earlier one whose return was refused, and delivers its receipt to it", async () => {
+      const test = harness({
+        statusResults: new Map([
+          [
+            ATTEMPT_ID,
+            { kind: "refused", code: "connector_access_denied", reason: null },
+          ],
+        ]),
+        otherAttemptIds: [SECOND_ATTEMPT_ID],
+      });
+      storeBoth(test);
+
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+
+      expect(statusAttempts(test)).toEqual([ATTEMPT_ID, SECOND_ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(returnView(key)?.state.kind).toBe("waiting");
+      expect(
+        deliverConnectorReturn({
+          attemptId: SECOND_ATTEMPT_ID,
+          receipt: RECEIPT,
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(
+          test.requests.filter(({ path }) =>
+            path.endsWith(`/${SECOND_ATTEMPT_ID}/redeem`),
+          ),
+        ).toHaveLength(1),
+      );
+    });
+
+    it("keeps an active earlier attempt as the one owner and never reads the later one", async () => {
+      const test = harness({ otherAttemptIds: [SECOND_ATTEMPT_ID] });
+      storeBoth(test);
+
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+
+      expect(statusAttempts(test)).toEqual([ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([ATTEMPT_ID]);
+      expect(returnView(key)?.state.kind).toBe("waiting");
+      expect(
+        deliverConnectorReturn({
+          attemptId: SECOND_ATTEMPT_ID,
+          receipt: RECEIPT,
+        }),
+      ).toBe(false);
+    });
+  });
+
   it("redeems one matching native receipt once and rejects an unmatched delivery without a request", async () => {
     let releaseRedeem: (() => void) | undefined;
     const redemptionGate = new Promise<void>((resolve) => {
@@ -748,6 +832,47 @@ describe("unified connector return broker", () => {
         },
       },
     });
+  });
+
+  it("refuses a custom server whose fresh read omits its revision, before capabilities or any start", async () => {
+    const serverId = "33333333-3333-4333-8333-333333333333";
+    const test = harness({
+      customServer: {
+        serverId,
+        url: "https://mcp.example.test/mcp",
+        updatedAt: undefined,
+      },
+    });
+    const refused = vi.fn();
+
+    await beginConnector(
+      {
+        ...test.press,
+        name: "Custom MCP",
+        refused,
+        target: {
+          kind: "custom",
+          serverId,
+          updatedAt: "2026-12-19T00:00:00.000Z",
+        },
+      },
+      test.runtime,
+    );
+
+    expect(refused).toHaveBeenCalledWith(
+      "revision_conflict",
+      null,
+      expect.anything(),
+    );
+    expect(returnView(connectorKey(ENVIRONMENT_ID, null, serverId))?.line).toBe(
+      "This connector changed. Refresh Connectors and try again.",
+    );
+    expect(
+      test.requests.filter(({ path }) =>
+        /\/(capabilities|prepare|start)$/u.test(path),
+      ),
+    ).toEqual([]);
+    expect(test.store.records.size).toBe(0);
   });
 
   it("fails closed on an older capability endpoint without starting a legacy connector", async () => {

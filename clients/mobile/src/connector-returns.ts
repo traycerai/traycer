@@ -13,7 +13,7 @@ const MAX_RETURNS = 128;
 const HISTORY_MS = 24 * 60 * 60 * 1000;
 
 function isLive(expiry: number | undefined, now: number): boolean {
-  return expiry !== undefined && expiry > now && expiry <= now + HISTORY_MS;
+  return expiry !== undefined && expiry > now;
 }
 
 function trimOldest<T>(entries: Map<string, T>): void {
@@ -151,24 +151,30 @@ export class MobileConnectorReturns {
 
   private pruneHistory(changed: boolean): void {
     window.clearTimeout(this.cleanup);
-    const previousSize = this.delivered.size;
+    let dirty = changed;
     const now = Date.now();
     let first = Infinity;
     for (const [key, expiry] of this.delivered) {
       if (!isLive(expiry, now)) {
         this.delivered.delete(key);
-      } else {
-        first = Math.min(first, expiry);
+        dirty = true;
+        continue;
       }
+      // A clock rollback must not replay a return or extend its retention.
+      const deadline = Math.min(expiry, now + HISTORY_MS);
+      if (deadline !== expiry) {
+        this.delivered.set(key, deadline);
+        dirty = true;
+      }
+      first = Math.min(first, deadline);
     }
     if (first !== Infinity) {
       this.cleanup = window.setTimeout(
         () => this.pruneHistory(false),
-        Math.max(1, first - Date.now()),
+        Math.max(1, first - now),
       );
     }
-    if (changed || previousSize !== this.delivered.size)
-      void this.saveHistory();
+    if (dirty) void this.saveHistory();
   }
 
   // Keep one write in flight. A burst needs only the newest snapshot after it.

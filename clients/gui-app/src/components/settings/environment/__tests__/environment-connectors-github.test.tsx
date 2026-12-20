@@ -2883,6 +2883,59 @@ describe("the GitHub account picker over the return wire", () => {
     });
   });
 
+  it("disables every choice and shows progress while a choice is pending, keeping the labels and Cancel", async () => {
+    const world = newWorld([]);
+    const held = Promise.withResolvers<void>();
+    const { github, wire } = await mountPicker(world, {
+      attempt: (call, operation) => {
+        if (operation === "redeem")
+          return wireEnvelope(
+            call,
+            githubChooseResult(CANDIDATES, true),
+            WIRE_PHASE_ID,
+          );
+        if (operation === "choose")
+          return held.promise.then(() =>
+            wireEnvelope(call, { kind: "waiting" }, WIRE_PHASE_ID),
+          );
+        return null;
+      },
+    });
+    const heading = await within(github).findByRole("heading", {
+      name: "Choose a GitHub account",
+    });
+    const picker = heading.parentElement;
+    if (!picker) throw new Error("No picker controls.");
+    expect(picker.querySelectorAll(SPINNER)).toHaveLength(0);
+
+    fireEvent.click(
+      within(github).getByRole("button", { name: CANDIDATES[0].accountLogin }),
+    );
+
+    await waitFor(() => expect(chooseCalls(wire)).toHaveLength(1));
+    await waitFor(() =>
+      expect(picker.querySelectorAll(SPINNER)).toHaveLength(1),
+    );
+    for (const name of [
+      CANDIDATES[0].accountLogin,
+      CANDIDATES[1].accountLogin,
+      "Another account",
+    ])
+      expect(within(github).getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        true,
+      );
+    expect(
+      within(github).getByRole("button", { name: "Cancel" }),
+    ).toHaveProperty("disabled", false);
+
+    held.resolve();
+    await waitFor(() =>
+      expect(picker.querySelectorAll(SPINNER)).toHaveLength(0),
+    );
+    expect(chooseCalls(wire)).toHaveLength(1);
+  });
+
   it("shows no Another account button when it is not allowed", async () => {
     const world = newWorld([]);
     const { github } = await mountPicker(world, {

@@ -191,6 +191,23 @@ function WaitingButtons({
   );
 }
 
+function PickerFooter({
+  busy,
+  onCancel,
+}: {
+  readonly busy: boolean;
+  readonly onCancel: () => void;
+}) {
+  return (
+    <>
+      {busy ? <MutedAgentSpinner /> : null}
+      <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+    </>
+  );
+}
+
 function PhaseControls({ view }: { view: ReturnView }) {
   const [typing, setTyping] = useState(false);
   const actions = returnActions(view);
@@ -239,14 +256,7 @@ function PhaseControls({ view }: { view: ReturnView }) {
             {GITHUB_ACCOUNT_COPY.another}
           </Button>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={actions.cancel}
-        >
-          Cancel
-        </Button>
+        <PickerFooter busy={view.busy} onCancel={actions.cancel} />
       </>
     );
   }
@@ -268,14 +278,7 @@ function PhaseControls({ view }: { view: ReturnView }) {
             {site.name}
           </Button>
         ))}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={actions.cancel}
-        >
-          Cancel
-        </Button>
+        <PickerFooter busy={view.busy} onCancel={actions.cancel} />
       </>
     );
   }

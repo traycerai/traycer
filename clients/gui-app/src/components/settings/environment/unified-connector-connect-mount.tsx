@@ -107,6 +107,7 @@ function subscribeConnectorWindow(
   let published: string | undefined;
   let session: string | null | undefined;
   let ready = false;
+  let unregister: (() => void) | null = null;
   let subscription: Disposable | null = null;
   let generation = 0;
   const sync = () => {
@@ -131,6 +132,8 @@ function subscribeConnectorWindow(
     if (session === next) return;
     session = next;
     ready = false;
+    unregister?.();
+    unregister = null;
     subscription?.dispose();
     subscription = null;
     published = undefined;
@@ -166,6 +169,11 @@ function subscribeConnectorWindow(
         });
       });
       sync();
+      if (runtime()) {
+        unregister = registerUnifiedConnectorConnect((input) =>
+          connectUnifiedConnectorService(input),
+        );
+      }
     });
   };
   hydrate();
@@ -175,12 +183,10 @@ function subscribeConnectorWindow(
   const unbind = bindUnifiedConnectorConnectRuntime(() =>
     ready ? runtime() : null,
   );
-  const unregister = registerUnifiedConnectorConnect(
-    connectUnifiedConnectorService,
-  );
+
   return () => {
     disposed = true;
-    unregister();
+    unregister?.();
     unbind();
     window.removeEventListener("focus", refreshConnectorReturns);
     stop();

@@ -3003,3 +3003,64 @@ describe("Settings gate while a connection attempt is active", () => {
     );
   });
 });
+
+describe("Jira site choice while its request is pending", () => {
+  it("shows progress, keeps the labels and leaves Cancel available", async () => {
+    const SPINNER = '[data-testid="muted-agent-spinner"]';
+    const { harness, name } = mountDirectRow("atlassian");
+    const held = Promise.withResolvers<void>();
+    await mountConnectorReturns(harness, {
+      start: (call) =>
+        wireEnvelope(
+          call,
+          {
+            kind: "choose-site",
+            sites: [
+              {
+                cloudId: "cloud-1",
+                name: "Example Jira",
+                url: "https://example.atlassian.net",
+              },
+            ],
+          },
+          WIRE_PHASE_ID,
+        ),
+      attempt: (call, operation) =>
+        operation === "choose"
+          ? held.promise.then(() =>
+              wireEnvelope(call, { kind: "cancelled" }, WIRE_PHASE_ID),
+            )
+          : null,
+    });
+    const chooseRequests = () =>
+      harness.cloudRequests.filter(
+        (request) =>
+          request.method === "POST" &&
+          new URL(request.url).pathname.endsWith("/choose"),
+      );
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await rowFor(name);
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    expect(await within(row).findByText("Choose a Jira site")).toBeTruthy();
+    expect(row.querySelector(SPINNER)).toBeNull();
+
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Example Jira" }),
+    );
+    await waitFor(() => expect(chooseRequests()).toHaveLength(1));
+
+    expect(row.querySelector(SPINNER)).not.toBeNull();
+    expect(
+      within(row).getByRole("button", { name: "Example Jira" }),
+    ).toHaveProperty("disabled", true);
+    expect(within(row).getByRole("button", { name: "Cancel" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    held.resolve();
+    await waitFor(() => expect(row.querySelector(SPINNER)).toBeNull());
+    expect(chooseRequests()).toHaveLength(1);
+  });
+});
