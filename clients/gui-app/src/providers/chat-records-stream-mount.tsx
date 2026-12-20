@@ -223,10 +223,8 @@ export function ChatRecordsStreamMount(): ReactNode {
         openedGeneration !== currentViewerGeneration()
       )
         return;
-      let terminal = false;
       let subscriptionLost = false;
       const isCurrent = (): boolean =>
-        !terminal &&
         currentClient === client &&
         openedGeneration === currentViewerGeneration() &&
         answeredForViewer ===
@@ -259,7 +257,7 @@ export function ChatRecordsStreamMount(): ReactNode {
               return;
             }
             if (status === "closed") {
-              terminal = true;
+              // Local admission denial can restart this same subscription.
               invalidateHostStamps();
               // Deltas are the only frame this stream carries, so a healthy
               // but QUIET session would otherwise never reset the lane and

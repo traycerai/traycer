@@ -39,6 +39,7 @@ import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/clie
 class StubSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler = () => undefined;
   private statusChangeHandler: StatusChangeHandler = () => undefined;
+  private invalidServerFrameHandler: () => void = () => undefined;
   negotiatedSchemaVersion: SchemaVersion | null = null;
 
   readonly close = vi.fn();
@@ -47,6 +48,10 @@ class StubSession implements IStreamSession {
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.serverFrameHandler = handler;
+  }
+
+  onInvalidServerFrame(handler: () => void): void {
+    this.invalidServerFrameHandler = handler;
   }
 
   onStatusChange(handler: StatusChangeHandler): void {
@@ -64,6 +69,11 @@ class StubSession implements IStreamSession {
 
   emitFrame(frame: Parameters<ServerFrameHandler>[0]): void {
     this.serverFrameHandler(frame, null);
+  }
+
+  /** The session reporting an outer envelope that failed validation. */
+  emitInvalidServerFrame(): void {
+    this.invalidServerFrameHandler();
   }
 
   emitStatus(
@@ -329,6 +339,15 @@ describe("ChatRecordsStreamClient", () => {
     });
     expect(h.deltas).toEqual([]);
     expect(h.invalidFrames).toEqual([1, 2]);
+    h.client.close();
+  });
+
+  it("reports a session-level invalid envelope as one invalid frame, with no delta and no status", () => {
+    const h = harness();
+    h.session.emitInvalidServerFrame();
+    expect(h.invalidFrames).toEqual([1]);
+    expect(h.deltas).toEqual([]);
+    expect(h.statuses).toEqual([]);
     h.client.close();
   });
 

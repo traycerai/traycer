@@ -1220,6 +1220,47 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
     }
   });
 
+  it.each([
+    { coverage: "unarchived" as const },
+    { coverage: "whole" as const },
+  ])(
+    "recovers on the same stream after a recoverable team-admission close with $coverage coverage, applying a fresh row before any replacement",
+    async ({ coverage }) => {
+      render(<ChatRecordsStreamMount />);
+      const task =
+        coverage === "unarchived"
+          ? await warmStamped("epic-here", "host-A", 1)
+          : openEpic("epic-here", "host-A");
+      task.store.setState({ chatListCoverage: coverage });
+      const wrappers = streamState.opened.length;
+
+      emitStatus("closed", fatalClose("TEAM_MEMBERSHIP_REQUIRED"), null);
+      expect(task.store.getState().scopedChatListStamp).toBeNull();
+      expect(streamState.opened).toHaveLength(wrappers);
+
+      emitStatus("reconnecting", null, null);
+      emitStatus("open", null, null);
+      emit(
+        {
+          kind: "upsert",
+          epicId: "epic-here",
+          record: record({
+            chatId: "fresh",
+            revision: 1,
+            originHostId: "host-1",
+            title: "after admission",
+          }),
+        },
+        STAMP,
+      );
+
+      expect(task.store.getState().chats.byId.fresh.title).toBe(
+        "after admission",
+      );
+      expect(streamState.opened).toHaveLength(wrappers);
+    },
+  );
+
   it("leaves a whole-coverage task's fence alone", () => {
     render(<ChatRecordsStreamMount />);
     const whole = openEpic("epic-whole", "host-A");

@@ -5050,18 +5050,19 @@ export class RemoteSession<
         return;
       }
       const envelope = message.json;
-      if (envelope !== null && isStreamEnvelope(envelope)) {
-        const delivered = stream.deliverServerFrame(envelope, message.binary);
-        if (delivered) {
-          this.markStreamRestored(message.streamId);
-          // A frame is the only proof the re-open actually worked, so the
-          // escalation resets here rather than at subscribe time - a stream
-          // that fails init repeatedly must keep climbing the backoff. The
-          // stall provenance ends with it: the resolver answered, so a later
-          // silence is a fresh episode that must earn its own verdict.
-          this.streamReopenAttempts.delete(message.streamId);
-          this.stallReopenedStreamIds.delete(message.streamId);
-        }
+      if (envelope === null || !isStreamEnvelope(envelope)) {
+        stream.deliverInvalidServerFrame();
+        return;
+      }
+      if (stream.deliverServerFrame(envelope, message.binary)) {
+        this.markStreamRestored(message.streamId);
+        // A frame is the only proof the re-open actually worked, so the
+        // escalation resets here rather than at subscribe time - a stream
+        // that fails init repeatedly must keep climbing the backoff. The
+        // stall provenance ends with it: the resolver answered, so a later
+        // silence is a fresh episode that must earn its own verdict.
+        this.streamReopenAttempts.delete(message.streamId);
+        this.stallReopenedStreamIds.delete(message.streamId);
       }
     }
   }

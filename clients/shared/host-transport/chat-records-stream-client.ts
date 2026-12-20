@@ -209,12 +209,11 @@ function parseNegotiatedFrame(
  * would mean this object had a silent do-nothing mode that looked identical to
  * a healthy one.
  *
- * ## No resume, by contract
+ * ## Recovery after subscription loss
  *
- * The stream carries deltas only; `epic.listChatRecords` IS the snapshot and
- * the consumer already polls it. So a reconnect means "re-read the list, then
- * apply what arrives", and a delta missed while disconnected converges on the
- * next poll rather than on a replay no host retains a log to serve.
+ * The stream carries deltas only. If the transport cannot continue the same
+ * subscription, the consumer recovers through its `epic.listChatRecords` poll.
+ * This method has no replay cursor.
  */
 export class ChatRecordsStreamClient {
   private readonly session: IStreamSession;
@@ -230,6 +229,7 @@ export class ChatRecordsStreamClient {
     this.session.onServerFrame((envelope) => {
       this.handleServerFrame(envelope);
     });
+    this.session.onInvalidServerFrame?.(() => this.callbacks.onInvalidFrame());
     this.session.onStatusChange((status, reason, _retryCause, continuity) => {
       this.callbacks.onConnectionStatus(status, reason, continuity);
     });
