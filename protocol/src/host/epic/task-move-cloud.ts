@@ -169,6 +169,8 @@ export type TaskMoveRefusalCode = z.infer<typeof taskMoveRefusalCodeSchema>;
  *   task.
  * - `no-synced-copy`: chosen to move from its last synced copy, but its
  *   computer never synced it; turn that computer on, or leave it.
+ * - `on-target-computer`: it already runs on the computer the move would
+ *   bring it to; pick another computer.
  *
  * A plain union, not a discriminated one: a reason this build does not know
  * must read as `unknown`, never fail the whole preview.
@@ -190,6 +192,7 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
           "quarantined",
           "owner-clash",
           "no-synced-copy",
+          "on-target-computer",
         ],
         "unknown",
       ),

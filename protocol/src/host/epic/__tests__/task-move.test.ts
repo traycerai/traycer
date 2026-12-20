@@ -308,6 +308,7 @@ describe("task move cloud routes", () => {
         { chatId: "chat-1", reason: "kept-copy-on-target" },
         { chatId: "chat-2", reason: "no-synced-copy" },
         { chatId: "chat-3", reason: "owner-clash" },
+        { chatId: "chat-4", reason: "on-target-computer" },
       ],
       stayingChats: 0,
       attachmentBytes: 0,
@@ -318,6 +319,7 @@ describe("task move cloud routes", () => {
       { chatId: "chat-1", reason: "unknown" },
       { chatId: "chat-2", reason: "no-synced-copy" },
       { chatId: "chat-3", reason: "owner-clash" },
+      { chatId: "chat-4", reason: "on-target-computer" },
     ]);
   });
 });

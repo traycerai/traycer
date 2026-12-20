@@ -1474,7 +1474,8 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
         type: "string",
         enum: ["moved", "cancelled", "declined", "expired", "auto-cancelled"],
       },
+      readerLostAccess: { default: false, type: "boolean" },
     },
-    required: ["kind", "moveId", "to", "endReason"],
+    required: ["kind", "moveId", "to", "endReason", "readerLostAccess"],
   },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

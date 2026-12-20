@@ -53,6 +53,24 @@ describe("task.move.ended", () => {
     expect(formatHostNotificationPresentation(entry).title).toBe(title);
   });
 
+  it("reads a payload with no readerLostAccess as false, and names where it went to a reader who lost access", () => {
+    expect(
+      hostNotificationTaskMoveEndedPayloadSchema.parse(ENDED).readerLostAccess,
+    ).toBe(false);
+    for (const [to, body] of [
+      ["team", "It moved to another team"],
+      ["personal", "It moved to another person"],
+    ] as const) {
+      const entry = hostNotificationCloudEntrySchemaV213.parse(
+        endedEntry({ ...ENDED, to, readerLostAccess: true }),
+      );
+      expect(formatHostNotificationPresentation(entry)).toEqual({
+        title: "Task moved",
+        body,
+      });
+    }
+  });
+
   it("says only that a move ended when the payload does not parse", () => {
     const entry = hostNotificationCloudEntrySchemaV213.parse(
       endedEntry({ ...ENDED, endReason: "paused" }),

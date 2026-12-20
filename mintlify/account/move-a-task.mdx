@@ -51,6 +51,8 @@ The overview shows what the move does before anything changes:
 
 All agents that move go to one computer of the team. A sandbox uses team credits while it is awake.
 
+Moving between two teams brings the agents and their history, but not their code.
+
 If a folder could not be checked for unpushed work, the overview says so. Check again before you move.
 
 Some agents may not have an account for their provider on the team's computer. The overview names them: they ask for a model on their next message.
@@ -59,7 +61,7 @@ Some agents may not have an account for their provider on the team's computer. T
 
 A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
 
-- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer.
+- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer. An agent that moves from its last synced copy comes without its folder.
 - **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
 - **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
 - **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
@@ -83,6 +85,8 @@ The overview tells you what to fix:
 - **An agent has never been synced.** Turn its computer on, or leave the agent with you.
 - **An agent hasn't finished syncing from its computer.** Keep that computer on, then try again.
 - **The new owner already has the agent in the Task.** The move can't start.
+- **An agent already runs on the computer you picked.** Pick another computer.
+- **The Task already has a move or a request in progress.** Cancel it first, or wait for it to end.
 
 ## Unpushed Work
 
@@ -163,7 +167,7 @@ In a repository, line endings follow the team computer's settings. A copied fold
 
 <AccordionGroup>
   <Accordion title="A folder could not be brought">
-    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder.
+    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder. If the team's computer does not have the commit an agent was on, you are asked to move without the code or cancel the move.
   </Accordion>
 
   <Accordion title="The move cancelled itself">
