@@ -1437,7 +1437,7 @@ describe("ConnectorProposalLive", () => {
 
     expect(openedLinks.open).toHaveBeenCalledWith(
       GITHUB_AUTHORIZE_URL,
-      "auth",
+      "github-connect",
       null,
     );
     const starts = githubPosts("/start");

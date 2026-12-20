@@ -1587,7 +1587,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
       await waitFor(() =>
         expect(linkOpen.openLink).toHaveBeenCalledWith(
           GITHUB_AUTHORIZE_URL,
-          "auth",
+          "github-connect",
           null,
         ),
       );

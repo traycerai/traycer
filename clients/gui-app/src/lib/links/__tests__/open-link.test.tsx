@@ -56,7 +56,7 @@ const harness = vi.hoisted<{
   sessions: BrowserSessionsState | null;
   /** The chosen open host's inventory; null when no pin or local host picks one. */
   openSessions: BrowserSessionsState | null;
-  bridged: string[];
+  bridged: (string | { readonly githubConnect: string })[];
   intents: TileOpenIntent[];
   /** Tab ids with an Electron control binding (headless tabs have none). */
   boundTabIds: string[];
@@ -99,8 +99,8 @@ vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
 vi.mock("@/lib/links/open-external-link", () => ({
   useOpenExternalLink: () => ({
     isPending: false,
-    mutateAsync: (url: string) => {
-      harness.bridged.push(url);
+    mutateAsync: (target: string | { readonly githubConnect: string }) => {
+      harness.bridged.push(target);
       return Promise.resolve();
     },
   }),
@@ -379,6 +379,16 @@ describe("useOpenLink", () => {
       sessionId: "session-window",
       tabId: "tab-window",
     });
+  });
+
+  it("routes GitHub Connect to the external handoff for inline failure handling", () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "github-connect", null);
+
+    expect(harness.bridged).toEqual([{ githubConnect: DOCS_URL }]);
+    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.intents).toEqual([]);
   });
 
   it.each(["auth", "docs", "account", "app"] as const)(

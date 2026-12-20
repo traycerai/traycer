@@ -5,10 +5,12 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 
-const UNAVAILABLE = "Couldn't open your browser. Try again.";
+const UNAVAILABLE = "The desktop link opener is unavailable.";
+
+export type ExternalLinkTarget = string | { readonly githubConnect: string };
 
 // An authorization URL can carry state. Give each call its own one-use
-// handoff before TanStack yields, leaving the cached variables empty.
+// handoff before TanStack yields. Only the failure destination is cached.
 function handoff(url: string) {
   let held: string | null = url;
   return () => {
@@ -31,28 +33,32 @@ function handoff(url: string) {
 export function useOpenExternalLink() {
   const runnerHost = use(RunnerHostContext);
   const { set, read } = useSubmittedSecretInput<() => string>(UNAVAILABLE);
-  const mutation = usePressCapturedMutation<void, Error, void, () => string>(
-    read,
-    {
-      mutationKey: runnerMutationKeys.openExternalLink(),
-      retry: false,
-      mutationFn: async (_input, take) => {
-        const url = take();
-        if (runnerHost === null) {
-          throw new Error(UNAVAILABLE);
-        }
-        await runnerHost.openExternalLink(url);
-      },
-      onError: (error) => {
-        toastFromRunnerError(error, "Couldn't open link");
-      },
+  const mutation = usePressCapturedMutation<
+    void,
+    Error,
+    "github-connect" | undefined,
+    () => string
+  >(read, {
+    mutationKey: runnerMutationKeys.openExternalLink(),
+    retry: false,
+    mutationFn: async (_input, take) => {
+      const url = take();
+      if (runnerHost === null) {
+        throw new Error(UNAVAILABLE);
+      }
+      await runnerHost.openExternalLink(url);
     },
-  );
+    onError: (error, kind) => {
+      // The GitHub press owns its inline message and its sign-in lifetime.
+      if (kind === "github-connect") return;
+      toastFromRunnerError(error, "Couldn't open link");
+    },
+  });
   const { mutateAsync: send } = mutation;
   const mutateAsync = useCallback(
-    (url: string) => {
-      set(handoff(url));
-      return send();
+    (target: ExternalLinkTarget) => {
+      set(handoff(typeof target === "string" ? target : target.githubConnect));
+      return send(typeof target === "string" ? undefined : "github-connect");
     },
     [send, set],
   );

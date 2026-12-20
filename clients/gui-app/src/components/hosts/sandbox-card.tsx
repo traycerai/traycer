@@ -6,7 +6,6 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { toast } from "sonner";
-import { GITHUB_SANDBOX_COPY } from "@traycer/protocol/environment/connector-installs";
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
@@ -1022,7 +1021,6 @@ function SandboxGrantsList(props: {
           className="wrap-anywhere text-muted-foreground"
           data-testid="sandbox-card-github"
         >
-          <h4>{GITHUB_SANDBOX_COPY.label}</h4>
           <ul>
             {github.map((line) => (
               <li key={line}>{line}</li>

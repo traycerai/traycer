@@ -4,7 +4,10 @@ import {
   type GithubChoice,
   type GithubConnection,
 } from "@/hooks/environment/use-github-connect";
-import { GithubConnectorRow } from "./github-connector-row";
+import {
+  GithubAccountsStatus,
+  GithubConnectorRow,
+} from "./github-connector-row";
 import {
   type ConnectorUsageRead,
   useConnectorUsageQuery,
@@ -321,11 +324,6 @@ function GithubVisit({
       else visit.onReturn(true);
     },
   );
-  const unavailable = services.isFetching ? (
-    <MutedAgentSpinner />
-  ) : (
-    <span role="status">{GITHUB_ACCOUNT_COPY.unavailable}</span>
-  );
   return (
     <McpPage>
       {matches && (ready || connection.busy || connection.message !== null) ? (
@@ -335,7 +333,7 @@ function GithubVisit({
           focused
         />
       ) : (
-        unavailable
+        <GithubAccountsStatus fetching={services.isFetching} />
       )}
       {!connection.busy && (!ready || !connection.row) ? (
         <Button

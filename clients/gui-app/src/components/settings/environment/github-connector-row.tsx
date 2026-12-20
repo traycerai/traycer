@@ -78,15 +78,14 @@ function needsOwner(account: GithubConnectorAccount): boolean {
   );
 }
 
-function accountDetail(
-  account: GithubConnectorAccount,
-  login: string,
-): string | null {
+function accountDetail(account: GithubConnectorAccount): string | null {
   if (account.status === "disconnected") return COPY.disconnected;
   if (account.status === "awaiting_approval") {
     if (account.statusReason !== "github_install_approved")
       return COPY.requested;
-    return needsOwner(account) ? COPY.approvedByOwner(login) : COPY.approved;
+    return needsOwner(account)
+      ? COPY.approvedByOwner(account.accountLogin)
+      : COPY.approved;
   }
   if (account.repositorySelection === "all") return COPY.all;
   if (account.repositoryCount !== null)
@@ -115,7 +114,7 @@ function AccountRow({
   const open = useOpenLink();
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
-  const detail = accountDetail(account, login);
+  const detail = accountDetail(account);
   const manageUrl = account.status === "connected" ? account.manageUrl : null;
   const actions = githubAccountActions(account.status, account.statusReason);
   return (
@@ -228,6 +227,18 @@ function GithubPerson({
   );
 }
 
+export function GithubAccountsStatus({
+  fetching,
+}: {
+  readonly fetching: boolean;
+}) {
+  return fetching ? (
+    <MutedAgentSpinner />
+  ) : (
+    <span role="status">{COPY.unavailable}</span>
+  );
+}
+
 export function GithubConnectorRow({
   connection,
   canEdit,
@@ -270,7 +281,7 @@ export function GithubConnectorRow({
         <div className="flex flex-wrap items-center gap-2">
           <span className="grow text-ui-sm font-medium">GitHub</span>
           {github === undefined ? (
-            <span role="status">{COPY.unavailable}</span>
+            <GithubAccountsStatus fetching={connection.isFetching} />
           ) : (
             <>
               {!focused ? (

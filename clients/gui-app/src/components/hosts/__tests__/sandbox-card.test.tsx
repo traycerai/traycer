@@ -214,12 +214,14 @@ import {
 const NAME = "build-box";
 const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
-/** The card's GitHub block: one visible GitHub label over one list item per line. */
+/** The card's GitHub block: one list item per line, with no bare GitHub label above them. */
 function expectGithubLines(lines: readonly string[]): void {
   const block = screen.getByTestId("sandbox-card-github");
   expect(block.closest("details:not([open])")).toBeNull();
-  expect(within(block).getByText("GitHub", { exact: true })).toBeTruthy();
+  expect(within(block).queryByText("GitHub", { exact: true })).toBeNull();
+  expect(within(block).queryByRole("heading")).toBeNull();
   expect(block.querySelectorAll("ul")).toHaveLength(1);
+  expect(block.querySelector(":scope > ul")).not.toBeNull();
   expect(
     within(block)
       .getAllByRole("listitem")
@@ -2791,7 +2793,7 @@ describe("inline secrets and network", () => {
     ]);
   });
 
-  it("lists an account with no repositories on its own, under the GitHub label", () => {
+  it("lists an account with no repositories on its own line", () => {
     mocks.grantsData = {
       ...grantsOf([]),
       github: {

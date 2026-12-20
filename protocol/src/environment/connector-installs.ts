@@ -517,6 +517,8 @@ export type GithubConnectorAccount = z.infer<
   typeof githubConnectorAccountSchema
 >;
 
+const THIS_ACCOUNT = "this account";
+
 export const GITHUB_ACCOUNT_COPY = {
   connect: "Connect",
   disconnect: "Disconnect",
@@ -530,8 +532,8 @@ export const GITHUB_ACCOUNT_COPY = {
   waiting: "Waiting for GitHub",
   requested: "Waiting for a GitHub owner",
   approved: "Approved on GitHub. Connect to finish.",
-  approvedByOwner: (account: string) =>
-    `Approved on GitHub. An owner of ${account} can finish connecting.`,
+  approvedByOwner: (account: string | null) =>
+    `Approved on GitHub. An owner of ${account ?? THIS_ACCOUNT} can finish connecting.`,
   disconnected: "Not connected",
   link: "Link my account",
   unavailable: "Couldn't load GitHub accounts. Try again.",
@@ -554,6 +556,7 @@ export const GITHUB_UNLINK_COST =
 
 export const GITHUB_CONNECT_COPY = {
   failed: "Couldn't connect",
+  browserFailed: "Couldn't open your browser. Try again.",
   changed: "The GitHub connection changed. Try again.",
   update: "Update Traycer to connect GitHub.",
   denied: "GitHub denied access.",
@@ -562,14 +565,13 @@ export const GITHUB_CONNECT_COPY = {
   awaiting_approval: GITHUB_ACCOUNT_COPY.requested,
   mismatch: (login: string) =>
     `You're signed in to GitHub as a different user. Sign in as ${login} and press Connect again.`,
-  ownerRequired: (account: string) =>
-    `Only an owner of ${account} on GitHub can connect it here.`,
+  ownerRequired: (account: string | undefined) =>
+    `Only an owner of ${account ?? THIS_ACCOUNT} on GitHub can connect it here.`,
   disconnectFailed: "Couldn't disconnect. Try again.",
   unlinkFailed: "Couldn't unlink. Try again.",
 } as const;
 
 export const GITHUB_SANDBOX_COPY = {
-  label: "GitHub",
   repositories: (login: string, repos: readonly string[]) =>
     `GitHub: ${login}: ${repos.join(", ")}`,
   unknown: "Couldn't check GitHub access.",

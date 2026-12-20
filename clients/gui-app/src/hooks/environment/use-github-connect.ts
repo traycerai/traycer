@@ -62,9 +62,7 @@ function refusal(result: Extract<Result, { kind: "refused" }>): string {
         ? COPY.mismatch(result.linkedLogin)
         : COPY.failed;
     case "github_owner_required":
-      return result.accountLogin
-        ? COPY.ownerRequired(result.accountLogin)
-        : COPY.failed;
+      return COPY.ownerRequired(result.accountLogin);
     case "connector_app_update_required":
       return COPY.update;
     case "revision_conflict":
@@ -102,7 +100,7 @@ interface Attempt {
   readonly selectionVersion: string;
   readonly connected: (choice: GithubChoice) => void;
   expires: number;
-  operation: { kind: "status" | "cancel" } | null;
+  operation: { kind: "start" | "status" | "cancel" } | null;
   cancelled: boolean;
   startFailure: string | null;
 }
@@ -132,6 +130,7 @@ async function refresh(
 
 export interface GithubConnection {
   readonly row: GithubConnectorSummary | undefined;
+  readonly isFetching: boolean;
   readonly busy: boolean;
   readonly waiting: boolean;
   readonly opener: Element | null;
@@ -404,7 +403,9 @@ export function useGithubConnect(
       connected,
       current: () => active.current === attempt && lifetime.current(),
       expires: Date.now() + 10 * 60_000,
-      operation: null,
+      // Until start settles, authn may have no press to read. Cancel can
+      // still create a cancelled press before the start request arrives.
+      operation: action.kind === "start" ? { kind: "start" } : null,
       cancelled: false,
       startFailure: null,
     };
@@ -423,6 +424,11 @@ export function useGithubConnect(
         return;
       }
       const { press } = action;
+      const completeStart = () => {
+        if (!attempt.current() || attempt.cancelled) return false;
+        attempt.operation = null;
+        return true;
+      };
       const startOnce = () =>
         startConfigurationGithubConnect(cloud, environmentId, press, row);
       try {
@@ -438,19 +444,18 @@ export function useGithubConnect(
             throw error;
           return startOnce();
         });
-        if (!attempt.current() || attempt.cancelled) return;
+        if (!completeStart()) return;
         attempt.expires = Math.min(attempt.expires, answer.expiresAtMs);
         if (Date.now() >= attempt.expires) check(attempt, "status");
         else {
           try {
-            await open(answer.url, "auth", null);
+            await open(answer.url, "github-connect", null);
           } catch {
-            if (attempt.operation?.kind !== "cancel")
-              finish(attempt, COPY.failed);
+            if (!attempt.cancelled) finish(attempt, COPY.browserFailed);
           }
         }
       } catch (error) {
-        if (!attempt.current() || attempt.cancelled) return;
+        if (!completeStart()) return;
         const message = startRefusal(error);
         if (message !== null) {
           finish(attempt, message);
@@ -479,6 +484,7 @@ export function useGithubConnect(
 
   return {
     row,
+    isFetching: services.isFetching,
     busy: watch !== null,
     waiting: watch?.kind === "start",
     opener: watch?.kind === "start" ? watch.opener : null,
