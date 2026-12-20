@@ -11,7 +11,6 @@ import {
   vi,
 } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
-import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
@@ -20,7 +19,7 @@ import {
 } from "@/lib/tab-navigation";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { MoveInputs } from "@/lib/task-move/task-move-overview";
-import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { baseMove, INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -98,7 +97,7 @@ function mount(): void {
 }
 
 async function answerAllChoices(user: UserEvent) {
-  await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
+  await user.click(await screen.findByLabelText(/Copy to build-box-01/));
   await user.click(screen.getByLabelText(/Leave it with me/));
 }
 
@@ -108,17 +107,8 @@ function moveButton(): HTMLButtonElement {
   return button;
 }
 
-function runningMove(moveId: string): TaskMove {
-  return {
-    moveId,
-    from: { kind: "personal", userId: "user-me" },
-    to: { kind: "team", environmentId: "env-acme" },
-    targetHostId: "host-box",
-    state: "preparing",
-    endReason: null,
-    chats: [],
-    folders: [],
-  };
+function runningMove(moveId: string) {
+  return { kind: "move", move: baseMove({ moveId }), startsAllowed: true };
 }
 
 beforeEach(() => {
@@ -135,7 +125,7 @@ beforeEach(() => {
   harness.toast.mockReset();
   harness.toastError.mockReset();
   answers = {
-    get: { kind: "move", move: null },
+    get: { kind: "move", move: null, startsAllowed: true },
     preview: { kind: "preview", preview: PREVIEW },
     start: { kind: "refused", code: "NOT_OWNER" },
   };
@@ -165,7 +155,7 @@ describe("the move overview dialog", () => {
     await screen.findByText("2 choices left");
     expect(moveButton().disabled).toBe(true);
 
-    await user.click(screen.getByLabelText(/Copy it to build-box-01/));
+    await user.click(screen.getByLabelText(/Copy to build-box-01/));
     expect(screen.getByText("1 choice left")).toBeTruthy();
     expect(moveButton().disabled).toBe(true);
 
@@ -296,8 +286,7 @@ describe("the move overview dialog", () => {
     const user = userEvent.setup();
     let release: () => void = () => undefined;
     answers.start = new Promise((resolve) => {
-      release = () =>
-        resolve({ kind: "move", move: runningMove("answered-move") });
+      release = () => resolve(runningMove("answered-move"));
     });
     mount();
     await answerAllChoices(user);
@@ -341,7 +330,7 @@ describe("the move overview dialog", () => {
 
     const call = sentCalls("start").at(0);
     if (call?.op !== "start") throw new Error("expected a start call");
-    answerStart({ kind: "move", move: runningMove(call.body.moveId) });
+    answerStart(runningMove(call.body.moveId));
     await waitFor(() =>
       expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
         call.body.moveId,
@@ -352,7 +341,7 @@ describe("the move overview dialog", () => {
   it("opens the task when the move starts from a list, so its moving view is in front", async () => {
     const user = userEvent.setup();
     tabNavigationController.setHydrationReady(true, router.navigate, false);
-    answers.start = { kind: "move", move: runningMove("listed-move") };
+    answers.start = runningMove("listed-move");
     mount();
     await answerAllChoices(user);
     await waitFor(() => expect(moveButton().disabled).toBe(false));
@@ -388,7 +377,7 @@ describe("the move overview dialog", () => {
       isOverlayActive: (kind) => kind === "history",
     });
     onTestFinished(() => setSystemTabModalApi(null));
-    answers.start = { kind: "move", move: runningMove("history-move") };
+    answers.start = runningMove("history-move");
     mount();
     await answerAllChoices(user);
     await waitFor(() => expect(moveButton().disabled).toBe(false));
@@ -412,7 +401,7 @@ describe("the move overview dialog", () => {
     if (call?.op !== "start") throw new Error("expected a start call");
     expect(useTaskMoveDialogStore.getState().started).toBeNull();
 
-    answers.get = { kind: "move", move: runningMove(call.body.moveId) };
+    answers.get = runningMove(call.body.moveId);
     await waitFor(
       () =>
         expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
@@ -430,7 +419,7 @@ describe("the Change view", () => {
   it("returns to the overview by the breadcrumb with focus on Change, and keeps the answers", async () => {
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
+    await user.click(await screen.findByLabelText(/Copy to build-box-01/));
     await user.click(screen.getAllByRole("button", { name: /^Change/ })[0]);
     const crumb = await screen.findByTestId("task-move-crumb");
     expect(document.activeElement).toBe(crumb);
@@ -479,7 +468,7 @@ describe("private agents", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: "Share some" }));
     await user.click(screen.getByLabelText(/Flame graph scratch/));
-    await user.click(screen.getByLabelText(/Copy it to build-box-01/));
+    await user.click(screen.getByLabelText(/Copy to build-box-01/));
     await user.click(screen.getByLabelText(/Leave it with me/));
     await waitFor(() => expect(moveButton().disabled).toBe(false));
     await user.click(moveButton());

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
+
+type MoveEnd = "watched" | "final" | "told";
 
 /** The task and the team the overview dialog moves it to. */
 export interface TaskMoveDialogTarget {
@@ -44,10 +45,10 @@ export interface StartedTaskMove {
   readonly moveId: string;
   readonly teamName: string;
   /**
-   * The plan it started with, `null` when only the polled move showed the
-   * start: it names the folders' repos while the move runs.
+   * Whether the plan it started with brings unpushed work, `null` when only
+   * the polled move showed the start.
    */
-  readonly plan: TaskMovePlan | null;
+  readonly bringUnpushedWork: boolean | null;
 }
 
 /**
@@ -77,19 +78,17 @@ interface TaskMoveDialogState {
   /**
    * The move the overview started. The moving dialog over the task reads the
    * move from the server; this only names the team before the first answer
-   * and carries the plan.
+   * and says whether unpushed work comes along.
    */
   readonly started: StartedTaskMove | null;
   /** Moves whose dialog the person hid, by move id: the task shows a bar. */
   readonly hiddenMoveIds: ReadonlySet<string>;
-  /** The watched move whose "Moved to" view stands, until Done. */
-  readonly finalMoveId: string | null;
-  /** Moves this window saw freeze their task: their end is told. */
-  readonly watchedMoveIds: ReadonlySet<string>;
-  /** Moves whose end this window already told: never told again. */
-  readonly toldMoveIds: ReadonlySet<string>;
-  /** The server answered FEATURE_OFF: no task asks about moves again. */
-  readonly featureOff: boolean;
+  /**
+   * Where this window is with each move's end, by move id. `watched`: it saw
+   * the move freeze its task, so its end is told. `final`: told, and the
+   * "Moved to" view stands until Done. `told`: never told again.
+   */
+  readonly moveEnds: ReadonlyMap<string, MoveEnd>;
   /** Tasks a move freezes now, by task id. */
   readonly frozenTasks: ReadonlyMap<string, FrozenTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
@@ -104,10 +103,7 @@ interface TaskMoveDialogState {
   ) => void;
   readonly showStarted: (started: StartedTaskMove) => void;
   readonly setMoveHidden: (moveId: string, hidden: boolean) => void;
-  readonly setFinalMoveId: (moveId: string | null) => void;
-  readonly watchMove: (moveId: string) => void;
-  readonly markMoveTold: (moveId: string) => void;
-  readonly setFeatureOff: () => void;
+  readonly setMoveEnd: (moveId: string, end: MoveEnd) => void;
   readonly setFrozenTask: (
     taskId: string,
     frozen: FrozenTaskMove | null,
@@ -125,10 +121,7 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
   requests: new Map(),
   started: null,
   hiddenMoveIds: new Set(),
-  finalMoveId: null,
-  watchedMoveIds: new Set(),
-  toldMoveIds: new Set(),
-  featureOff: false,
+  moveEnds: new Map(),
   frozenTasks: new Map(),
   openOverview: (target) => set({ target }),
   closeOverview: () => set({ target: null }),
@@ -160,16 +153,12 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.delete(moveId);
       return { hiddenMoveIds: next };
     }),
-  setFinalMoveId: (finalMoveId) => set({ finalMoveId }),
-  watchMove: (moveId) =>
+  setMoveEnd: (moveId, end) =>
     set((state) =>
-      state.watchedMoveIds.has(moveId)
+      state.moveEnds.get(moveId) === end
         ? state
-        : { watchedMoveIds: new Set(state.watchedMoveIds).add(moveId) },
+        : { moveEnds: new Map(state.moveEnds).set(moveId, end) },
     ),
-  markMoveTold: (moveId) =>
-    set((state) => ({ toldMoveIds: new Set(state.toldMoveIds).add(moveId) })),
-  setFeatureOff: () => set({ featureOff: true }),
   setFrozenTask: (taskId, frozen) =>
     set((state) => {
       const current = state.frozenTasks.get(taskId) ?? null;

@@ -98,9 +98,9 @@ describe("a task move's notification rows", () => {
       const row = rowFromCloudFeedRow(
         moveRow("task.move.ended", {
           kind: "task_move_ended",
-          moveId: MOVE_ID,
           to: "team",
           endReason,
+          readerLostAccess: false,
         }),
       );
       expect(row.title).toBe("Checkout latency");
@@ -116,7 +116,6 @@ describe("a task move's notification rows", () => {
     const row = rowFromCloudFeedRow(
       moveRow("task.move.ended", {
         kind: "task_move_ended",
-        moveId: MOVE_ID,
         to: "team",
         endReason: "moved",
         readerLostAccess: true,

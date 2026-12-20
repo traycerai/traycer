@@ -29,9 +29,13 @@ describe("taskMoveViaHttp", () => {
             targetHostId: "host-9",
             state: "teleporting",
             endReason: null,
-            chats: [{ chatId: "chat-1", state: "beamed" }],
+            chats: [{ chatId: "chat-1", state: "beamed", sourceHostId: null }],
             folders: [],
+            requestedByUserId: null,
+            expiresAt: null,
+            pausedThreads: [],
           },
+          startsAllowed: false,
         }),
       }),
       GET,
@@ -40,8 +44,9 @@ describe("taskMoveViaHttp", () => {
       kind: "move",
       move: expect.objectContaining({
         state: "unknown",
-        chats: [{ chatId: "chat-1", state: "unknown" }],
+        chats: [{ chatId: "chat-1", state: "unknown", sourceHostId: null }],
       }),
+      startsAllowed: false,
     });
 
     const off = await taskMoveViaHttp(
@@ -99,6 +104,8 @@ describe("taskMoveViaHttp", () => {
           stayingChats: 0,
           attachmentBytes: 0,
           repos: [],
+          foldersNotBrought: [],
+          reposNeededOnTarget: [],
         }),
       }),
       {

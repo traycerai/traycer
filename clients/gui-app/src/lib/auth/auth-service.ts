@@ -4525,7 +4525,7 @@ export class AuthService
   /** One call to a task move route on traycer-server. */
   async taskMove(call: TaskMoveCall): Promise<TaskMoveResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
+    if (bearer === null) return { kind: "unavailable" };
     return this.runnerHost.taskMove(bearer, call);
   }
 

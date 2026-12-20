@@ -53,9 +53,12 @@ export type TaskMoveCall = z.infer<typeof taskMoveCallSchema>;
  */
 export type TaskMoveResult =
   | { readonly kind: "preview"; readonly preview: TaskMovePreviewResponse }
-  | { readonly kind: "move"; readonly move: TaskMove | null }
+  | {
+      readonly kind: "move";
+      readonly move: TaskMove | null;
+      readonly startsAllowed: boolean;
+    }
   | { readonly kind: "refused"; readonly code: TaskMoveRefusalCode }
-  | { readonly kind: "unauthorized" }
   | { readonly kind: "unavailable" };
 
 const refusalBodySchema = z.object({ code: taskMoveRefusalCodeSchema });
@@ -78,7 +81,11 @@ function answerOf(call: TaskMoveCall, body: unknown): TaskMoveResult {
   }
   const parsed = taskMoveResponseSchema.safeParse(body);
   return parsed.success
-    ? { kind: "move", move: parsed.data.move }
+    ? {
+        kind: "move",
+        move: parsed.data.move,
+        startsAllowed: parsed.data.startsAllowed,
+      }
     : { kind: "unavailable" };
 }
 
@@ -126,7 +133,7 @@ export async function taskMoveViaHttp(
   } finally {
     abort.clear();
   }
-  if (answer.status === 401) return { kind: "unauthorized" };
+  if (answer.status === 401) return { kind: "unavailable" };
   const body = parsedText(answer.text);
   if (answer.status >= 400 && answer.status < 500) {
     const refusal = refusalBodySchema.safeParse(body);

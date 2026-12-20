@@ -7,7 +7,11 @@ const harness = vi.hoisted(() => ({
   role: null as PermissionRole | "viewer" | null,
   readTask: vi.fn(),
   read: undefined as
-    | { readonly kind: "move"; readonly move: TaskMove | null }
+    | {
+        readonly kind: "move";
+        readonly move: TaskMove | null;
+        readonly startsAllowed: boolean;
+      }
     | undefined,
   requested: [] as string[],
   tiers: new Map<string, string>(),
@@ -92,7 +96,7 @@ describe("useTaskMove", () => {
 describe("useTaskMoveNudge", () => {
   it("asks each computer that is in the directory and has the method, once", () => {
     const view = renderHook(() =>
-      useTaskMoveNudge("task-1", [
+      useTaskMoveNudge([
         "host-a",
         "host-b",
         "host-a",

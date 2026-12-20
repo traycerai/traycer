@@ -410,6 +410,10 @@ export function toastFromHostError(
     );
     return;
   }
+  if (error.code === TASK_MOVING_CODE) {
+    // The move is read again, so the task shows it.
+    void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
+  }
   const message = hostErrorToastMessage(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);
@@ -888,14 +892,11 @@ const AGENT_NOT_LOCAL_MESSAGE =
 
 /**
  * A write refused for the task's own state: a create while the task's chat
- * file is still in its old format, or any write while the task moves (the
- * move is read again, so the task shows it).
+ * file is still in its old format, or any write while the task moves.
  */
 function taskRefusalMessage(code: string): string | null {
   if (code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
-  if (code !== TASK_MOVING_CODE) return null;
-  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
-  return TASK_MOVING_MESSAGE;
+  return code === TASK_MOVING_CODE ? TASK_MOVING_MESSAGE : null;
 }
 
 function hostErrorToastMessage(error: HostRpcError, fallback: string) {

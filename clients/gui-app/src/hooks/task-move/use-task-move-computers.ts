@@ -33,7 +33,7 @@ const TARGET_METHOD = "epic.move.nudge";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" | "failed" };
+  | { readonly state: "off" | "outdated" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   let timer: number | undefined;
@@ -46,8 +46,8 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
 }
 
 /**
- * One ask of a computer: `off` when it does not answer in time or is out of
- * reach, `failed` when it answers with an error that says neither.
+ * One ask of a computer: `off` when it does not answer in time, is out of
+ * reach or answers with an error.
  */
 async function askSourceFacts(
   client: HostClient<HostRpcRegistry>,
@@ -59,9 +59,12 @@ async function askSourceFacts(
     );
     return facts === null ? { state: "off" } : { state: "ok", facts };
   } catch (error) {
-    if (!(error instanceof HostRpcError)) return { state: "failed" };
-    if (isUnservedMethodCode(error.code)) return { state: "outdated" };
-    return { state: error.code === "E_HOST_UNREACHABLE" ? "off" : "failed" };
+    return {
+      state:
+        error instanceof HostRpcError && isUnservedMethodCode(error.code)
+          ? "outdated"
+          : "off",
+    };
   }
 }
 
@@ -96,9 +99,7 @@ export function useTaskMoveSourceComputers(
           if (client === null) return { state: "off" };
           // A computer that is on can miss one ask: it is asked twice.
           const first = await askSourceFacts(client, taskId);
-          return first.state === "off" || first.state === "failed"
-            ? askSourceFacts(client, taskId)
-            : first;
+          return first.state === "off" ? askSourceFacts(client, taskId) : first;
         },
       }),
     ),
@@ -110,11 +111,7 @@ export function useTaskMoveSourceComputers(
     if (answer.state === "ok") {
       return { hostId, label, state: "ok", facts: answer.facts };
     }
-    return {
-      hostId,
-      label,
-      state: answer.state === "outdated" ? "outdated" : "off",
-    };
+    return { hostId, label, state: answer.state };
   });
 }
 

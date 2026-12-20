@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
 import {
   movedChatTileOffTarget,
   swapMovedTaskTabs,
@@ -9,19 +10,14 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { warmChatSession } from "./warm-chat-session";
 
-const MOVE: TaskMove = {
-  moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
-  from: { kind: "personal", userId: "user-me" },
-  to: { kind: "team", environmentId: "env-acme" },
-  targetHostId: "host-box",
+const MOVE = baseMove({
   state: "done",
   endReason: "moved",
   chats: [
     { chatId: "chat-a", state: "rekeyed", sourceHostId: "host-laptop" },
     { chatId: "chat-b", state: "rekeyed", sourceHostId: "host-mini" },
   ],
-  folders: [],
-};
+});
 
 /** Each moved chat's record host: the computer its tab belongs on. */
 const HOSTS: ReadonlyMap<string, string> = new Map([

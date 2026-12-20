@@ -4,7 +4,10 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  baseMove,
+  MOVE_ID,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const harness = vi.hoisted(() => ({
@@ -22,19 +25,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 const { useTaskMoveAvailable, useTaskMoveQuery, useTaskMoveSendMutation } =
   await import("../use-task-move-calls");
 
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
-
 function moveIn(state: TaskMove["state"]): TaskMove {
-  return {
-    moveId: MOVE_ID,
-    from: { kind: "personal", userId: "user-me" },
-    to: { kind: "team", environmentId: "env-acme" },
-    targetHostId: "host-box",
-    state,
-    endReason: null,
-    chats: [],
-    folders: [],
-  };
+  return baseMove({ state });
+}
+
+function answered(move: TaskMove | null, startsAllowed: boolean) {
+  return { kind: "move", move, startsAllowed };
 }
 
 let queryClient: QueryClient;
@@ -65,12 +61,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   queryClient = new QueryClient();
   harness.taskMove.mockReset();
-  harness.taskMove.mockResolvedValue({ kind: "move", move: null });
+  harness.taskMove.mockResolvedValue(answered(null, true));
   useAuthStore.setState({ status: "signed-in" });
-  useTaskMoveDialogStore.setState(
-    useTaskMoveDialogStore.getInitialState(),
-    true,
-  );
 });
 
 afterEach(() => {
@@ -116,17 +108,14 @@ describe("useTaskMoveQuery polling", () => {
     expect(getCalls()).toHaveLength(1);
   });
 
-  it("polls under 'while-moving' only while the move freezes the task", async () => {
-    harness.taskMove.mockResolvedValue({
-      kind: "move",
-      move: moveIn("preparing"),
-    });
+  it("polls under 'while-moving' only while the move freezes the task, even once starting moves is off", async () => {
+    harness.taskMove.mockResolvedValue(answered(moveIn("preparing"), false));
     renderHook(() => useTaskMoveQuery("task-1", "while-moving"), { wrapper });
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(getCalls()).toHaveLength(2);
 
-    harness.taskMove.mockResolvedValue({ kind: "move", move: moveIn("done") });
+    harness.taskMove.mockResolvedValue(answered(moveIn("done"), false));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(getCalls()).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(6_000);
@@ -137,36 +126,6 @@ describe("useTaskMoveQuery polling", () => {
     renderHook(() => useTaskMoveQuery(null, true), { wrapper });
     await vi.advanceTimersByTimeAsync(4_000);
     expect(harness.taskMove).not.toHaveBeenCalled();
-  });
-
-  it("asks no idle task again after the first FEATURE_OFF answer, but keeps following a task whose move is still running", async () => {
-    harness.taskMove.mockImplementation((call) =>
-      Promise.resolve(
-        call.op === "get" && call.body.taskId === "task-live"
-          ? { kind: "move", move: moveIn("preparing") }
-          : { kind: "refused", code: "FEATURE_OFF" },
-      ),
-    );
-    renderHook(() => useTaskMoveQuery("task-live", "while-moving"), {
-      wrapper,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    renderHook(() => useTaskMoveQuery("task-idle", true), { wrapper });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(useTaskMoveDialogStore.getState().featureOff).toBe(true);
-
-    const askedFor = (taskId: string) =>
-      getCalls().filter(
-        (call) => call.op === "get" && call.body.taskId === taskId,
-      ).length;
-    const liveBefore = askedFor("task-live");
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(askedFor("task-idle")).toBe(1);
-    expect(askedFor("task-live")).toBeGreaterThan(liveBefore);
-
-    renderHook(() => useTaskMoveQuery("task-other", true), { wrapper });
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(askedFor("task-other")).toBe(0);
   });
 });
 
@@ -186,20 +145,18 @@ describe("useTaskMoveAvailable", () => {
     expect(view.result.current).toBeNull();
   });
 
-  it("is true with no move and after a finished one, false while one runs or when the feature is off", async () => {
-    expect(await availableWith({ kind: "move", move: null })).toBe(true);
+  it("is true with no move and after a finished one, false while one runs or when starting is not allowed", async () => {
+    expect(await availableWith(answered(null, true))).toBe(true);
     queryClient.clear();
-    expect(await availableWith({ kind: "move", move: moveIn("done") })).toBe(
-      true,
-    );
+    expect(await availableWith(answered(moveIn("done"), true))).toBe(true);
     queryClient.clear();
-    expect(
-      await availableWith({ kind: "move", move: moveIn("preparing") }),
-    ).toBe(false);
-    queryClient.clear();
-    expect(await availableWith({ kind: "refused", code: "FEATURE_OFF" })).toBe(
+    expect(await availableWith(answered(moveIn("preparing"), true))).toBe(
       false,
     );
+    queryClient.clear();
+    expect(await availableWith(answered(null, false))).toBe(false);
+    queryClient.clear();
+    expect(await availableWith(answered(moveIn("done"), false))).toBe(false);
   });
 
   it("sends nothing and answers no for a null task", async () => {
@@ -228,7 +185,9 @@ describe("useTaskMoveSendMutation", () => {
       });
     });
     await waitFor(() => expect(send.result.current.isError).toBe(true));
-    expect(send.result.current.error?.name).toBe("TaskMoveUnavailableError");
+    expect(send.result.current.error?.message).toBe(
+      "The move could not be read",
+    );
     await waitFor(() => expect(getCalls().length).toBeGreaterThan(readsBefore));
   });
 });

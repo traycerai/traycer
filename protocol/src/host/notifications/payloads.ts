@@ -1491,7 +1491,7 @@ export type HostNotificationTaskMoveRequestedPayload = z.infer<
 >;
 
 /**
- * The move `moveId` of the entry's task ended for `endReason`. `to` says
+ * The move of the entry's task ended for `endReason`. `to` says
  * whether it was going to a person's own tasks or a team's.
  * `readerLostAccess` is true for a reader who can no longer open the task (not
  * in its new place, no other grant). Strict: no name or account id rides.
@@ -1500,10 +1500,9 @@ export const hostNotificationTaskMoveEndedPayloadSchema = lazySchema(() =>
   z
     .object({
       kind: z.literal("task_move_ended"),
-      moveId: taskMoveIdSchema,
       to: z.enum(["personal", "team"]),
       endReason: taskMoveEndReasonSchema,
-      readerLostAccess: z.boolean().default(false),
+      readerLostAccess: z.boolean(),
     })
     .strict(),
 );

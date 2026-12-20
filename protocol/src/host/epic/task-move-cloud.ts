@@ -60,6 +60,13 @@ export const taskMovePlaceSchema = lazySchema(() =>
 );
 export type TaskMovePlace = z.infer<typeof taskMovePlaceSchema>;
 
+/**
+ * - `requested`: a team asked a member to take the task; nothing is frozen.
+ * - `preparing`: the task is frozen and copied; cancel puts it back as it was.
+ * - `committed`: the owner changed; the move can only finish.
+ * - `done`, `cancelled`: ended, with an end reason.
+ * - `rolling_back`: cancelled, copies being removed.
+ */
 const TASK_MOVE_STATES = [
   "requested",
   "preparing",
@@ -68,15 +75,6 @@ const TASK_MOVE_STATES = [
   "rolling_back",
   "cancelled",
 ] as const;
-/**
- * - `requested`: a team asked a member to take the task; nothing is frozen.
- * - `preparing`: the task is frozen and copied; cancel puts it back as it was.
- * - `committed`: the owner changed; the move can only finish.
- * - `done`, `cancelled`: ended, with an end reason.
- * - `rolling_back`: cancelled, copies being removed.
- */
-export const taskMoveStateSchema = lazySchema(() => z.enum(TASK_MOVE_STATES));
-export type TaskMoveState = z.infer<typeof taskMoveStateSchema>;
 
 const TASK_MOVE_END_REASONS = [
   "moved",
@@ -248,9 +246,6 @@ export type TaskMovePlan = z.infer<typeof taskMovePlanSchema>;
 export const taskMovePreviewRequestSchema = lazySchema(() =>
   z.object({ taskId: idSchema, plan: taskMovePlanSchema }),
 );
-export type TaskMovePreviewRequest = z.infer<
-  typeof taskMovePreviewRequestSchema
->;
 
 /**
  * Someone who can open the task now and cannot once it has moved; a kind this
@@ -299,8 +294,7 @@ const taskMoveFolderNotBroughtSchema = lazySchema(() =>
  * (their agents move without the code), or, for `no-common-owner`, whose
  * unpushed work it does not bring. `reposNeededOnTarget` (a move to a
  * person only): repos the person's computer must already have; a folder of
- * one it does not have moves without its code. Both are absent from an older
- * server.
+ * one it does not have moves without its code. Both are empty when none.
  */
 export const taskMovePreviewResponseSchema = lazySchema(() =>
   z.object({
@@ -312,14 +306,8 @@ export const taskMovePreviewResponseSchema = lazySchema(() =>
     repos: z
       .array(z.object({ repo: taskRepoIdentifierSchema, covered: z.boolean() }))
       .max(MAX_ITEMS),
-    foldersNotBrought: z
-      .array(taskMoveFolderNotBroughtSchema)
-      .max(MAX_ITEMS)
-      .optional(),
-    reposNeededOnTarget: z
-      .array(taskRepoIdentifierSchema)
-      .max(MAX_ITEMS)
-      .optional(),
+    foldersNotBrought: z.array(taskMoveFolderNotBroughtSchema).max(MAX_ITEMS),
+    reposNeededOnTarget: z.array(taskRepoIdentifierSchema).max(MAX_ITEMS),
   }),
 );
 export type TaskMovePreviewResponse = z.infer<
@@ -339,7 +327,6 @@ export const taskMoveStartRequestSchema = lazySchema(() =>
     plan: taskMovePlanSchema,
   }),
 );
-export type TaskMoveStartRequest = z.infer<typeof taskMoveStartRequestSchema>;
 
 /**
  * `POST /api/tasks/move/request`: a team Admin asks a member to take the
@@ -352,9 +339,6 @@ export const taskMoveRequestRequestSchema = lazySchema(() =>
     recipientUserId: idSchema,
   }),
 );
-export type TaskMoveRequestRequest = z.infer<
-  typeof taskMoveRequestRequestSchema
->;
 
 /**
  * `POST /api/tasks/move/cancel` and `/decline`: whoever started it or an
@@ -364,13 +348,11 @@ export type TaskMoveRequestRequest = z.infer<
 export const taskMoveRefRequestSchema = lazySchema(() =>
   z.object({ taskId: idSchema, moveId: taskMoveIdSchema }),
 );
-export type TaskMoveRefRequest = z.infer<typeof taskMoveRefRequestSchema>;
 
 /** `POST /api/tasks/move/get`: the task's newest move, `null` when it never moved. */
 export const taskMoveGetRequestSchema = lazySchema(() =>
   z.object({ taskId: idSchema }),
 );
-export type TaskMoveGetRequest = z.infer<typeof taskMoveGetRequestSchema>;
 
 /**
  * `POST /api/tasks/move/problem`: the person's answer to a folder that failed
@@ -404,8 +386,8 @@ export const taskMoveSchema = lazySchema(() =>
           chatId: idSchema,
           state: lenient(TASK_MOVE_CHAT_STATES, "unknown"),
           // The computer the chat moved from; `null` for a chat taken from
-          // its cloud copy. Absent from an older server.
-          sourceHostId: idSchema.nullable().optional(),
+          // its cloud copy.
+          sourceHostId: idSchema.nullable(),
         }),
       )
       .max(MAX_ITEMS),
@@ -428,20 +410,20 @@ export const taskMoveSchema = lazySchema(() =>
     /**
      * The Admin who asked a member to take a team's task; `null` for any
      * other move, and for any reader other than the person who asked and the
-     * member asked. Absent from an older server.
+     * member asked.
      */
-    requestedByUserId: idSchema.nullable().optional(),
+    requestedByUserId: idSchema.nullable(),
     /**
      * When an open request lapses, in epoch ms: 7 days after it was made.
-     * `null` once the move is not `requested`. Absent from an older server.
+     * `null` once the move is not `requested`.
      */
-    expiresAt: z.number().int().nonnegative().nullable().optional(),
+    expiresAt: z.number().int().nonnegative().nullable(),
     /**
-     * Present once the move is done: the agents whose connector thread the
+     * Once the move is done, the agents whose connector thread the
      * move paused, because the new owner has not connected that workspace
      * (Slack) or because a site connects to one owner at a time (Jira). A
      * service this build does not know reads as `unknown`. Carries no thread
-     * title or link. Absent from an older server.
+     * title or link. Empty before the move is done.
      */
     pausedThreads: z
       .array(
@@ -450,13 +432,16 @@ export const taskMoveSchema = lazySchema(() =>
           provider: lenient(["slack", "jira"], "unknown"),
         }),
       )
-      .max(MAX_ITEMS)
-      .optional(),
+      .max(MAX_ITEMS),
   }),
 );
 export type TaskMove = z.infer<typeof taskMoveSchema>;
 
+/**
+ * `startsAllowed`: false while starting a move is switched off. Reading a
+ * move is never refused, so a running move is still followed to its end.
+ */
 export const taskMoveResponseSchema = lazySchema(() =>
-  z.object({ move: taskMoveSchema.nullable() }),
+  z.object({ move: taskMoveSchema.nullable(), startsAllowed: z.boolean() }),
 );
 export type TaskMoveResponse = z.infer<typeof taskMoveResponseSchema>;

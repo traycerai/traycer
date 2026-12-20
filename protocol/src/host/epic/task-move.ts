@@ -6,9 +6,8 @@ import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-sche
 /**
  * # The task move's host methods
  *
- * What the move overview asks each computer that holds the task's chats, the
- * nudge that makes a computer catch up with the moves it takes part in, and
- * the delete of the copy a move left on the computer it moved away from.
+ * What the move overview asks each computer that holds the task's chats, and
+ * the nudge that makes a computer catch up with the moves it takes part in.
  * All are OPTIONAL (`degrade: unsupported`). A computer without the nudge
  * cannot take part: the overview names it, and its agents move from the copy
  * the cloud last received.
@@ -33,18 +32,15 @@ export type EpicMoveSourceFactsRequest = z.infer<
 >;
 
 /**
- * One chat of the task this computer runs. `busy`: a turn is running now, so
- * the move waits for it (or for Stop now). `folderPaths`: the folders it works
+ * One chat of the task this computer runs. `folderPaths`: the folders it works
  * in, each a `folderPath` of `folders`; empty when it uses none.
  */
 const epicMoveSourceChatSchema = lazySchema(() =>
   z.object({
     chatId: idSchema,
-    busy: z.boolean(),
     folderPaths: z.array(pathSchema).max(64),
   }),
 );
-export type EpicMoveSourceChat = z.infer<typeof epicMoveSourceChatSchema>;
 
 /**
  * What a folder holds that its code package cannot carry, each named in the
@@ -110,9 +106,7 @@ export type EpicMoveSourceFactsResponse = z.infer<
  * its next timer. Idempotent; the answer says nothing about the move, which
  * the app reads from Traycer cloud.
  */
-export const epicMoveNudgeRequestSchema = lazySchema(() =>
-  z.object({ epicId: idSchema }),
-);
+export const epicMoveNudgeRequestSchema = lazySchema(() => z.object({}));
 export type EpicMoveNudgeRequest = z.infer<typeof epicMoveNudgeRequestSchema>;
 
 export const epicMoveNudgeResponseSchema = lazySchema(() => z.object({}));
