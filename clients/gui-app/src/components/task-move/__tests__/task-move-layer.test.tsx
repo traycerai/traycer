@@ -20,7 +20,7 @@ const harness = vi.hoisted(() => ({
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  nudge: vi.fn(),
+  nudge: vi.fn<(hostIds: ReadonlyArray<string>) => void>(),
   hostRequest: vi.fn(),
 }));
 
@@ -263,6 +263,7 @@ describe("TaskMoveLayer", () => {
   });
 
   it("hides the dialog into a bar that names the progress, and Show brings it back and nudges", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const user = userEvent.setup();
     harness.move = moveIn("preparing", {});
     mount();
@@ -276,43 +277,52 @@ describe("TaskMoveLayer", () => {
     );
     harness.nudge.mockClear();
 
+    vi.setSystemTime(Date.now() + 5_000);
     await user.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
     expect(harness.nudge).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 
-  it("nudges again every 30 seconds while the move waits, also in a window that did not start it, and once when it is committed", () => {
+  it("nudges the move's computers again every 5 seconds only while one owes a step, also in a window that did not start it, and every computer once when it is committed", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       useTaskMoveDialogStore.setState({ started: null });
       harness.move = moveIn("preparing", {});
       const rerender = mount();
       expect(harness.nudge).toHaveBeenCalledTimes(1);
+      expect([...harness.nudge.mock.calls[0][0]].sort()).toEqual([
+        "host-box",
+        "host-laptop",
+      ]);
 
-      harness.readAt += 1;
-      vi.setSystemTime(Date.now() + 10_000);
-      rerender();
+      for (const waited of [2_000, 2_000]) {
+        harness.readAt += 1;
+        vi.setSystemTime(Date.now() + waited);
+        rerender();
+      }
       expect(harness.nudge).toHaveBeenCalledTimes(1);
 
       harness.readAt += 1;
-      vi.setSystemTime(Date.now() + 20_000);
+      vi.setSystemTime(Date.now() + 2_000);
       rerender();
       expect(harness.nudge).toHaveBeenCalledTimes(2);
-
-      harness.move = moveIn("rolling_back", {});
-      harness.readAt += 1;
-      rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(3);
+      expect(harness.nudge.mock.calls[1][0]).toEqual(["host-laptop"]);
 
       harness.move = moveIn("committed", {});
       harness.readAt += 1;
+      vi.setSystemTime(Date.now() + 6_000);
       rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(4);
+      expect(harness.nudge).toHaveBeenCalledTimes(3);
+      expect([...harness.nudge.mock.calls[2][0]].sort()).toEqual([
+        "host-box",
+        "host-laptop",
+      ]);
 
       harness.readAt += 1;
       vi.setSystemTime(Date.now() + 60_000);
       rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(4);
+      expect(harness.nudge).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

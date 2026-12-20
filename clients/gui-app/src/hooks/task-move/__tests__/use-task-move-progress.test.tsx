@@ -91,16 +91,14 @@ describe("useTaskMove", () => {
 
 describe("useTaskMoveNudge", () => {
   it("asks each computer that is in the directory and has the method, once", () => {
-    const view = renderHook(() =>
-      useTaskMoveNudge("task-1", [
-        "host-a",
-        "host-b",
-        "host-a",
-        "host-old",
-        "host-unknown",
-      ]),
-    );
-    view.result.current();
+    const view = renderHook(() => useTaskMoveNudge("task-1"));
+    view.result.current([
+      "host-a",
+      "host-b",
+      "host-a",
+      "host-old",
+      "host-unknown",
+    ]);
     expect(harness.requested).toEqual([
       "host-a:epic.move.nudge",
       "host-b:epic.move.nudge",

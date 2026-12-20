@@ -84,28 +84,30 @@ export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
 }
 
 /**
- * Asks every computer of the move this person can reach, that has the
+ * Asks each given computer of the move this person can reach, that has the
  * method, to settle what it owes the move now rather than at its next timer.
  * Fire and forget: the move itself is read from Traycer cloud.
  */
 export function useTaskMoveNudge(
   taskId: string,
-  hostIds: ReadonlyArray<string>,
-): () => void {
+): (hostIds: ReadonlyArray<string>) => void {
   const binding = useHostBinding();
   const directory = useHostDirectoryList().data ?? NO_ENTRIES;
-  return useCallback(() => {
-    const known = new Set(directory.map((entry) => entry.hostId));
-    for (const hostId of new Set(hostIds)) {
-      if (!known.has(hostId)) continue;
-      if (readHostMethodSupport(hostId, NUDGE_METHOD) === false) continue;
-      const client = resolveNamedHostClient(binding, hostId);
-      if (client === null) continue;
-      void client.request(NUDGE_METHOD, { epicId: taskId }).catch(() => {
-        // An older or unreachable computer catches up on its own timer.
-      });
-    }
-  }, [binding, directory, hostIds, taskId]);
+  return useCallback(
+    (hostIds: ReadonlyArray<string>) => {
+      const known = new Set(directory.map((entry) => entry.hostId));
+      for (const hostId of new Set(hostIds)) {
+        if (!known.has(hostId)) continue;
+        if (readHostMethodSupport(hostId, NUDGE_METHOD) === false) continue;
+        const client = resolveNamedHostClient(binding, hostId);
+        if (client === null) continue;
+        void client.request(NUDGE_METHOD, { epicId: taskId }).catch(() => {
+          // An older or unreachable computer catches up on its own timer.
+        });
+      }
+    },
+    [binding, directory, taskId],
+  );
 }
 
 /** People by user id and teams by environment id, as the task names them. */

@@ -1,6 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -24,6 +25,8 @@ import {
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import { useMoveNudges } from "@/hooks/task-move/use-task-move-nudges";
+import { moveNudgeHosts } from "@/lib/task-move/task-move-nudge";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatTileOffTarget,
@@ -370,12 +373,15 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     (state) => move !== null && state.hiddenMoveIds.has(move.moveId),
   );
   const surroundings = useTaskMoveSurroundings(epicId, move, started);
-  const hostKey = moveHostKey(move, surroundings.agentHosts);
-  const hostIds = useMemo(
-    () => (hostKey.length === 0 ? [] : hostKey.split("\n")),
-    [hostKey],
+  const nudgeHosts = useTaskMoveNudge(epicId);
+  const hostKey =
+    move === null
+      ? ""
+      : moveNudgeHosts(move, surroundings.agentHosts).all.join("\n");
+  const nudge = useCallback(
+    () => nudgeHosts(hostKey.length === 0 ? [] : hostKey.split("\n")),
+    [nudgeHosts, hostKey],
   );
-  const nudge = useTaskMoveNudge(epicId, hostIds);
   const frozen = taskMoveFreezes(move);
   const movingModel =
     move !== null && frozen
@@ -383,7 +389,13 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
-  useMoveNudges(move, readAt, hidden, nudge);
+  useMoveNudges({
+    move,
+    readAt,
+    agentHosts: surroundings.agentHosts,
+    hidden,
+    nudge: nudgeHosts,
+  });
   const finalMoveId = useWatchedMoveEnd(
     epicId,
     move,
@@ -431,9 +443,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
 }
 
 const SLOW_STEP_MS = 2 * 60 * 1000;
-
-/** How long a move that is still waiting goes before its computers are asked again. */
-const NUDGE_AGAIN_MS = 30_000;
 
 /**
  * When each agent was first seen waiting at its first step, and when the undo
@@ -499,68 +508,6 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
     undoingLong: undoKey.length > 0 && slow(undoKey),
     finishingLong: finishKey.length > 0 && slow(finishKey),
   };
-}
-
-/** The move's computers, as one key so the nudge stays the same callback. */
-function moveHostKey(
-  move: TaskMove | null,
-  agentHosts: ReadonlyMap<string, string>,
-): string {
-  if (move === null) return "";
-  const hosts = move.chats.flatMap((chat) => {
-    const hostId = agentHosts.get(chat.chatId);
-    return hostId === undefined ? [] : [hostId];
-  });
-  if (move.targetHostId !== null) hosts.push(move.targetHostId);
-  return hosts.join("\n");
-}
-
-/**
- * Asks the move's computers to catch up while the move prepares or rolls
- * back, again every `NUDGE_AGAIN_MS` on the move's own poll until it leaves
- * that state, once when it first reads `committed` or `done` (so the target
- * announces the adopted chats now, not at its next pass), and each time its
- * hidden dialog is shown again. A nudge that did not get through is tried
- * again after `NUDGE_AGAIN_MS`.
- */
-function useMoveNudges(
-  move: TaskMove | null,
-  readAt: number,
-  hidden: boolean,
-  nudge: () => void,
-): void {
-  const last = useRef<{ readonly key: string; readonly at: number } | null>(
-    null,
-  );
-  const repeats =
-    move !== null &&
-    (move.state === "preparing" || move.state === "rolling_back");
-  const key =
-    move !== null &&
-    (repeats || move.state === "committed" || move.state === "done")
-      ? `${move.moveId}:${move.state}`
-      : null;
-  useEffect(() => {
-    if (key === null) {
-      last.current = null;
-      return;
-    }
-    const now = Date.now();
-    if (
-      last.current !== null &&
-      last.current.key === key &&
-      (!repeats || now - last.current.at < NUDGE_AGAIN_MS)
-    ) {
-      return;
-    }
-    last.current = { key, at: now };
-    nudge();
-  }, [key, repeats, readAt, nudge]);
-  const wasHidden = useRef(hidden);
-  useEffect(() => {
-    if (wasHidden.current && !hidden) nudge();
-    wasHidden.current = hidden;
-  }, [hidden, nudge]);
 }
 
 /** Cancel, Hide, Stop now and a folder problem's answers, for the dialog. */
