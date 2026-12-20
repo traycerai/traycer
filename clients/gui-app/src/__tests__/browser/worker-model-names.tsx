@@ -186,7 +186,7 @@ const messengerFactory = createFixtureMessengerFactory({
   },
 });
 
-seedWorkingLine("Reading files");
+seedWorkingLine();
 useAuthStore.setState({
   contextMetadata: {
     userId: "worker-model-viewer",

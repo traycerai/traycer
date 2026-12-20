@@ -7,9 +7,8 @@ import {
 } from "@/components/courier/courier-skin-context";
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import type { CourierWorker } from "@/components/courier/courier-worker-lists";
-import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -48,17 +47,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   120 characters in turn, with different host activity seeded in the store;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
- *
- * `window.__setWorkerDoing(id, line)` changes the line the host reports for
- * one worker (`null`: none) while the page is open.
  */
 const QUERY = new URLSearchParams(window.location.search);
-
-declare global {
-  interface Window {
-    __setWorkerDoing(workerId: string, line: string | null): void;
-  }
-}
 
 // Exactly 120 characters, wide ones: one line, cut wherever it runs out of room.
 const LONG_TITLE =
@@ -203,49 +193,19 @@ const {
   doingById: DOING_BY_ID,
 } = fixtureLists();
 
-seedWorkingLine(DOING_SHORT);
-useAgentActivityStore.setState({
-  byHost: new Map([
-    [
-      HOST_ID,
-      {
-        servedBy: "local",
-        connectionStatus: "open",
-        cloudSyncStatus: null,
-        byEpic: new Map([
-          [
-            EPIC_ID,
-            {
-              ...EMPTY_EPIC_AGENT_ACTIVITY,
-              working: new Set(WORKING_IDS),
-              doing: new Map(DOING_BY_ID),
-            },
-          ],
-        ]),
-        stateFrameSeenThisEpoch: true,
-        settled: true,
-      },
-    ],
-  ]),
-});
-
-window.__setWorkerDoing = (workerId, line) => {
-  useAgentActivityStore.setState((previous) => {
-    const host = previous.byHost.get(HOST_ID);
-    const epic = host?.byEpic.get(EPIC_ID);
-    if (host === undefined || epic === undefined) {
-      throw new Error("worker activity fixture is not seeded");
-    }
-    const doing = new Map(epic.doing);
-    if (line === null) doing.delete(workerId);
-    else doing.set(workerId, line);
-    const byEpic = new Map(host.byEpic);
-    byEpic.set(EPIC_ID, { ...epic, doing });
-    const byHost = new Map(previous.byHost);
-    byHost.set(HOST_ID, { ...host, byEpic });
-    return { ...previous, byHost };
-  });
-};
+seedWorkingLine();
+__setHostAgentActivityStateForTests(
+  HOST_ID,
+  {
+    [EPIC_ID]: {
+      working: [...WORKING_IDS],
+      turn: [],
+      doing: Object.fromEntries(DOING_BY_ID),
+    },
+  },
+  "local",
+  null,
+);
 
 // The app's default text size unless the page is given another, written to
 // the root element as the app's text-size setting does.
