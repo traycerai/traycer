@@ -608,7 +608,6 @@ function ManagedCommandRow(props: {
 }
 
 function BackgroundTreeRows(props: {
-  readonly stopHidden: boolean;
   readonly nodes: ReadonlyArray<BackgroundTreeNode>;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -620,7 +619,6 @@ function BackgroundTreeRows(props: {
     <>
       {props.nodes.map((node) => (
         <BackgroundTreeRow
-          stopHidden={props.stopHidden}
           key={node.taskId}
           node={node}
           depth={props.depth}
@@ -635,7 +633,6 @@ function BackgroundTreeRows(props: {
 }
 
 function BackgroundTreeRow(props: {
-  readonly stopHidden: boolean;
   readonly node: BackgroundTreeNode;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -767,7 +764,7 @@ function BackgroundTreeRow(props: {
                 </span>
               </button>
             </TooltipWrapper>
-            <BackgroundTreeStop stopHidden={props.stopHidden}>
+            <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
               <BackgroundStopButton
                 label={
                   individualStopUnavailableLabel(item) ??
@@ -782,7 +779,7 @@ function BackgroundTreeRow(props: {
                 testId={undefined}
                 onClick={() => props.onStopItem(item.taskId)}
               />
-            </BackgroundTreeStop>
+            </span>
           </>
         )}
       </div>
@@ -790,7 +787,6 @@ function BackgroundTreeRow(props: {
         <ul role="group" className="relative space-y-0.5">
           <TreeGroupGuide parentDepth={props.depth} />
           <BackgroundTreeRows
-            stopHidden={props.stopHidden}
             nodes={node.children}
             depth={props.depth + 1}
             stoppable={props.stoppable}
@@ -801,18 +797,6 @@ function BackgroundTreeRow(props: {
         </ul>
       ) : null}
     </li>
-  );
-}
-
-function BackgroundTreeStop(props: {
-  readonly stopHidden: boolean;
-  readonly children: ReactNode;
-}) {
-  if (props.stopHidden) return null;
-  return (
-    <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-      {props.children}
-    </span>
   );
 }
 
@@ -858,7 +842,6 @@ function CronNextRun({
 }
 
 function BackgroundPanelActions(props: {
-  readonly readOnly: boolean;
   readonly heldCount: number;
   readonly managedDeliverable: boolean;
   readonly deliverHeldPending: boolean;
@@ -871,7 +854,7 @@ function BackgroundPanelActions(props: {
   const noun = chatNoun(useTileChatTitleKind());
   return (
     <>
-      {!props.readOnly && props.heldCount > 0 ? (
+      {props.heldCount > 0 ? (
         <TooltipWrapper
           label={`Wake the ${noun} now with the output Stop held back. Otherwise it arrives when the ${noun} next wakes (a message or a resume).`}
           side="top"
@@ -906,7 +889,7 @@ function BackgroundPanelActions(props: {
           </span>
         </TooltipWrapper>
       ) : null}
-      {!props.readOnly && props.showStopAll ? (
+      {props.showStopAll ? (
         <BackgroundStopButton
           label={props.stopAllLabel}
           iconOnly={false}
@@ -1128,7 +1111,6 @@ export function BackgroundItemsPanel(props: {
 
   const actions = (
     <BackgroundPanelActions
-      readOnly={props.readOnly}
       heldCount={heldManagedCommands.length}
       managedDeliverable={managedDeliverable}
       deliverHeldPending={deliverHeldPending}
@@ -1195,7 +1177,6 @@ export function BackgroundItemsPanel(props: {
         />
       ))}
       <BackgroundTreeRows
-        stopHidden={props.readOnly}
         nodes={tree}
         depth={0}
         stoppable={stoppable}
