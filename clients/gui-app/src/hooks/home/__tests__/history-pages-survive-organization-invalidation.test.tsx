@@ -848,12 +848,18 @@ describe("history pages across an account History invalidation", () => {
     // A marker arriving while the retry is paused must yield to the paused
     // retryer promise rather than recursing through `refetchQueries` in
     // microtasks and starving the macrotask queue / visibility resume.
-    pushMarker("marker-1");
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
     });
-    expect(listRefetches()).toBe(0);
-    expect(firstPageReads).toBe(1);
+    try {
+      pushMarker("marker-1");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(listRefetches()).toBe(0);
+      expect(firstPageReads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
 
     focusManager.setFocused(true);
     await pausedRead;

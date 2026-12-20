@@ -621,8 +621,11 @@ export function useCloudEpicTasksQueryForClient(
               );
               void queryClient.invalidateQueries(
                 {
-                  queryKey: variables.queryKey,
-                  exact: true,
+                  predicate: (query) =>
+                    cloudEpicTasksQueryKeyMatchesScope(
+                      query.queryKey,
+                      variables.scope,
+                    ),
                 },
                 { cancelRefetch: false },
               );
