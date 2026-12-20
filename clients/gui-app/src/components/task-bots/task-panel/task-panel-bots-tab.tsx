@@ -377,7 +377,6 @@ function TaskBotsList(
       teammateBots.map((bot): BotRowBlock => {
         const shown = threadFilter === "all" ? bot.threads : [];
         const threads = teammateThreadRows(shown);
-        const inTree = threads.some((row) => row.depth > 1);
         return {
           rank: {
             rankKey: teammateBotRankKey(bot.chat.identity.chatId),
@@ -416,7 +415,7 @@ function TaskBotsList(
                     <TeammateBotThreadRow
                       epicId={epicId}
                       chat={row.thread}
-                      elbow={threadElbowClass(line.startsAtParent, inTree)}
+                      elbow={threadElbowClass(line.startsAtParent)}
                       open={open}
                     />
                   </ThreadRowPlace>
@@ -762,7 +761,6 @@ function liveBotSection(
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
         const displayRows = threadDisplayRows(threads);
-        const inTree = displayRows.some((row) => row.depth > 1);
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         rows.push({
           key: `bot:${bot.chat.id}`,
@@ -776,7 +774,6 @@ function liveBotSection(
               bot={bot}
               threads={shown}
               row={null}
-              inTree={inTree}
               first={false}
               last={threads.length === 0}
               hasArchived={hasArchived}
@@ -798,7 +795,6 @@ function liveBotSection(
                 bot={bot}
                 threads={shown}
                 row={drawnAt(row, levels)}
-                inTree={inTree}
                 first={index === 0}
                 last={index === displayRows.length - 1}
                 hasArchived={hasArchived}
@@ -1192,8 +1188,6 @@ function TaskBotFlatRow(props: {
   readonly threads: ReadonlyArray<ChatIdentity>;
   /** The thread this row draws, with its place in the bot's tree; `null` on the bot's own row. */
   readonly row: ThreadDisplayRow<TaskThreadSummary> | null;
-  /** Whether any thread of the bot is drawn under another. */
-  readonly inTree: boolean;
   readonly first: boolean;
   readonly last: boolean;
   readonly hasArchived: boolean;
@@ -1253,7 +1247,7 @@ function TaskBotFlatRow(props: {
           bot={bot.chat}
           thread={row.thread}
           unread={unread}
-          elbow={threadElbowClass(row.startsAtParent, props.inTree)}
+          elbow={threadElbowClass(row.startsAtParent)}
           outranked={selected !== null && selected !== row.thread.chat.id}
         />
       </ThreadRowPlace>
@@ -1869,8 +1863,7 @@ function ArchivedThreadRow(props: {
         data-chat-id={thread.id}
         data-chat-powers={powers}
         className={cn(
-          THREAD_ROW_ELBOW_CLASS,
-          props.first && THREAD_FIRST_CLASS,
+          threadElbowClass(props.first),
           THREAD_ROW_BODY_CLASS,
           "text-muted-foreground",
         )}
@@ -1894,7 +1887,7 @@ function ArchivedThreadRow(props: {
       chatId={thread.id}
       chatTitle={thread.title}
       displayTitle={title}
-      className={cn(THREAD_ROW_ELBOW_CLASS, props.first && THREAD_FIRST_CLASS)}
+      className={threadElbowClass(props.first)}
     >
       <div
         data-testid="task-panel-archived-thread-row"
@@ -1947,34 +1940,22 @@ function ThreadRowTitle(props: {
 
 /**
  * A thread row's place under its parent, the bot or a thread, with the elbow
- * from the parent down to it: the first one under a parent starts at the
- * parent's row, each later one runs on from the row above. On the row's
- * outermost element, which is its list's child.
+ * from the parent down to it. A later one runs on from the row above: it
+ * reaches past the middle of that row (28px, or 44px on a touch-sized row)
+ * onto the straight part of the line there, above the rounded corner where
+ * that line turns, as the rails beside it do, so the line is painted
+ * unbroken. On the row's outermost element, which is its list's child.
  */
 const THREAD_ROW_ELBOW_CLASS =
-  "relative ms-3 before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border";
-const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
+  "relative ms-3 before:pointer-events-none before:absolute before:-start-3 before:-top-6 before:h-[calc(50%+1.5rem)] pointer-coarse:before:-top-8 pointer-coarse:before:h-[calc(50%+2rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border";
 
-/**
- * A later row's elbow in a bot with nested threads: it reaches up past the
- * middle of the row above (28px, or 44px on a touch-sized row) onto the
- * straight part of the line there, above the rounded corner where that line
- * turns, as the rails beside it do, so the lines that run past a branch are
- * painted unbroken.
- */
-const THREAD_TREE_REACH_CLASS =
-  "before:-top-6 before:h-[calc(50%+1.5rem)] pointer-coarse:before:-top-8 pointer-coarse:before:h-[calc(50%+2rem)]";
+/** The first elbow under a parent starts at the parent's row, on any pointer. */
+const THREAD_FIRST_CLASS =
+  "before:-top-0.75 before:h-[calc(50%+0.1875rem)] pointer-coarse:before:-top-0.75 pointer-coarse:before:h-[calc(50%+0.1875rem)]";
 
-/**
- * A live thread row's elbow: the first under its parent starts at the parent's
- * row, a later one runs on from the row above, past that line's rounded
- * corner when the bot's threads are nested (`inTree`).
- */
-function threadElbowClass(startsAtParent: boolean, inTree: boolean): string {
-  return cn(
-    THREAD_ROW_ELBOW_CLASS,
-    startsAtParent ? THREAD_FIRST_CLASS : inTree && THREAD_TREE_REACH_CLASS,
-  );
+/** A thread row's elbow, the first under its parent's or a later one. */
+function threadElbowClass(startsAtParent: boolean): string {
+  return cn(THREAD_ROW_ELBOW_CLASS, startsAtParent && THREAD_FIRST_CLASS);
 }
 
 /**
@@ -1986,9 +1967,9 @@ const THREAD_LEVEL_SPACING = 6.75;
 /**
  * An ancestor's line carried past a row to that ancestor's later sibling: the
  * upright of an elbow at the ancestor's level, without the turn, from above the
- * rounded corner of the line it joins in the row above (as
- * `THREAD_TREE_REACH_CLASS`) to this row's middle. On the row's wrapper, below
- * the `pt-px` every row after the first carries.
+ * rounded corner of the line it joins in the row above (as a later elbow
+ * reaches, `THREAD_ROW_ELBOW_CLASS`) to this row's middle. On the row's
+ * wrapper, below the `pt-px` every row after the first carries.
  */
 const THREAD_RAIL_CLASS =
   "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1.5rem)] h-[calc(50%+1.5rem-0.5px)] pointer-coarse:top-[calc(1px-2rem)] pointer-coarse:h-[calc(50%+2rem-0.5px)] border-s-[1.5px] border-border";

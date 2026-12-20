@@ -3,7 +3,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { hitAreaOf } from "./support/hit-area.ts";
 
-type PaintedTreeKind = "tree" | "deep" | "drawer-tree" | "drawer-deep";
+type PaintedTreeKind =
+  | "flat"
+  | "tree"
+  | "deep"
+  | "drawer-flat"
+  | "drawer-tree"
+  | "drawer-deep";
 
 interface PaintedLine {
   readonly label: string;
@@ -62,10 +68,25 @@ async function paintedTree(
     if (column === null) throw new Error("no thread column");
     const columnRect = column.getBoundingClientRect();
     const beforeRoundedTurn = (middle: number) => middle - 6;
+    const first = elbow("thread-signoff");
     const billing = elbow("thread-billing");
     const rollback = elbow("thread-rollback");
     const flags = elbow("thread-flags");
     const invoice = elbow("thread-invoice");
+    if (treeKind === "flat" || treeKind === "drawer-flat") {
+      return {
+        lines: [
+          {
+            label: "flat level-one line, first to last thread",
+            x: first.x,
+            top: first.top,
+            bottom: beforeRoundedTurn(billing.middle),
+          },
+        ],
+        background: { x: columnRect.right - 3, y: first.middle },
+      };
+    }
+
     const lines: PaintedLine[] = [
       {
         label: "outside line, billing to invoice",
@@ -214,8 +235,10 @@ const POINTER_CONFIGS = [
 
 const COLUMN_WIDTHS = [256, 320, 390] as const;
 const TREE_CASES = [
+  { kind: "flat", query: "nested=flat" },
   { kind: "tree", query: "nested=tree" },
   { kind: "deep", query: "nested=deep&depth=4" },
+  { kind: "drawer-flat", query: "nested=flat&drawer=1" },
   { kind: "drawer-tree", query: "nested=tree&drawer=1" },
   { kind: "drawer-deep", query: "nested=deep&depth=4&drawer=1" },
 ] as const;

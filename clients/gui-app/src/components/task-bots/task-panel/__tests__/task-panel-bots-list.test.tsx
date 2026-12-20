@@ -413,12 +413,31 @@ describe("the Bots panel lists bots and threads only", () => {
         .filter((row) => row.hasAttribute("data-sidebar-node-id"))
         .map((row) => row.getAttribute("data-sidebar-node-id")),
     ).toEqual(["th-parent", "th-child", "th-sibling"]);
+    const row = (id: string): HTMLElement => {
+      const found = rows.find(
+        (candidate) => candidate.getAttribute("data-sidebar-node-id") === id,
+      );
+      if (found === undefined) throw new Error(`missing thread row ${id}`);
+      return found;
+    };
+    const firstRow = row("th-parent");
+    const childRow = row("th-child");
+    const laterRow = row("th-sibling");
     expect(
-      threadPlace(rows[1]).classList.contains("ps-(--thread-indent)"),
+      threadPlace(childRow).classList.contains("ps-(--thread-indent)"),
     ).toBe(true);
-    expect(threadPlace(rows[1]).style.getPropertyValue("--thread-indent")).toBe(
-      "calc(var(--spacing) * 6.75)",
+    expect(threadElbow(firstRow).classList.contains("before:-top-0.75")).toBe(
+      true,
     );
+    expect(threadElbow(laterRow).classList.contains("before:-top-6")).toBe(
+      true,
+    );
+    expect(
+      threadElbow(laterRow).classList.contains("pointer-coarse:before:-top-8"),
+    ).toBe(true);
+    expect(
+      threadPlace(childRow).style.getPropertyValue("--thread-indent"),
+    ).toBe("calc(var(--spacing) * 6.75)");
   });
 
   it("keeps focus and node identity on a thread across reveal", () => {
@@ -610,13 +629,13 @@ describe("the Bots panel lists bots and threads only", () => {
       expect(wrapper.classList.contains("me-1.5")).toBe(true);
       expect(row.classList.contains("text-start")).toBe(true);
       const elbow = threadElbow(row);
-      expect(
-        elbow.classList.contains(
-          index === 0 ? "before:-top-0.75" : "before:-top-4",
-        ),
-      ).toBe(true);
-      expect(elbow.classList.contains("pointer-coarse:before:-top-6")).toBe(
-        false,
+      expect(elbow.classList.contains("before:-top-0.75")).toBe(index === 0);
+      expect(elbow.classList.contains("pointer-coarse:before:-top-0.75")).toBe(
+        index === 0,
+      );
+      expect(elbow.classList.contains("before:-top-6")).toBe(index !== 0);
+      expect(elbow.classList.contains("pointer-coarse:before:-top-8")).toBe(
+        index !== 0,
       );
     }
     expect(
@@ -1076,14 +1095,17 @@ describe("the Bots panel in the phone's drawer", () => {
     expect(rows.map((row) => row.getAttribute("data-sidebar-node-id"))).toEqual(
       ["th-later", "th-earlier"],
     );
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       expect(threadPlace(row).getAttribute("style")).toBeNull();
       expect(threadPlace(row).classList.contains("ps-(--thread-indent)")).toBe(
         false,
       );
+      expect(threadElbow(row).classList.contains("before:-top-6")).toBe(
+        index !== 0,
+      );
       expect(
-        threadElbow(row).classList.contains("pointer-coarse:before:-top-6"),
-      ).toBe(false);
+        threadElbow(row).classList.contains("pointer-coarse:before:-top-8"),
+      ).toBe(index !== 0);
     }
   });
 });
