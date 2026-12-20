@@ -6394,9 +6394,8 @@ export function createScreencastController(options: {
   };
 
   /**
-   * A new first contact, a finger or a pen taken as one, proves every
-   * contact of a refused gesture lifted, its lift unseen here: judged where
-   * it last was.
+   * A new primary contact or the document hiding ends a refused gesture
+   * whose lift we may never see. Judge it at its last known position.
    */
   const endRefusedGesture = (): void => {
     const gesture = refusedTouches.values().next().value;
@@ -7833,7 +7832,12 @@ export function createScreencastController(options: {
       navLoading = loading;
     },
     abandonKeystrokes,
-    abandonPointers,
+    abandonPointers: () => {
+      // Only browser abandonment ends refused contacts here. Releasing
+      // page input during a temporary gate can leave fingers still down.
+      endRefusedGesture();
+      abandonPointers();
+    },
     handleWheel: (event, surface) => {
       if (!inputEnabled || inputAccess !== "all") return;
       // A tile without control that is not showing asks for nothing.

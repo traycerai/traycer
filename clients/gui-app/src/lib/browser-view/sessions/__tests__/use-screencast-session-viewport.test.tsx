@@ -1059,6 +1059,26 @@ describe("useScreencastSession input the browser abandons", () => {
     );
   const POINT = { clientX: 200, clientY: 300, button: 0 } as const;
 
+  function paintJpeg(
+    harness: ScreencastClientHarness,
+    overlay: HTMLElement,
+  ): void {
+    act(() => {
+      harness.emitServerFrame({
+        kind: "started",
+        hasBinaryPayload: false,
+        frameWidth: 1272,
+        frameHeight: 800,
+        deviceScaleFactor: 1,
+      });
+      harness.emitJpegFrame(7);
+    });
+    const surface = overlay.parentElement?.querySelector("img");
+    if (!surface) throw new Error("expected the cast surface");
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+    fireEvent.load(surface);
+  }
+
   it.each([
     ["once the document hid under the first", true, false, ["down", "up"]],
     [
@@ -1071,6 +1091,7 @@ describe("useScreencastSession input the browser abandons", () => {
   ] as const)("takes a later finger %s", (_why, hides, isPrimary, taken) => {
     const { harness, overlay, grant } = openTile();
     grant();
+    paintJpeg(harness, overlay);
     const finger = { ...POINT, pointerType: "touch" };
     act(() => {
       fireEvent.pointerDown(overlay, {
@@ -1084,6 +1105,42 @@ describe("useScreencastSession input the browser abandons", () => {
       fireEvent.pointerUp(overlay, later);
     });
 
+    expect(pointers(harness)).toEqual(taken);
+    expect(
+      harness.sentClientFrames.filter((frame) => frame.kind === "pointer"),
+    ).toMatchObject(taken.map((type) => ({ type, castSequence: 7 })));
+  });
+
+  it.each([
+    ["after abandonment with a late lift", "up", ["down", "up"]],
+    ["after abandonment with a late cancel", "cancel", ["down", "up"]],
+    ["beside a still-held opening contact", null, []],
+  ] as const)("handles a non-primary finger %s", (_why, tail, taken) => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    const first = {
+      ...POINT,
+      pointerType: "touch",
+      pointerId: 2,
+      isPrimary: true,
+    };
+    fireEvent.pointerDown(overlay, first);
+    if (tail !== null) {
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      act(() => __setBrowserDocumentHiddenForTests(false));
+    }
+    paintJpeg(harness, overlay);
+    expect(pointers(harness)).toEqual([]);
+
+    const later = { ...first, pointerId: 3, isPrimary: false };
+    act(() => {
+      fireEvent.pointerDown(overlay, later);
+      if (tail === "up") fireEvent.pointerUp(overlay, first);
+      if (tail === "cancel") fireEvent.pointerCancel(overlay, first);
+    });
+    expect(pointers(harness)).toEqual([]);
+    fireEvent.pointerUp(overlay, later);
+    if (tail === null) fireEvent.pointerUp(overlay, first);
     expect(pointers(harness)).toEqual(taken);
   });
 
