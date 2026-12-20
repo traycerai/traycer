@@ -111,7 +111,6 @@ import type {
   AttachmentId,
   OwedSource,
   RuntimeWriteAdoptionRequest,
-  ArchiveChatPageRequest,
   ScopedChatRefreshRequest,
   ScopedChatSnapshotReceipt,
   ScopedChatSnapshotRequest,
@@ -385,7 +384,6 @@ export interface EpicReplicaRuntime {
     request: ScopedChatSnapshotRequest,
   ): ScopedChatSnapshotReceipt | null;
   settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
-  applyArchivePage(request: ArchiveChatPageRequest): readonly number[] | null;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyLookedUpChatRows(
     records: readonly CompatibleChatRecordSummary[],
@@ -2495,7 +2493,6 @@ export function createEpicReplicaRuntime(
       records.applyScopedChatRecords(request),
     settleScopedChatRefresh: (request) =>
       records.settleScopedChatRefresh(request),
-    applyArchivePage: (request) => records.applyArchivePage(request),
     reprojectForViewerChange: () => {
       records.project();
     },

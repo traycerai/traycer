@@ -62,7 +62,6 @@ import type {
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
-  ArchiveChatPageRequest,
   ScopedChatRefreshRequest,
   ScopedChatSnapshotReceipt,
   ScopedChatSnapshotRequest,
@@ -226,7 +225,6 @@ export interface EpicRuntimeCorePortSource {
     request: ScopedChatSnapshotRequest,
   ): ScopedChatSnapshotReceipt | null;
   settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
-  applyArchivePage(request: ArchiveChatPageRequest): readonly number[] | null;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyLookedUpChatRows(
     records: readonly ChatRecordSummaryV17[],
@@ -1168,7 +1166,6 @@ export function buildEpicRuntimeCorePorts(
     scopedChats: {
       applySnapshot: (request) => source.applyScopedChatRecords(request),
       settleRefresh: (request) => source.settleScopedChatRefresh(request),
-      applyArchivePage: (request) => source.applyArchivePage(request),
     },
     root: {
       encode: () => source.encodeRootState(),

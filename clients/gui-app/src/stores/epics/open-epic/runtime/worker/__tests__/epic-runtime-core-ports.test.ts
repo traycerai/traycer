@@ -80,7 +80,6 @@ function createSource(
     applyLookedUpChatRows: () => {},
     applyScopedChatRecords: () => null,
     settleScopedChatRefresh: () => [],
-    applyArchivePage: () => null,
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},

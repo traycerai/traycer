@@ -213,7 +213,7 @@ function AgentSubtreeDeleteOption({
   ...checkbox
 }: AgentSubtreeDeleteOptionProps) {
   const showCheckbox =
-    !checkbox.known || checkbox.nestedCount > 0 || checkbox.checked;
+    !checkbox.known || checkbox.nestedCount > 0 || checkbox.canDeselect;
   if (!showCheckbox && error === null) return null;
   return (
     <div className="space-y-2 px-5 pb-5">

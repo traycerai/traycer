@@ -51,7 +51,6 @@ import {
   type MainToWorkerEvent,
   type RuntimeWorkerBootstrap,
   type RuntimeWorkerLogEntry,
-  type ArchiveChatPageRequest,
   type ScopedChatRefreshRequest,
   type ScopedChatSnapshotReceipt,
   type ScopedChatSnapshotRequest,
@@ -191,7 +190,6 @@ export interface EpicRuntimeWorkerCore {
     request: ScopedChatSnapshotRequest,
   ): ScopedChatSnapshotReceipt | null;
   settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
-  applyArchivePage(request: ArchiveChatPageRequest): readonly number[] | null;
   /** The root replica's encoded state, for a transfer into another session. */
   encodeRootState(): Promise<Uint8Array>;
   /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
@@ -600,11 +598,6 @@ export function startEpicRuntimeWorkerHost(
     "chat-records/apply-scoped-snapshot": (request) =>
       Promise.resolve({
         value: { applied: core?.applyScopedChatRecords(request) ?? null },
-        transfer: NO_TRANSFER,
-      }),
-    "chat-records/apply-archive-page": (request) =>
-      Promise.resolve({
-        value: { observed: core?.applyArchivePage(request) ?? null },
         transfer: NO_TRANSFER,
       }),
     "chat-records/settle-scoped-refresh": (request) =>

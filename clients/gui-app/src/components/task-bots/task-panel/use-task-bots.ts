@@ -527,10 +527,6 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const partial = useMaybeEpicStore(
-    (state) => state.chatListCoverage === "unarchived",
-    false,
-  );
   const artifacts = useMaybeEpicStore(
     (state) => state.artifacts,
     EMPTY_PROJECTED_SLICES.artifacts,
@@ -546,29 +542,16 @@ export function useArchivedTaskBots(
         ? sharedTaskDerivation(
             archivedByRows,
             rows,
-            [artifacts, deletedArtifacts, uncheckedChatIds, partial],
-            () => {
-              const artifactIds = taskArtifactIds({
-                artifacts,
-                deletedArtifacts,
-              });
-              const archived = archivedTaskBots({
+            [artifacts, deletedArtifacts, uncheckedChatIds],
+            () =>
+              archivedTaskBots({
                 chats: rows,
-                artifactIds,
+                artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
                 uncheckedChatIds,
-              });
-              if (!partial) return archived;
-              // A parent absent from this prefix can still arrive in a later page.
-              const knownParents = new Set(artifactIds);
-              for (const row of rows) knownParents.add(row.id);
-              return archived.filter(
-                ({ chat }) =>
-                  chat.parentId === null || knownParents.has(chat.parentId),
-              );
-            },
+              }),
           )
         : NO_ARCHIVED_BOTS,
-    [artifacts, deletedArtifacts, enabled, partial, rows, uncheckedChatIds],
+    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
   );
 }
 

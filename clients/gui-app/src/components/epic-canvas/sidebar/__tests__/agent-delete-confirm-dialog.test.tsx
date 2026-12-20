@@ -24,28 +24,37 @@ const dialogRuntime = vi.hoisted(() => {
     createdAt: 0,
     updatedAt: 0,
   });
+  const makeTree = (nested: boolean): OpenEpicState["tree"] =>
+    nested
+      ? {
+          rootIds: ["agent-root"],
+          childrenByParent: {
+            "agent-root": ["nested-chat"],
+            "nested-chat": ["nested-terminal"],
+          },
+          nodeById: {
+            "agent-root": node("agent-root", "chat", null),
+            "nested-chat": node("nested-chat", "chat", "agent-root"),
+            "nested-terminal": node("nested-terminal", "chat", "nested-chat"),
+          },
+        }
+      : {
+          rootIds: ["agent-root"],
+          childrenByParent: {},
+          nodeById: { "agent-root": node("agent-root", "chat", null) },
+        };
   const state: {
     chatRecordListAuthoritative: boolean;
     chatListCoverage: OpenEpicState["chatListCoverage"];
-    readonly tree: OpenEpicState["tree"];
+    tree: OpenEpicState["tree"];
   } = {
     chatRecordListAuthoritative: true,
     chatListCoverage: "whole",
-    tree: {
-      rootIds: ["agent-root"],
-      childrenByParent: {
-        "agent-root": ["nested-chat"],
-        "nested-chat": ["nested-terminal"],
-      },
-      nodeById: {
-        "agent-root": node("agent-root", "chat", null),
-        "nested-chat": node("nested-chat", "chat", "agent-root"),
-        "nested-terminal": node("nested-terminal", "chat", "nested-chat"),
-      },
-    },
+    tree: makeTree(true),
   };
   return {
     state,
+    makeTree,
     blockedReason: null as string | null,
     errorAfterFailure:
       "Deleted 0 of 3 agents; stopped at “agent-root”: deletion failed.",
@@ -153,6 +162,7 @@ describe("AgentDeleteConfirmDialog", () => {
   beforeEach(() => {
     dialogRuntime.state.chatRecordListAuthoritative = true;
     dialogRuntime.state.chatListCoverage = "whole";
+    dialogRuntime.state.tree = dialogRuntime.makeTree(true);
     dialogRuntime.blockedReason = null;
     dialogRuntime.failure = null;
     dialogRuntime.deleteSubtree.mockReset();
@@ -296,6 +306,42 @@ describe("AgentDeleteConfirmDialog", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Also delete all nested agents" }),
     );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    expect(props.onConfirm).toHaveBeenCalledOnce();
+    expect(dialogRuntime.deleteSubtree).not.toHaveBeenCalled();
+  });
+
+  it("hides the nested option once the last nested agent has left a group delete that is pending", () => {
+    const props = dialogProps({});
+    const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+    );
+    rerender(<AgentDeleteConfirmDialog {...props} isPending />);
+
+    dialogRuntime.state.tree = dialogRuntime.makeTree(false);
+    rerender(<AgentDeleteConfirmDialog {...props} isPending />);
+
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("still lets the person deselect an interrupted group once the last nested agent has left", () => {
+    const props = dialogProps({});
+    const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+    );
+    dialogRuntime.state.chatListCoverage = "unarchived";
+    rerender(<AgentDeleteConfirmDialog {...props} />);
+    dialogRuntime.state.tree = dialogRuntime.makeTree(false);
+    rerender(<AgentDeleteConfirmDialog {...props} />);
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Also delete all nested agents",
+    });
+    expect(checkbox.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
     expect(props.onConfirm).toHaveBeenCalledOnce();

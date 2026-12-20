@@ -55,8 +55,6 @@ export function stubRuntimeWorkerCallHandlers(
       Promise.resolve({ value: { applied: null }, transfer: NO_TRANSFER }),
     "chat-records/settle-scoped-refresh": () =>
       Promise.resolve({ value: { accepted: [] }, transfer: NO_TRANSFER }),
-    "chat-records/apply-archive-page": () =>
-      Promise.resolve({ value: { observed: null }, transfer: NO_TRANSFER }),
     "root/encode": () =>
       Promise.resolve({
         value: { update: new Uint8Array() },

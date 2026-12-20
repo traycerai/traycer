@@ -1,7 +1,6 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type {
-  ArchiveChatPageRequest,
   ConfirmedChatMutation,
   ScopedChatRefreshRequest,
   ScopedChatSnapshotReceipt,
@@ -323,7 +322,6 @@ export interface EpicRecordsReplica extends Replica<
     request: ScopedChatSnapshotRequest,
   ): ScopedChatSnapshotReceipt | null;
   settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
-  applyArchivePage(request: ArchiveChatPageRequest): readonly number[] | null;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   /** Rows a read by id answered for `answeredForViewer`, applied as point reads. */
@@ -2002,21 +2000,6 @@ export function createEpicRecordsReplica(
         chatRecordPatch,
       );
       return receipt;
-    },
-
-    applyArchivePage(request) {
-      if (isDisposed()) return null;
-      let observed: readonly number[] | null = null;
-      publishRecordApply(
-        chatTable,
-        () => {
-          const applied = chatTable.applyArchivePage(request);
-          observed = applied?.observed ?? null;
-          return applied?.publication ?? null;
-        },
-        chatRecordPatch,
-      );
-      return observed;
     },
 
     settleScopedChatRefresh(request): readonly string[] {

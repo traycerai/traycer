@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
@@ -538,6 +539,91 @@ describe("Show archived", () => {
 
     setShowArchived(false);
     expect(headings()).toEqual([]);
+  });
+
+  describe("a Restore whose list turns partial while it is out", () => {
+    const WHOLE_GROUP = [
+      ...SEED,
+      archived(bot("botZ", 50)),
+      archived(thread("zt", "botZ", 45)),
+      archived(worker("zw", "botZ", 40)),
+    ];
+
+    /** A restore call the test settles itself. */
+    function holdNextRestore(): (result: unknown) => void {
+      let release: (result: unknown) => void = () => undefined;
+      archiveChats.mutateAsync.mockImplementationOnce(
+        () =>
+          new Promise<unknown>((resolve) => {
+            release = resolve;
+          }),
+      );
+      return (result) => release(result);
+    }
+
+    /** The panel's session turns to a partial list, as a reconnect can leave it. */
+    function turnPartial(): void {
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      act(() => {
+        handle.store.setState({ chatListCoverage: "unarchived" });
+      });
+    }
+
+    /** Clicks the bot's Restore and returns once its mutation is out. */
+    async function pressRestore(
+      queryClient: QueryClient,
+    ): Promise<HTMLElement> {
+      const row = screen.getByTestId("task-panel-archived-bot-row");
+      fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+      return row;
+    }
+
+    it("sends no thread or worker restore after the bot's own restore succeeds", async () => {
+      const { queryClient } = mountBotsList(WHOLE_GROUP);
+      setShowArchived(true);
+      const release = holdNextRestore();
+      const row = await pressRestore(queryClient);
+      await waitFor(() =>
+        expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(1),
+      );
+
+      turnPartial();
+      release([{ status: "fulfilled" }]);
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(1);
+      expect(archiveChats.mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chats: [expect.objectContaining({ chatId: "botZ" })],
+        }),
+      );
+      expect(within(row).queryByRole("button", { name: "Restore" })).toBeNull();
+    });
+
+    it("sends no worker restore after the threads' restore succeeds", async () => {
+      const { queryClient } = mountBotsList(WHOLE_GROUP);
+      setShowArchived(true);
+      archiveChats.mutateAsync.mockResolvedValueOnce([{ status: "fulfilled" }]);
+      const release = holdNextRestore();
+      const row = await pressRestore(queryClient);
+      await waitFor(() =>
+        expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(2),
+      );
+      expect(archiveChats.mutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          chats: [expect.objectContaining({ chatId: "zt" })],
+        }),
+      );
+
+      turnPartial();
+      release([{ status: "fulfilled" }]);
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(2);
+      expect(within(row).queryByRole("button", { name: "Restore" })).toBeNull();
+    });
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {

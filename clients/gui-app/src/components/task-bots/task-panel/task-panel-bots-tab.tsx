@@ -14,8 +14,6 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
-import { useArchivePageLoad } from "@/hooks/chats/use-archive-page-load";
-import type { ArchiveLoadStatus } from "@/lib/chats/archive-loader";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
@@ -73,7 +71,9 @@ import {
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -111,8 +111,6 @@ import {
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
-  PanelLoadingRows,
-  PanelMessage,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -271,9 +269,9 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
-  const canEdit = isEditableRole(useEpicPermissionRole());
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canEdit = isEditableRole(useEpicPermissionRole()) && whole;
   const sessionHostId = useEpicSessionHostId();
-  const archiveLoad = useArchivePageLoad(showArchived, sessionHostId);
   const live = liveBotSection({
     epicId,
     tabId,
@@ -289,8 +287,6 @@ function TaskBotsList(
         tabId,
         sessionHostId: props.sessionHostId,
         archived,
-        loadStatus: archiveLoad.partial ? archiveLoad.status : null,
-        retry: archiveLoad.retry,
       })
     : NO_SECTION;
   const restoreHostIds = canEdit
@@ -361,13 +357,12 @@ function TaskBotsList(
       canFocusBotRow(key, {
         sections: [live, removed],
         pendingRestores,
-        canEdit: canEdit && !archiveLoad.partial,
+        canEdit,
         restoreSupport: restoreSupportByHost,
         reportAvailable,
         isSetAside,
       }),
     [
-      archiveLoad.partial,
       canEdit,
       isSetAside,
       live,
@@ -619,23 +614,13 @@ function liveBotSection(
 
 /** The Archived group: its heading, and each removed bot with its threads. */
 function archivedBotSection(
-  input: RowPlace & {
-    readonly archived: ReadonlyArray<ArchivedTaskBot>;
-    readonly loadStatus: ArchiveLoadStatus | null;
-    readonly retry: () => void;
-  },
+  input: RowPlace & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
 ): RowSection {
   const { archived } = input;
   return sharedSection(
     archivedSections,
     archived,
-    [
-      input.epicId,
-      input.tabId,
-      input.sessionHostId,
-      input.loadStatus,
-      input.retry,
-    ],
+    [input.epicId, input.tabId, input.sessionHostId],
     () => {
       const section = {
         rows: [] as PanelVirtualRow[],
@@ -649,17 +634,13 @@ function archivedBotSection(
         content: (
           <PanelGroupHeading
             label="Archived"
-            count={
-              input.loadStatus !== null && archived.length === 0
-                ? null
-                : archived.length
-            }
+            count={archived.length}
             add={null}
             end={null}
           />
         ),
       });
-      if (archived.length === 0 && input.loadStatus === null)
+      if (archived.length === 0)
         section.rows.push({
           key: "empty:archived",
           nodeId: null,
@@ -689,30 +670,6 @@ function archivedBotSection(
           bot: bot.chat,
           threads: bot.threads,
           afterLiveBot: false,
-        });
-      }
-      if (input.loadStatus === "loading") {
-        section.rows.push({
-          key: "empty:archive-loading",
-          nodeId: null,
-          estimate: 78,
-          content: <PanelLoadingRows />,
-        });
-      } else if (input.loadStatus === "unverified") {
-        section.rows.push({
-          key: "archive:retry",
-          nodeId: null,
-          estimate: 56,
-          content: (
-            <PanelMessage
-              text="Couldn’t verify the full archive."
-              action={
-                <Button size="xs" variant="outline" onClick={input.retry}>
-                  Retry
-                </Button>
-              }
-            />
-          ),
         });
       }
       return section;
@@ -855,6 +812,17 @@ function restoreTarget(hostId: string, chatId: string) {
   return { chatId, hostId, selectedRows: 1, coveredRows: () => 1 };
 }
 
+function canContinueGroupedRestore(
+  state: Pick<OpenEpicState, "chatListCoverage" | "writeSessionEnded">,
+  viewerGeneration: number,
+): boolean {
+  return (
+    state.chatListCoverage === "whole" &&
+    !state.writeSessionEnded &&
+    currentViewerGeneration() === viewerGeneration
+  );
+}
+
 /**
  * An archived bot, with Restore: the bot first, then its archived threads,
  * then its archived agents, the reverse of Archive bot's order, so nothing
@@ -873,21 +841,23 @@ function ArchivedBotRow(props: {
   const whole = useEpicStore((state) => state.chatListCoverage === "whole");
   const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBot(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived:${bot.chat.id}`,
     },
-    mutationFn: async () => {
-      if (store.getState().chatListCoverage !== "whole") return;
+    mutationFn: async (viewerGeneration) => {
+      const canContinue = () =>
+        canContinueGroupedRestore(store.getState(), viewerGeneration);
+      if (!canContinue()) return;
       const target = (chatId: string) => restoreTarget(hostId, chatId);
       const [restored] = await archiveChats.mutateAsync({
         epicId,
         archived: false,
         chats: [target(bot.chat.id)],
       });
-      if (restored.status !== "fulfilled") return;
+      if (restored.status !== "fulfilled" || !canContinue()) return;
       if (bot.threadIds.length > 0) {
         await archiveChats.mutateAsync({
           epicId,
@@ -895,7 +865,7 @@ function ArchivedBotRow(props: {
           chats: bot.threadIds.map(target),
         });
       }
-      if (bot.agents.length > 0) {
+      if (bot.agents.length > 0 && canContinue()) {
         await archiveChats.mutateAsync({
           epicId,
           archived: false,
@@ -937,7 +907,7 @@ function ArchivedBotRow(props: {
           size="xs"
           disabled={pending}
           onClick={() => {
-            restore.mutate();
+            restore.mutate(currentViewerGeneration());
           }}
         >
           Restore
@@ -1228,14 +1198,15 @@ function ArchivedThreadsRow(props: {
   const whole = useEpicStore((state) => state.chatListCoverage === "whole");
   const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBotThreads(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived-threads:${bot.chat.id}`,
     },
-    mutationFn: async () => {
-      if (store.getState().chatListCoverage !== "whole") return;
+    mutationFn: async (viewerGeneration) => {
+      if (!canContinueGroupedRestore(store.getState(), viewerGeneration))
+        return;
       await archiveChats.mutateAsync({
         epicId,
         archived: false,
@@ -1266,7 +1237,7 @@ function ArchivedThreadsRow(props: {
           size="xs"
           disabled={pending}
           onClick={() => {
-            restore.mutate();
+            restore.mutate(currentViewerGeneration());
           }}
         >
           Restore

@@ -47,7 +47,6 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
@@ -166,8 +165,8 @@ function Scroller(props: { readonly children: ReactNode }): ReactNode {
 type PanelState = "visible" | "suspended" | "unmounted";
 
 export interface MountedPanel {
-  /** The task's session, for a test that drives its worker or store. */
-  readonly session: OpenedStoreForTest;
+  /** The client the panel's mutations run in, for a test that waits on one. */
+  readonly queryClient: QueryClient;
   readonly view: RenderResult;
   readonly panelTree: (state: PanelState) => ReactElement;
 }
@@ -180,7 +179,7 @@ function SuspendPanel(props: { readonly active: boolean }): null {
 }
 
 export function mountBotsList(chats: ChatProjection[]): MountedPanel {
-  const session = warmEpic(EPIC_ID, chats);
+  warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
@@ -231,7 +230,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     </QueryClientProvider>
   );
   const view = render(panelTree("visible"));
-  return { session, view, panelTree };
+  return { queryClient, view, panelTree };
 }
 
 /** The chat ids of the bots the list draws, in order. */
