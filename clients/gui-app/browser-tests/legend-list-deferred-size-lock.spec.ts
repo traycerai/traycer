@@ -68,7 +68,7 @@ declare global {
     __loadRows?: (changes: readonly RowChange[]) => void;
     __hydrate?: (hydration: Hydration) => void;
     __sizeLog?: { key: string; size: number }[];
-    __scrollToIndex?: (index: number) => void;
+    __scrollToIndex?: (index: number) => Promise<void>;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
@@ -647,6 +647,65 @@ function viewSettled(page: Page): Promise<void> {
 
 function sizeLogLength(page: Page): Promise<number> {
   return page.evaluate(() => window.__sizeLog?.length ?? 0);
+}
+
+async function indexedLandingSurvivesGrowth(
+  page: Page,
+  destinationIndex: number,
+): Promise<void> {
+  const resizedIndex = destinationIndex + 5;
+  await openAt(page, "?draw=4000");
+  const landing = await page.evaluate(
+    async ([selector, anchorId, destination, resized]) => {
+      const scroller = document.querySelector<HTMLElement>(selector);
+      if (
+        scroller === null ||
+        window.__structural === undefined ||
+        window.__scrollToIndex === undefined ||
+        window.__afterReports === undefined ||
+        window.__resizeRow === undefined ||
+        window.__sizeLog === undefined
+      ) {
+        throw new Error("missing indexed landing fixture");
+      }
+
+      window.__structural();
+      if (window.__listView?.()?.lock?.id !== anchorId) {
+        throw new Error("source row is not locked before the indexed jump");
+      }
+      const reportsFrom = window.__afterReports.length;
+      await window.__scrollToIndex(destination);
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const mountedTop = (id: string): number => {
+        const row = document.querySelector(`[data-row="${id}"]`);
+        if (row === null) throw new Error(`missing ${id} after indexed jump`);
+        return row.getBoundingClientRect().top - scrollerTop;
+      };
+      const targetTop = Math.round(mountedTop(`row-${String(destination)}`));
+      const rowTop = mountedTop(`row-${String(resized)}`);
+      if (rowTop <= scroller.clientHeight || rowTop >= mountedTop(anchorId)) {
+        throw new Error("resized row is not between the landing and old lock");
+      }
+      const scrollTopAtLanding = scroller.scrollTop;
+      const landingLock = window.__afterReports[reportsFrom]?.lock?.id;
+      const sizesFrom = window.__sizeLog.length;
+
+      window.__resizeRow(resized, 200);
+      return { targetTop, scrollTopAtLanding, landingLock, sizesFrom };
+    },
+    [SCROLLER, ANCHOR, destinationIndex, resizedIndex] as const,
+  );
+
+  const targetId = `row-${String(destinationIndex)}`;
+  const resizedId = `row-${String(resizedIndex)}`;
+  expect(landing.landingLock).toBe(ANCHOR);
+  expect(landing.targetTop).toBe(0);
+  await waitForRowSize(page, resizedId, 200, landing.sizesFrom);
+  await viewSettled(page);
+  await nextFrames(page, 3);
+
+  expect(await scrollTop(page)).toBe(landing.scrollTopAtLanding);
+  await expectRowTopAt(page, targetId, landing.targetTop);
 }
 
 // The lock is the row that was at the view top when the commit landed. A
@@ -1236,7 +1295,7 @@ test.describe("reports the lock's release reads", () => {
         });
       window.__structural();
       const landed = nextScroll();
-      window.__scrollToIndex(20);
+      void window.__scrollToIndex(20);
       await landed;
       const landing = lock();
       if (delta === 0)
@@ -1273,6 +1332,14 @@ test.describe("reports the lock's release reads", () => {
     });
     expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
   });
+
+  for (const destinationIndex of [20, 0]) {
+    test(`row-${String(destinationIndex)} stays landed when a row below it grows above the old lock`, async ({
+      page,
+    }) => {
+      await indexedLandingSurvivesGrowth(page, destinationIndex);
+    });
+  }
 
   /** The view at the end of the list, with row-56 holding two blocks of the
    *  given heights and the given height of its own. */

@@ -39,74 +39,86 @@ function signIn(userId: string): void {
     );
 }
 
-it("orders a shared list retry after a Destroy answer and a setup return in the same millisecond", async () => {
-  const client = new QueryClient();
-  // A Destroy cancels its own client's list. Keep the shared read in flight.
-  const writer = new QueryClient();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(123_456);
-  onTestFinished(() => {
-    clock.mockRestore();
-    client.clear();
-    writer.clear();
-    useAuthStore.getState().setSignedOut();
-  });
-  signIn("user-a");
-  const row = sandboxSummaryFixture({
-    hostId: "retry-box",
-    guestConfigured: true,
-    phase: "ready",
-  });
-  const first = Promise.withResolvers<SandboxListFetchResult>();
-  const second = Promise.withResolvers<SandboxListFetchResult>();
-  const retried = Promise.withResolvers<void>();
-  const listSandboxes = vi
-    .fn<() => Promise<SandboxListFetchResult>>()
-    .mockReturnValueOnce(first.promise)
-    .mockImplementationOnce(() => {
-      retried.resolve();
-      return second.promise;
+it.each(["network failure", "rejected value"] as const)(
+  "orders a shared list retry after a Destroy answer and setup return in the same millisecond (%s)",
+  async (failure) => {
+    const client = new QueryClient();
+    // A Destroy cancels its own client's list. Keep the shared read in flight.
+    const writer = new QueryClient();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(123_456);
+    onTestFinished(() => {
+      clock.mockRestore();
+      client.clear();
+      writer.clear();
+      useAuthStore.getState().setSignedOut();
     });
-  const before = sandboxListReadBoundary();
-  const options = {
-    ...sandboxListQueryOptions({ listSandboxes }, "user-a", true),
-    retry: 1,
-    retryDelay: 0,
-  };
-  const read = client.fetchQuery(options);
-  const observer = new QueryObserver(client, options);
-  const unsubscribe = observer.subscribe(() => undefined);
-  onTestFinished(unsubscribe);
-  expect(listSandboxes).toHaveBeenCalledTimes(1);
-  expect(sandboxListReadBoundary()).toBe(before + 1);
+    signIn("user-a");
+    const row = sandboxSummaryFixture({
+      hostId: "retry-box",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    const first = Promise.withResolvers<SandboxListFetchResult>();
+    const second = Promise.withResolvers<SandboxListFetchResult>();
+    const retried = Promise.withResolvers<void>();
+    const listSandboxes = vi
+      .fn<() => Promise<SandboxListFetchResult>>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(() => {
+        retried.resolve();
+        return second.promise;
+      });
+    const before = sandboxListReadBoundary();
+    const options = {
+      ...sandboxListQueryOptions({ listSandboxes }, "user-a", true),
+      retry: 1,
+      retryDelay: 0,
+    };
+    const read = client.fetchQuery(options);
+    const observer = new QueryObserver(client, options);
+    const unsubscribe = observer.subscribe(() => undefined);
+    onTestFinished(unsubscribe);
+    expect(listSandboxes).toHaveBeenCalledTimes(1);
+    expect(sandboxListReadBoundary()).toBe(before + 1);
 
-  recordAnsweredDestroyState(
-    writer,
-    null,
-    { ...row, state: "destroying" },
-    () => true,
-  );
-  observeSandboxSetup([offlineSandboxHost(row.hostId)], new Set());
-  observeSandboxSetup([sandboxHostEntry(row.hostId, null)], new Set());
-  expect(setupFor(row.hostId)?.since).toBe(before + 1);
-  first.resolve({ kind: "network-error", detail: "offline" });
-  await retried.promise;
-  expect(sandboxListReadBoundary()).toBe(before + 2);
-  expect(answeredDestroyState(row.hostId)).toBe("destroying");
-  expect(setupFor(row.hostId)?.stamp).toBeUndefined();
+    recordAnsweredDestroyState(
+      writer,
+      null,
+      { ...row, state: "destroying" },
+      () => true,
+    );
+    observeSandboxSetup([offlineSandboxHost(row.hostId)], new Set());
+    observeSandboxSetup([sandboxHostEntry(row.hostId, null)], new Set());
+    expect(setupFor(row.hostId)?.since).toBe(before + 1);
+    if (failure === "network failure")
+      first.resolve({ kind: "network-error", detail: "offline" });
+    else first.reject("offline");
+    await retried.promise;
+    expect(sandboxListReadBoundary()).toBe(before + 2);
+    expect(answeredDestroyState(row.hostId)).toBe("destroying");
+    expect(setupFor(row.hostId)?.stamp).toBeUndefined();
 
-  const response = { sandboxes: [row] };
-  second.resolve({ kind: "ok", response });
-  expect(await read).toBe(response);
-  expect(observer.getCurrentResult().data).toBe(response);
-  expect(sandboxListReadSentAt(response)).toBe(123_456);
-  expect(sandboxListReadSequence(response)).toBe(before + 2);
-  expect(setupFor(row.hostId)?.stamp).toBe(before + 2);
-  expect(answeredDestroyState(row.hostId)).toBeNull();
-});
+    const response = { sandboxes: [row] };
+    second.resolve({ kind: "ok", response });
+    expect(await read).toBe(response);
+    expect(observer.getCurrentResult().data).toBe(response);
+    expect(sandboxListReadSentAt(response)).toBe(123_456);
+    expect(sandboxListReadSequence(response)).toBe(before + 2);
+    expect(setupFor(row.hostId)?.stamp).toBe(before + 2);
+    expect(answeredDestroyState(row.hostId)).toBeNull();
+  },
+);
 
-it.each(["switch", "round trip"] as const)(
-  "retires a sandbox list retry across an account %s during backoff",
-  async (change) => {
+it.each([
+  ["switch", "network failure"],
+  ["round trip", "network failure"],
+  ["switch", "rejected value"],
+  ["round trip", "rejected value"],
+  ["switch", "rejected error"],
+  ["round trip", "rejected error"],
+] as const)(
+  "retires a sandbox list retry across an account %s during backoff (%s)",
+  async (change, failure) => {
     signIn("user-a");
     const client = new QueryClient();
     onTestFinished(() => {
@@ -115,8 +127,17 @@ it.each(["switch", "round trip"] as const)(
     });
     const listSandboxes = vi
       .fn<() => Promise<SandboxListFetchResult>>()
-      .mockResolvedValueOnce({ kind: "network-error", detail: "offline" })
       .mockResolvedValue(listIn("awake"));
+    if (failure === "network failure") {
+      listSandboxes.mockResolvedValueOnce({
+        kind: "network-error",
+        detail: "offline",
+      });
+    } else {
+      listSandboxes.mockRejectedValueOnce(
+        failure === "rejected error" ? new Error("offline") : "offline",
+      );
+    }
     const options = sandboxListQueryOptions({ listSandboxes }, "user-a", true);
     const before = sandboxListReadBoundary();
     const result = await client.fetchQuery({

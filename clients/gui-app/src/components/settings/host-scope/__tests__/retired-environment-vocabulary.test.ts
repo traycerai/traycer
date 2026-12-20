@@ -179,6 +179,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/skill-store/skill-list-tab.tsx",
     texts: ["Frozen", "start Frozen, so new ones wait here."],
   },
+  // The picker leads with the host name. On non-Macs this is a trailing status.
+  {
+    file: "components/settings/environment/environment-host-controls-model.ts",
+    texts: ["This computer"],
+  },
   // This single-row badge identifies the physical computer, not an environment scope.
   {
     file: "components/settings/host-scope/host-choice-list.tsx",

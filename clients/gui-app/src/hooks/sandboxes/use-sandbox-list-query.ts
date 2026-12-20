@@ -129,8 +129,13 @@ export function sandboxListQueryOptions(
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
       const result = await auth.listSandboxes().catch((error: unknown) => {
-        if (error instanceof Error) retryIsCurrent.set(error, read.current);
-        throw error;
+        // Even a non-Error rejection needs an identity for the retry fence.
+        const failure =
+          error instanceof Error
+            ? error
+            : new Error("Could not load sandboxes.", { cause: error });
+        retryIsCurrent.set(failure, read.current);
+        throw failure;
       });
       // Consume the signal only after the shared request so the last
       // observer can unmount without cancelling the transport.
