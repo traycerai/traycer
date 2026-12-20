@@ -456,8 +456,10 @@ describe("TaskList Pinned block", () => {
 
     expect(pinnedTitle().textContent).toContain(", unread");
     expect(splitTitle().textContent).toContain(", unread");
-    expect(pinnedTitle().className).toContain("font-semibold");
-    expect(splitTitle().className).toContain("font-semibold");
+    expect(pinnedTitle().className).toContain("font-bold");
+    expect(pinnedTitle().className).not.toContain("font-semibold");
+    expect(splitTitle().className).toContain("font-bold");
+    expect(splitTitle().className).not.toContain("font-semibold");
 
     act(() => {
       indicatorStore.setState({ epics: {}, chats: {} });
@@ -465,7 +467,9 @@ describe("TaskList Pinned block", () => {
     rerender();
     expect(pinnedTitle().textContent).not.toContain(", unread");
     expect(splitTitle().textContent).not.toContain(", unread");
+    expect(pinnedTitle().className).not.toContain("font-bold");
     expect(pinnedTitle().className).not.toContain("font-semibold");
+    expect(splitTitle().className).not.toContain("font-bold");
     expect(splitTitle().className).not.toContain("font-semibold");
   });
 
@@ -692,7 +696,7 @@ describe("TaskList Pinned block", () => {
     expect(
       closedRow
         .querySelector('[data-testid="task-list-row-name"]')
-        ?.classList.contains("font-semibold"),
+        ?.classList.contains("font-bold"),
     ).toBe(false);
     fireEvent.contextMenu(closedRow);
     const unpinItem = await screen.findByTestId("pinned-row-unpin-p-last");

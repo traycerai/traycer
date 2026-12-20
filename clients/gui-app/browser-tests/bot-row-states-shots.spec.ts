@@ -1085,8 +1085,8 @@ test("bolds only bot and thread names with unread replies", async ({
     exact: true,
   });
   const thread = page.locator('[data-sidebar-node-id="wp-thread"]');
-  await expect(bot).toHaveCSS("font-weight", "600");
-  await expect(thread).toHaveCSS("font-weight", "600");
+  await expect(bot).toHaveCSS("font-weight", "700");
+  await expect(thread).toHaveCSS("font-weight", "700");
   await expect(release).toHaveCSS("font-weight", "400");
   await expect(botRow.getByTestId("side-tab-failed-chip")).toBeVisible();
 });

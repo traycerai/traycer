@@ -24,6 +24,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { DONE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -1432,7 +1433,7 @@ function TaskBotRow(props: {
               <span
                 className={cn(
                   "min-w-0 truncate text-ui-sm text-foreground",
-                  props.unread && "font-semibold",
+                  props.unread && UNREAD_NAME_CLASS,
                 )}
               >
                 {title}
@@ -1444,7 +1445,7 @@ function TaskBotRow(props: {
                   type="button"
                   className={cn(
                     "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                    props.unread && "font-semibold",
+                    props.unread && UNREAD_NAME_CLASS,
                     cursorClass,
                   )}
                   onClick={() => {
@@ -1567,7 +1568,9 @@ function ArchivedThreadsRow(props: {
 
 /** A thread row's tone: bold at full strength for an unread reply, else muted. */
 function threadToneClass(unread: boolean): string {
-  return unread ? "font-semibold text-foreground" : "text-foreground/75";
+  return unread
+    ? cn(UNREAD_NAME_CLASS, "text-foreground")
+    : "text-foreground/75";
 }
 
 function TaskThreadRow(props: {

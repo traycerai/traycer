@@ -153,7 +153,7 @@ export function SideStripTabRow(props: {
           agents={agents}
           status={statusFor(failed)}
           section={section}
-          unread={item.indicatorState.unreadDone}
+          unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
           disclosure={
             groupDisclosure === null
               ? null

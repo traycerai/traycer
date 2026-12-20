@@ -8,6 +8,7 @@ import {
   nextFrames,
   type Point,
 } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 // Real pointer drags in Chrome for the task list's Pinned block and the
 // factory-ordering lane below it.
@@ -58,6 +59,20 @@ async function openFixture(page: Page): Promise<void> {
     .poll(async () => (await readProbe(page)).pinnedOrder)
     .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
   await nextFrames(page, 4);
+}
+
+async function colorToken(
+  page: Page,
+  token: "foreground" | "muted-foreground",
+): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("span");
+    probe.className = `text-${name}`;
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  }, token);
 }
 
 function rowLocator(page: Page, id: string): Locator {
@@ -249,6 +264,63 @@ test("a factory row can be dragged among regular tasks with no factories-first b
   expect(flat.indexOf("epic:task-1")).toBeLessThan(flat.indexOf("epic:task-2"));
   expect(flat.indexOf("epic:task-2")).toBeLessThan(
     flat.indexOf("epic:factory-1"),
+  );
+});
+
+test("a pinned read task stays full strength while reordered, then dims at rest", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const row = rowLocator(page, "pin-closed-b");
+  const title = row.locator("[data-task-row-name-text]");
+  const full = await colorToken(page, "foreground");
+  const readTone = await readNameToneColor(page);
+  await page.mouse.move(1, 1);
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
+    .toBe("400");
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).color))
+    .toBe(readTone);
+  expect(await title.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    full,
+  );
+
+  const start = await centreOf(row);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, start.y + 6);
+  await page.mouse.move(start.x, start.y + 15);
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).color))
+    .toBe(full);
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
+    .toBe("400");
+
+  await page.mouse.up();
+  await page.mouse.move(1, 1);
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).color))
+    .toBe(readTone);
+});
+
+test("a factory in Pinned keeps its own title tone", async ({ page }) => {
+  await page.goto(`${PAGE_URL}?pinFactory=1`);
+  await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
+  const row = rowLocator(page, "factory-1");
+  const title = row.locator("[data-task-row-name-text]");
+  const full = await colorToken(page, "foreground");
+  await expect(row).toBeVisible();
+  await page.mouse.move(1, 1);
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
+    .toBe("400");
+  await expect
+    .poll(() => title.evaluate((node) => getComputedStyle(node).color))
+    .toBe(full);
+  expect(await title.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    await readNameToneColor(page),
   );
 });
 

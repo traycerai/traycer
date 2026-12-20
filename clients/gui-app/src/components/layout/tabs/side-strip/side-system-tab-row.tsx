@@ -77,7 +77,7 @@ export function SideSystemTabRow(props: {
       agents={NO_LIVE_AGENTS}
       status={null}
       section={SIDE_FIXED_ROW_TONE}
-      unread={false}
+      unread={null}
       disclosure={null}
       title={tab.name}
       hoverCardBody={tab.name}

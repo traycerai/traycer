@@ -125,6 +125,47 @@ function feedRow(input: FeedRowInput): HostNotificationsCloudFeedRowV17 {
   return feedRowInChat(input, null);
 }
 
+function feedSummary(rows: ReadonlyArray<HostNotificationsCloudFeedRowV17>) {
+  return {
+    totalCount: rows.length,
+    unreadCount: rows.filter((row) => row.entry.readAt === null).length,
+    attentionCount: rows.filter(
+      (row) =>
+        row.entry.readAt === null && row.entry.severity === "needs_action",
+    ).length,
+  };
+}
+
+let sideStripMarkRows: HostNotificationsCloudFeedRowV17[] = [];
+
+/** Flips a seeded completion signal to compare one row before and after unread weight. */
+export function setSideStripCompletionUnread(
+  epicId: string,
+  unread: boolean,
+): void {
+  const entryId = `${epicId}-completion-row`;
+  if (!sideStripMarkRows.some((row) => row.entryId === entryId)) {
+    throw new Error(`no completion row seeded for ${epicId}`);
+  }
+  const rows = sideStripMarkRows.map((row) => {
+    if (row.entryId !== entryId) return row;
+    return {
+      ...row,
+      entry: {
+        ...row.entry,
+        readAt: unread ? null : row.entry.updatedAt,
+      },
+    };
+  });
+  sideStripMarkRows = rows;
+  const notifications = useCloudNotificationsStore.getState();
+  notifications.applySnapshot({
+    rows,
+    summary: feedSummary(rows),
+    version: (notifications.version ?? 1) + 1,
+  });
+}
+
 interface FeedRowInput {
   readonly epicId: string;
   readonly minutesAgo: number;
@@ -650,7 +691,7 @@ export function moveSideStripLongListTask(
  * rows carry Needs you and Failed under names of different lengths: `Ab`,
  * and two long ones.
  */
-export function seedSideStripMarks(named: boolean): void {
+export function seedSideStripMarks(named: boolean, unreadName: boolean): void {
   const turn = epicRef("Turn only");
   const background = epicRef("Background only");
   const both = epicRef("Both tiers");
@@ -715,25 +756,49 @@ export function seedSideStripMarks(named: boolean): void {
     "local",
     "connected",
   );
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [
-      "fixture-needs",
-      "fixture-meter",
-      "fixture-everything",
-      ...namedIds,
-    ].map((epicId, index) =>
-      feedRow({
-        epicId,
-        minutesAgo: 2 + index,
-        kind: { prompt: "approval", agentTitle: "Deploy agent" },
-      }),
-    ),
-    summary: {
-      totalCount: 3 + namedIds.length,
-      unreadCount: 3 + namedIds.length,
-      attentionCount: 3 + namedIds.length,
-    },
-    version: 1,
+  const rows = [
+    "fixture-needs",
+    "fixture-meter",
+    "fixture-everything",
+    ...namedIds,
+  ].map((epicId, index) =>
+    feedRow({
+      epicId,
+      minutesAgo: 2 + index,
+      kind: { prompt: "approval", agentTitle: "Deploy agent" },
+    }),
+  );
+  if (unreadName) {
+    rows.push(
+      feedRowInChat(
+        {
+          epicId: "fixture-renamed",
+          minutesAgo: 1,
+          kind: { stopped: "done" },
+        },
+        "completion",
+      ),
+    );
+    const readDone = feedRowInChat(
+      {
+        epicId: "fixture-untouched",
+        minutesAgo: 1,
+        kind: { stopped: "done" },
+      },
+      "completion",
+    );
+    rows.push({
+      ...readDone,
+      entry: { ...readDone.entry, readAt: readDone.entry.updatedAt },
+    });
+  }
+  sideStripMarkRows = rows;
+  const feed = useCloudNotificationsStore.getState();
+  // Past the store's own version, so the probe's reset replaces a toggled feed.
+  feed.applySnapshot({
+    rows,
+    summary: feedSummary(rows),
+    version: (feed.version ?? 0) + 1,
   });
   const notifications = useAppLocalNotificationsStore.getState();
   notifications.activateIdentity(FIXTURE_ORGANIZATION_OWNER_ID);
