@@ -105,7 +105,24 @@ describe("cloudThreadOriginOf", () => {
   it("returns null for a worker", () => {
     expect(
       cloudThreadOriginOf(
-        row({ chatId: "worker", kind: "agent", threadOf: "bot" }),
+        row({
+          chatId: "worker",
+          kind: "agent",
+          threadOf: "bot",
+          parentId: "source-thread",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null for a legacy row whose kind is missing", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({
+          chatId: "legacy-worker",
+          threadOf: "bot",
+          parentId: "source-thread",
+        }),
       ),
     ).toBeNull();
   });

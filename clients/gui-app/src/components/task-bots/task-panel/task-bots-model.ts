@@ -221,11 +221,11 @@ export function taskChatRowOf(
 
 /**
  * The id of the thread `chat` was started from; `null` when it was not
- * started from one. The only place the app reads where that is stored.
+ * started from one. The only place the app reads where that is stored: the
+ * projection's `originThreadId` (`chatProjectionFromRecord`).
  */
-function threadOriginOf(_chat: ChatProjection): string | null {
-  // No chat record carries its origin yet; this reads it once one does.
-  return null;
+function threadOriginOf(chat: ChatProjection): string | null {
+  return chat.originThreadId ?? null;
 }
 
 /** The starter the task's records hold for an owner's chat; `null` for none. */

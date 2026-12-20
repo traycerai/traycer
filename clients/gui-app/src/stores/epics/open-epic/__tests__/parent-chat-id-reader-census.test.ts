@@ -28,7 +28,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   sync: "copies the raw row into the cloud summary unchanged",
   merge: "compares raw rows and keeps the stored parent",
   pending: "carries the parent submitted by an in-flight creation",
-  teammate: "classifies a cloud row using its own facts",
+  teammate:
+    "reads a cloud row using its own facts: its classification, or its stored parent as its display origin",
   "exists-only":
     "checks parent existence; its raw-parent forest has no production caller and would group a thread under its origin, so normalize before reuse",
   "worker-only": "reads the parent only to place workers",
@@ -41,6 +42,7 @@ const classGuide = Object.entries(classMeaning)
 const expectedReaders: Record<string, ParentReaderClass> = {
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
+  "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "lib/chats/unified-chat-list.ts": "exists-only",
