@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { fixture } from "./support/fixtures";
+import { fixture, nextFrames } from "./support/fixtures";
 
 test("a retained thread reports paint only after release and a row enters the viewport", async ({
   page,
@@ -38,10 +38,20 @@ test("a retained thread reports paint only after release and a row enters the vi
   await expect(long).toHaveCSS("opacity", "1");
   await expect(rows.last()).not.toBeInViewport();
   expect(lines).toEqual([]);
+  // The list can measure rows at their final positions before revealing them.
+  const scroller = long.getByTestId("chat-messages-scroll");
+  await scroller.evaluate((node) => {
+    node.style.opacity = "0";
+  });
+  await offscreen.evaluate((node: HTMLStyleElement) => node.remove());
+  await expect(rows.last()).toBeInViewport();
+  await nextFrames(page, 5);
+  expect(lines).toEqual([]);
+
   const paint = page.waitForEvent("console", (message) =>
     message.text().includes("[open-timing]"),
   );
-  await offscreen.evaluate((node: HTMLStyleElement) => node.remove());
+  await scroller.evaluate((node) => node.style.removeProperty("opacity"));
   await paint;
   await expect(rows.last()).toBeInViewport();
   expect(lines).toEqual([expect.stringContaining('"outcome":"painted"')]);
