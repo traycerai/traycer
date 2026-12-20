@@ -18,6 +18,7 @@ import {
   LOOKUP_VIEWER,
   lookupFailure,
   lookupRow,
+  type LookupHost,
   type LookupReply,
 } from "./chat-lookup-fixture";
 import {
@@ -987,6 +988,123 @@ describe("ordinary demands, other hosts and archived winners around a refresh", 
         chatRecordKey(LOOKUP_VIEWER, "b")
       ],
     ).toBeUndefined();
+  });
+});
+
+describe("a late failure after an exact delete invalidates an in-flight refresh and another host's tile demands b", () => {
+  /** The first read of b is held, then fails; later reads answer as `later` says. */
+  function failingFirst(code: "RPC_ERROR" | "FORBIDDEN"): {
+    readonly calls: () => number;
+    readonly failFirst: () => void;
+    readonly answerLater: (answer: LookupHost["answer"]) => void;
+  } {
+    let calls = 0;
+    let failFirst: () => void = () => undefined;
+    let later: LookupHost["answer"] = () => {
+      throw lookupFailure(code);
+    };
+    rig.host.answer = (ids) => {
+      calls += 1;
+      if (calls > 1) return later(ids);
+      return new Promise<LookupReply>((_resolve, reject) => {
+        failFirst = () => {
+          reject(lookupFailure(code));
+        };
+      });
+    };
+    return {
+      calls: () => calls,
+      failFirst: () => {
+        failFirst();
+      },
+      answerLater: (answer) => {
+        later = answer;
+      },
+    };
+  }
+
+  /** Every id answers; b answers as the same owner's chat on host-2. */
+  const completeBatch: LookupHost["answer"] = (ids) =>
+    rowsReply(
+      ...ids.map((id) =>
+        id === "b"
+          ? lookupRow("b", { originHostId: "host-2", title: "on host 2" })
+          : lookupRow(id, {}),
+      ),
+    );
+
+  function deleteOwnB(): void {
+    rig.store.getState().applyConfirmedChatMutation({
+      kind: "remove",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      chatId: "b",
+    });
+  }
+
+  it("uses one attempt for a lasting refusal, and keeps blocking the other host's demand through the next accepted omission cut", async () => {
+    const gate = failingFirst("FORBIDDEN");
+    await omitB();
+    await expect.poll(() => gate.calls()).toBe(1);
+    deleteOwnB();
+    await expect.poll(() => rig.store.getState().chats.byId.b).toBeUndefined();
+    ensureChatsHeld(rig.store, ["b"]);
+
+    gate.answerLater(completeBatch);
+    gate.failFirst();
+    ensureChatsHeld(rig.store, ["barrier"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier"))
+      .toBe("held");
+    expect(readsOfB()).toHaveLength(1);
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    ensureChatsHeld(rig.store, ["b"]);
+    ensureChatsHeld(rig.store, ["barrier-2"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+      .toBe("held");
+
+    expect(readsOfB()).toHaveLength(1);
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+  });
+
+  it("uses exactly three attempts for a transient failure, blocks the same list's demand after exhaustion, and reads again after the next accepted list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const gate = failingFirst("RPC_ERROR");
+    await omitB();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.calls()).toBe(1);
+    deleteOwnB();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    ensureChatsHeld(rig.store, ["b"]);
+
+    gate.failFirst();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readsOfB()).toHaveLength(3);
+
+    gate.answerLater(completeBatch);
+    ensureChatsHeld(rig.store, ["b"]);
+    ensureChatsHeld(rig.store, ["barrier"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(chatLookupVerdict(rig.store, "barrier")).toBe("held");
+    expect(readsOfB()).toHaveLength(3);
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    ensureChatsHeld(rig.store, ["b"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(readsOfB()).toHaveLength(4);
+    expect(rig.store.getState().chats.byId.b.title).toBe("on host 2");
+    expect(rig.store.getState().chats.byId.b.hostId).toBe("host-2");
   });
 });
 

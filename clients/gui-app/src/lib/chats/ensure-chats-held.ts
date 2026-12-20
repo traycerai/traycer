@@ -1496,13 +1496,15 @@ function markUnanswered(
   let retryNeedsSnapshot = false;
   for (const id of sent.ids) {
     const refresh = sent.refreshes.get(id);
-    if (refresh !== undefined) {
-      if (currentRefresh(reader, state, id) === refresh) {
-        refresh.failure = settlement;
-        retryNeedsSnapshot ||= !lasting;
-      }
+    if (
+      refresh !== undefined &&
+      currentRefresh(reader, state, id) === refresh
+    ) {
+      refresh.failure = settlement;
+      retryNeedsSnapshot ||= !lasting;
       continue;
     }
+    // Losing the exact refresh target does not change the bare ID that failed.
     if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
       unknown.push(id);
     } else {
