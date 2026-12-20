@@ -23,13 +23,10 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 /**
  * A BOT'S "WORKING WITH N AGENTS" LIST, in real Chrome.
  *
- * The real `CourierWorkingLine` above a bot's message box, its list of working
- * agents open: one agent whose host reports a long line for the tool it is
- * running, which its row does not show.
+ * The real `CourierWorkingLine` above a bot's message box with its list open
+ * and one working agent.
  */
-const DOING =
-  "Running the full integration suite against the staging database and waiting for the migration job to finish";
-seedWorkingLine(DOING);
+seedWorkingLine();
 setWorkingAgentsOpen(EPIC_ID, BOT_ID, true);
 
 export function WorkingLineFixture(): ReactNode {

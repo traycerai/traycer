@@ -1,8 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import {
+  __setHostAgentActivityStateForTests,
+  noteAgentActivityConnectionStatus,
+} from "@/stores/agent-activity-store";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import {
   createFixtureMessengerFactory,
@@ -62,8 +64,8 @@ export const SESSION = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
-/** Seeds the bot, its agent, and the agent's `doing` line in the activity store. */
-export function seedWorkingLine(doing: string): void {
+/** Seeds the bot and its agent and sends the host's activity frame. */
+export function seedWorkingLine(): void {
   SESSION.store.setState({
     chats: {
       allIds: [BOT_ID, AGENT_ID],
@@ -87,28 +89,11 @@ export function seedWorkingLine(doing: string): void {
       },
     },
   });
-  useAgentActivityStore.setState({
-    byHost: new Map([
-      [
-        HOST_ID,
-        {
-          servedBy: "local",
-          connectionStatus: "open",
-          cloudSyncStatus: null,
-          byEpic: new Map([
-            [
-              EPIC_ID,
-              {
-                ...EMPTY_EPIC_AGENT_ACTIVITY,
-                working: new Set([AGENT_ID]),
-                doing: new Map([[AGENT_ID, doing]]),
-              },
-            ],
-          ]),
-          stateFrameSeenThisEpoch: true,
-          settled: true,
-        },
-      ],
-    ]),
-  });
+  noteAgentActivityConnectionStatus(HOST_ID, "open", null, null);
+  __setHostAgentActivityStateForTests(
+    HOST_ID,
+    { [EPIC_ID]: { working: [AGENT_ID], turn: [] } },
+    "local",
+    null,
+  );
 }
