@@ -353,6 +353,36 @@ describe("a write without a rendered snapshot", () => {
     );
   });
 
+  it("returns an item_invalid refusal for a non-GitHub edit", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
+      init?.method === "GET"
+        ? Response.json({ items: [] })
+        : Response.json({ code: "item_invalid" }, { status: 400 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      putConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+        null,
+        null,
+      ),
+    ).resolves.toEqual({
+      outcome: "refused",
+      reason: "item_invalid",
+      serverId: null,
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+      SERVER_URL,
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "PATCH",
+    ]);
+  });
+
   it("maps a managed connect refusal", async () => {
     const connectFetch = vi.fn<typeof fetch>(async () =>
       Response.json({ code: "github_connect_required" }, { status: 409 }),

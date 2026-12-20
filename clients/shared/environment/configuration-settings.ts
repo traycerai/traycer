@@ -83,13 +83,11 @@ function mutationOutcome(answer: EnvironmentAnswer): {
   return { outcome: "refused", reason: errorBodyCode(answer.body) };
 }
 
-// Authn checks ownership in the write. An item rename is rejected by the
-// item route before it reaches the managed server check.
+// Authn checks ownership in the write.
 function checkMcpWrite(answer: EnvironmentAnswer): void {
   if (
-    (answer.status === 409 &&
-      errorBodyCode(answer.body) === "github_connect_required") ||
-    (answer.status === 400 && errorBodyCode(answer.body) === "item_invalid")
+    answer.status === 409 &&
+    errorBodyCode(answer.body) === "github_connect_required"
   ) {
     throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
   }

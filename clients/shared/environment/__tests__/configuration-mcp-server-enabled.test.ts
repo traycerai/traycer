@@ -199,6 +199,7 @@ describe("GitHub managed server reads and writes", () => {
     readonly method: "PUT" | "DELETE";
     readonly status: number;
     readonly code: string;
+    readonly expectedKind: "refused" | "invalid";
     readonly run: (cloud: EnvironmentCloud) => Promise<unknown>;
   }[] = [
     {
@@ -206,6 +207,7 @@ describe("GitHub managed server reads and writes", () => {
       method: "PUT",
       status: 409,
       code: "github_connect_required",
+      expectedKind: "refused",
       run: (cloud) =>
         putConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -222,6 +224,7 @@ describe("GitHub managed server reads and writes", () => {
       method: "DELETE",
       status: 409,
       code: "github_connect_required",
+      expectedKind: "refused",
       run: (cloud) =>
         deleteConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -236,6 +239,7 @@ describe("GitHub managed server reads and writes", () => {
       method: "PUT",
       status: 400,
       code: "item_invalid",
+      expectedKind: "invalid",
       run: (cloud) =>
         putConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -253,7 +257,7 @@ describe("GitHub managed server reads and writes", () => {
     },
   ];
 
-  it.each(itemRefusals)("throws refused for $label", async (entry) => {
+  it.each(itemRefusals)("throws $expectedKind for $label", async (entry) => {
     const requests: EnvironmentTransportRequest[] = [];
     const cloud: EnvironmentCloud = {
       ...createEnvironmentCloud("bearer"),
@@ -268,7 +272,7 @@ describe("GitHub managed server reads and writes", () => {
 
     await expect(entry.run(cloud)).rejects.toMatchObject({
       name: "EnvironmentCloudError",
-      kind: "refused",
+      kind: entry.expectedKind,
       message: SETTINGS_REFUSED_MESSAGE,
     });
     expect(requests).toHaveLength(1);
