@@ -24,7 +24,9 @@ import {
   lookupRow,
   openLookupSessionFor,
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { invalidateScopedChatListStamp } from "@/stores/epics/open-epic/scoped-chat-records";
 
 let rig: ScopedRig;
 
@@ -456,6 +458,125 @@ describe("a whole list, for contrast", () => {
           [lookupRow("a", {})],
           whole.store.getState().peekChatIngestSeq(),
         );
+      expect(whole.store.getState().chats.byId.b).toBeUndefined();
+    } finally {
+      whole.dispose();
+    }
+  });
+});
+
+describe("a stream loss around a scoped answer", () => {
+  it("accepts the rows of an answer dispatched before the loss and held at the worker, but not its stamp", async () => {
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+    let held = false;
+    const release = rig.session.holdMainFramesFrom((message) => {
+      const matches =
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "chat-records/apply-scoped-snapshot";
+      if (matches) held = true;
+      return matches;
+    });
+    const applying = applyScoped(rig.store, answer);
+    await expect.poll(() => held).toBe(true);
+
+    invalidateScopedChatListStamp(rig.store);
+    release();
+
+    expect(await applying).toBe(true);
+    expect(rig.store.getState().chats.byId.a).toBeDefined();
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+  });
+
+  it("accepts the rows of an answer dispatched before a loss that landed before it applied, but not its stamp", async () => {
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+
+    invalidateScopedChatListStamp(rig.store);
+
+    expect(await applyScoped(rig.store, answer)).toBe(true);
+    expect(rig.store.getState().chats.byId.a).toBeDefined();
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+  });
+
+  it("holds the stamp of a cut dispatched after the loss", async () => {
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 1),
+      ),
+    );
+    invalidateScopedChatListStamp(rig.store);
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+
+    const fresh = listUnarchived(
+      rig.store,
+      [lookupRow("a", { revision: 2 })],
+      unarchivedStamp("epoch-1", 2),
+    );
+    expect(await applyScoped(rig.store, fresh)).toBe(true);
+    expect(rig.store.getState().scopedChatListStamp).toEqual(fresh.stamp);
+  });
+
+  it("joins a second tab to the one in-flight application of an answer that a loss overtakes, and a cut dispatched after the loss holds its stamp", async () => {
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+    let workerCalls = 0;
+    const release = rig.session.holdMainFramesFrom((message) => {
+      const matches =
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "chat-records/apply-scoped-snapshot";
+      if (matches) workerCalls += 1;
+      return matches;
+    });
+    const firstTab = applyScoped(rig.store, answer);
+    await expect.poll(() => workerCalls).toBe(1);
+    const secondTab = applyScoped(rig.store, answer);
+    invalidateScopedChatListStamp(rig.store);
+    release();
+
+    expect(await Promise.all([firstTab, secondTab])).toEqual([true, true]);
+    expect(workerCalls).toBe(1);
+    expect(rig.store.getState().chats.byId.a).toBeDefined();
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+
+    const next = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 2),
+    );
+    expect(await applyScoped(rig.store, next)).toBe(true);
+    expect(rig.store.getState().scopedChatListStamp).toEqual(next.stamp);
+  });
+
+  it("leaves a whole-coverage task's fence and its whole-list apply alone", () => {
+    const whole = openLookupSessionFor("epic-scoped-whole-loss");
+    try {
+      whole.store.setState({ chatListCoverage: "whole" });
+      const fence = whole.store.getState().chatRecordsStreamInvalidationSeq;
+      invalidateScopedChatListStamp(whole.store);
+      expect(whole.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+        fence,
+      );
+
+      const seq = () => whole.store.getState().peekChatIngestSeq();
+      whole.store
+        .getState()
+        .applyChatRecords([lookupRow("a", {}), lookupRow("b", {})], seq());
+      whole.store.getState().applyChatRecords([lookupRow("a", {})], seq());
       expect(whole.store.getState().chats.byId.b).toBeUndefined();
     } finally {
       whole.dispose();

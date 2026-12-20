@@ -82,6 +82,7 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   createScopedChatRecordApplication,
+  invalidateScopedChatListStamp,
   type ScopedChatRecordApplication,
 } from "./scoped-chat-records";
 import { refreshOmittedChats } from "@/lib/chats/ensure-chats-held";
@@ -636,6 +637,8 @@ export interface OpenEpicState extends ScopedChatRecordApplication {
   readonly chatRecordSnapshotSequence: number;
   /** The stamp of an accepted unarchived snapshot, while its facts still hold. */
   readonly scopedChatListStamp: UnarchivedRecordListStamp | null;
+  /** Changes on a records subscription boundary or a delta for this task. */
+  readonly chatRecordsStreamInvalidationSeq: number;
   /** Scoped snapshots stamp the refs they name individually. */
   readonly chatRecordRefsAreScoped: boolean;
   /** A new scoped list authority has invalidated the old one and is landing. */
@@ -6256,6 +6259,7 @@ export function createOpenEpicStore(
           chatRecordListAnswerSequence: 0,
           chatRecordSnapshotSequence: 0,
           scopedChatListStamp: null,
+          chatRecordsStreamInvalidationSeq: 0,
           chatRecordRefsAreScoped: false,
           scopedChatSnapshotReplacing: false,
           ingestFenceIdentity: mintedIngestFenceIdentity,
@@ -6764,9 +6768,7 @@ export function createOpenEpicStore(
             });
           },
           applyChatRecordDelta: (delta) => {
-            if (get().scopedChatListStamp !== null) {
-              set({ scopedChatListStamp: null });
-            }
+            invalidateScopedChatListStamp(api);
             // The head plane's push half. An `upsert` folds its stamp in on
             // `publishedAt`, INDEPENDENTLY of the record table's revision
             // guard below - which is the whole point: a turn published with

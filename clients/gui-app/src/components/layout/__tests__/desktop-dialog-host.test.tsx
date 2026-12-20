@@ -579,6 +579,7 @@ function createDirtyEpicHandle(
     chatRecordListAnswerSequence: 0,
     chatRecordSnapshotSequence: 0,
     scopedChatListStamp: null,
+    chatRecordsStreamInvalidationSeq: 0,
     chatRecordRefsAreScoped: false,
     scopedChatSnapshotReplacing: false,
     chatRetractions: {},

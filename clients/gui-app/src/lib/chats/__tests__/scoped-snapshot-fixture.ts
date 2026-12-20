@@ -22,6 +22,7 @@ export interface ScopedDispatchFacts {
   readonly refsViewerGeneration: number;
   readonly snapshotIncompleteSeq: number;
   readonly deltaIncompleteSeq: number;
+  readonly chatRecordsStreamInvalidationSeq: number;
 }
 
 export interface ScopedRig {
@@ -69,6 +70,7 @@ export function dispatchFactsOf(
     refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
     snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
     deltaIncompleteSeq: state.chatDeltaIncompleteSeq,
+    chatRecordsStreamInvalidationSeq: state.chatRecordsStreamInvalidationSeq,
   };
 }
 

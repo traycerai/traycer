@@ -24,6 +24,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
+import { invalidateScopedChatListStamp } from "@/stores/epics/open-epic/scoped-chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
@@ -123,6 +124,18 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
+    const answeredForViewer = readStreamClientViewer(streamClient);
+    const openedGeneration = readStreamClientViewerGeneration(streamClient);
+    const invalidateHostStamps = (): void => {
+      if (answeredForViewer === null) return;
+      // A subscription boundary or an unparseable frame has no trusted task
+      // ID. Reach warm sessions without acquiring or reordering any of them.
+      for (const handle of getOpenEpicRegistry().liveHandles()) {
+        if (getEpicSessionHandleHostId(handle) === hostId) {
+          invalidateScopedChatListStamp(handle.store);
+        }
+      }
+    };
     const applyDelta = (
       delta: ChatRecordDelta,
       listRevision: RecordListRevision,
@@ -189,10 +202,15 @@ export function ChatRecordsStreamMount(): ReactNode {
     const hostConnection = acquireHostConnection(hostId);
     let disposed = false;
     let currentClient: ChatRecordsStreamClient | null = null;
-    const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
+    const closeCurrentClient = (): void => {
       const client = currentClient;
+      if (client === null) return;
       currentClient = null;
-      client?.close();
+      invalidateHostStamps();
+      client.close();
+    };
+    const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
+      closeCurrentClient();
       openClient();
     }, isReopenableHostStreamClose);
 
@@ -200,36 +218,49 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (disposed) return;
       let client: ChatRecordsStreamClient | null = null;
       let openedAtMs = 0;
-      // The identity this session subscribes as: whom its frames answer for,
-      // taken from the client instance that answers them.
-      const answeredForViewer = readStreamClientViewer(streamClient);
-      const openedGeneration = readStreamClientViewerGeneration(streamClient);
       if (
         openedGeneration === null ||
         openedGeneration !== currentViewerGeneration()
       )
         return;
+      let terminal = false;
+      let subscriptionLost = false;
+      const isCurrent = (): boolean =>
+        !terminal &&
+        currentClient === client &&
+        openedGeneration === currentViewerGeneration() &&
+        answeredForViewer ===
+          (useAuthStore.getState().contextMetadata?.userId ?? null);
       client = new ChatRecordsStreamClient({
         wsStreamClient: streamClient,
         callbacks: {
           onDelta: (delta, listRevision) => {
-            if (
-              currentClient !== client ||
-              openedGeneration !== currentViewerGeneration()
-            )
-              return;
+            if (!isCurrent()) return;
             // A delivered delta is the usable-session proof for this stream
             // (it has no initial state frame to reset on).
             reopenScheduler.resetBackoff();
             applyDelta(delta, listRevision, answeredForViewer);
           },
-          onConnectionStatus: (status, reason) => {
-            if (currentClient !== client) return;
+          onInvalidFrame: () => {
+            if (isCurrent()) invalidateHostStamps();
+          },
+          onConnectionStatus: (status, reason, continuity) => {
+            if (!isCurrent()) return;
+            if (status === "reconnecting" && continuity === null) {
+              if (!subscriptionLost) {
+                subscriptionLost = true;
+                invalidateHostStamps();
+              }
+            }
             if (status === "open") {
               openedAtMs = Date.now();
+              if (continuity !== "continued") invalidateHostStamps();
+              subscriptionLost = false;
               return;
             }
             if (status === "closed") {
+              terminal = true;
+              invalidateHostStamps();
               // Deltas are the only frame this stream carries, so a healthy
               // but QUIET session would otherwise never reset the lane and
               // the backoff would ratchet one-way across the client's
@@ -248,6 +279,7 @@ export function ChatRecordsStreamMount(): ReactNode {
         },
       });
       currentClient = client;
+      if (isCurrent()) invalidateHostStamps();
     }
 
     let authGeneration = currentViewerGeneration();
@@ -255,18 +287,14 @@ export function ChatRecordsStreamMount(): ReactNode {
       const nextGeneration = currentViewerGeneration();
       if (nextGeneration === authGeneration) return;
       authGeneration = nextGeneration;
-      const client = currentClient;
-      currentClient = null;
-      client?.close();
+      closeCurrentClient();
     });
     openClient();
     return () => {
       disposed = true;
       unsubscribeAuth();
       reopenScheduler.dispose();
-      const client = currentClient;
-      currentClient = null;
-      client?.close();
+      closeCurrentClient();
       hostConnection.release();
     };
   }, [hostId, support, wsStreamClient]);

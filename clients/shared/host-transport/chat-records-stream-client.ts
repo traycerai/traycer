@@ -20,6 +20,7 @@ import type {
   IStreamSession,
   StreamCloseReason,
   StreamConnectionStatus,
+  StreamContinuity,
   StreamFrameEnvelope,
 } from "./i-stream-session";
 import type { IHostStreamClient } from "./host-stream-client";
@@ -101,9 +102,12 @@ export interface ChatRecordsStreamCallbacks {
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
   ) => void;
+  /** The frame could not be parsed, so even its task may be unknown. */
+  readonly onInvalidFrame: () => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
+    continuity: StreamContinuity,
   ) => void;
 }
 
@@ -226,8 +230,8 @@ export class ChatRecordsStreamClient {
     this.session.onServerFrame((envelope) => {
       this.handleServerFrame(envelope);
     });
-    this.session.onStatusChange((status, reason) => {
-      this.callbacks.onConnectionStatus(status, reason);
+    this.session.onStatusChange((status, reason, _retryCause, continuity) => {
+      this.callbacks.onConnectionStatus(status, reason, continuity);
     });
   }
 
@@ -244,11 +248,10 @@ export class ChatRecordsStreamClient {
     // newer minor without failing.
     const negotiated = this.session.getNegotiatedSchemaVersion();
     const parsed = parseNegotiatedFrame(negotiated, envelope);
-    // A frame this build cannot parse is dropped rather than guessed at. The
-    // removal-reason enum is CLOSED for exactly this reason: a widened reason
-    // arrives as an unparseable frame, and the poll - which still sees the row
-    // leave the host's list - is what keeps the table correct meanwhile.
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      this.callbacks.onInvalidFrame();
+      return;
+    }
     const frame = parsed.data;
     switch (frame.kind) {
       case "upsert": {
