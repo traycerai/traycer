@@ -79,7 +79,9 @@ import {
   noteSystemModalRequest,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 import {
+  clearHistorySearchParams,
   historySearchToParams,
   parseHistorySearch,
 } from "@/lib/history-search";
@@ -778,7 +780,7 @@ function seedHistoryModalFrom(
 ): void {
   const params = search ?? {};
   if (Object.keys(params).some((key) => key.startsWith("history")))
-    useHistorySearchStore.setState({ search: parseHistorySearch(params) });
+    useHistorySearchStore.getState().update(parseHistorySearch(params));
   armHistoryModalScope(parseHistoryScope(params));
 }
 
@@ -1409,16 +1411,16 @@ export class TabNavigationController {
       intent.kind === "history"
         ? this.latestRouteByRef.get(tabRefKey(ref))?.committedSearch
         : undefined;
-    // The person's History tab keeps its search in the History memory too,
-    // with what was typed but not yet written to the address when they left
-    // it (`useHistorySearchState`), so going back shows that.
-    const rememberedHistorySearch =
+    // Memory can be ahead of the URL when the person leaves while typing.
+    // Rebinding an account with no saved search resets the store to defaults,
+    // which must not erase the same account's committed tab search.
+    const memory =
       committedHistorySearch !== undefined && systemTabHeldAsTab("history")
-        ? {
-            ...committedHistorySearch,
-            ...historySearchToParams(useHistorySearchStore.getState().search),
-          }
-        : committedHistorySearch;
+        ? useHistorySearchStore.getState()
+        : null;
+    const rememberedHistorySearch = memory?.hasMemory
+      ? { ...committedHistorySearch, ...historySearchToParams(memory.search) }
+      : committedHistorySearch;
     if (
       typeof requestedSearch === "function" &&
       rememberedHistorySearch !== undefined
@@ -2495,10 +2497,19 @@ export class TabNavigationController {
         ? historyLocation
         : { state: historyStamp() };
     }
+    const clears = appliedClearCount();
     this.latestRouteByRef.set(tabRefKey(ref), {
       intent,
       get committedSearch() {
-        return isStaleHistory(history, undefined) ? undefined : search;
+        if (isStaleHistory(history, undefined)) return undefined;
+        // Local-data Clear also covers a History tab that was inactive.
+        if (
+          history !== undefined &&
+          search !== undefined &&
+          clears !== appliedClearCount()
+        )
+          return clearHistorySearchParams(search);
+        return search;
       },
     });
   }

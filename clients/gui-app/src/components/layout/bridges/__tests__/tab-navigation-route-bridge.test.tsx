@@ -16,15 +16,36 @@ import type {
 
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
+  applyDesktopClear,
+  bindAccountPreferences,
+  boundAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  requestDesktopClear,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
   activateTabIntent,
   historyTabIntent,
   settingsTabIntent,
+  draftTabIntent,
+  promoteHistoryTabIntent,
+  type TabActivationIntent,
+  type TabNavigationOptions,
   tabNavigationController,
 } from "@/lib/tab-navigation";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  parseHistorySearch,
+} from "@/lib/history-search";
+import { draftPathname } from "@/lib/routes";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   applyEpicCanvasDesktopProjection,
@@ -1451,4 +1472,128 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     ]);
     expectAdmittedDraftAndCanvas();
   });
+});
+
+it("keeps the query through same-account retirement with an inactive promoted History tab", async () => {
+  const accountId = "history-inactive-signout-account";
+  const email = "history-inactive@example.com";
+  const committedQuery = "committed-history-query";
+  const newerQuery = "buffered-history-query";
+  const priorBinding = boundAccountPreferences();
+  const priorAuth = useAuthStore.getState();
+  const navigate = testState.navigate as UseNavigateResult<string>;
+  const main = await DesktopStateTestMain.create();
+  let stopEdge: (() => void) | null = null;
+
+  const nextInstalled = (): Promise<void> => {
+    if (installedAccountPreferences() === accountId) return Promise.resolve();
+    return new Promise((resolve) => {
+      const stop = subscribeAccountPreferences(() => {
+        if (installedAccountPreferences() === accountId) {
+          stop();
+          resolve();
+        }
+      });
+    });
+  };
+
+  const signIn = (): void => {
+    main.setSignedIn(accountId, email);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: accountId, userName: "Alice", email },
+        { userId: accountId, username: "Alice" },
+        [],
+      );
+  };
+
+  try {
+    signIn();
+    await openDesktopPreferences(main.bridge);
+    stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+    await nextInstalled();
+
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("history-inactive-start-page-draft", null);
+    const draft = draftTabIntent(draftId);
+    const history = historyTabIntent();
+    let index = 0;
+    const activate = (
+      intent: TabActivationIntent,
+      options: TabNavigationOptions | undefined,
+    ): string => {
+      testState.navigate.mockClear();
+      expect(activateTabIntent(navigate, intent, options)).toBe(true);
+      expect(testState.navigate).toHaveBeenCalledTimes(1);
+      const [navigation] = testState.navigate.mock.calls[0];
+      if (typeof navigation.state !== "function")
+        throw new Error("Missing navigation state updater");
+      const state = navigation.state({
+        __TSR_index: index,
+        __TSR_key: String(index),
+        key: undefined,
+      });
+      if (!navigation.replace) index += 1;
+      const isDraft = intent.kind === "draft";
+      expect(navigation.to).toBe(isDraft ? "/draft/$draftId" : "/epics");
+      const search = navigation.search ?? {};
+      if (typeof search !== "object")
+        throw new Error("Expected a concrete tab search");
+      const location = {
+        pathname: isDraft ? draftPathname(draftId) : "/epics",
+        state: { ...state, __TSR_index: index, __TSR_key: crypto.randomUUID() },
+        search,
+      };
+      tabNavigationController.setLocationReader(() => location);
+      tabNavigationController.observeLocation(
+        location,
+        navigation.replace ? "REPLACE" : "PUSH",
+        navigate,
+      );
+      return parseHistorySearch(search).query;
+    };
+
+    activate(promoteHistoryTabIntent(), {
+      search: { historyQuery: committedQuery },
+    });
+    expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(true);
+    useHistorySearchStore.getState().update({ query: newerQuery });
+    activate(draft, undefined);
+    expect(activate(history, undefined)).toBe(newerQuery);
+
+    activate(draft, undefined);
+    await main.flush();
+    main.setSignedOut();
+    useAuthStore.getState().setSignedOut();
+    await main.service.retireAccount({
+      requestId: `retire-${accountId}`,
+      accountId,
+      accepted: () => main.admissions.retire(accountId),
+    });
+    signIn();
+    await nextInstalled();
+    expect(useHistorySearchStore.getState().search).toEqual(
+      DEFAULT_HISTORY_SEARCH,
+    );
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+    expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(true);
+    expect(activate(history, undefined)).toBe(newerQuery);
+
+    activate(draft, undefined);
+    useHistorySearchStore.getState().clear();
+    expect(activate(history, undefined)).toBe("");
+
+    activate(history, { search: { historyQuery: committedQuery } });
+    activate(draft, undefined);
+    applyDesktopClear(await requestDesktopClear());
+    await nextInstalled();
+    expect(activate(history, undefined)).toBe("");
+  } finally {
+    stopEdge?.();
+    bindAccountPreferences(priorBinding);
+    useAuthStore.setState(priorAuth, true);
+    await main.close();
+  }
 });
