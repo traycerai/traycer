@@ -1,14 +1,20 @@
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { HeldChatRecordRow } from "../types";
 
 export type ThreadFamilyChatKind = "agent" | "bot" | "thread";
 
-export function makeThreadFamilyRecord(
+export type ThreadFamilyWireRecord = CompatibleChatRecordSummary & {
+  readonly threadOf: string | undefined;
+  readonly chatKind: ThreadFamilyChatKind;
+};
+
+export function makeThreadFamilyWireRecord(
   chatId: string,
   parentChatId: string | null,
   threadOf: string | undefined,
   chatKind: ThreadFamilyChatKind,
-): HeldChatRecordRow {
+): ThreadFamilyWireRecord {
   return {
     ...chatListRow(chatId, chatId, 1),
     chatId,
@@ -21,11 +27,32 @@ export function makeThreadFamilyRecord(
   };
 }
 
-export const THREAD_FAMILY_RECORDS = [
-  makeThreadFamilyRecord("B", null, undefined, "bot"),
-  makeThreadFamilyRecord("X", "B", "B", "thread"),
-  makeThreadFamilyRecord("Y", "X", "B", "thread"),
-  makeThreadFamilyRecord("worker-B", "B", undefined, "agent"),
-  makeThreadFamilyRecord("worker-X", "X", undefined, "agent"),
-  makeThreadFamilyRecord("worker-Y", "Y", undefined, "agent"),
-] as const satisfies readonly HeldChatRecordRow[];
+export const THREAD_FAMILY_WIRE_RECORDS = [
+  makeThreadFamilyWireRecord("B", null, undefined, "bot"),
+  makeThreadFamilyWireRecord("X", "B", "B", "thread"),
+  makeThreadFamilyWireRecord("Y", "X", "B", "thread"),
+  makeThreadFamilyWireRecord("worker-B", "B", undefined, "agent"),
+  makeThreadFamilyWireRecord("worker-X", "X", undefined, "agent"),
+  makeThreadFamilyWireRecord("worker-Y", "Y", undefined, "agent"),
+] as const satisfies readonly ThreadFamilyWireRecord[];
+
+function heldThreadFamilyRecord(
+  row: ThreadFamilyWireRecord,
+): HeldChatRecordRow {
+  const { evicted: _evicted, ...heldRow } = row;
+  return { ...heldRow, ownerEpoch: 0 };
+}
+
+export const THREAD_FAMILY_RECORDS: readonly HeldChatRecordRow[] =
+  THREAD_FAMILY_WIRE_RECORDS.map(heldThreadFamilyRecord);
+
+export function makeThreadFamilyRecord(
+  chatId: string,
+  parentChatId: string | null,
+  threadOf: string | undefined,
+  chatKind: ThreadFamilyChatKind,
+): HeldChatRecordRow {
+  return heldThreadFamilyRecord(
+    makeThreadFamilyWireRecord(chatId, parentChatId, threadOf, chatKind),
+  );
+}

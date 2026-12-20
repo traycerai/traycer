@@ -13,12 +13,12 @@ import {
   chatProjectionFromRecord,
   chatRecordsSlice,
   chatSlicesEq,
-  projectTreeSlice,
 } from "../projection-helpers";
 import type { ChatsSlice, HeldChatRecordRow } from "../types";
 import {
   makeThreadFamilyRecord,
   THREAD_FAMILY_RECORDS,
+  THREAD_FAMILY_WIRE_RECORDS,
 } from "../test-support/thread-family-records";
 
 function slice(rows: readonly HeldChatRecordRow[]): ChatsSlice {
@@ -85,51 +85,61 @@ describe("thread operational parents", () => {
   });
 
   it("places Y under B, falls back to a root when B is missing, and keeps workers with their chat", () => {
-    const all = slice(THREAD_FAMILY_RECORDS);
-    const tree = projectTreeSlice({ allIds: [], byId: {} }, all);
-    expect(tree.childrenByParent.B).toEqual(["X", "Y", "worker-B"]);
-    expect(tree.childrenByParent.X).toEqual(["worker-X"]);
-    expect(tree.childrenByParent.Y).toEqual(["worker-Y"]);
-
-    const withoutBot = projectTreeSlice(
-      { allIds: [], byId: {} },
-      slice(
-        THREAD_FAMILY_RECORDS.slice(1, 3).concat(
-          THREAD_FAMILY_RECORDS.slice(4),
-        ),
-      ),
-    );
-    expect(withoutBot.rootIds).toEqual(["X", "Y"]);
-    expect(withoutBot.childrenByParent.X).toEqual(["worker-X"]);
-    expect(withoutBot.childrenByParent.B).toBeUndefined();
-  });
-
-  it("keeps X's agent delete local and includes the full thread family in B's bot delete", () => {
-    const chats = slice(THREAD_FAMILY_RECORDS);
-    const tree = projectTreeSlice({ allIds: [], byId: {} }, chats);
-    const xDisclosure = describeTreeDeleteDisclosure({
-      tree,
-      kind: "agent",
-      nodeIds: ["X"],
-      includeNestedAgents: true,
-      nestedAgentsKnown: true,
-    });
-    expect(xDisclosure.description).toBe(
-      "This will delete 1 agent and 1 nested agent. This action cannot be undone.",
-    );
-    expect([...agentSubtreeDeleteIds(tree, "X")].sort()).toEqual([
-      "X",
-      "worker-X",
-    ]);
-
     const handle = openStoreForTest({
-      epicId: "thread-family",
+      epicId: "thread-family-tree",
       userId: null,
       factories: silentLaneFactories(),
       writeCommand: null,
     });
     try {
-      handle.store.setState({ chats, tree });
+      handle.store
+        .getState()
+        .applyChatRecords(THREAD_FAMILY_WIRE_RECORDS, null);
+      const { tree } = handle.store.getState();
+      expect(tree.childrenByParent.B).toEqual(["X", "Y", "worker-B"]);
+      expect(tree.childrenByParent.X).toEqual(["worker-X"]);
+      expect(tree.childrenByParent.Y).toEqual(["worker-Y"]);
+
+      handle.store.getState().applyChatRecords(
+        THREAD_FAMILY_WIRE_RECORDS.filter((row) => row.chatId !== "B"),
+        null,
+      );
+      const withoutBot = handle.store.getState().tree;
+      expect(withoutBot.rootIds).toEqual(["X", "Y", "worker-B"]);
+      expect(withoutBot.childrenByParent.X).toEqual(["worker-X"]);
+      expect(withoutBot.childrenByParent.B).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps X's agent delete local and includes the full thread family in B's bot delete", () => {
+    const handle = openStoreForTest({
+      epicId: "thread-family-delete",
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    try {
+      handle.store
+        .getState()
+        .applyChatRecords(THREAD_FAMILY_WIRE_RECORDS, null);
+      const { tree } = handle.store.getState();
+      const xDisclosure = describeTreeDeleteDisclosure({
+        tree,
+        kind: "agent",
+        nodeIds: ["X"],
+        includeNestedAgents: true,
+        nestedAgentsKnown: true,
+      });
+      expect(xDisclosure.description).toBe(
+        "This will delete 1 agent and 1 nested agent. This action cannot be undone.",
+      );
+      expect([...agentSubtreeDeleteIds(tree, "X")].sort()).toEqual([
+        "X",
+        "worker-X",
+      ]);
+
       expect(botDeletePlan(handle.store.getState(), "B")).toEqual({
         ids: ["worker-X", "X", "worker-Y", "Y", "worker-B", "B"],
         threads: 2,
@@ -137,32 +147,18 @@ describe("thread operational parents", () => {
         blocked: null,
       });
       expect(botDeleteBlock(handle.store.getState(), ["B"])).toBeNull();
+
+      handle.store.getState().applyChatRecords(
+        THREAD_FAMILY_WIRE_RECORDS.filter((row) => row.chatId !== "X"),
+        null,
+      );
+      expect(handle.store.getState().tree.nodeById.Y.parentId).toBe("B");
+      const survivingBotPlan = botDeletePlan(handle.store.getState(), "B");
+      expect(survivingBotPlan.blocked).toBeNull();
+      expect(survivingBotPlan.ids).toContain("Y");
+      expect(survivingBotPlan.ids).toContain("worker-Y");
     } finally {
       handle.dispose();
-    }
-
-    const afterXDeleted = slice([
-      THREAD_FAMILY_RECORDS[0],
-      THREAD_FAMILY_RECORDS[2],
-      THREAD_FAMILY_RECORDS[3],
-      THREAD_FAMILY_RECORDS[5],
-    ]);
-    const reloadedTree = projectTreeSlice(
-      { allIds: [], byId: {} },
-      afterXDeleted,
-    );
-    expect(reloadedTree.nodeById.Y.parentId).toBe("B");
-    const reloaded = openStoreForTest({
-      epicId: "thread-family-after-x",
-      userId: null,
-      factories: silentLaneFactories(),
-      writeCommand: null,
-    });
-    try {
-      reloaded.store.setState({ chats: afterXDeleted, tree: reloadedTree });
-      expect(botDeletePlan(reloaded.store.getState(), "B").blocked).toBeNull();
-    } finally {
-      reloaded.dispose();
     }
   });
 });

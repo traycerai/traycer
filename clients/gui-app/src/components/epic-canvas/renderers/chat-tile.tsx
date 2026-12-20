@@ -1,4 +1,5 @@
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
 import {
   chatPowersNotice,
@@ -129,6 +130,7 @@ import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height
 import {
   FORK_ON_SOURCE_HOST,
   useChatMessageActions,
+  type ChatForkParent,
 } from "./use-chat-message-actions";
 import { useChatQueueActions } from "./use-chat-queue-actions";
 import { useQueueEditWorkspace } from "./use-queue-edit-workspace";
@@ -330,6 +332,7 @@ import {
   unansweredActionIds,
   connectionChatAccessVerdict,
   effectiveChatAccessVerdict,
+  effectiveChatRole,
   unconfirmedSendActionIdsOf,
   startedMessageDeliveryId,
   withdrawnMessageDeliveryId,
@@ -3967,6 +3970,32 @@ function selectTranscriptFields(session: ChatSessionState) {
   };
 }
 
+/**
+ * Where a fork of the tile's chat goes. The session record's `parentId` names
+ * the chat a thread was started from and the record states no `threadOf`, so a
+ * thread's bot comes from the row the task projects, else from the same
+ * chat's cloud row. With neither, a chat its host says is a thread waits for
+ * its bot; any other chat keeps the session record's parent, which for a
+ * worker is the chat that started it. A chat whose record states no parent (a
+ * bot, a published copy) forks with none, whatever its owner's row says.
+ */
+function chatForkParent(input: {
+  readonly projected: ChatProjection | null;
+  readonly cloudRow: CloudChatSummaryV13 | null;
+  readonly sessionSaysThread: boolean;
+  readonly sessionParentId: string | null;
+}): ChatForkParent {
+  if (input.sessionParentId === null) return { kind: "known", parentId: null };
+  const facts = input.projected ?? input.cloudRow;
+  if (facts === null && input.sessionSaysThread) {
+    return { kind: "awaiting-bot" };
+  }
+  return {
+    kind: "known",
+    parentId: threadBotId(facts?.threadOf) ?? input.sessionParentId,
+  };
+}
+
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
   props: ChatTileSessionViewProps,
@@ -4004,18 +4033,27 @@ function useChatTileSessionViewModel(
   );
   const qualifiedKind = useChatTitleKindForProjection(qualifiedRecord);
   const chatKind = sourceOwnerUserId === null ? unqualifiedKind : qualifiedKind;
-  // A thread forks under its bot, its operational parent. The session record's
-  // `parentId` names the chat the thread was started from and the record has
-  // no `threadOf`, so the bot comes from the row `chatKind` reads.
-  const byIdThreadOf = useMaybeEpicStore<string | undefined>(
+  // The fork's parent reads the row `chatKind` reads, and the cloud list when
+  // there is none: the list that admits a live tile opened with no record.
+  const byIdRecord = useMaybeEpicStore<ChatProjection | null>(
     (s) =>
       sourceOwnerUserId === null && Object.hasOwn(s.chats.byId, node.id)
-        ? s.chats.byId[node.id].threadOf
-        : undefined,
-    undefined,
+        ? s.chats.byId[node.id]
+        : null,
+    null,
   );
-  const threadOf =
-    sourceOwnerUserId === null ? byIdThreadOf : qualifiedRecord?.threadOf;
+  const projectedRecord =
+    sourceOwnerUserId === null ? byIdRecord : qualifiedRecord;
+  const forkCloudChatsClient = useTabHostClient();
+  const forkCloudChats = useCloudChatList({
+    client: forkCloudChatsClient,
+    taskId: currentEpicId,
+    enabled: projectedRecord === null,
+  });
+  const sessionSaysThread = useStore(
+    handle.store,
+    (s) => effectiveChatRole(s).kind === "thread",
+  );
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
@@ -5353,6 +5391,29 @@ function useChatTileSessionViewModel(
     () => transcriptShowsWorkingRow(renderedMessages),
     [renderedMessages],
   );
+  const sessionParentId = state.chat?.parentId ?? null;
+  const forkOwnerUserId = sourceOwnerUserId ?? state.chat?.userId ?? null;
+  const forkCloudRow = useMemo(
+    () =>
+      forkCloudChats.data?.chats.find(
+        (chat) =>
+          chat.identity.taskId === currentEpicId &&
+          chat.identity.chatId === node.id &&
+          chat.identity.ownerUserId === forkOwnerUserId &&
+          chat.ownerHostId === chatHostId,
+      ) ?? null,
+    [chatHostId, currentEpicId, forkCloudChats.data, forkOwnerUserId, node.id],
+  );
+  const forkParent = useMemo(
+    () =>
+      chatForkParent({
+        projected: projectedRecord,
+        cloudRow: forkCloudRow,
+        sessionSaysThread,
+        sessionParentId,
+      }),
+    [forkCloudRow, projectedRecord, sessionParentId, sessionSaysThread],
+  );
   const { messageActionsFor, forkAtAssistantMessage, revertOnEdit } =
     useChatMessageActions({
       dispatchUi,
@@ -5370,10 +5431,7 @@ function useChatTileSessionViewModel(
       currentEpicId,
       node,
       chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
-      chatParentId:
-        threadOf !== undefined && threadOf.length > 0
-          ? threadOf
-          : (state.chat?.parentId ?? null),
+      forkParent,
       messages: transcript.messages,
       messageDelivery: state.messageDelivery,
       setupCardShown,

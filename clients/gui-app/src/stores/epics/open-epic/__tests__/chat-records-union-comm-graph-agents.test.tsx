@@ -22,6 +22,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -36,8 +37,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
-import { chatRecordsSlice } from "../projection-helpers";
-import { THREAD_FAMILY_RECORDS } from "../test-support/thread-family-records";
+import { THREAD_FAMILY_WIRE_RECORDS } from "../test-support/thread-family-records";
 import {
   createLaneSessionDriver,
   laneTask,
@@ -65,6 +65,8 @@ const SETTINGS: ChatRunSettings = {
 
 async function sessionWithDocumentRow(
   summary: string | null,
+  extraRows: ReadonlyArray<CompatibleChatRecordSummary>,
+  includeDocumentRow: boolean,
 ): Promise<OpenedStoreForTest> {
   const lanes = createLaneSessionDriver({
     unaries: absentLaneUnaries(),
@@ -79,13 +81,18 @@ async function sessionWithDocumentRow(
   lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
   handle.store.getState().applyChatRecords(
     [
-      {
-        ...chatListRow(CHAT_ID, "Doc chat", 0),
-        ownerUserId: "viewer-1",
-        originHostId: HOST,
-        docResident: true,
-        runSettingsSummary: summary,
-      },
+      ...(includeDocumentRow
+        ? [
+            {
+              ...chatListRow(CHAT_ID, "Doc chat", 0),
+              ownerUserId: "viewer-1",
+              originHostId: HOST,
+              docResident: true,
+              runSettingsSummary: summary,
+            },
+          ]
+        : []),
+      ...extraRows,
     ],
     null,
   );
@@ -168,11 +175,7 @@ function renderAgents(handle: OpenedStoreForTest, readsModels: boolean) {
 }
 
 async function sessionWithThreadFamily(): Promise<OpenedStoreForTest> {
-  const handle = await sessionWithDocumentRow("claude");
-  handle.store.setState({
-    chats: chatRecordsSlice(THREAD_FAMILY_RECORDS, "viewer-1", null),
-  });
-  return handle;
+  return sessionWithDocumentRow("claude", THREAD_FAMILY_WIRE_RECORDS, false);
 }
 
 describe("thread family in the comm graph and Office", () => {
@@ -235,7 +238,7 @@ describe("Office models for a document-resident chat listed by its host", () => 
     "uses the host's model only when compatible with the listed harness $summary",
     async ({ summary, harnessId, model }) => {
       bindHost(() => SETTINGS);
-      session = await sessionWithDocumentRow(summary);
+      session = await sessionWithDocumentRow(summary, [], true);
       vi.useFakeTimers();
 
       const { result } = renderAgents(session, true);
@@ -267,7 +270,7 @@ describe("Office models for a document-resident chat listed by its host", () => 
         if (fail) throw new Error("host unavailable");
         return answer;
       });
-      session = await sessionWithDocumentRow("claude");
+      session = await sessionWithDocumentRow("claude", [], true);
       vi.useFakeTimers();
       const { result } = renderAgents(session, true);
       const model = () =>

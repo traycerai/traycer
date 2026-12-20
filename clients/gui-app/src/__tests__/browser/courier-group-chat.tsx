@@ -426,7 +426,7 @@ function messageActionsInput(
     currentEpicId: EPIC_ID,
     node: { id: CHAT_ID, instanceId: INSTANCE_ID, name: BOT_NAME },
     chatTitle: null,
-    chatParentId: null,
+    forkParent: { kind: "known", parentId: null },
     messages: transcript,
     events: [],
     transcriptWindow: null,

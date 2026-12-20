@@ -301,7 +301,9 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (
     chatAppearanceKey(a.appearance) === chatAppearanceKey(b.appearance) &&
     a.threadOf === b.threadOf &&
-    a.originThreadId === b.originThreadId &&
+    // A pending stand-in leaves the origin out where a served row states
+    // `null`; both mean "none", so the handover keeps the row.
+    (a.originThreadId ?? null) === (b.originThreadId ?? null) &&
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
@@ -443,6 +445,15 @@ export function isChatVisibleToUser(
 }
 
 /**
+ * The bot a chat is a thread of: its `threadOf` when that is a non-empty
+ * string, else `null`. The field is optional, so a worker's row carries none
+ * rather than `null`, and a strict null test would read every chat as a thread.
+ */
+export function threadBotId(threadOf: string | undefined): string | null {
+  return threadOf !== undefined && threadOf.length > 0 ? threadOf : null;
+}
+
+/**
  * One host-served registry row, in the renderer's chat-record shape.
  *
  * ## `settings` is `null`, and that is the row's honest answer
@@ -471,8 +482,7 @@ export function isChatVisibleToUser(
  *
  * ## A thread's `parentId` is its bot; where it started is `originThreadId`
  *
- * A row is a thread here when its `threadOf` is a non-empty string; the field
- * is optional, so a worker's row carries none rather than `null`. For a
+ * A row is a thread here when {@link threadBotId} names its bot. For a
  * thread, the record's `parentChatId` is what it was started from: its bot, or
  * a thread it was forked from. `threadOf` is its bot, and the projection's
  * `parentId` is its OPERATIONAL parent, the bot. Every reader of the slice
@@ -492,10 +502,7 @@ export function chatProjectionFromRecord(
   currentUserId: string | null,
   answeredForViewer: string | null,
 ): ChatProjection {
-  const botId =
-    record.threadOf !== undefined && record.threadOf.length > 0
-      ? record.threadOf
-      : null;
+  const botId = threadBotId(record.threadOf);
   return {
     id: record.chatId,
     title: record.title,

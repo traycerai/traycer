@@ -3,11 +3,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * The projection is the one place that splits a thread's raw stored parent
- * (its origin) from its operational parent (its bot). The session record's
- * parent is read only where a thread is routed to its bot. A subscribed record
- * read that aliases `state.chat` to a variable before accessing `parentId` is
- * outside the session scan's deliberate pattern.
+ * This census protects the projection as the one place that splits a thread's
+ * raw stored parent (its origin) from its operational parent (its bot), and
+ * the session record's parent being read only where a thread is routed to its
+ * bot. It checks files and literal TS/TSX spellings: aliasing `state.chat`,
+ * non-TS/TSX files, other packages, and extra reads inside already-allowed
+ * files are outside the scan. The raw-field search also counts comments,
+ * declarations, and writes.
  */
 const guiAppSrc = path.resolve(import.meta.dirname, "../../../..");
 
@@ -17,6 +19,7 @@ type ParentReaderClass =
   | "merge"
   | "pending"
   | "teammate"
+  | "exists-only"
   | "worker-only"
   | "routed";
 
@@ -26,6 +29,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   merge: "compares raw rows and keeps the stored parent",
   pending: "carries the parent submitted by an in-flight creation",
   teammate: "classifies a cloud row using its own facts",
+  "exists-only":
+    "checks parent existence; its raw-parent forest has no production caller and would group a thread under its origin, so normalize before reuse",
   "worker-only": "reads the parent only to place workers",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
@@ -38,18 +43,17 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
-  "lib/chats/unified-chat-list.ts": "teammate",
+  "lib/chats/unified-chat-list.ts": "exists-only",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",
   "stores/epics/open-epic/runtime/chat-record-table.ts": "merge",
   "stores/epics/open-epic/runtime/worker/epic-runtime-core-ports.ts": "pending",
-} as const;
+};
 
-const productionFiles = (
-  readdirSync(guiAppSrc, {
-    recursive: true,
-  }) as string[]
-)
+const productionFiles = readdirSync(guiAppSrc, {
+  recursive: true,
+  encoding: "utf8",
+})
   .filter((entry) => /\.tsx?$/.test(entry))
   .filter((entry) => !entry.split(path.sep).includes("__tests__"))
   .filter((entry) => !entry.split(path.sep).includes("test-support"))
@@ -64,13 +68,17 @@ const actualReaders = productionFiles
 
 const expectedSessionParentReaders: Record<string, ParentReaderClass> = {
   "components/epic-canvas/renderers/chat-tile.tsx": "routed",
-} as const;
+};
 
-const sessionParentPattern = /\.chat\??\.parentId\b/;
+const sessionParentPatterns = [
+  /\.chat\s*(?:\?\s*\.|!\s*\.|\.)\s*parentId\b/,
+  /\.chat\s*(?:\?\s*\.\s*|!?\s*)\[\s*["']parentId["']\s*\]/,
+  /\bconst\s*\{\s*parentId\s*\}\s*=\s*[\w$]+\.chat\b/,
+];
 const actualSessionParentReaders = productionFiles
   .filter((entry) =>
-    sessionParentPattern.test(
-      readFileSync(path.join(guiAppSrc, entry), "utf8"),
+    sessionParentPatterns.some((pattern) =>
+      pattern.test(readFileSync(path.join(guiAppSrc, entry), "utf8")),
     ),
   )
   .map((entry) => entry.split(path.sep).join("/"))
@@ -89,5 +97,25 @@ describe("raw parentChatId readers", () => {
       actualSessionParentReaders,
       `Classify the new subscribed-record parent read in expectedSessionParentReaders. Classes: ${classGuide}.`,
     ).toEqual(Object.keys(expectedSessionParentReaders).sort());
+  });
+
+  it("matches the literal subscribed-record parent spellings in scope", () => {
+    const examples = [
+      "state.chat?.parentId",
+      "state.chat.parentId",
+      'state.chat?.["parentId"]',
+      'state.chat["parentId"]',
+      'state.chat!["parentId"]',
+      "state.chat!.parentId",
+      "const { parentId } = state.chat",
+      "state.chat \n ?. parentId",
+      "state.chat \n . parentId",
+    ];
+
+    expect(
+      examples.map((example) =>
+        sessionParentPatterns.some((pattern) => pattern.test(example)),
+      ),
+    ).toEqual(examples.map(() => true));
   });
 });

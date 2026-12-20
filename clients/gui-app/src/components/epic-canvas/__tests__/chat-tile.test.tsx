@@ -192,6 +192,7 @@ const forkCreateTestState = vi.hoisted(() => ({
 }));
 const cloudChatListTestState = vi.hoisted(() => ({
   knownChatIds: new Set<string>(),
+  rowOverrides: new Map<string, Partial<CloudChatSummaryV14>>(),
   creatorUserId: null as string | null,
   ownerUserId: null as string | null,
   /**
@@ -1118,7 +1119,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => {
       return {
         data: {
           chats: [...cloudChatListTestState.knownChatIds].map(
-            (chatId): CloudChatSummary => ({
+            (chatId): CloudChatSummaryV14 => ({
               identity: {
                 taskId: EPIC_ID,
                 chatId,
@@ -1146,6 +1147,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => {
               ...(cloudChatListTestState.creatorUserId === null
                 ? {}
                 : { creatorUserId: cloudChatListTestState.creatorUserId }),
+              ...cloudChatListTestState.rowOverrides.get(chatId),
             }),
           ),
         },
@@ -1353,7 +1355,7 @@ import {
   HostRpcError,
   type RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ListEpicCollaboratorsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -1520,7 +1522,10 @@ import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   __resetChatOpenExpectationsForTests,
@@ -1561,6 +1566,8 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
+const CHAT_TILE_TAB_ID = "tab-test";
+const THREAD_FORK_SURFACE = `chat-fork:${EPIC_ID}:${CHAT_TILE_TAB_ID}`;
 const NEXT_CONVERSATION_TAB_ID = "chat-tile-next-conversation-tab";
 const CHAT_ARTIFACT = {
   id: "chat-1",
@@ -3498,6 +3505,54 @@ function renderChatTile() {
   return renderChatTileWithNode(CHAT_ARTIFACT);
 }
 
+async function renderCloudOnlyThreadTile(input: {
+  readonly chatParentId: string | null;
+  readonly cloudThreadRow: boolean;
+  readonly openByAddress?: boolean;
+}): Promise<void> {
+  harness.teardown();
+  chatHarness.teardown();
+  harness.install(null, "editor");
+  chatHarness.install("owner", []);
+  if (input.cloudThreadRow) {
+    cloudChatListTestState.knownChatIds.add("thread-Y");
+    cloudChatListTestState.rowOverrides.set("thread-Y", {
+      parentChatId: "thread-X",
+      threadOf: "bot-B",
+    });
+  }
+  if (input.openByAddress === true) {
+    const filing = installChatOpenExpectation(
+      { epicId: EPIC_ID, chatId: "thread-Y", hostId: HOST_ID },
+      { ownerUserId: "owner-1", publicId: null },
+      "thread-Y",
+    );
+    if (filing.kind !== "filed") {
+      throw new Error("expected an open-by-address expectation");
+    }
+  }
+  renderChatTileWithNode({
+    ...CHAT_ARTIFACT,
+    id: "thread-Y",
+    name: "thread-Y",
+  });
+  await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+  act(() => {
+    emitChatSnapshotWithMessages({
+      callbacks: chatHarness.callbacks(),
+      chatId: "thread-Y",
+      chatParentId: input.chatParentId,
+      chatRole: { kind: "thread" },
+      access: "owner",
+      queueItems: [],
+      settings: null,
+      messages: [hostUserMessage(), nextStepsAssistantMessage()],
+      activeTurn: null,
+    });
+  });
+  await screen.findByText("Implementation is complete.");
+}
+
 interface CapturedPoolTaskCallbacks {
   status: EpicStatusStreamCallbacks | null;
   state: EpicStateStreamCallbacks | null;
@@ -3751,7 +3806,7 @@ function chatTileTestTreeWithOptions(
         {options.probeTabHost ? <TabHostIdProbe /> : null}
         <ChatTile
           node={node}
-          viewTabId="tab-test"
+          viewTabId={CHAT_TILE_TAB_ID}
           tileId="pane-test"
           isActive
         />
@@ -4211,6 +4266,7 @@ describe("<ChatTile />", () => {
     useEpicCanvasStore.getState().discardTabState(NEXT_CONVERSATION_TAB_ID);
     resetFocusedComposerControlsForTests();
     cloudChatListTestState.knownChatIds.clear();
+    cloudChatListTestState.rowOverrides.clear();
     cloudChatListTestState.collaboratorRowHostId = null;
     cloudChatListTestState.fetchStatus = "idle";
     cloudChatListTestState.refetch.mockReset();
@@ -4232,6 +4288,7 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
     // A task's top-level chat is a bot, drawn as a conversation unless this
@@ -12656,6 +12713,126 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("routes a cloud-only thread fork under its bot while keeping thread-Y as source", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: true,
+    });
+
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    const requests = forkCreateTestState.mutate.mock.calls.map(
+      ([request]) => request,
+    );
+    expect(requests[0]).toMatchObject({
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+    expect(requests.map((request) => request.parentId)).not.toContain(
+      "thread-X",
+    );
+  });
+
+  it("hands a staged cloud-only thread fork off with the bot as parent", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: true,
+    });
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    await screen.findByRole("button", { name: "Fork" });
+    const stagedSandbox: Extract<StagedSandboxTarget, { kind: "new" }> = {
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: "us-east",
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: null,
+      },
+      name: "",
+      wakeString: null,
+    };
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .stage(THREAD_FORK_SURFACE, stagedSandbox);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Fork" }));
+
+    await waitFor(() => {
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(1);
+    });
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends[0]?.request).toMatchObject({
+      kind: "fork",
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+    expect(forkCreateTestState.mutate).not.toHaveBeenCalled();
+  });
+
+  it("waits for a cloud thread row before enabling fork, then routes to its bot", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: false,
+      openByAddress: true,
+    });
+    const forkAction = screen.getByTestId("assistant-fork-chat");
+    expect(forkAction).toMatchObject({ disabled: true });
+    fireEvent.click(forkAction);
+    expect(forkCreateTestState.mutate).not.toHaveBeenCalled();
+
+    act(() => {
+      cloudChatListTestState.knownChatIds.add("thread-Y");
+      cloudChatListTestState.rowOverrides.set("thread-Y", {
+        parentChatId: "thread-X",
+        threadOf: "bot-B",
+      });
+      cloudChatListTestState.revision += 1;
+      for (const listener of cloudChatListTestState.listeners) listener();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("assistant-fork-chat")).toMatchObject({
+        disabled: false,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+  });
+
+  it("forks a thread whose session states no parent with none, even when its cloud row names a bot", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: null,
+      cloudThreadRow: true,
+    });
+
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+      parentId: null,
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+  });
 
   it("keeps permission editable while approval is pending", async () => {
     renderChatTile();
