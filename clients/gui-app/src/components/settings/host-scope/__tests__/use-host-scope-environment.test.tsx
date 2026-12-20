@@ -75,7 +75,11 @@ let harnessClient: HostClient<HostRpcRegistry>;
 
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import {
+  PERSONAL_PICK,
+  UNRESOLVED_PICK,
+} from "@/lib/settings-environment-pages";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
@@ -156,6 +160,7 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({
     pick: null,
     defaultPick: PERSONAL_PICK,
+    defaultHostId: null,
   });
   harness.hosts = [];
   harness.membershipHostIds = [];
@@ -349,4 +354,92 @@ describe("Settings host scope membership", () => {
       expect(result.current.listsFailed).toBe(membershipState === "failed");
     },
   );
+
+  // `use-host-scope.ts` is in `REACT_COMPILER_REGRESSION_FILES` (vitest.config.ts),
+  // so these run through React Compiler.
+  it("accepts a host pick after the default environment resolves from unresolved, while rejecting a stale callback across a configuration change", () => {
+    installHosts();
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-a",
+          kind: "local",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: "host-b",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: "host-a",
+      readyComputers: ["host-a", "host-b"],
+      pool: "disabled",
+    });
+    useSettingsEnvironmentPickStore.setState({
+      pick: null,
+      defaultPick: UNRESOLVED_PICK,
+      defaultHostId: null,
+    });
+
+    const { result } = renderHookWithQueryClient(() => useHostScope());
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setDefaultPick(PERSONAL_PICK, "host-a");
+    });
+
+    expect(result.current.hostId).toBe("host-b");
+    expect(result.current.readHostAtDispatch("host-a")?.hostId).toBe("host-a");
+
+    let accepted: boolean | void = false;
+    act(() => {
+      accepted = result.current.setHostId("host-a");
+    });
+    expect(accepted).toBe(true);
+    expect(result.current.hostId).toBe("host-a");
+
+    // A callback captured before a synchronous configuration switch must still
+    // be refused before React re-renders.
+    const staleSelect = result.current.setHostId;
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPick({ kind: "team", environmentId: "team-one" });
+
+    expect(staleSelect("host-b")).toBe(false);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment["team:team-one"],
+    ).toBeUndefined();
+  });
+
+  it("accepts a host pick after an account switch advances the viewer generation", () => {
+    installHosts();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+
+    const { result } = renderHookWithQueryClient(() => useHostScope());
+    const staleSelect = result.current.setHostId;
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      });
+    });
+
+    expect(staleSelect("host-a")).toBe(false);
+    expect(result.current.readHostAtDispatch("host-a")?.hostId).toBe("host-a");
+
+    let accepted: boolean | void = false;
+    act(() => {
+      accepted = result.current.setHostId("host-a");
+    });
+    expect(accepted).toBe(true);
+    expect(result.current.hostId).toBe("host-a");
+  });
 });
