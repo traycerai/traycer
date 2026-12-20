@@ -290,6 +290,8 @@ export function createEpicControlReplica(
   let localProtection: EpicLocalProtection | null = null;
   let cloudFreshness: EpicCloudFreshness | null = null;
   let artifactSync: EpicArtifactSync | null = null;
+  let liveUpdatesDelayed = false;
+  let outboundSyncBlocked = false;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -398,6 +400,8 @@ export function createEpicControlReplica(
     | "localProtection"
     | "cloudFreshness"
     | "artifactSync"
+    | "liveUpdatesDelayed"
+    | "outboundSyncBlocked"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -417,6 +421,8 @@ export function createEpicControlReplica(
       localProtection,
       cloudFreshness,
       artifactSync,
+      liveUpdatesDelayed,
+      outboundSyncBlocked,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -554,6 +560,8 @@ export function createEpicControlReplica(
     // reconciliation.
     cloudFreshness = null;
     artifactSync = null;
+    liveUpdatesDelayed = false;
+    outboundSyncBlocked = false;
     // A re-subscribe can renegotiate onto a different host incarnation, so
     // the previous cycle's answer is not evidence about this one's peer.
     durabilityLegsNegotiated = false;
@@ -694,6 +702,8 @@ export function createEpicControlReplica(
     localProtection = durable.localProtection ?? null;
     cloudFreshness = durable.freshness ?? null;
     artifactSync = durable.artifactSync ?? null;
+    liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
+    outboundSyncBlocked = durable.outboundSyncBlocked === true;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -874,6 +884,8 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -943,6 +955,8 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is

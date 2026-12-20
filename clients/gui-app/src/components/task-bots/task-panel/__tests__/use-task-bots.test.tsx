@@ -63,6 +63,7 @@ import {
   useArchivedTaskBots,
   useFrontBotChatId,
   useInFrontOnCanvas,
+  useOpenTaskFailedCount,
   useOpenTaskAgentsOutsideBots,
   useOpenTaskBotAgents,
   useOpenTaskBots,
@@ -753,8 +754,8 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     });
   });
 
-  it("reads Failed for an unread failed turn of one of the bot's threads", () => {
-    const { stateOf } = renderTask([
+  it("keeps Failed for an unread failed turn of a thread on the thread, while keeping the task failed", () => {
+    const { bots, handle, stateOf } = renderTask([
       bot(CHAT_ID, HOST_A),
       chatProjection(THREAD_ID, {
         title: "A thread",
@@ -777,8 +778,25 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(stateOf(CHAT_ID)).toMatchObject({
       activity: "idle",
       needsYou: null,
-      failed: true,
+      failed: false,
     });
+    expect(bots()[0].threads[0]).toMatchObject({
+      failed: true,
+      failedHostIds: [HOST_A],
+    });
+    const { result: taskFailedCount } = renderHook(
+      () => useOpenTaskFailedCount(EPIC_ID),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <NotificationIndicatorsContext.Provider value={indicators}>
+            <EpicSessionContext.Provider value={handle}>
+              {props.children}
+            </EpicSessionContext.Provider>
+          </NotificationIndicatorsContext.Provider>
+        ),
+      },
+    );
+    expect(taskFailedCount.current).toBe(1);
   });
 
   it("reads Working and Failed together while a newer turn runs", () => {
