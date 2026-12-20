@@ -1157,7 +1157,7 @@ describe("<ArtifactRow />", () => {
       expect(commentsButton(raiseCard()).disabled).toBe(true);
     });
 
-    it("quotes the version on screen into the same chat after the existing draft", async () => {
+    it("inserts only the artifact mention chip into the same chat after the existing draft", () => {
       serveChangedSinceCapture();
       const draft = {
         type: "paragraph",
@@ -1167,7 +1167,6 @@ describe("<ArtifactRow />", () => {
         .getState()
         .replaceDraft(SCOPE_BASE, { type: "doc", content: [draft] }, null);
       renderTaskRow(makeArtifactReadClient(neverRespond));
-      await pickFromVersionMenu(userEvent.setup(), /Version 2/);
       fireEvent.click(
         within(raiseCard()).getByRole("button", { name: "Quote in chat" }),
       );
@@ -1175,18 +1174,11 @@ describe("<ArtifactRow />", () => {
       expect(screen.queryByRole("dialog", { name: "My Artifact" })).toBeNull();
       const blocks =
         readComposerDraftSnapshot(SCOPE_BASE).content.content ?? [];
+      expect(blocks).toHaveLength(2);
       expect(blocks[0]).toEqual(draft);
-      expect(blocks[1]).toMatchObject({
-        type: "sourcedQuote",
-        attrs: {
-          sourceType: "html",
-          sourceId: ARTIFACT_ID,
-          sourceEpicId: SCOPE_BASE.epicId,
-        },
-        content: [{ content: [{ text: "My Artifact (v2)" }] }],
-      });
+      expect(blocks[1]?.type).toBe("paragraph");
       expect(
-        mentionAttachmentFromAttrs(blocks[2]?.content?.[0]?.attrs),
+        mentionAttachmentFromAttrs(blocks[1]?.content?.[0]?.attrs),
       ).toMatchObject({
         artifactId: ARTIFACT_ID,
         artifactType: "html",
