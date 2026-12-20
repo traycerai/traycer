@@ -1193,7 +1193,7 @@ function OpeningStatus({
 }: {
   readonly session: ScreencastSession;
   readonly disabled: boolean;
-  readonly retry: (() => void) | null;
+  readonly retry: BrowserViewportPresentation["retryOpeningFit"];
 }) {
   return (
     <>
@@ -1218,7 +1218,7 @@ function RetryOpeningFit({
   retry,
   tileRef,
 }: {
-  readonly retry: () => void;
+  readonly retry: NonNullable<BrowserViewportPresentation["retryOpeningFit"]>;
   readonly tileRef: ScreencastSession["refs"]["tileRef"];
 }) {
   const [phase, setPhase] = useState<"waiting" | "ready" | "sent">("waiting");
@@ -1230,20 +1230,20 @@ function RetryOpeningFit({
     );
   }, [phase, tileRef]);
   if (phase === "waiting") return null;
+  const disabled = phase !== "ready" || retry.settling;
   return (
     <Button
       type="button"
       data-viewport-action=""
       className="absolute left-1/2 top-1/2 z-10 mt-8 -translate-x-1/2 aria-disabled:opacity-50"
-      aria-disabled={phase !== "ready"}
+      aria-disabled={disabled}
       onClick={(event) => {
         if (
-          phase !== "ready" ||
+          disabled ||
           !retryDocumentVisible(event.currentTarget.ownerDocument)
         )
           return;
-        setPhase("sent");
-        retry();
+        if (retry.send()) setPhase("sent");
       }}
     >
       Retry Fit

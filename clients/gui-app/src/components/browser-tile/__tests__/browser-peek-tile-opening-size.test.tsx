@@ -70,6 +70,7 @@ interface ListState {
   readonly fitOwnerId: string | null;
   readonly revision: number;
   readonly agentActing: boolean;
+  readonly nativeShape?: boolean;
   readonly streamLive: boolean;
   readonly loading?: boolean;
   readonly coordinatorKey?: string;
@@ -98,7 +99,7 @@ function sessionsFor(
 ): BrowserSessionsState {
   return {
     ...peekSessions(PEEK_NODE, null),
-    supportsNativeBrowserShape: list.agentActing,
+    supportsNativeBrowserShape: list.nativeShape ?? list.agentActing,
     lifecycle: list.streamLive ? "live" : "connecting",
     connectionGeneration: list.connectionGeneration,
     viewports: {
@@ -185,6 +186,14 @@ function presentFrame(stream: FakeStreamSession, sequence: number): void {
 }
 
 function queueFrame(stream: FakeStreamSession, sequence: number): void {
+  queueSizedFrame(stream, sequence, PHONE);
+}
+
+function queueSizedFrame(
+  stream: FakeStreamSession,
+  sequence: number,
+  layout: { width: number; height: number },
+): void {
   act(() => {
     stream.emit(
       {
@@ -194,8 +203,8 @@ function queueFrame(stream: FakeStreamSession, sequence: number): void {
         metadata: {
           offsetTop: 0,
           pageScaleFactor: 1,
-          deviceWidth: PHONE.width,
-          deviceHeight: PHONE.height,
+          deviceWidth: layout.width,
+          deviceHeight: layout.height,
           scrollOffsetX: 0,
           scrollOffsetY: 0,
           timestamp: sequence,
@@ -263,11 +272,19 @@ function openOn(
   list: ListState,
   picture: { readonly width: number; readonly height: number },
 ): OpenTile {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
-    PHONE.width,
+  return openInPane(list, picture, PHONE);
+}
+
+function openInPane(
+  list: ListState,
+  picture: { readonly width: number; readonly height: number },
+  pane: { width: number; height: number },
+): OpenTile {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+    () => pane.width,
   );
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
-    PHONE.height,
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+    () => pane.height,
   );
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const reports: SentReport[] = [];
@@ -332,6 +349,118 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     });
     afterEach(() => {
       vi.useRealTimers();
+    });
+
+    function rotatingPhone() {
+      const observers = new Set<() => void>();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private readonly notify: () => void) {}
+          observe(element: Element) {
+            if (element.hasAttribute("data-browser-viewport-area"))
+              observers.add(this.notify);
+          }
+          unobserve() {
+            observers.delete(this.notify);
+          }
+          disconnect() {
+            observers.delete(this.notify);
+          }
+        },
+      );
+      const pane = { width: 390, height: 800 };
+      const start = { ...initial, nativeShape: true };
+      const opened = openInPane(start, FIRST_LAYOUT, pane);
+      const held = { ...start, fitOwnerId: opened.viewerId, revision: 7 };
+      opened.show(held, visible);
+      wait(5000);
+      const button = screen.getByRole("button", { name: "Retry Fit" });
+      const resize = () => {
+        for (const callback of observers) callback();
+      };
+      const rotate = () => window.dispatchEvent(new Event("orientationchange"));
+      return { ...opened, held, button, pane, resize, rotate };
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(["before React commits", "after 120 ms"] as const)(
+      "blocks keyboard retry %s during rotation and uses the final settled phone size",
+      (when) => {
+        const { stream, show, reports, held, button, pane, resize, rotate } =
+          rotatingPhone();
+        const page = screen.getByRole("button", {
+          name: "Browser screencast controls",
+        });
+        const press = () => button.click();
+        act(() => {
+          button.focus();
+          pane.width = 800;
+          rotate();
+          if (when === "before React commits") press();
+        });
+        wait(120);
+        if (when === "after 120 ms") act(press);
+        expect(reports).toMatchObject([
+          { claim: true, geometry: { width: 390, height: 800, touch: true } },
+        ]);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        fireEvent.pointerDown(page, touchEventInit(1));
+        act(() => {
+          pane.height = 390;
+          resize();
+        });
+        wait(349);
+        expect(reports).toHaveLength(1);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        wait(1);
+        const landscape = { width: 800, height: 390, touch: true };
+        expect(reports.slice(1)).toMatchObject([
+          { claim: false, geometry: landscape },
+        ]);
+        expect(button.getAttribute("aria-disabled")).toBe("false");
+        act(press);
+        expect(reports.slice(2)).toMatchObject([
+          { claim: true, geometry: landscape },
+        ]);
+        expect(loaderUp()).toBe(true);
+        show({ ...held, applied: pane, revision: 12 }, visible);
+        emitLayout(stream, 2, pane);
+        queueSizedFrame(stream, 2, pane);
+        expect(loaderUp()).toBe(true);
+        fireEvent.load(screen.getByAltText("Browser screencast"));
+        expect(loaderUp()).toBe(false);
+        fireEvent.pointerUp(page, touchEventInit(0));
+        expect(
+          stream.sentFrames.filter(
+            (frame) => frame.kind === "pointer" || frame.kind === "arm",
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    it("uses the last reported shape when resize beats orientation and retires retry on ownership loss", () => {
+      const { pane, button, resize, rotate, reports, held, show } =
+        rotatingPhone();
+      pane.width = 800;
+      act(resize);
+      fireEvent.click(button);
+      expect(reports.slice(1)).toMatchObject([
+        { claim: true, geometry: { width: 390, height: 800, touch: true } },
+      ]);
+      act(() => {
+        rotate();
+      });
+      wait(120);
+      pane.height = 390;
+      act(resize);
+      show({ ...held, fitOwnerId: "another", revision: 8 }, visible);
+      wait(5000);
+      expect(retry()).toBeNull();
+      expect(reports.filter((r) => r.claim)).toHaveLength(2);
     });
 
     it("offers a throttled retry after a failed write and waits for its confirmed picture", () => {

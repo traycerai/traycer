@@ -132,7 +132,10 @@ export interface BrowserViewportPresentation {
   /** The tile saw the opening's picture, or lost its stream. */
   readonly endOpening: () => void;
   /** Explicitly repeat a still unconfirmed opening Fit for our headless tab. */
-  readonly retryOpeningFit: (() => void) | null;
+  readonly retryOpeningFit: {
+    readonly settling: boolean;
+    readonly send: () => boolean;
+  } | null;
 }
 
 interface ViewportFailure {
@@ -183,6 +186,8 @@ export function useBrowserViewport(
   const editor = useRef<{ readonly trigger: HTMLButtonElement | null } | null>(
     null,
   );
+  const [phoneSettling, setPhoneSettling] = useState(false);
+  const phoneSettlingRef = useRef(false);
   const geometryRef = useRef<ViewportShape | null>(null);
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
@@ -302,9 +307,18 @@ export function useBrowserViewport(
 
   const openingClaim = useOpeningClaim({
     coordinatorKey,
+    settling: phoneSettling,
     resend: () => {
-      const geometry = geometryRef.current;
-      if (geometry !== null) sendGeometry(geometry, "fit");
+      // Rotation events can precede the disabled button's render. A resize
+      // can even precede rotation, so only reuse a reported phone shape.
+      if (phoneSettlingRef.current) return false;
+      const geometry =
+        nativeShape && coarsePointer
+          ? lastShapeReportRef.current?.geometry
+          : geometryRef.current;
+      if (!geometry) return false;
+      sendGeometry(geometry, "fit");
+      return true;
     },
     input,
     sessions,
@@ -340,7 +354,13 @@ export function useBrowserViewport(
     let timer: number | null = null;
     type MeasureReason = "layout" | "rotation" | "release";
     let lastReported = lastShapeReportRef.current?.geometry;
+    const noteSettling = (pending: boolean): void => {
+      if (phoneSettlingRef.current === pending) return;
+      phoneSettlingRef.current = pending;
+      setPhoneSettling(pending);
+    };
     const cancelMeasurement = (): void => {
+      noteSettling(false);
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
@@ -393,11 +413,13 @@ export function useBrowserViewport(
         return;
       }
       if (reportingShape) lastReported = previous?.geometry;
+      noteSettling(phone);
       timer = window.setTimeout(
         () => {
           timer = null;
           // A deliberate claim may have already supplied a newer measurement.
           if (previous === lastShapeReportRef.current) reportChange(geometry);
+          noteSettling(false);
         },
         phone ? 350 : 250,
       );
@@ -892,7 +914,8 @@ interface OpeningClaim {
 
 interface OpeningClaimView {
   readonly coordinatorKey: string | null;
-  readonly resend: () => void;
+  readonly settling: boolean;
+  readonly resend: () => boolean;
   readonly input: BrowserViewportInput;
   readonly sessions: BrowserSessionsState | null;
   readonly state: BrowserViewportState | null;
@@ -907,7 +930,7 @@ interface OpeningClaimView {
  * layout applied for it, or until it ends without landing.
  */
 function useOpeningClaim(view: OpeningClaimView): {
-  readonly retry: (() => void) | null;
+  readonly retry: BrowserViewportPresentation["retryOpeningFit"];
   readonly pending: boolean;
   readonly layout: BrowserViewportGeometry | null;
   readonly note: (sent: BrowserViewportGeometry) => void;
@@ -949,16 +972,20 @@ function useOpeningClaim(view: OpeningClaimView): {
   const { input, sessions, coordinatorKey } = view;
   const retry =
     claim.from === null && canRetryOpeningFit(input, sessions, viewerId)
-      ? () => {
-          const current =
-            coordinatorKey === null
-              ? sessions
-              : browserSessionsCoordinatorState(coordinatorKey);
-          if (
-            current?.connectionGeneration === view.connectionGeneration &&
-            canRetryOpeningFit(input, current, viewerId)
-          )
-            view.resend();
+      ? {
+          settling: view.settling,
+          send: () => {
+            const current =
+              coordinatorKey === null
+                ? sessions
+                : browserSessionsCoordinatorState(coordinatorKey);
+            if (
+              current?.connectionGeneration === view.connectionGeneration &&
+              canRetryOpeningFit(input, current, viewerId)
+            )
+              return view.resend();
+            return false;
+          },
         }
       : null;
   const applied = state?.fitOwnerId === viewerId ? state.applied : null;
