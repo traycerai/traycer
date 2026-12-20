@@ -34,6 +34,7 @@ import {
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
 } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -118,10 +119,7 @@ export function useEpicSendChatDraft(userId: string) {
     method: "epic.createChat",
     sendPending: (sender, request, send, signal) =>
       sendWhenChatFileReady(sender, request, send, signal),
-    requiredHostMethodVersion: () => ({
-      method: "epic.createChat",
-      version: { major: 1, minor: 8 },
-    }),
+    requiredHostMethodVersion: () => CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
     mapVariables(request) {
       refuseChatOnOlderComputer(request.epicId, request.hostId);
       if (!current(request))
@@ -960,8 +958,7 @@ function useEpicArchiveChatMutation(
   const sessionClient = useEpicSessionHostClient();
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  // An imperative post-write read: the viewer's cloud replica can lag the
-  // owner's response. Reuse the record revision instead of inventing an overlay.
+  // A post-write read of the archive bit the owner actually committed.
   const readOwnerRecords = useHostMutation<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -1066,19 +1063,17 @@ function useEpicArchiveChatMutation(
               row.origin === "own",
           );
           if (record === undefined) return;
-          currentHandle.store.getState().applyConfirmedChatMutation({
-            kind: "upsert",
-            record:
-              currentHandle.hostId === ownerHostId
-                ? record
-                : {
-                    ...record,
-                    origin: "foreign",
-                    archivedAt: null,
-                    docResident: false,
-                    pendingMove: false,
-                  },
-          });
+          if (currentHandle.hostId === ownerHostId) {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "upsert",
+              record,
+            });
+          } else {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "remote-archive",
+              record,
+            });
+          }
         } catch (error) {
           // The write succeeded; only its immediate display refresh failed.
           toastFromHostError(

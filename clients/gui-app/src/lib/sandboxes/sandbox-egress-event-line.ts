@@ -72,9 +72,17 @@ export function sandboxEgressEventLine(
   };
   switch (event.kind) {
     case "egress.refused": {
+      // Older hosts named the local agent socket on signing refusals.
+      // A routed server can legitimately have the same name.
+      const signingSocket =
+        event.route === null &&
+        event.protocol === "ssh" &&
+        event.host === "ssh-agent" &&
+        event.secret === null &&
+        event.howToRequest === null;
       const subject = {
         secret: clampOrNull(event.secret),
-        host: clampOrNull(event.host),
+        host: signingSocket ? null : clampOrNull(event.host),
         protocol: clampOrNull(event.protocol),
       };
       const copy = sandboxEgressRefusalCopyFor(event.code, subject);

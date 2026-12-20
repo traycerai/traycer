@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 import {
   contrastRatio,
   resolveThemeTokens,
+  shellGroundColor,
+  shellGroundOffsets,
   themePresets,
   themeToken,
   type ResolvedThemeMode,
@@ -25,23 +27,9 @@ import {
  * WCAG's 3:1 indicator bar.
  */
 
-const css = readFileSync(
-  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "index.css"),
-  "utf8",
-);
-
-const OFFSETS =
-  /--shell-ground:\s*light-dark\(\s*oklch\(from var\(--canvas\) max\(calc\(l - ([\d.]+)\), calc\(([\d.]+) - l\)\) c h\),\s*oklch\(from var\(--canvas\) max\(calc\(l - ([\d.]+)\), calc\(([\d.]+) - l\)\) c h\)\s*\)/.exec(
-    css,
-  );
-if (OFFSETS === null) {
-  throw new Error(
-    "--shell-ground: not the expected |canvasL - X| relative-colour idiom",
-  );
-}
-const [, lightLow, lightHigh, darkLow, darkHigh] = OFFSETS;
-const LIGHT_OFFSET = Number(lightLow);
-const DARK_OFFSET = Number(darkLow);
+const SHELL_GROUND_OFFSETS = shellGroundOffsets();
+const LIGHT_OFFSET = SHELL_GROUND_OFFSETS.light;
+const DARK_OFFSET = SHELL_GROUND_OFFSETS.dark;
 const toOklch = converter("oklch");
 
 /** Parses a validated theme token; throws by name rather than defaulting. */
@@ -69,8 +57,6 @@ const MIN_CONTRAST: Record<ResolvedThemeMode, number> = {
 
 describe("--shell-ground", () => {
   it("mixes |canvasL - X| in both branches, offsets read off index.css", () => {
-    expect(lightLow).toBe(lightHigh);
-    expect(darkLow).toBe(darkHigh);
     // Amoled's L:0 canvas needs to travel further before it reads as a
     // distinct dark surface at all.
     expect(DARK_OFFSET).toBeGreaterThan(LIGHT_OFFSET);
@@ -79,13 +65,11 @@ describe("--shell-ground", () => {
   it.each(["light", "dark"] as const)(
     "stays a real, non-collapsing surface from --canvas and --background in every preset, mode=%s",
     (mode) => {
-      const offset = mode === "light" ? LIGHT_OFFSET : DARK_OFFSET;
       const violations: string[] = [];
       for (const preset of themePresets()) {
         const tokens = resolveThemeTokens(preset, mode);
-        const canvas = parseOklch(themeToken(tokens, "--canvas"));
-        const groundL = Math.abs(canvas.l - offset);
-        const groundCss = `oklch(${groundL.toFixed(6)} ${canvas.c.toFixed(6)} ${(canvas.h ?? 0).toFixed(6)})`;
+        const groundCss = shellGroundColor(tokens, mode);
+        const groundL = Number(/oklch\(([\d.]+)/.exec(groundCss)?.[1]);
         for (const surface of ["canvas", "background"] as const) {
           const surfaceToken = themeToken(tokens, `--${surface}`);
           const surfaceL = parseOklch(surfaceToken).l;
@@ -104,9 +88,10 @@ describe("--shell-ground", () => {
 
   it("reflects Amoled's pure-black dark canvas up to a non-zero ground - the case the reflection exists for", () => {
     const tokens = resolveThemeTokens("amoled", "dark");
-    const canvas = parseOklch(themeToken(tokens, "--canvas"));
-    expect(canvas.l).toBe(0);
-    expect(Math.abs(canvas.l - DARK_OFFSET)).toBeCloseTo(DARK_OFFSET, 5);
+    expect(parseOklch(themeToken(tokens, "--canvas")).l).toBe(0);
+    expect(shellGroundColor(tokens, "dark")).toContain(
+      `oklch(${DARK_OFFSET.toFixed(6)}`,
+    );
   });
 });
 
@@ -116,6 +101,10 @@ describe("--shell-ground", () => {
  * The list has to read as the darker of the two in every preset, light and
  * dark: lighter, or level, and the task loses its edge against the list.
  */
+const css = readFileSync(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "index.css"),
+  "utf8",
+);
 const TASK_GROUND =
   /\.task-ground-scope\s*\{\s*--canvas:\s*var\((--[\w-]+)\);\s*\}/.exec(css);
 if (TASK_GROUND === null) {

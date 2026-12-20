@@ -1,4 +1,25 @@
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  SandboxHeaderActions,
+  SandboxHeaderNotices,
+} from "@/components/hosts/sandbox-card";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import {
+  recordSandboxRowAnswer,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  closeSandboxDetails,
+  openSandboxDetails,
+  useSandboxDetailsStore,
+} from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
   beforeEach,
@@ -50,7 +71,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
@@ -60,6 +84,7 @@ import {
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
+  SandboxListResponse,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -548,6 +573,40 @@ async function withSettingsTabSelected(): Promise<void> {
   await Promise.resolve();
 }
 
+function holdListClock(): void {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_791_000_020_000);
+  onTestFinished(() => {
+    now.mockRestore();
+  });
+}
+
+function expectTiedListOutcome(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  status: "success" | "error",
+): void {
+  const state = client.getQueryState(queryKey);
+  expect(state?.status).toBe(status);
+  expect(state?.errorUpdatedAt).toBe(state?.dataUpdatedAt);
+}
+
+// Destroy updates host records before the list row. The registry query
+// prefix also matches the list, so check the outcome between writes.
+async function recordSiblingDestroy(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  destroyed: SandboxSummary,
+  expectHeld: () => void,
+): Promise<void> {
+  act(() => recordAnsweredDestroyState(client, null, destroyed, () => true));
+  expectTiedListOutcome(client, queryKey, "error");
+  expectHeld();
+  await act(() =>
+    recordSandboxRowAnswer(client, queryKey, destroyed, () => true),
+  );
+  expectTiedListOutcome(client, queryKey, "error");
+}
+
 function row(id: string, overrides: Partial<SandboxSummary>): SandboxSummary {
   return sandboxSummaryFixture({
     id,
@@ -671,6 +730,31 @@ function renderPanel(sandboxes: readonly SandboxSummary[]): void {
   renderUi(<SandboxesSettingsPanel />);
 }
 
+// Like the host options, keep rendering the last listed row on a failed refresh.
+function ConnectedOverview() {
+  const summary = useSandboxList(false).data?.sandboxes[0];
+  if (!summary) return null;
+  const sandbox = {
+    summary,
+    state: summary.state,
+    registryState: summary.state,
+    frozen: summary.frozen,
+    ownerKind: "user" as const,
+    teamOwned: false,
+  };
+  return (
+    <>
+      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxHeaderActions
+        sandbox={sandbox}
+        hostName={summary.displayName}
+        onDestroyed={null}
+        renderActions={null}
+      />
+    </>
+  );
+}
+
 function rowOf(id: string): HTMLElement {
   const found = screen
     .getAllByTestId("sandboxes-row")
@@ -687,6 +771,7 @@ function names(): string[] {
 
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
+    useSetupAfter.setState(new Map(), true);
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1278,6 +1363,280 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
+  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+    await expectConnectedRefresh(false);
+  });
+
+  it("holds failed settings on a connected list refresh error without a setup guard", async () => {
+    await expectConnectedRefresh(true);
+  });
+
+  // The list keeps equal rows as one object, so the memoized row sees the same
+  // summary before, during and after the failed refresh: only the list-failed
+  // primitive can hide and then restore its setup details.
+  async function expectConnectedRefresh(guestConfigured: boolean) {
+    holdListClock();
+    const original = row("connected", {
+      state: "awake",
+      phase: "ready",
+      guestConfigured,
+    });
+    // Another sandbox on the account, whose lifecycle answer rewrites the list.
+    const sibling = row("sibling", { state: "suspended" });
+    const starting = {
+      ...sibling,
+      state: "starting" as const,
+      lastTransitionAt: sibling.lastTransitionAt + 1,
+    };
+    const destroyed = {
+      ...starting,
+      state: "destroyed" as const,
+      lastTransitionAt: starting.lastTransitionAt + 1,
+    };
+    mocks.realActions = true;
+    mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+    mocks.entry = sandboxHostEntry(original.hostId, null);
+    observeSandboxSetup([mocks.entry], new Set());
+    recordNegotiatedHostManifest(original.hostId, {
+      "host.sandbox.repairGuestConfiguration": {
+        major: 1,
+        minor: guestConfigured ? 1 : 0,
+      },
+    });
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    Object.assign(binding.auth, {
+      getSandboxCost: () => Promise.resolve(refusal(404, "sandbox_not_found")),
+    });
+    const reads = binding.auth.listSandboxes;
+    const { queryClient } = hostPage();
+    const userId = AUTHENTICATED_USER_FIXTURE_ID;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "viewer" },
+    });
+    const queryKey = sandboxQueryKeys.list(binding.auth, userId);
+    // Match the app's freshness window when the repair button mounts.
+    queryClient.setQueryDefaults(queryKey, { staleTime: 60_000 });
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original, sibling] },
+      })
+      .mockResolvedValueOnce(refusal(503, "provider-error"))
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original] },
+      });
+    const cached = () =>
+      queryClient.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0];
+    const refresh = () =>
+      act(() => queryClient.invalidateQueries({ queryKey }));
+
+    openSandboxDetails(original.id);
+    onTestFinished(closeSandboxDetails);
+    renderUi(
+      <>
+        <SandboxesSettingsPanel />
+        <SandboxDetailsDrawerHost />
+        <ConnectedOverview />
+      </>,
+    );
+
+    function expectSetupVisible() {
+      expect(rowOf(original.id).textContent).toContain("SBX-0520");
+      expect(
+        screen.getByTestId("sandbox-details-settings-delivery").textContent,
+      ).toContain("SBX-0520");
+      if (guestConfigured) {
+        expect(screen.getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+        expect(
+          screen.queryByTestId("sandbox-card-guest-config-failure"),
+        ).toBeNull();
+        expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+        return;
+      }
+      expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("didn't apply");
+      expect(
+        screen.getByTestId("sandbox-card-guest-config-failure"),
+      ).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+    }
+
+    function expectSetupHeld() {
+      const settings = rowOf(original.id);
+      expect(settings.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup|Retry applying/,
+      );
+      expect(within(settings).getByTestId("sandbox-row-suspend")).toBeTruthy();
+      expect(
+        within(settings).getByTestId("sandboxes-row-state").textContent,
+      ).toBe("Awake");
+      const drawer = screen.getByTestId("sandbox-details-drawer");
+      expect(drawer.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup/,
+      );
+      expect(
+        screen.queryByTestId("sandbox-details-settings-delivery"),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("Awake");
+      expect([
+        screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
+        screen.queryByTestId("sandbox-card-repair") !== null,
+      ]).toEqual([false, false]);
+      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+    }
+
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(original);
+    if (guestConfigured) {
+      // Keep the cached row but start without the in-memory setup guard.
+      act(() => useSetupAfter.setState(new Map(), true));
+      expectSetupVisible();
+      expect(useSetupAfter.getState().has(original.hostId)).toBe(false);
+    }
+    expect(reads).toHaveBeenCalledTimes(1);
+    await refresh();
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(cached()).toBe(original);
+    await waitFor(expectSetupHeld);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // A lifecycle write for the sibling cannot confirm this row's setup.
+    await act(() =>
+      recordSandboxRowAnswer(queryClient, queryKey, starting, () => true),
+    );
+    await waitFor(() =>
+      expect(rowOf(sibling.id).getAttribute("data-state")).toBe("awake"),
+    );
+    expectSetupHeld();
+    await recordSiblingDestroy(
+      queryClient,
+      queryKey,
+      destroyed,
+      expectSetupHeld,
+    );
+    expect(
+      queryClient
+        .getQueryData<SandboxListResponse>(queryKey)
+        ?.sandboxes.map((listed) => listed.state),
+    ).toEqual(["awake", "destroyed"]);
+    // Wait for React to hear the write: a destroyed row's public state is stopped.
+    await waitFor(() =>
+      expect(rowOf(sibling.id).getAttribute("data-state")).toBe("stopped"),
+    );
+    expectSetupHeld();
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    await refresh();
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(original);
+    expectTiedListOutcome(queryClient, queryKey, "success");
+    expect(reads).toHaveBeenCalledTimes(3);
+  }
+
+  it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", async () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    recordNegotiatedHostManifest("host-setup-failed", {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    const sandbox = row("setup-failed", {
+      state: "awake",
+      guestConfigured: false,
+      withdrawalEndsAt: Date.now() + 60_000,
+    });
+    mocks.sessionFailed = true;
+    observeSandboxSetup([offlineSandboxHost(sandbox.hostId)], new Set());
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    // The row's own check re-reads the list; that read still lists it awake.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
+    );
+
+    renderUi(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(
+        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
+          .textContent,
+      ).toBe("Running, but Traycer can't connect"),
+    );
+    const held = within(rowOf(sandbox.id));
+    expect(held.queryByText(/settings didn't apply/)).toBeNull();
+    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
+    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
+    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
+  });
+
+  it("keeps a legacy row's current setup failure until an outage, then restores it only for a fresh ready matching row", () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const legacy = row("legacy", {
+      state: "awake",
+      guestConfigured: true,
+      phase: null,
+    });
+    mocks.sandboxes = [legacy];
+    recordNegotiatedHostManifest(legacy.hostId, {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    // The first list read precedes any outage: its guard starts before every
+    // boundary and, with no ready phase, carries no guest report.
+    act(() => recordSetupRead([legacy], nextListRead()));
+    expect(useSetupAfter.getState().get(legacy.hostId)?.since).toBe(-1);
+    expect(useSetupAfter.getState().get(legacy.hostId)?.report).toBeUndefined();
+
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    const settings = () => within(rowOf(legacy.id));
+    function expectFailureShown() {
+      expect(settings().getByTestId("sandboxes-row-clock").textContent).toMatch(
+        /settings didn't apply · SBX-0520/,
+      );
+      expect(settings().getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+    }
+    function expectFailureHeld() {
+      expect(rowOf(legacy.id).textContent).not.toMatch(
+        /didn't apply|SBX-0520|Retry applying/,
+      );
+      expect(settings().getByTestId("sandbox-row-suspend")).toBeTruthy();
+    }
+    expectFailureShown();
+
+    act(() =>
+      observeSandboxSetup([offlineSandboxHost(legacy.hostId)], new Set()),
+    );
+    expectFailureHeld();
+
+    // The host returns: a configured flag alone does not restore it, and
+    // neither does another read with no ready phase.
+    act(() =>
+      observeSandboxSetup([sandboxHostEntry(legacy.hostId, null)], new Set()),
+    );
+    expectFailureHeld();
+    act(() => recordSetupRead([{ ...legacy }], nextListRead()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    expectFailureHeld();
+
+    const ready = { ...legacy, phase: "ready" as const };
+    mocks.sandboxes = [ready];
+    act(() => recordSetupRead([ready], nextListRead()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    expectFailureShown();
+  });
+
   it("keeps the charge notice and Stop action when setup failed and the host is unreachable", async () => {
     useAuthStore.setState({
       status: "signed-in",
@@ -1285,7 +1644,10 @@ describe("<SandboxesSettingsPanel />", () => {
     });
     mocks.sessionFailed = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
-    const sandbox = row("setup-unreachable", { state: "awake" });
+    const sandbox = row("setup-unreachable", {
+      environmentId: PERSONAL_ENV,
+      state: "awake",
+    });
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     // The row's own check re-reads the list; that read still lists it awake.
@@ -1303,9 +1665,7 @@ describe("<SandboxesSettingsPanel />", () => {
     );
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
     const failed = within(rowOf(sandbox.id));
-    expect(
-      failed.getAllByText("Compute is charged while it is awake."),
-    ).toHaveLength(1);
+    expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
   });
 
@@ -1323,6 +1683,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ? [{ kind: "setup_script", status: "failed" }]
         : [];
       const sandbox = row("setup-failed", {
+        environmentId: PERSONAL_ENV,
         state: "awake",
         guestConfigured,
         failureCode: null,
@@ -1335,9 +1696,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
         "Personal's settings didn't apply · SBX-0520",
       );
-      expect(
-        failed.getAllByText("Compute is charged while it is awake."),
-      ).toHaveLength(1);
+      expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
       for (const name of [
         "Retry applying",
         "Open terminal",
@@ -1358,6 +1717,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
   it("puts an agent sandbox's creator on the shape line and keeps the setup evidence", () => {
     const sandbox = row("burst-setup", {
+      environmentId: PERSONAL_ENV,
       state: "awake",
       burst: true,
       guestConfigured: false,
@@ -1378,18 +1738,34 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(burst.getByTestId("sandboxes-row-clock").textContent).toBe(
       "Personal's settings didn't apply · SBX-0520",
     );
-    expect(
-      burst.getByText("Compute is charged while it is awake."),
-    ).toBeTruthy();
+    expect(burst.getByText("You pay while it is awake.")).toBeTruthy();
     expect(burst.getByText("Sandbox setup did not apply.")).toBeTruthy();
   });
 
+  it("keeps setup evidence without a personal charge claim when ownership is unknown", () => {
+    const sandbox = row("setup-unknown", {
+      state: "awake",
+      environmentId: null,
+      guestConfigured: false,
+    });
+    renderPanel([sandbox]);
+
+    const failed = within(rowOf(sandbox.id));
+    expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+    expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+  });
+
   it("does not show the setup charge notice for healthy or frozen sandboxes", () => {
-    const healthy = row("healthy", { state: "awake", guestConfigured: true });
+    const healthy = row("healthy", {
+      state: "awake",
+      guestConfigured: true,
+      environmentId: PERSONAL_ENV,
+    });
     const frozen = row("frozen", {
       state: "suspended",
       frozen: true,
       frozenAt: 1,
+      environmentId: PERSONAL_ENV,
     });
     mocks.sandboxes = [healthy, frozen];
 
@@ -1397,9 +1773,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
     for (const sandbox of [healthy, frozen]) {
       expect(
-        within(rowOf(sandbox.id)).queryByText(
-          "Compute is charged while it is awake.",
-        ),
+        within(rowOf(sandbox.id)).queryByText("You pay while it is awake."),
       ).toBeNull();
     }
   });
@@ -3134,6 +3508,22 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(within(rowOf(awake.id)).queryByText(/a member/)).toBeNull();
     });
 
+    it("keeps team credits and setup evidence without a personal charge claim when another member woke the sandbox", () => {
+      viewAs("user-other");
+      const sandbox = row("team-setup-failed", {
+        state: "awake",
+        environmentId: TEAM_ENV,
+        guestConfigured: false,
+        wakePayer: PAYER,
+      });
+      renderPanel([sandbox]);
+
+      const failed = within(rowOf(sandbox.id));
+      expect(shapeOf(sandbox.id)).toContain("uses Acme's credits");
+      expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+      expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+    });
+
     it("shows no Paid by badge on a personal row, a resting row, or an unnamed payer", () => {
       renderPanel([row("sbx-personal", { state: "awake", wakePayer: PAYER })]);
       expect(within(rowOf("sbx-personal")).queryByText(/Paid by/)).toBeNull();
@@ -3620,6 +4010,101 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBe("Running, but Traycer can't connect"),
     );
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps Suspend through a lifecycle answer for another sandbox until a real list read confirms the outage", async () => {
+    holdListClock();
+    mocks.realActions = true;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const reads = binding.auth.listSandboxes;
+    const cachedAwake = row("sbx-cached", {
+      state: "awake",
+      guestConfigured: false,
+    });
+    const other = row("sbx-other", { state: "suspended" });
+    const destroyedOther = {
+      ...other,
+      state: "destroyed" as const,
+      lastTransitionAt: other.lastTransitionAt + 1,
+    };
+    mocks.entry = sandboxHostEntry(cachedAwake.hostId, null);
+    observeSandboxSetup([mocks.entry], new Set());
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [cachedAwake, other] },
+      })
+      .mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
+    const page = hostPage();
+    const queryKey = sandboxQueryKeys.list(binding.auth, "u-viewer");
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    const clock = () =>
+      within(rowOf(cachedAwake.id)).getByTestId("sandboxes-row-clock")
+        .textContent;
+    const suspend = () =>
+      within(rowOf(cachedAwake.id)).queryByTestId("sandbox-row-suspend");
+    const stop = () =>
+      within(rowOf(cachedAwake.id)).queryByRole("button", { name: "Stop" });
+    await waitFor(() =>
+      expect(rowOf(cachedAwake.id).textContent).toContain("SBX-0520"),
+    );
+
+    // The host disconnects: the outage's lifecycle read is the second request.
+    const offline = offlineSandboxHost(cachedAwake.hostId);
+    mocks.entry = offline;
+    mocks.sessionFailed = true;
+    act(() => observeSandboxSetup([offline], new Set()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    );
+    const heldClock = clock();
+    expect(heldClock).not.toBe("Running, but Traycer can't connect");
+    expect(suspend()).toBeTruthy();
+    expect(stop()).toBeNull();
+
+    // A successful Destroy of another sandbox rewrites the list with the old
+    // read's provenance: it is not a newer list read for this row.
+    await recordSiblingDestroy(
+      page.queryClient,
+      queryKey,
+      destroyedOther,
+      () => {
+        expect(clock()).toBe(heldClock);
+        expect(suspend()).toBeTruthy();
+        expect(stop()).toBeNull();
+      },
+    );
+    await waitFor(() =>
+      expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
+    );
+    panel.rerender(<SandboxesSettingsPanel />);
+    expect(clock()).toBe(heldClock);
+    expect(suspend()).toBeTruthy();
+    expect(stop()).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // A real list read that still lists the row awake confirms the outage.
+    reads.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: [cachedAwake] },
+      }),
+    );
+    await act(() => page.queryClient.invalidateQueries({ queryKey }));
+    await waitFor(() =>
+      expect(clock()).toBe("Running, but Traycer can't connect"),
+    );
+    expect(stop()).toBeTruthy();
+    expect(suspend()).toBeNull();
+    expectTiedListOutcome(page.queryClient, queryKey, "success");
+    expect(reads).toHaveBeenCalledTimes(3);
   });
 
   describe("a held team pod Retry belongs to its mounted row", () => {
@@ -4200,6 +4685,120 @@ describe("<SandboxesSettingsPanel />", () => {
           name: "Rename Auto (Pod 1)",
         }),
       ).toBeTruthy();
+    });
+
+    function mountFailedPod(listFailed: boolean): void {
+      mocks.listFailed = listFailed;
+      mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+      mountTeam(
+        [podRow("pod-a", "Auto", { state: "awake", guestConfigured: false })],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+    }
+
+    it("withholds a team pod's setup failure and lifecycle actions while the list read has an error, keeping Rename", async () => {
+      mountFailedPod(true);
+
+      expect(
+        within(rowOf("pod-a")).queryByText(
+          "Sandbox setup and Setup script did not apply.",
+        ),
+      ).toBeNull();
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("shows a team pod's setup failure and its lifecycle menu when the list read answered", async () => {
+      mountFailedPod(false);
+
+      expect(
+        within(rowOf("pod-a")).getByText(
+          "Sandbox setup and Setup script did not apply.",
+        ),
+      ).toBeTruthy();
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toContain("Rename");
+    });
+
+    it("keeps a pod's lifecycle actions withheld through a lifecycle answer for another sandbox until a real list read", async () => {
+      holdListClock();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const reads = binding.auth.listSandboxes;
+      const pod = podRow("pod-a", "Auto", {});
+      mocks.entry = sandboxHostEntry(pod.hostId, {
+        id: "t-acme",
+        name: "Acme",
+      });
+      const other = row("plain", {
+        state: "suspended",
+        environmentId: ACME_ENV,
+      });
+      const destroyedOther = {
+        ...other,
+        state: "destroyed" as const,
+        lastTransitionAt: other.lastTransitionAt + 1,
+      };
+      reads.mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [pod, other] },
+      });
+      const page = hostPage();
+      const queryKey = sandboxQueryKeys.list(
+        binding.auth,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      mountTeam(
+        [pod, other],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      const more = () =>
+        within(rowOf("pod-a")).queryByRole("button", {
+          name: "More actions for Auto (Pod 1)",
+        });
+      await waitFor(() => expect(more()).toBeTruthy());
+
+      reads.mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
+      await act(() => page.queryClient.invalidateQueries({ queryKey }));
+      await waitFor(() =>
+        expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      await waitFor(() => expect(more()).toBeNull());
+      expect(reads).toHaveBeenCalledTimes(2);
+
+      await recordSiblingDestroy(
+        page.queryClient,
+        queryKey,
+        destroyedOther,
+        () => expect(more()).toBeNull(),
+      );
+      await waitFor(() =>
+        expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
+      );
+      expect(more()).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+      expect(reads).toHaveBeenCalledTimes(2);
+
+      reads.mockResolvedValue({ kind: "ok", response: { sandboxes: [pod] } });
+      await act(() => page.queryClient.invalidateQueries({ queryKey }));
+      await waitFor(() => expect(more()).toBeTruthy());
+      expectTiedListOutcome(page.queryClient, queryKey, "success");
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Stop",
+        "Destroy",
+      ]);
     });
 
     it("withholds lifecycle actions when the membership read failed", async () => {

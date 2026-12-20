@@ -160,14 +160,14 @@ function patchRegisteredHosts(client: QueryClient, row: SandboxSummary): void {
 
 /**
  * `registeredHostsAll` is also the prefix of the sandbox list and the
- * automation read. Anything that is not a host-registry answer stays as it is,
- * so this write cannot replace the list the verb just recorded.
+ * automation read. Returning even the same data records a successful read,
+ * so skip every query whose registry rows did not change.
  */
 function rewriteRegisteredHosts(
   current: unknown,
   row: SandboxSummary,
 ): unknown {
-  if (!isHostListResponse(current)) return current;
+  if (!isHostListResponse(current)) return undefined;
   const frozen = isSandboxFrozenInEffect(row.state, row.frozen);
   const hosts = current.hosts.map((host) =>
     rewriteRegisteredHost(host, row, frozen),
@@ -177,7 +177,7 @@ function rewriteRegisteredHosts(
       return { ...current, hosts };
     }
   }
-  return current;
+  return undefined;
 }
 
 function rewriteRegisteredHost(

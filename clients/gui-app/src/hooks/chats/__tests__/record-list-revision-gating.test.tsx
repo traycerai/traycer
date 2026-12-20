@@ -9,10 +9,8 @@
  * array, which is how the wire payload is asserted rather than inferred from
  * store state.
  *
- * Record-list transitions are driven through explicit invalidation
- * (`invalidateEpicChatRecords`) rather than waiting for the 20s poll
- * interval. The target retry case advances a fake clock to prove no timer
- * retries between list answers.
+ * Refreshes use explicit invalidation or stream delivery so each dispatch has
+ * an observable cause.
  *
  * R8 is the other half of the contract, and the one the rest of this
  * file cannot reach: what must NOT be sent. An answer whose rows the store's
@@ -72,6 +70,11 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type {
+  RuntimeWorkerCallKind,
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
@@ -93,6 +96,7 @@ import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
+  laneArtifactRecord,
   laneStatusSnapshot,
   laneTask,
   LIVE_TASK,
@@ -346,6 +350,23 @@ function useBothRecordSyncHooks(): void {
   useEpicSyncChatRecords(EPIC_ID);
 }
 
+function requesterForList(
+  queryClient: QueryClient,
+  host: HostDirectoryEntry,
+  messenger: MockHostMessenger<HostRpcRegistry>,
+): HostClient<HostRpcRegistry> {
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === host.hostId ? host : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  return spine.createRequester(host);
+}
+
 function createFixture(
   queuedBridge: boolean,
   host: HostDirectoryEntry,
@@ -404,16 +425,7 @@ function createFixture(
       },
     },
   });
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === host.hostId ? host : null),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  const client = spine.createRequester(host);
+  const client = requesterForList(queryClient, host, messenger);
   runtime.client = client;
   const handle = newSession(queuedBridge, host.hostId);
   sessionHandle = handle;
@@ -478,17 +490,22 @@ async function waitForRecordEventOn(
       }
       clearTimeout(timeout);
       stopStore();
+      stopAnswers();
       stopRequests();
       stopQueries();
       targetRenderListeners.delete(check);
       resolve();
     };
     const stopStore = handle.store.subscribe(check);
+    const stopAnswers = handle.store
+      .getState()
+      .chatRecordListAnswerSequence.subscribe(check);
     const stopRequests = fixture.messenger.subscribe(check);
     const stopQueries = fixture.queryClient.getQueryCache().subscribe(check);
     targetRenderListeners.add(check);
     const timeout = setTimeout(() => {
       stopStore();
+      stopAnswers();
       stopRequests();
       stopQueries();
       targetRenderListeners.delete(check);
@@ -657,6 +674,103 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
 
     view.unmount();
   });
+
+  it("does not publish store state for an identical snapshot while recording its separate answer identity", async () => {
+    const rows = [
+      chatRow({
+        chatId: "chat-a",
+        docResident: true,
+        revision: 2,
+        updatedAt: 10,
+        publicId: "public-a",
+        head: {
+          headSha256: "a".repeat(64),
+          throughRecordSeq: 3,
+          publishedAt: 20,
+        },
+      }),
+    ];
+    const chatStamp: RecordListStamp = {
+      epoch: "E",
+      revision: 4,
+      touchRevision: 1,
+    };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: "redirect-r1",
+      listStamp: chatStamp,
+      chats: rows,
+    });
+
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    const headKey = chatRecordKey(VIEWER_ID, HOST_ID, "chat-a");
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chatRecordHeads[headKey]).toEqual(
+        rows[0]?.head,
+      );
+      expect(
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(0);
+    });
+    await fixture.handle.flush();
+
+    const stateAfterFirstSnapshot = fixture.handle.store.getState();
+    const answerAfterFirstSnapshot =
+      stateAfterFirstSnapshot.chatRecordListAnswerSequence.getState();
+    let notifications = 0;
+    const unsubscribe = fixture.handle.store.subscribe(() => {
+      notifications += 1;
+    });
+
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      expect(
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(answerAfterFirstSnapshot);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    });
+    await fixture.handle.flush();
+
+    expect(fixture.handle.store.getState()).toBe(stateAfterFirstSnapshot);
+    expect(notifications).toBe(0);
+
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: "redirect-r2",
+      listStamp: chatStamp,
+      chats: rows,
+    });
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      expect(
+        fixture.handle.store.getState().chatPublicationRedirectRevision,
+      ).toBe("redirect-r2");
+    });
+    await fixture.handle.flush();
+
+    const after = fixture.handle.store.getState();
+    expect(notifications).toBe(1);
+    expect(after.chats).toBe(stateAfterFirstSnapshot.chats);
+    expect(after.chatRecordHeads).toBe(stateAfterFirstSnapshot.chatRecordHeads);
+    expect(after.chatRecordRefs).toBe(stateAfterFirstSnapshot.chatRecordRefs);
+    expect(after.chatRecordStarters).toBe(
+      stateAfterFirstSnapshot.chatRecordStarters,
+    );
+    expect(after.chatRecordInitialPermissionModes).toBe(
+      stateAfterFirstSnapshot.chatRecordInitialPermissionModes,
+    );
+    expect(after.evictedChatIds).toBe(stateAfterFirstSnapshot.evictedChatIds);
+    expect(after.chatPublicationTargetCoverage).toBe(
+      stateAfterFirstSnapshot.chatPublicationTargetCoverage,
+    );
+
+    unsubscribe();
+    view.unmount();
+  });
 });
 
 describe("R2 - an unchanged answer's patches move only the rows they name", () => {
@@ -713,6 +827,93 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
       untouchedChat,
     );
 
+    view.unmount();
+  });
+});
+
+describe("full record-list snapshots", () => {
+  it("replaces changed rows, preserves untouched rows and clears metadata on an owner transfer", async () => {
+    const head = {
+      headSha256: "a".repeat(64),
+      throughRecordSeq: 2,
+      publishedAt: 20,
+    };
+    const transferring = chatRow({
+      chatId: "chat-a",
+      head,
+      starterUserId: "starter-a",
+      initialPermissionMode: "full_access",
+    });
+    const renamed = chatRow({ chatId: "chat-b" });
+    const stable = chatRow({ chatId: "chat-c", head: { ...head } });
+    const headKeyA = chatRecordKey(VIEWER_ID, HOST_ID, "chat-a");
+    const headKeyB = chatRecordKey(VIEWER_ID, HOST_ID, "chat-b");
+    const headKeyC = chatRecordKey(VIEWER_ID, HOST_ID, "chat-c");
+    const snapshot = (chats: ChatRow[]): ChatListResponse => ({
+      kind: "snapshot",
+      publicationRedirectRevision: "redirect-r1",
+      listStamp: null,
+      chats,
+    });
+    fixture.chatHandler.impl = () => snapshot([transferring, renamed, stable]);
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toEqual([
+        "chat-a",
+        "chat-b",
+        "chat-c",
+      ]);
+    });
+    await fixture.handle.flush();
+    const before = fixture.handle.store.getState();
+    expect(before.chatRecordHeads[headKeyA]).toEqual(head);
+    expect(before.chatRecordHeads[headKeyC]).toEqual(head);
+    expect(before.chatRecordStarters[headKeyA]).toBe("starter-a");
+    expect(before.chatRecordInitialPermissionModes[headKeyA]).toBe(
+      "full_access",
+    );
+
+    fixture.chatHandler.impl = () =>
+      snapshot([
+        chatRow({ chatId: "chat-a", title: "A after transfer", ownerEpoch: 1 }),
+        { ...renamed, title: "B after update", revision: 2 },
+        { ...stable, head: { ...head } },
+      ]);
+    repollChatRecords(fixture.queryClient);
+
+    await waitForRecordEvent(() => {
+      const rows = fixture.handle.store.getState().chats.byId;
+      expect(rows["chat-a"]?.title).toBe("A after transfer");
+      expect(rows["chat-b"]?.title).toBe("B after update");
+    });
+    await fixture.handle.flush();
+
+    const after = fixture.handle.store.getState();
+    expect(after.chats.allIds).toBe(before.chats.allIds);
+    expect(after.chats.byId["chat-a"]).not.toBe(before.chats.byId["chat-a"]);
+    expect(after.chats.byId["chat-b"]).not.toBe(before.chats.byId["chat-b"]);
+    expect(after.chats.byId["chat-c"]).toBe(before.chats.byId["chat-c"]);
+    expect(after.chatRecordRefs.byKey[headKeyA]).not.toBe(
+      before.chatRecordRefs.byKey[headKeyA],
+    );
+    expect(after.chatRecordRefs.byKey[headKeyB]).not.toBe(
+      before.chatRecordRefs.byKey[headKeyB],
+    );
+    expect(after.chatRecordRefs.byKey[headKeyC]).toBe(
+      before.chatRecordRefs.byKey[headKeyC],
+    );
+    expect(after.chatRecordHeads[headKeyA]).toBeUndefined();
+    expect(after.chatRecordStarters[headKeyA]).toBeUndefined();
+    expect(after.chatRecordInitialPermissionModes[headKeyA]).toBeUndefined();
+    expect(after.chatRecordHeads[headKeyC]).toBe(
+      before.chatRecordHeads[headKeyC],
+    );
+    expect(after.chatPublicationTargetCoverage).toBe(
+      before.chatPublicationTargetCoverage,
+    );
+    expect(after.evictedChatIds).toBe(before.evictedChatIds);
     view.unmount();
   });
 });
@@ -1232,8 +1433,9 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         }),
       ],
     });
-    const beforeRepair =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const beforeRepair = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
@@ -1247,7 +1449,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         fixture.handle.store.getState().chats.byId["chat-seed"]?.title,
       ).toBe("renamed");
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(beforeRepair);
     });
     repollChatRecords(fixture.queryClient);
@@ -1277,6 +1479,236 @@ describe("R8 - an answer the store did not take whole does not license `unchange
  * then keep alive indefinitely.
  */
 describe("R10 - the push stream's stamp", () => {
+  it("keeps a stream successor and an unchanged answer's touch after an in-flight poll", async () => {
+    const stampS5: RecordListStamp = {
+      epoch: "E",
+      revision: 5,
+      touchRevision: 5,
+    };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: stampS5,
+      chats: [
+        chatRow({ chatId: "chat-a", revision: 1, updatedAt: 10 }),
+        chatRow({ chatId: "chat-b", revision: 1, title: "Before delta" }),
+      ],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain("chat-b");
+    });
+    await fixture.handle.flush();
+
+    const reply = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => reply.promise;
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    });
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampS5);
+
+    const {
+      docResident: _home,
+      evicted: _evicted,
+      ...streamRow
+    } = chatRow({ chatId: "chat-b", revision: 2, title: "From the stream" });
+    const delta: ChatRecordDelta = {
+      kind: "upsert",
+      epicId: EPIC_ID,
+      record: streamRow,
+    };
+    fixture.handle.store.getState().applyChatRecordDelta(delta);
+    fixture.handle.store.getState().applyChatRecordRefDelta(delta, VIEWER_ID);
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.byId["chat-b"]?.title).toBe(
+        "From the stream",
+      );
+    });
+    reply.resolve({
+      kind: "unchanged",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 5, touchRevision: 6 },
+      touched: [
+        { id: "chat-a", ownerUserId: VIEWER_ID, updatedAt: 55, revision: 2 },
+      ],
+    });
+    await waitForRecordEvent(() => {
+      const state = fixture.handle.store.getState();
+      expect(state.chats.byId["chat-a"]?.updatedAt).toBe(55);
+      expect(state.chats.byId["chat-b"]?.title).toBe("From the stream");
+    });
+    await fixture.handle.flush();
+
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    });
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual({
+      epoch: "E",
+      revision: 6,
+      touchRevision: 6,
+    });
+
+    view.unmount();
+  });
+
+  it("re-asks without a stamp when a non-contiguous push overtakes an unchanged poll", async () => {
+    const stampS5: RecordListStamp = {
+      epoch: "E",
+      revision: 5,
+      touchRevision: 5,
+    };
+    const initialAnswer: ChatListResponse = {
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: stampS5,
+      chats: [chatRow({ chatId: "chat-a", revision: 1, updatedAt: 10 })],
+    };
+    fixture.chatHandler.impl = () => initialAnswer;
+    const firstView = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    const lateAnswer = Promise.withResolvers<ChatListResponse>();
+    const heldRepair = Promise.withResolvers<ChatListResponse>();
+    const repairAnswer: ChatListResponse = {
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 7, touchRevision: 6 },
+      chats: [
+        chatRow({
+          chatId: "chat-a",
+          revision: 3,
+          updatedAt: 55,
+          title: "Recovered at E7",
+        }),
+      ],
+    };
+    const secondQueryClient = createAppQueryClient();
+    let unmountSecond = (): void => undefined;
+
+    try {
+      await waitForRecordEvent(() => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(
+          "chat-a",
+        );
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      });
+      await fixture.handle.flush();
+
+      fixture.chatHandler.impl = (params) =>
+        params.knownRevision === null ? heldRepair.promise : lateAnswer.promise;
+      const secondView = renderHook(useBothRecordSyncHooks, {
+        wrapper: wrapperFor(secondQueryClient, fixture.handle, fixture.client),
+      });
+      unmountSecond = secondView.unmount;
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampS5);
+
+      // A distinct cache lets the first tab's corrective refetch leave this
+      // already-dispatched E5 answer in flight for the second tab.
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 7 });
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+      expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+      lateAnswer.resolve({
+        kind: "unchanged",
+        publicationRedirectRevision: null,
+        listStamp: { epoch: "E", revision: 5, touchRevision: 6 },
+        touched: [
+          { id: "chat-a", ownerUserId: VIEWER_ID, updatedAt: 55, revision: 2 },
+        ],
+      });
+      await waitForRecordEvent(() => {
+        expect(
+          fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
+        ).toBe(55);
+      });
+
+      // Both caches share a HostClient. Its request queue can send the
+      // second unstamped read only after the first one settles.
+      heldRepair.resolve(repairAnswer);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(4);
+        expect(
+          fixture.handle.store.getState().chats.byId["chat-a"]?.title,
+        ).toBe("Recovered at E7");
+      });
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
+    } finally {
+      lateAnswer.resolve(repairAnswer);
+      heldRepair.resolve(repairAnswer);
+      firstView.unmount();
+      unmountSecond();
+      secondQueryClient.clear();
+    }
+  });
+
+  it("does not carry a held revision into an unchanged answer from another epoch", async () => {
+    const stampE5: RecordListStamp = {
+      epoch: "E",
+      revision: 5,
+      touchRevision: 5,
+    };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: stampE5,
+      chats: [chatRow({ chatId: "chat-a", revision: 1, updatedAt: 10 })],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(
+        fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
+      ).toBe(10);
+    });
+    await fixture.handle.flush();
+
+    const reply = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => reply.promise;
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    });
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampE5);
+
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    // A real host must answer with a snapshot when the request's epoch is
+    // obsolete. This defensive unchanged answer checks that the client never
+    // compares or carries a revision across epochs.
+    reply.resolve({
+      kind: "unchanged",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "F", revision: 5, touchRevision: 6 },
+      touched: [
+        { id: "chat-a", ownerUserId: VIEWER_ID, updatedAt: 55, revision: 2 },
+      ],
+    });
+    await waitForRecordEvent(() => {
+      expect(
+        fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
+      ).toBe(55);
+    });
+    await fixture.handle.flush();
+
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "F", revision: 7 });
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    });
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+    view.unmount();
+  });
+
   it("advances the held stamp on the immediate successor, with no refetch, and the next dispatch carries it", async () => {
     const chatStamp: RecordListStamp = {
       epoch: "E",
@@ -2000,8 +2432,9 @@ describe("publication targets follow the real chat-record revision", () => {
           .chatPublicationRedirectRevisionSupported,
       ).toBe(true);
     });
-    const answerSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const answerSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
 
     fixture.chatHandler.impl = () => {
       throw new HostRpcError({
@@ -2024,9 +2457,9 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
       true,
     );
-    expect(fixture.handle.store.getState().chatRecordListAnswerSequence).toBe(
-      answerSequence,
-    );
+    expect(
+      fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
+    ).toBe(answerSequence);
     recordView.unmount();
   });
 
@@ -2071,9 +2504,9 @@ describe("publication targets follow the real chat-record revision", () => {
       if (viewer !== VIEWER_ID) switchViewer(viewer);
       await vi.waitFor(() => {
         expect(store.getState().chatRecordListAuthoritative).toBe(true);
-        expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
-          0,
-        );
+        expect(
+          store.getState().chatRecordListAnswerSequence.getState(),
+        ).toBeGreaterThan(0);
       });
 
       fixture.chatHandler.impl = () => {
@@ -2158,13 +2591,13 @@ describe("publication targets follow the real chat-record revision", () => {
     await waitForRecordEvent(() => {
       expect(store.getState().chats.allIds).toContain("chat-a");
     });
-    const answered = store.getState().chatRecordListAnswerSequence;
+    const answered = store.getState().chatRecordListAnswerSequence.getState();
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
-        answered,
-      );
+      expect(
+        store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(answered);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(QUIET_STAMP);
     return view;
@@ -2664,11 +3097,15 @@ describe("publication targets follow the real chat-record revision", () => {
       expect(fixture.targetRequests).toEqual(expectedRequests);
     });
     // Advance through the retry delay with no fresh record answer.
-    const answerSequence = store.getState().chatRecordListAnswerSequence;
+    const answerSequence = store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(store.getState().chatRecordListAnswerSequence).toBe(answerSequence);
+    expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(
+      answerSequence,
+    );
     expect(fixture.targetRequests).toEqual(expectedRequests);
 
     fixture.targetFailure.value = false;
@@ -2677,9 +3114,9 @@ describe("publication targets follow the real chat-record revision", () => {
     ];
     repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
-      expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
-        answerSequence,
-      );
+      expect(
+        store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(answerSequence);
       expect(store.getState().chatPublicationRedirectRevision).toBeNull();
       expect(view.result.current.data?.redirected).toEqual([
         { chatId: "chat-b", publicationChatId: "published-b" },
@@ -2729,7 +3166,9 @@ describe("publication targets follow the real chat-record revision", () => {
       ["chat-a"],
       ["chat-a"],
     ]);
-    const answerSequence = store.getState().chatRecordListAnswerSequence;
+    const answerSequence = store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     fixture.targetFailure.value = false;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
@@ -2744,9 +3183,9 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     repollChatRecords(fixture.queryClient);
     await vi.waitFor(() => {
-      expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
-        answerSequence,
-      );
+      expect(
+        store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(answerSequence);
       expect(store.getState().chatRecordListAuthoritative).toBe(true);
       expect(view.result.current.data?.redirected).toEqual([]);
       expect(view.result.current.isFetching).toBe(false);
@@ -2829,11 +3268,13 @@ describe("publication targets follow the real chat-record revision", () => {
         expect(sidebar.result.current.error?.code).toBe("RPC_ERROR");
         expect(palette.result.current.isFetching).toBe(false);
       });
-      const answerSequence = store.getState().chatRecordListAnswerSequence;
+      const answerSequence = store
+        .getState()
+        .chatRecordListAnswerSequence.getState();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_000);
       });
-      expect(store.getState().chatRecordListAnswerSequence).toBe(
+      expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(
         answerSequence,
       );
       expect(fixture.targetRequests).toHaveLength(7);
@@ -2881,7 +3322,9 @@ describe("publication targets follow the real chat-record revision", () => {
     fixture.targetRedirects.value = [
       { chatId: "chat-a", publicationChatId: "published-r2" },
     ];
-    const previousSequence = store.getState().chatRecordListAnswerSequence;
+    const previousSequence = store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     act(() => {
       // Invalidation starts the fetch before React can replace the R1 options.
       store
@@ -2901,7 +3344,7 @@ describe("publication targets follow the real chat-record revision", () => {
       expect(targets.result.current.isFetching).toBe(false);
     });
     expect(fixture.targetRequests).toHaveLength(5);
-    expect(store.getState().chatRecordListAnswerSequence).toBe(
+    expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(
       previousSequence + 1,
     );
   });
@@ -2936,7 +3379,9 @@ describe("publication targets follow the real chat-record revision", () => {
           contextMetadata: { userId, username: userId },
           profile: { userId, userName: userId, email: "viewer@example.com" },
         });
-        expect(store.getState().chatRecordListAnswerSequence).toBe(0);
+        expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(
+          0,
+        );
       });
     };
     fixture.chatHandler.impl = () => snapshot("redirect-r1");
@@ -2959,7 +3404,9 @@ describe("publication targets follow the real chat-record revision", () => {
       expect(targets.result.current.error?.code).toBe("RPC_ERROR");
       expect(targets.result.current.isFetching).toBe(false);
     });
-    const oldSequence = store.getState().chatRecordListAnswerSequence;
+    const oldSequence = store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     const oldList = queryCache.find(viewerAList);
     expect(oldList?.state.dataUpdateCount).toBe(2);
     const retained = queryCache.find(viewerATargets);
@@ -2974,7 +3421,9 @@ describe("publication targets follow the real chat-record revision", () => {
     switchViewer("viewer-b");
     await vi.waitFor(() => {
       expect(oldList?.getObserversCount()).toBe(0);
-      expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(0);
+      expect(
+        store.getState().chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(0);
     });
     fixture.queryClient.removeQueries(viewerAList);
     expect(queryCache.find(viewerAList)).toBeUndefined();
@@ -2993,15 +3442,15 @@ describe("publication targets follow the real chat-record revision", () => {
           "fetching",
         );
       });
-      expect(store.getState().chatRecordListAnswerSequence).toBe(0);
+      expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(0);
       expect(fixture.targetRequests).toHaveLength(4);
 
       returningList.resolve(snapshot("redirect-r2"));
       await vi.waitFor(() => {
         expect(queryCache.find(viewerAList)?.state.dataUpdateCount).toBe(1);
-        expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
-          oldSequence,
-        );
+        expect(
+          store.getState().chatRecordListAnswerSequence.getState(),
+        ).toBeGreaterThan(oldSequence);
         expect(targets.result.current.data?.redirected).toEqual([
           { chatId: "chat-a", publicationChatId: "published-r2" },
         ]);
@@ -3063,8 +3512,9 @@ describe("publication targets follow the real chat-record revision", () => {
 
     // The clone is listed before the host adopts it. A new id alone leaves
     // the task-keyed target map alone.
-    const beforeCloneSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const beforeCloneSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: "redirect-r1",
@@ -3074,7 +3524,7 @@ describe("publication targets follow the real chat-record revision", () => {
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(beforeCloneSequence);
       expect(
         fixture.handle.store.getState().chatPublicationTargetCoverage,
@@ -3162,8 +3612,9 @@ describe("publication targets follow the real chat-record revision", () => {
       touchRevision: 0,
     };
     const seedDispatch = chatCalls(fixture.messenger).length;
-    const seedSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const seedSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: "redirect-r2",
@@ -3177,7 +3628,7 @@ describe("publication targets follow the real chat-record revision", () => {
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(seedSequence);
     });
     await fixture.handle.flush();
@@ -3190,8 +3641,9 @@ describe("publication targets follow the real chat-record revision", () => {
     const settledRenderCount = renderCount.value;
     for (let poll = 0; poll < 3; poll += 1) {
       const dispatch = chatCalls(fixture.messenger).length;
-      const previousSequence =
-        fixture.handle.store.getState().chatRecordListAnswerSequence;
+      const previousSequence = fixture.handle.store
+        .getState()
+        .chatRecordListAnswerSequence.getState();
       fixture.chatHandler.impl = () => ({
         kind: "unchanged",
         publicationRedirectRevision: "redirect-r2",
@@ -3203,7 +3655,9 @@ describe("publication targets follow the real chat-record revision", () => {
       });
       await waitForRecordEvent(() => {
         expect(
-          fixture.handle.store.getState().chatRecordListAnswerSequence,
+          fixture.handle.store
+            .getState()
+            .chatRecordListAnswerSequence.getState(),
         ).toBeGreaterThan(previousSequence);
       });
       expect(chatCalls(fixture.messenger)[dispatch]?.knownRevision).toEqual(
@@ -3288,12 +3742,13 @@ describe("publication targets follow the real chat-record revision", () => {
       },
       chats: [chatRow({ chatId: "chat-a" })],
     });
-    const previousSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const previousSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(previousSequence);
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
@@ -3350,8 +3805,9 @@ describe("publication targets follow the real chat-record revision", () => {
     });
 
     const pollRevision = async (revision: string | null): Promise<void> => {
-      const previousSequence =
-        fixture.handle.store.getState().chatRecordListAnswerSequence;
+      const previousSequence = fixture.handle.store
+        .getState()
+        .chatRecordListAnswerSequence.getState();
       fixture.chatHandler.impl = () => ({
         kind: "unchanged",
         publicationRedirectRevision: revision,
@@ -3364,7 +3820,9 @@ describe("publication targets follow the real chat-record revision", () => {
       });
       await waitForRecordEvent(() => {
         expect(
-          fixture.handle.store.getState().chatRecordListAnswerSequence,
+          fixture.handle.store
+            .getState()
+            .chatRecordListAnswerSequence.getState(),
         ).toBeGreaterThan(previousSequence);
         expect(
           fixture.handle.store.getState().chatPublicationRedirectRevision,
@@ -3449,8 +3907,9 @@ describe("publication targets follow the real chat-record revision", () => {
     });
 
     const dispatch = chatCalls(fixture.messenger).length;
-    const previousSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const previousSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     fixture.chatHandler.impl = () => ({
       kind: "unchanged",
       publicationRedirectRevision: "redirect-r2",
@@ -3462,7 +3921,7 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     await waitForRecordEvent(() => {
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(previousSequence);
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
@@ -3473,8 +3932,9 @@ describe("publication targets follow the real chat-record revision", () => {
     );
     expect(fixture.targetRequests).toHaveLength(1);
 
-    const revisionTwoSequence =
-      fixture.handle.store.getState().chatRecordListAnswerSequence;
+    const revisionTwoSequence = fixture.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
     const revisionThreeDispatch = chatCalls(fixture.messenger).length;
     fixture.chatHandler.impl = () => ({
       kind: "unchanged",
@@ -3487,7 +3947,7 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     await waitForRecordEvent(() => {
       expect(
-        fixture.handle.store.getState().chatRecordListAnswerSequence,
+        fixture.handle.store.getState().chatRecordListAnswerSequence.getState(),
       ).toBeGreaterThan(revisionTwoSequence);
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
@@ -3933,7 +4393,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: { epoch: "E", revision: 5, touchRevision: 1 },
-      chats: [chatRow({ chatId: "chat-early", docResident: false })],
+      chats: [
+        chatRow({
+          chatId: "chat-early",
+          revision: streamRow.revision,
+          docResident: false,
+        }),
+      ],
     });
     const sibling = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: wrapperFor(fixture.queryClient, arriving, fixture.client),
@@ -4830,14 +5296,15 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
 });
 
 describe("two tabs of one task, which share the session and the list's cache entry", () => {
-  function mountTab(): void {
-    renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+  function mountTab(): () => void {
+    const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
+    return view.unmount;
   }
 
   /** One tab over a link that is up, its first list answer applied. */
-  async function mountFirstTab(): Promise<void> {
+  async function mountFirstTab(): Promise<() => void> {
     fixture.handle.store.setState({ hostTransportStatus: "open" });
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
@@ -4845,12 +5312,13 @@ describe("two tabs of one task, which share the session and the list's cache ent
       listStamp: { epoch: "E", revision: 3, touchRevision: 1 },
       chats: [chatRow({ chatId: "chat-1" })],
     });
-    mountTab();
+    const unmount = mountTab();
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
     });
+    return unmount;
   }
 
   function dropAndRestoreLink(): void {
@@ -4868,6 +5336,104 @@ describe("two tabs of one task, which share the session and the list's cache ent
       expect(fixture.queryClient.isFetching()).toBe(0);
     });
   }
+
+  it("remounts stale cached data after the last reader detached without its old stamp", async () => {
+    const unmount = await mountFirstTab();
+    unmount();
+    expect(fixture.handle.store.getState().chatRecordListReaders).toBe(0);
+
+    // Make the cached answer stale without changing the stamp's facts.
+    await fixture.queryClient.invalidateQueries({
+      queryKey: hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+      refetchType: "none",
+    });
+    const unmountAgain = mountTab();
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    });
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+    unmountAgain();
+  });
+
+  it("sends a gap refetch through the reader that remains mounted", async () => {
+    // An unmounted observer can still issue a request. Separate transports
+    // reveal which tab the shared subscription asked to repair the gap.
+    const alternateMessenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "alternate-list-request",
+      handlers: {
+        "epic.listChatRecords": () => ({
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
+          chats: [
+            chatRow({
+              chatId: "chat-1",
+              revision: 2,
+              title: "Re-read by remaining tab",
+            }),
+          ],
+        }),
+      },
+    });
+    const alternateClient = requesterForList(
+      fixture.queryClient,
+      mockLocalHostEntry,
+      alternateMessenger,
+    );
+    // Installing a request context invalidates host queries. Both clients
+    // must be ready before the first tab fills their shared cache.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const unmount = await mountFirstTab();
+    const remainingView = renderHook(useBothRecordSyncHooks, {
+      wrapper: wrapperFor(fixture.queryClient, fixture.handle, alternateClient),
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chatRecordListReaders).toBe(2);
+    });
+
+    unmount();
+    expect(fixture.handle.store.getState().chatRecordListReaders).toBe(1);
+    expect(fixture.queryClient.isFetching()).toBe(0);
+    expect(chatCalls(alternateMessenger)).toHaveLength(0);
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+
+    await waitForRecordEvent(() => {
+      expect(chatCalls(alternateMessenger)).toHaveLength(1);
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      expect(fixture.handle.store.getState().chats.byId["chat-1"]?.title).toBe(
+        "Re-read by remaining tab",
+      );
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    });
+    expect(chatCalls(alternateMessenger)[0]?.knownRevision).toBeNull();
+
+    remainingView.unmount();
+  });
+
+  it("lets a late sibling observe a contiguous delta without restoring the cached snapshot stamp", async () => {
+    await mountFirstTab();
+
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 4 });
+    mountTab();
+
+    const asked = await askedInTheWindowAfter(() => {
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    }, 0);
+    expect(asked).toBe(0);
+
+    const beforePoll = chatCalls(fixture.messenger).length;
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(beforePoll + 1);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    });
+    expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toEqual({
+      epoch: "E",
+      revision: 5,
+      touchRevision: 1,
+    });
+  });
 
   it.each([
     { name: "with no edge behind the first", reconnectFirst: false },
@@ -4931,5 +5497,273 @@ describe("two tabs of one task, which share the session and the list's cache ent
     expect(after.map((call) => call.knownRevision)).toEqual(
       after.map(() => null),
     );
+  });
+});
+
+describe("an ingest-only chat projection still reconciles mounted writers", () => {
+  it("keeps quiet writer state unpublished and publishes only a real writer transition", async () => {
+    const writerId = "artifact-mounted-writer";
+    const chatRowId = "chat-doc-resident";
+    const stamp: RecordListStamp = {
+      epoch: "E",
+      revision: 1,
+      touchRevision: 1,
+    };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: stamp,
+      chats: [
+        chatRow({
+          chatId: chatRowId,
+          docResident: true,
+          revision: 1,
+        }),
+      ],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain(chatRowId);
+    });
+    await fixture.handle.flush();
+
+    fixture.handle.store.setState({
+      artifactRooms: {
+        stateByArtifactId: { [writerId]: "ready" },
+        bodySyncingByArtifactId: {},
+      },
+      displayedWriterByArtifactId: { [writerId]: "writable" },
+    });
+    const observeMountedBody = fixture.handle.observeMountedBody;
+    if (observeMountedBody === undefined)
+      throw new Error("expected a mounted-body observer");
+    const releaseBody = observeMountedBody(writerId);
+
+    const { store } = fixture.handle;
+    const notified = vi.fn();
+    const unsubscribe = store.subscribe(notified);
+    const ingestRevision = async (revision: number): Promise<void> => {
+      const before = store.getState();
+      const seq = before.peekChatIngestSeq();
+      const answer = before.chatRecordListAnswerSequence.getState();
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: stamp,
+        chats: [chatRow({ chatId: chatRowId, docResident: true, revision })],
+      });
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(
+          store.getState().chatRecordListAnswerSequence.getState(),
+        ).toBeGreaterThan(answer);
+      });
+      await fixture.handle.flush();
+      expect(store.getState().peekChatIngestSeq()).toBeGreaterThan(seq);
+    };
+    try {
+      const unchangedState = store.getState();
+      await ingestRevision(2);
+      expect(store.getState()).toBe(unchangedState);
+      expect(notified).not.toHaveBeenCalled();
+
+      store.setState({ displayedWriterByArtifactId: { [writerId]: "lost" } });
+      const beforeTransition = store.getState();
+      notified.mockClear();
+      await ingestRevision(3);
+      const afterTransition = store.getState();
+      expect(afterTransition.displayedWriterByArtifactId[writerId]).toBe(
+        "writable",
+      );
+      expect(notified).toHaveBeenCalledTimes(1);
+      expect(
+        Object.keys(beforeTransition).filter(
+          (key) =>
+            Reflect.get(beforeTransition, key) !==
+            Reflect.get(afterTransition, key),
+        ),
+      ).toEqual(["displayedWriterByArtifactId"]);
+    } finally {
+      unsubscribe();
+      releaseBody();
+      view.unmount();
+    }
+  });
+});
+
+describe("a chat ingest-only projection retries an awaiting body room", () => {
+  it("retries the real body materialization after the room becomes ready", async () => {
+    const bodyArtifactId = "artifact-awaiting-room";
+    const lanes = createLaneSessionDriver({
+      onLanesOpened: null,
+      unaries: answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId: EPIC_ID,
+          title: "Epic revision gating",
+          permissionRole: "editor",
+        }),
+      ),
+    });
+    const handle = openStoreForTestAtHost(
+      {
+        epicId: EPIC_ID,
+        userId: VIEWER_ID,
+        factories: lanes.factories,
+        writeCommand: null,
+      },
+      HOST_ID,
+    );
+    let unmount = (): void => undefined;
+    try {
+      lanes.serve(
+        laneTask({
+          title: "Epic revision gating",
+          permissionRole: "editor",
+          artifactRecords: [
+            laneArtifactRecord({
+              id: bodyArtifactId,
+              title: "Awaiting body",
+              parentId: null,
+              revision: 1,
+              kind: "spec",
+            }),
+          ],
+        }),
+      );
+      await handle.flush();
+      const initialListStamp: RecordListStamp = {
+        epoch: "E",
+        revision: 1,
+        touchRevision: 1,
+      };
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: initialListStamp,
+        chats: [
+          chatRow({
+            chatId: "chat-doc-resident",
+            docResident: true,
+            revision: 1,
+          }),
+        ],
+      });
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: wrapperFor(fixture.queryClient, handle, fixture.client),
+      });
+      unmount = view.unmount;
+      await waitForRecordEventOn(() => {
+        expect(handle.store.getState().chats.allIds).toContain(
+          "chat-doc-resident",
+        );
+      }, handle);
+      await handle.flush();
+
+      const initialState = handle.store.getState();
+      expect(Object.keys(initialState.artifacts.byId)).toContain(
+        bodyArtifactId,
+      );
+      const artifact = initialState.artifacts.byId[bodyArtifactId];
+      // Exercise the room-backed reconciliation branch while keeping the actual
+      // in-process worker and body/materialize bridge in the lane arm.
+      handle.store.setState({
+        installedArm: null,
+        artifacts: {
+          ...initialState.artifacts,
+          byId: {
+            ...initialState.artifacts.byId,
+            [bodyArtifactId]: { ...artifact, artifactRoomId: bodyArtifactId },
+          },
+        },
+      });
+
+      const materializations: RuntimeWorkerCallResponse<RuntimeWorkerCallKind>[] =
+        [];
+      const workerCall = handle.workerPort.call.bind(handle.workerPort);
+      handle.workerPort.call = async function <K extends RuntimeWorkerCallKind>(
+        kind: K,
+        request: RuntimeWorkerCallRequest<K>,
+        transfer: readonly ArrayBuffer[],
+      ): Promise<RuntimeWorkerCallResponse<K>> {
+        const response = await workerCall(kind, request, transfer);
+        if (kind === "body/materialize") materializations.push(response);
+        return response;
+      };
+
+      const bodyLease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(bodyArtifactId, "immediate");
+      const residentSettled = bodyLease.resident.then(
+        () => "resident",
+        () => "ended",
+      );
+      try {
+        await handle.flush();
+        expect(materializations[0]).toMatchObject({
+          docKey: bodyArtifactId,
+          update: null,
+        });
+
+        handle.store.setState({
+          artifactRooms: {
+            ...handle.store.getState().artifactRooms,
+            stateByArtifactId: {
+              ...handle.store.getState().artifactRooms.stateByArtifactId,
+              [bodyArtifactId]: "ready",
+            },
+          },
+        });
+        await handle.flush();
+        expect(materializations).toHaveLength(1);
+        const ingestSeqBefore = handle.store.getState().peekChatIngestSeq();
+        const chatsBefore = handle.store.getState().chats;
+        const answerSequence = handle.store
+          .getState()
+          .chatRecordListAnswerSequence.getState();
+        const nextListStamp: RecordListStamp = {
+          epoch: "E",
+          revision: 2,
+          touchRevision: 1,
+        };
+        fixture.chatHandler.impl = () => ({
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: nextListStamp,
+          chats: [
+            chatRow({
+              chatId: "chat-doc-resident",
+              docResident: true,
+              revision: 2,
+            }),
+          ],
+        });
+        repollChatRecords(fixture.queryClient);
+        await waitForRecordEventOn(() => {
+          expect(chatCalls(fixture.messenger)).toHaveLength(2);
+          expect(
+            handle.store.getState().chatRecordListAnswerSequence.getState(),
+          ).toBeGreaterThan(answerSequence);
+        }, handle);
+        await handle.flush();
+
+        expect(handle.store.getState().peekChatIngestSeq()).toBeGreaterThan(
+          ingestSeqBefore,
+        );
+        expect(handle.store.getState().chats).toBe(chatsBefore);
+        expect(materializations).toHaveLength(2);
+        expect(materializations[1]).toMatchObject({
+          docKey: bodyArtifactId,
+          update: null,
+        });
+      } finally {
+        bodyLease.release();
+        await residentSettled;
+      }
+    } finally {
+      handle.dispose();
+      unmount();
+    }
   });
 });

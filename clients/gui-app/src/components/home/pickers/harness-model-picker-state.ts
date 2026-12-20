@@ -1,12 +1,15 @@
 import type { ProviderId } from "@/components/home/data/landing-options";
 import { useCallback, useEffect, useReducer } from "react";
 
+const EMPTY_PROFILES: ReadonlyMap<ProviderId, string | null> = new Map();
+
 interface HarnessModelPickerState {
   readonly open: boolean;
   readonly query: string;
   readonly activeProviderId: ProviderId;
-  /** Profile browsed within this provider. Terminal is null; a provider-only browse is undefined. */
-  readonly activeProfileId: string | null | undefined;
+  /** Routing choices live only for this opening on this computer. */
+  readonly hostId: string | null;
+  readonly browsedProfiles: ReadonlyMap<ProviderId, string | null>;
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly openVersion: number;
@@ -17,13 +20,14 @@ type HarnessModelPickerStateAction =
       readonly type: "setOpen";
       readonly open: boolean;
       readonly selectedProviderId: ProviderId;
-      readonly selectedProfileId: string | null;
+      readonly hostId: string | null;
     }
   | { readonly type: "closeOnly" }
   | { readonly type: "closeForDisabled" }
   | { readonly type: "setQuery"; readonly query: string }
   | {
       readonly type: "setActiveRailEntry";
+      readonly hostId: string | null;
       readonly providerId: ProviderId;
       readonly profileId: string | null | undefined;
     }
@@ -45,12 +49,12 @@ interface HarnessModelPickerStateController extends HarnessModelPickerState {
 
 export function useHarnessModelPickerState(
   selectedProviderId: ProviderId,
-  selectedProfileId: string | null,
+  hostId: string | null,
   disabled: boolean,
 ): HarnessModelPickerStateController {
   const [state, dispatch] = useReducer(
     harnessModelPickerStateReducer,
-    { selectedProviderId, selectedProfileId },
+    { selectedProviderId, hostId },
     initialHarnessModelPickerState,
   );
 
@@ -70,19 +74,19 @@ export function useHarnessModelPickerState(
         type: "setOpen",
         open: next,
         selectedProviderId,
-        selectedProfileId,
+        hostId,
       });
     },
-    [disabled, selectedProviderId, selectedProfileId],
+    [disabled, selectedProviderId, hostId],
   );
   const handleQueryChange = useCallback((next: string) => {
     dispatch({ type: "setQuery", query: next });
   }, []);
   const setActiveRailEntry = useCallback(
     (providerId: ProviderId, profileId: string | null | undefined) => {
-      dispatch({ type: "setActiveRailEntry", providerId, profileId });
+      dispatch({ type: "setActiveRailEntry", providerId, profileId, hostId });
     },
-    [],
+    [hostId],
   );
   const setActiveRowId = useCallback((rowId: string) => {
     dispatch({ type: "setActiveRowId", rowId });
@@ -96,6 +100,8 @@ export function useHarnessModelPickerState(
 
   return {
     ...state,
+    browsedProfiles:
+      state.hostId === hostId ? state.browsedProfiles : EMPTY_PROFILES,
     visibleOpen: state.open && !disabled,
     handleOpenChange,
     handleQueryChange,
@@ -108,13 +114,14 @@ export function useHarnessModelPickerState(
 
 function initialHarnessModelPickerState(seed: {
   selectedProviderId: ProviderId;
-  selectedProfileId: string | null;
+  hostId: string | null;
 }): HarnessModelPickerState {
   return {
     open: false,
     query: "",
     activeProviderId: seed.selectedProviderId,
-    activeProfileId: seed.selectedProfileId,
+    hostId: seed.hostId,
+    browsedProfiles: new Map(),
     activeRowId: "",
     hoveredRowId: "",
     openVersion: 0,
@@ -134,7 +141,8 @@ function harnessModelPickerStateReducer(
           openVersion: state.openVersion + 1,
           query: "",
           activeProviderId: action.selectedProviderId,
-          activeProfileId: action.selectedProfileId,
+          hostId: action.hostId,
+          browsedProfiles: new Map(),
           hoveredRowId: "",
           activeRowId: "",
         };
@@ -160,12 +168,20 @@ function harnessModelPickerStateReducer(
         query: action.query,
         activeRowId: "",
       };
-    case "setActiveRailEntry":
+    case "setActiveRailEntry": {
+      const browsedProfiles = new Map(
+        state.hostId === action.hostId ? state.browsedProfiles : undefined,
+      );
+      if (action.profileId === undefined)
+        browsedProfiles.delete(action.providerId);
+      else browsedProfiles.set(action.providerId, action.profileId);
       return {
         ...state,
         activeProviderId: action.providerId,
-        activeProfileId: action.profileId,
+        hostId: action.hostId,
+        browsedProfiles,
       };
+    }
     case "setActiveRowId":
       return { ...state, activeRowId: action.rowId };
     case "setHoveredRowId":

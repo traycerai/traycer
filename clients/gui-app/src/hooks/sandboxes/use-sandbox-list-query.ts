@@ -54,18 +54,16 @@ function sandboxRowAnswerUpdate(
   client: QueryClient,
   queryKey: readonly unknown[],
   row: SandboxSummary,
-): {
-  readonly previous: SandboxListResponse;
-  readonly updatedAt: number;
-} | null {
-  const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
-  const state = client.getQueryState(queryKey);
-  if (previous === undefined || previous === null || state === undefined)
-    return null;
+) {
+  const query = client
+    .getQueryCache()
+    .find<SandboxListResponse | null>({ queryKey, exact: true });
+  const previous = query?.state.data;
+  if (!query || !previous) return null;
   const cached = previous.sandboxes.find((item) => item.id === row.id);
   if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
     return null;
-  return { previous, updatedAt: state.dataUpdatedAt };
+  return { previous, query };
 }
 
 /**
@@ -97,7 +95,15 @@ export async function recordSandboxRowAnswer(
   };
   const provenance = listReadStarts.get(current.previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
-  client.setQueryData(queryKey, next, { updatedAt: current.updatedAt });
+  // A row answer cannot clear a failed list read, even if both reads
+  // finished in the same millisecond. Keep normal wake notifications otherwise.
+  if (current.query.state.status === "error") {
+    current.query.setState({ data: next });
+  } else {
+    client.setQueryData(queryKey, next, {
+      updatedAt: current.query.state.dataUpdatedAt,
+    });
+  }
 }
 
 export function sandboxListQueryOptions(

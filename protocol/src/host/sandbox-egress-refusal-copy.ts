@@ -110,8 +110,12 @@ const REFUSAL_ROWS: Readonly<Record<SandboxEgressRefusalCode, RefusalRow>> = {
   },
   connector_offline: {
     headline: "Connector is offline",
+    // A refusal that knows no destination names none: the SSH agent's
+    // signing path sees only signature requests, never the server.
     describe: (subject) =>
-      `${destinationOf(subject)} is behind a private connector that is not connected. Start the connector in that network, then retry.`,
+      subject.host === null
+        ? "The private connector for this connection is not connected. Start the connector in that network, then retry."
+        : `${destinationOf(subject)} is behind a private connector that is not connected. Start the connector in that network, then retry.`,
     asksForGrant: false,
   },
   connector_not_enrolled: {

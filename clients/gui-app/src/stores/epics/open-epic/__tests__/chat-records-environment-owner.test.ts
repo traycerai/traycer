@@ -21,8 +21,10 @@ import {
   chatRecordSummaryStreamV112Schema,
   chatRecordSummaryStreamV19Schema,
   chatRecordSummaryV113Schema,
+  chatRecordSummaryV114Schema,
   listChatRecordsResponseV113Schema,
 } from "@traycer/protocol/host/epic/chat-records";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   answeringWorkspaceContext,
@@ -823,6 +825,99 @@ describe("an environment-owned `own` row, through the record table", () => {
     });
   }
 
+  it.each(["compatible", "incompatible"] as const)(
+    "keeps a lower post-push rev6 %s row pending until the compatible rev7 list confirms it",
+    (shape) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const pushedExternal = {
+          ...external,
+          title: "Pushed revision 7 link",
+        };
+        const pushed = currentListRecord({
+          ...heldExternalThread(),
+          ownerUserId: ENV,
+          originHostId: HOST,
+          revision: 7,
+          title: "Pushed revision 7 thread",
+          external: pushedExternal,
+        });
+        handle.store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-test",
+          record: currentStreamRecord(pushed, {}),
+        });
+        const incompleteBefore =
+          handle.store.getState().chatSnapshotIncompleteSeq;
+        const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
+        const lowerShape: Partial<ChatRecordSummaryV113> =
+          shape === "compatible"
+            ? {
+                parentChatId: "bot-chat",
+                threadOf: "bot-chat",
+                chatKind: "thread",
+                external: null,
+              }
+            : {
+                parentChatId: "other-bot",
+                threadOf: "other-bot",
+                chatKind: "thread",
+                external: null,
+              };
+        const lower = currentListRecord({
+          ...pushed,
+          revision: 6,
+          title: "Stale revision 6",
+          ...lowerShape,
+        });
+        handle.store.getState().applyChatRecords([lower], issuedAtSeq);
+
+        const whilePending =
+          handle.store.getState().chats.byId["external-thread"];
+        const pending =
+          handle.store.getState().chatSnapshotIncompleteSeq > incompleteBefore;
+        const { external: _stale, ...compatibleBase } = pushed;
+        const current = currentListRecord({
+          ...compatibleBase,
+          revision: 7,
+          title: "Pushed revision 7 thread",
+        });
+        handle.store
+          .getState()
+          .applyChatRecords(
+            [current],
+            handle.store.getState().peekChatIngestSeq(),
+          );
+        const confirmed = handle.store.getState().chats.byId["external-thread"];
+
+        expect({
+          lower: {
+            title: whilePending.title,
+            external: whilePending.external,
+            pending,
+          },
+          current: {
+            title: confirmed.title,
+            external: confirmed.external,
+          },
+        }).toEqual({
+          lower: {
+            title: "Pushed revision 7 thread",
+            external: undefined,
+            pending: true,
+          },
+          current: {
+            title: "Pushed revision 7 thread",
+            external: pushedExternal,
+          },
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   function applyThroughTransport(
     handle: OpenedStoreForTest,
     transport: "snapshot" | "delta",
@@ -1213,6 +1308,83 @@ describe("an environment-owned `own` row, through the record table", () => {
       handle.dispose();
     }
   });
+
+  it.each(["single", "batch"] as const)(
+    "fills empty-thread facts while stamping a same-revision creator (%s)",
+    (delivery) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const bot = currentListRecord({
+          chatId: "bot-chat",
+          ownerUserId: ENV,
+          originHostId: HOST,
+          origin: "own",
+          revision: 7,
+          title: "Parent bot",
+          updatedAt: 18,
+          visibility: "task",
+          parentChatId: null,
+          chatKind: "bot",
+        });
+        const foreign = currentListRecord({
+          chatId: "creator-chat",
+          ownerUserId: ENV,
+          originHostId: HOST,
+          origin: "foreign",
+          revision: 7,
+          title: "held title",
+          updatedAt: 19,
+          visibility: "task",
+          parentChatId: "bot-chat",
+          threadOf: "bot-chat",
+          chatKind: "thread",
+        });
+        handle.store.getState().applyChatRecords([bot, foreign], null);
+
+        const before = handle.store.getState().chats;
+        expect(before.allIds).toEqual(["bot-chat"]);
+        expect(before.byId["creator-chat"]).toBeUndefined();
+
+        const creator = chatRecordSummaryV114Schema.parse({
+          ...foreign,
+          origin: "own",
+          title: "stale answer title",
+          updatedAt: 20,
+          firstMessageAt: null,
+          anchorMessageId: "m",
+          anchorAt: 0,
+        });
+        handle.store
+          .getState()
+          .applyChatRecords(
+            delivery === "single" ? [bot, creator] : [bot, creator, foreign],
+            handle.store.getState().peekChatIngestSeq(),
+          );
+
+        const after = handle.store.getState().chats.byId["creator-chat"];
+        expect(handle.store.getState().chats.allIds.slice().sort()).toEqual([
+          "bot-chat",
+          "creator-chat",
+        ]);
+        expect(after).toMatchObject({
+          userId: ENV,
+          hostId: HOST,
+          title: "held title",
+          updatedAt: 19,
+          ownedByViewer: true,
+          parentId: "bot-chat",
+          threadOf: "bot-chat",
+          firstMessageAt: null,
+          anchorMessageId: "m",
+          anchorAt: 0,
+        });
+        expect(threadWritten(after)).toBe(true);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each([
     ["snapshot", "legacy foreign first"],

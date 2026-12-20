@@ -1645,6 +1645,7 @@ describe("useSandboxStaging New rows", () => {
     const actions: SandboxSetupLineActions = {
       onKeepWaiting: () => undefined,
       onCancel: null,
+      onWaitCancelled: null,
       onChooseAnotherHost: null,
       chooseAnotherHostLabel: "Use This computer",
       onRetryCreation: () => undefined,
@@ -1665,6 +1666,7 @@ describe("useSandboxStaging New rows", () => {
       sandboxStoppable: false,
       sandboxResting: false,
       sandboxWakeRefusalMessage: null,
+      terminalOnly: false,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
@@ -1688,7 +1690,7 @@ describe("useSandboxStaging New rows", () => {
 
     const setupLine = screen.getByTestId("sandbox-setup-line-detail");
     expect(
-      within(setupLine).queryByText("Compute is charged while it is awake."),
+      within(setupLine).queryByText("You pay while it is awake."),
     ).toBeNull();
     expect(screen.queryByTestId("consequences-add-credits")).toBeNull();
     expect(screen.getByTestId("consequences-price").textContent).toBe(

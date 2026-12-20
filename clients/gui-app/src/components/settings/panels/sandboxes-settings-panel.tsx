@@ -1,3 +1,4 @@
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -731,6 +732,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               summary={row}
               podName={pod?.name ?? null}
               podLifecycle={pod?.lifecycle ?? false}
+              listFailed={list.isError}
               refetchList={list.refetch}
               configuration={configuration}
               credits={facts.credits}
@@ -1224,6 +1226,7 @@ interface SandboxListRowProps {
    */
   readonly podName: string | null;
   readonly podLifecycle: boolean;
+  readonly listFailed: boolean;
   readonly refetchList: UseQueryResult<SandboxListResponse | null>["refetch"];
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
@@ -1235,18 +1238,28 @@ interface SandboxListRowProps {
   readonly now: number;
 }
 
+function useSandboxRowSetup(props: SandboxListRowProps) {
+  const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
+  // Keep polling an awake host even when its setup evidence is withheld.
+  const settings = useSandboxSettingsStatus(props.summary);
+  const settingsItems = setup ? (settings.data?.items ?? []) : [];
+  return {
+    summary,
+    settingsItems,
+    settingsFailed: sandboxSettingsFailed(settingsItems),
+  };
+}
+
 /** Memoised: a list read, a keystroke or another row's change leaves it be. */
 const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
 ): ReactNode {
-  const { summary, configuration, viewerUserId, credits, now } = props;
+  const { configuration, viewerUserId, credits, now } = props;
+  const { summary, settingsItems, settingsFailed } = useSandboxRowSetup(props);
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
-  const settings = useSandboxSettingsStatus(summary);
-  const settingsItems = settings.data?.items ?? [];
-  const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
   const waiting = sandboxCapacityWait(summary) !== null;
@@ -1319,6 +1332,7 @@ const SandboxListRow = memo(function SandboxListRow(
           )}
           <SandboxRowSetupEvidence
             visible={setupFailed}
+            credits={credits}
             steps={sandboxSettingsStepsLine(
               sandboxSettingsEvidence(settingsItems, summary.guestConfigured),
             )}
@@ -1394,12 +1408,15 @@ function SandboxRowIdentityBadges(props: {
 
 function SandboxRowSetupEvidence(props: {
   readonly visible: boolean;
+  readonly credits: SandboxPageConfiguration | null;
   readonly steps: string;
 }): ReactNode {
   if (!props.visible) return null;
   return (
     <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-      <p>Compute is charged while it is awake.</p>
+      {props.credits?.kind === "personal" ? (
+        <p>You pay while it is awake.</p>
+      ) : null}
       <p>{props.steps}</p>
     </div>
   );

@@ -12,6 +12,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type {
   SandboxCost,
   SandboxHistoryEntry,
@@ -41,12 +44,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface ListFixture {
   data: SandboxListResponse | undefined;
+  refreshFailed: boolean;
   refetch: Mock<() => Promise<void>>;
   operation: SandboxRowOperation | null;
 }
 
 const list = vi.hoisted((): ListFixture => ({
   data: undefined,
+  refreshFailed: false,
   refetch: vi.fn(() => Promise.resolve()),
   operation: null,
 }));
@@ -64,7 +69,7 @@ const costs = vi.hoisted((): { current: UserSandboxCost | null } => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data: list.data,
-    isError: list.data === undefined,
+    isError: list.data === undefined || list.refreshFailed,
     isFetching: false,
     refetch: list.refetch,
   }),
@@ -108,7 +113,9 @@ afterEach(() => {
   });
   cleanup();
   list.data = undefined;
+  list.refreshFailed = false;
   list.operation = null;
+  useSetupAfter.setState(new Map(), true);
   costs.current = null;
   mocks.getSandboxCost.mockReset();
   useAuthStore.setState({ status: "signed-out" });
@@ -853,6 +860,74 @@ describe("<SandboxDetailsDrawerHost />", () => {
       }
     },
   );
+
+  it("hides stale setup status and delivery while a refresh of the cached list has failed, then restores them", () => {
+    const summary = sandboxSummaryFixture({
+      state: "awake",
+      guestConfigured: false,
+    });
+    list.data = { sandboxes: [summary] };
+    render(<SandboxDetailsDrawerHost />);
+    act(() => openSandboxDetails(summary.id));
+    expect(screen.getByTestId("sandbox-details-status").textContent).toContain(
+      "didn't apply",
+    );
+
+    // The mocked list hook reads this on each render; reopening renders again.
+    list.refreshFailed = true;
+    act(() => closeSandboxDetails());
+    act(() => openSandboxDetails(summary.id));
+    const status = screen.getByTestId("sandbox-details-status");
+    expect(status.textContent).toContain("Awake");
+    expect(status.textContent).not.toContain("didn't apply");
+    expect(
+      screen.queryByRole("region", { name: "Settings delivery" }),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-details-history").textContent).toContain(
+      "Created",
+    );
+
+    list.refreshFailed = false;
+    act(() => closeSandboxDetails());
+    act(() => openSandboxDetails(summary.id));
+    expect(screen.getByTestId("sandbox-details-status").textContent).toContain(
+      "didn't apply",
+    );
+    expect(
+      screen.getByRole("region", { name: "Settings delivery" }),
+    ).toBeTruthy();
+  });
+
+  it("hides stale setup status, delivery, and diagnostics while keeping lifecycle history", () => {
+    const summary = sandboxSummaryFixture({
+      state: "awake",
+      guestConfigured: false,
+    });
+    list.data = { sandboxes: [summary] };
+    render(<SandboxDetailsDrawerHost />);
+    act(() => openSandboxDetails(summary.id));
+
+    expect(screen.getByTestId("sandbox-details-status").textContent).toContain(
+      "didn't apply",
+    );
+    expect(
+      screen.getByRole("region", { name: "Settings delivery" }),
+    ).toBeTruthy();
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    });
+
+    const status = screen.getByTestId("sandbox-details-status");
+    expect(status.textContent).toContain("Awake");
+    expect(status.textContent).not.toContain("didn't apply");
+    expect(status.textContent).not.toContain("SBX-0520");
+    expect(
+      screen.queryByRole("region", { name: "Settings delivery" }),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-details-history").textContent).toContain(
+      "Created",
+    );
+  });
 
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
     "shows the %s failure reason in Details",

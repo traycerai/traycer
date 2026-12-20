@@ -55,6 +55,43 @@ describe("sandboxEgressRefusalCopyFor", () => {
     expect(description).not.toContain("undefined");
   });
 
+  it("names no destination on connector_offline when the refusal carries none, as from the SSH agent", () => {
+    expect(
+      sandboxEgressRefusalCopyFor("connector_offline", {
+        secret: null,
+        host: null,
+        protocol: "ssh",
+      }),
+    ).toEqual({
+      headline: "Connector is offline",
+      description:
+        "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+      asksForGrant: false,
+    });
+  });
+
+  it("uses the approved SSH destination wording for another mapped refusal with no host", () => {
+    expect(
+      sandboxEgressRefusalCopyFor("sandbox_not_awake", {
+        secret: null,
+        host: null,
+        protocol: "ssh",
+      })?.description,
+    ).toContain("the request to this ssh destination was refused");
+  });
+
+  it("names the host and protocol on connector_offline when the refusal carries a host", () => {
+    expect(
+      sandboxEgressRefusalCopyFor("connector_offline", {
+        secret: null,
+        host: "db.internal",
+        protocol: "postgres",
+      })?.description,
+    ).toBe(
+      "db.internal (postgres) is behind a private connector that is not connected. Start the connector in that network, then retry.",
+    );
+  });
+
   it("asks for a grant on exactly one code, grant_missing", () => {
     const asking = SANDBOX_EGRESS_REFUSAL_CODES.filter(
       (code) =>

@@ -14,6 +14,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
+  CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
   readNegotiatedMethodVersion,
 } from "@/lib/host/read-negotiated-method-version";
@@ -68,7 +69,18 @@ const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
 
 /** Whether the host can represent a thread. First Send requires 1.8 at dispatch. */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
-  const required = CREATE_CHAT_THREAD_REQUIREMENT.version;
+  return negotiatedAtLeast(version, CREATE_CHAT_THREAD_REQUIREMENT.version);
+}
+
+/** Whether the host takes a chat draft's first Send (`useEpicSendChatDraft`). */
+export function sendsThreadDrafts(version: NegotiatedMethodVersion): boolean {
+  return negotiatedAtLeast(version, CREATE_CHAT_DRAFT_SEND_REQUIREMENT.version);
+}
+
+function negotiatedAtLeast(
+  version: NegotiatedMethodVersion,
+  required: { readonly major: number; readonly minor: number },
+): boolean {
   return (
     version !== null &&
     version !== false &&

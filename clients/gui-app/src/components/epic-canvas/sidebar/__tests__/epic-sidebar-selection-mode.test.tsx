@@ -1,3 +1,4 @@
+import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   act,
@@ -1121,7 +1122,7 @@ function fakeEpicStoreState() {
     chatPublicationRedirectRevisionSupported:
       testState.chatPublicationRedirectRevisionSupported,
     chatPublicationTargetCoverage: [],
-    chatRecordListAnswerSequence: 0,
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     recordChatPublicationRedirectRevision: () => undefined,
     // The list's sort-clock override reads the record heads, which these
     // fixtures still publish none of, so the override stays empty and every

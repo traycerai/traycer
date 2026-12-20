@@ -46,8 +46,10 @@ import {
   SIDE_TAB_TILE_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
+  sideTabNameToneClass,
 } from "./side-strip-tokens";
 import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -151,9 +153,11 @@ export interface SideTabRowProps {
   readonly section: SideRowSection | null;
   /**
    * Expanded: a bot in the task sent the person a message they have not read,
-   * so the title is bold, whatever the section's weight.
+   * so the title is bold, whatever the section's weight; read, the title is
+   * muted at rest. `null` for a row that is not a task's (Home, Settings,
+   * History, an empty half), whose title keeps the row's tone.
    */
-  readonly unread: boolean;
+  readonly unread: boolean | null;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -250,6 +254,7 @@ export function SideTabRow(props: SideTabRowProps) {
   const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
+  const touchPress = useTouchPress(frame);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
   );
@@ -268,6 +273,7 @@ export function SideTabRow(props: SideTabRowProps) {
     >
       <div
         {...frame}
+        {...touchPress}
         onPointerEnter={(event) => {
           frame.onPointerEnter?.(event);
           measureReach(event.currentTarget);
@@ -601,7 +607,14 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.unread && "font-semibold",
+        props.unread !== null &&
+          sideTabNameToneClass(
+            props.unread,
+            // The current pair's other half is on screen too.
+            props.active ||
+              props.shape === "on-screen-half" ||
+              props.session === "active",
+          ),
       )}
     >
       {typeof props.title === "string" ? (

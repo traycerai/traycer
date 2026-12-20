@@ -1,6 +1,9 @@
 import type { HarnessOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import {
+  isProfileEnabled,
+  type ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
 import {
   guiHarnessIdToProviderId,
   sortGuiHarnessesByProviderOrder,
@@ -8,14 +11,13 @@ import {
 import {
   isHarnessRowSignedOut,
   signedOutTerminalBesideSignedInProfile,
-  type ProviderAccountRows,
-  soleSignedInProfileFromRows,
+  usableNamedProfileId,
 } from "@/lib/providers/provider-ambient-auth";
 import {
   profileAccentDotInput,
   profileCommitId,
   profileDropdownShown,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type ProfileAccentDotInput,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
@@ -85,13 +87,14 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
  * about it (listed, Terminal, removed, or an id the list does not resolve), so
  * choosing a model or re-clicking the selected provider never replaces it and
  * only an account row does. On another harness: the reducer's browsed account,
- * else the harness's first selectable profile.
+ * then the last usable profile on this computer or the first active account.
  */
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly ambientSignedOut?: boolean;
   readonly browsedProfileId: string | null | undefined;
+  readonly rememberedProfileId: string | null;
   readonly selectedProfileId: string | null | undefined;
 }): string | null {
   const { profiles, browsedProfileId, selectedProfileId } = input;
@@ -106,21 +109,18 @@ export function resolveActiveProfileForHarness(input: {
     )
   )
     return null;
-  // A provider being picked for the first time can default to its only
-  // signed-in saved account when Terminal is signed out.
-  if (browsedProfileId === undefined) {
-    const sole = soleSignedInProfileFromRows({
-      profiles,
-      ambientSignedOut: input.ambientSignedOut === true,
-    });
-    if (sole !== null) return sole;
-  }
   if (browsedProfileId === null) return null;
-  const matchBrowsed = profiles.find(
-    (profile) => profileCommitId(profile) === browsedProfileId,
+  const remembered =
+    usableNamedProfileId({ profiles }, browsedProfileId ?? null) ??
+    usableNamedProfileId({ profiles }, input.rememberedProfileId);
+  if (remembered !== null) return remembered;
+  // A newer catalog verdict can invalidate a still-listed local login.
+  const first = profiles.find(
+    (profile) =>
+      isProfileEnabled(profile) &&
+      profile.auth.status === "authenticated" &&
+      !(profile.kind === "ambient" && input.ambientSignedOut === true),
   );
-  if (matchBrowsed !== undefined) return profileCommitId(matchBrowsed);
-  const first = profiles.at(0);
   return first === undefined ? null : profileCommitId(first);
 }
 
@@ -139,7 +139,12 @@ function resolveAccentDot(
     )
   )
     return null;
-  const pin = resolveProfilePin(profiles, removedProfiles, activeProfileId);
+  const pin = resolvePickerProfilePin(
+    profiles,
+    removedProfiles,
+    activeProfileId,
+    null,
+  );
   return pin.kind === "row" ? profileAccentDotInput(pin.profile) : null;
 }
 
@@ -184,12 +189,7 @@ export interface VisibleRailEntriesInput {
     GuiHarnessId,
     readonly RemovedProviderProfile[]
   >;
-  /**
-   * The profile whose accent color a harness's dot should reflect (the
-   * browsed harness's active profile, and the composer's currently
-   * *selected* harness's profile when browsing elsewhere); any other harness
-   * falls back to its first selectable profile (typically ambient).
-   */
+  /** A null value is a Terminal pin. A missing key has no chosen account. */
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
 }
 
@@ -369,18 +369,6 @@ export function railEntryDegraded(
     return !harness.available && harness.requiresApiKey;
   }
   return railHarnessDegraded(harness, degradedHarnessIds);
-}
-
-/**
- * Whether a click on a lit tab only browses it: the Terminal login is signed
- * out and two or more managed profiles are signed in, so the person picks (with
- * one, the click lands on it).
- */
-export function railEntryBrowseOnly(rows: ProviderAccountRows): boolean {
-  return (
-    signedOutTerminalBesideSignedInProfile(rows) &&
-    soleSignedInProfileFromRows(rows) === null
-  );
 }
 
 /**

@@ -10,6 +10,7 @@ import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
@@ -671,6 +672,11 @@ export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
+  /**
+   * The transcript row a thread in a thread is cut by, on the bot's own reply;
+   * `null` on any other bubble.
+   */
+  readonly rowId: string | null;
   readonly quoted: CourierQuotedMessage;
   readonly details: ReactNode;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
@@ -685,10 +691,6 @@ export function CourierBubbleActions(props: {
   const { scope, anchor } = props;
   // A touch screen's dock keeps Edit last, after Copy text.
   const touch = useCourierActionLine().size === "icon-sm-touch";
-  const hasThread = useEpicStore(
-    (s) =>
-      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
-  );
   return (
     <>
       <CourierReplyActionButton
@@ -699,26 +701,71 @@ export function CourierBubbleActions(props: {
       />
       {props.react}
       {touch ? null : props.edit}
-      {scope.canCreateThread ? (
-        <BubbleActionButton
-          label={hasThread ? "Open thread" : "Create thread"}
-          onClick={() => {
-            createBotThread(scope.taskId, scope.botChatId, anchor, null);
-          }}
-        >
-          {/* Touch shows no tooltip, so the icon alone tells opening the
-              thread (its own mark) from starting one. */}
-          {hasThread ? (
-            <ThreadGlyph className="size-3.5" aria-hidden />
-          ) : (
-            <MessageSquarePlus className="size-3.5" aria-hidden />
-          )}
-        </BubbleActionButton>
-      ) : null}
+      <CourierCreateThreadButton
+        scope={scope}
+        anchor={anchor}
+        rowId={props.rowId}
+      />
       {props.details}
       <CourierBubbleMore entries={props.more} />
       {touch ? props.edit : null}
     </>
+  );
+}
+
+/**
+ * Create thread, where the scope starts one. In the bot's own conversation it
+ * starts a thread of the bot from this bubble's message (`anchor`), or opens
+ * the person's thread from it when the app knows of one. In a thread it is on
+ * the bot's own replies alone: it starts another thread of the same bot,
+ * forked from this one through the reply's finished turn (`rowId`), a new one
+ * at each press, and is not offered on a row with no finished turn to cut at
+ * yet.
+ */
+function CourierCreateThreadButton(props: {
+  readonly scope: CourierChatScope;
+  readonly anchor: BotThreadAnchor;
+  readonly rowId: string | null;
+}): ReactNode {
+  const { scope, anchor } = props;
+  const inBotChat = scope.botChatId === scope.chatId;
+  const siblings = useCourierSiblingThreads();
+  const hasThread = useEpicStore(
+    (s) =>
+      inBotChat &&
+      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
+  );
+  if (!scope.canCreateThread) return null;
+  if (inBotChat) {
+    return (
+      <BubbleActionButton
+        label={hasThread ? "Open thread" : "Create thread"}
+        onClick={() => {
+          createBotThread(scope.taskId, scope.botChatId, anchor, null);
+        }}
+      >
+        {/* Touch shows no tooltip, so the icon alone tells opening the
+            thread (its own mark) from starting one. */}
+        {hasThread ? (
+          <ThreadGlyph className="size-3.5" aria-hidden />
+        ) : (
+          <MessageSquarePlus className="size-3.5" aria-hidden />
+        )}
+      </BubbleActionButton>
+    );
+  }
+  if (props.rowId === null) return null;
+  const cut = siblings?.cuts.get(props.rowId);
+  if (siblings === null || cut === undefined) return null;
+  return (
+    <BubbleActionButton
+      label="Create thread"
+      onClick={() => {
+        siblings.start(cut);
+      }}
+    >
+      <MessageSquarePlus className="size-3.5" aria-hidden />
+    </BubbleActionButton>
   );
 }
 

@@ -235,6 +235,7 @@ function option(
           add("Used", metric.used.avg[index]);
           add("Peak", metric.used.peak[index]);
           if (metric.given !== null) add("Given", metric.given.avg[index]);
+          if (metric.kept !== null) add("Kept asleep", metric.kept.avg[index]);
         }
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
         const coverage = totals ? totalCoverage(data, metric, index) : null;

@@ -151,6 +151,77 @@ describe("sandboxEgressEventLine: egress.refused", () => {
 
     expect(line.description).toContain("a destination");
   });
+
+  it("uses the mapped sandbox_not_awake copy for an SSH destination without a host", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("sandbox_not_awake", null, false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.headline).toBe("Sandbox is not awake");
+    expect(line.description).toBe(
+      "Secrets are brokered only while the sandbox is awake, so the request to this ssh destination was refused. Nothing is lost: wake the sandbox and retry.",
+    );
+  });
+
+  it("uses the mapped connector_offline copy for a new SSH event with host:null", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", null, false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.headline).toBe("Connector is offline");
+    expect(line.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+  });
+
+  it("treats the legacy ssh-agent signing socket as no destination", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", "ssh-agent", false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.route).toBeNull();
+    expect(line.headline).toBe("Connector is offline");
+    expect(line.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+  });
+
+  it("preserves a routed destination whose host is named ssh-agent", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", "ssh-agent", false),
+      route: "route-ssh-agent",
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.route).toBe("route-ssh-agent");
+    expect(line.description).toContain("ssh-agent (ssh)");
+  });
+
+  it("uses the approved generic fallback for an unmapped signing refusal", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("ssh_flow_unknown", "ssh-agent", false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.description).toBe("A connection to a destination was refused.");
+  });
 });
 
 describe("sandboxEgressEventLine: egress.teardown", () => {

@@ -875,7 +875,14 @@ function projectToolSegment(
   exchangePeers: CourierExchangePeers,
 ): ReadonlyArray<MessageSegment> {
   // A question the agent raised for the person, open or settled: its own card.
-  if (segment.request !== undefined) return [segment];
+  if (segment.request !== undefined) {
+    // A setup stamp would win in AssistantSegment, even though the reduced
+    // transcript keeps only the request. Leave the original full row intact.
+    if (segment.sandboxSetupProposal === undefined) return [segment];
+    const request = { ...segment };
+    delete request.sandboxSetupProposal;
+    return [request];
+  }
   const receiver = agentReceiverOf(segment);
   if (receiver !== null) {
     // A message to a bot or a thread that went out or is known not to have
