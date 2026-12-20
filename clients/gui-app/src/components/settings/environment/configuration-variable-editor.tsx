@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
-import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import { configurationVariableValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   EnvOverrideEditor,
@@ -75,7 +75,7 @@ function acceptedNewRow(
     return null;
   return {
     key: visibleName(pending.write.key, providerId),
-    value: configurationTextValueSchema.parse(pending.write.value).value,
+    value: configurationVariableValueSchema.parse(pending.write.value).value,
     identity: identity(pending.write),
     readOnly: true,
   };
@@ -158,7 +158,7 @@ export function ConfigurationVariableEditor(
   const makeWrite = (
     entry: EnvOverrideValue | null,
     key: string,
-    value: string,
+    value: string | null,
     action: "put" | "remove",
   ): ConfigurationItemWrite => {
     const original = findItem(entry);
@@ -187,6 +187,7 @@ export function ConfigurationVariableEditor(
       staleRefusal={null}
       service={{
         canEdit,
+        allowUnset: props.kind === "variable",
         scopeKey: JSON.stringify([
           props.kind,
           props.os,
@@ -198,7 +199,7 @@ export function ConfigurationVariableEditor(
           return item === null ? null : props.renderDetails(item);
         },
         onCommit: (original, key, value) => {
-          const write = makeWrite(original, key, value ?? "", "put");
+          const write = makeWrite(original, key, value, "put");
           const item = findItem(original);
           if (item === null) selectNewDraft(write);
           const draft =
@@ -211,7 +212,7 @@ export function ConfigurationVariableEditor(
         },
         onDelete: (original) => {
           void props.writes.write(
-            makeWrite(original, original.key, original.value ?? "", "remove"),
+            makeWrite(original, original.key, original.value, "remove"),
           );
         },
         newDraft:
@@ -219,8 +220,9 @@ export function ConfigurationVariableEditor(
             ? null
             : {
                 key: visibleName(visibleNewDraft.key, props.providerId),
-                value: configurationTextValueSchema.parse(visibleNewDraft.value)
-                  .value,
+                value: configurationVariableValueSchema.parse(
+                  visibleNewDraft.value,
+                ).value,
               },
         status: (
           <ConfigurationItemWriteStatus writes={props.writes} scope={scope} />
@@ -297,7 +299,7 @@ function serviceRow(
     draft === null ? name : visibleName(draft.key, props.providerId);
   return {
     key: name,
-    value: configurationTextValueSchema.parse(shown.value).value,
+    value: configurationVariableValueSchema.parse(shown.value).value,
     identity: identity(item),
     sourceItem: item,
     removable: props.items.some((current) =>
@@ -315,7 +317,7 @@ function serviceRow(
         ? null
         : {
             key: draftName,
-            value: configurationTextValueSchema.parse(draft.value).value,
+            value: configurationVariableValueSchema.parse(draft.value).value,
           },
     status: (
       <>

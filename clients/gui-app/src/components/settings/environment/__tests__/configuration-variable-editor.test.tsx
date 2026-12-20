@@ -197,6 +197,70 @@ describe("Variables and shells service variables", () => {
     });
   });
 
+  it("adds an unset for a name inherited from the host", async () => {
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [] }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 1,
+      }),
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(screen.getByLabelText("New variable name"), "FOO");
+    await userEvent.click(screen.getByLabelText("New variable value action"));
+    await userEvent.click(await screen.findByRole("option", { name: "Unset" }));
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({ key: "FOO", value: { value: null } }),
+      ]);
+    });
+  });
+
+  it("saves Unset as a mask even when the previous value was empty", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "GEMINI_API_KEY",
+      os: "any",
+      value: { value: "" },
+      revision: 3,
+    });
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [item] }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 4,
+      }),
+    });
+    const action = await screen.findByRole("combobox", {
+      name: "Value for GEMINI_API_KEY action",
+    });
+    await userEvent.click(action);
+    await userEvent.click(await screen.findByRole("option", { name: "Unset" }));
+    fireEvent.blur(action);
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        {
+          environmentId: "env-a",
+          kind: "variable",
+          key: "GEMINI_API_KEY",
+          os: "any",
+          value: { value: null },
+          revision: 3,
+          from: null,
+        },
+      ]);
+    });
+  });
+
   it("shows duplicate names with OS labels under All OSs and saves Linux to its own target", async () => {
     const linux = configurationItem({
       kind: "variable",
