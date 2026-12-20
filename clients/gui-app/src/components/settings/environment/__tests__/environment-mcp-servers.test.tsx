@@ -39,6 +39,51 @@ import {
 } from "./team-configuration-test-support";
 
 describe("The MCP servers page", () => {
+  it("waits for the services read before showing an empty search result", async () => {
+    negotiateMethods(ALL_METHODS);
+    let releaseServices = (): void => undefined;
+    const servicesGate = new Promise<void>((resolve) => {
+      releaseServices = resolve;
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-services",
+      async () => {
+        await servicesGate;
+        return { status: 200, text: JSON.stringify({ connectors: [] }) };
+      },
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    try {
+      const search = await screen.findByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.type(search, "no-such-connector");
+      await waitFor(() => {
+        expect(
+          harness.cloudRequests.some(
+            (request) =>
+              request.method === "GET" &&
+              new URL(request.url).pathname ===
+                "/api/v3/environments/env-a/connector-services",
+          ),
+        ).toBe(true);
+      });
+      expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+
+      releaseServices();
+      expect(
+        await screen.findByText("No matches", { exact: true }),
+      ).toBeTruthy();
+    } finally {
+      releaseServices();
+    }
+  });
+
   it("keeps Add custom beside Connectors, and Remove on each row", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(

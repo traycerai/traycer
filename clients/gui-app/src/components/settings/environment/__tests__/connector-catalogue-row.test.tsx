@@ -236,9 +236,10 @@ function MovingRowFixture(): ReactNode {
   return (
     <>
       <button type="button" onClick={() => setConnected(true)}>
-        Connect row
+        Resolve services
       </button>
       <ConnectorCatalogueList
+        loading={!connected}
         search=""
         onSearch={() => undefined}
         rows={[
@@ -278,6 +279,24 @@ afterEach(() => {
 });
 
 describe("connector catalogue row", () => {
+  it("shows the loading label while connector usage is fetching", async () => {
+    const router = routerTree(() => (
+      <ConnectorCatalogueRow
+        name="Linear"
+        catalogueId="linear"
+        service={service("linear", "linear-install")}
+        usage="loading"
+        connected
+        actions={null}
+      />
+    ));
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    expect(screen.getByText("Loading bots…", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Unknown", { exact: true })).toBeNull();
+  });
+
   it("sorts connected rows first, shows unknown for a missing read, and filters by search", async () => {
     const user = userEvent.setup();
     const router = routerTree(CatalogueFixture);
@@ -418,7 +437,10 @@ describe("connector catalogue row", () => {
     });
     await user.type(draft, "my local setup");
     await user.click(screen.getByRole("button", { name: "Available" }));
-    await user.click(screen.getByRole("button", { name: "Connect row" }));
+    expect(
+      screen.queryByRole("heading", { name: /^(Connected|Available)/u }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Resolve services" }));
 
     expect(screen.getByDisplayValue("my local setup")).toBeTruthy();
     expect(
@@ -427,6 +449,7 @@ describe("connector catalogue row", () => {
         .getAttribute("aria-expanded"),
     ).toBe("true");
     expect(screen.getByText("Expanded details")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Connected 1" })).toBeTruthy();
   });
 
   it("releases only a closed usage tab and preserves the editor on a normal tab switch", () => {

@@ -134,6 +134,21 @@ function mountHook(environmentId: string | null) {
 }
 
 describe("useConnectorUsageQuery", () => {
+  it("returns loading only while an enabled usage read is fetching", async () => {
+    const gate = deferred();
+    client.gate = gate;
+    const { result } = mountHook(ENVIRONMENT_ID);
+    await waitFor(() => expect(client.requests).toHaveLength(1));
+    expect(result.current).toBe("loading");
+
+    gate.resolve();
+    await waitFor(() => expect(result.current).toEqual(FIRST_USAGE));
+
+    const disabled = mountHook(null);
+    expect(disabled.result.current).toBeUndefined();
+    expect(client.requests).toHaveLength(1);
+  });
+
   it("drops cached task usage when access is lost and ignores a delayed stale answer", async () => {
     const { result } = mountHook(ENVIRONMENT_ID);
     await waitFor(() => expect(result.current).toEqual(FIRST_USAGE));
@@ -141,14 +156,14 @@ describe("useConnectorUsageQuery", () => {
     const gate = deferred();
     client.gate = gate;
     const supersededRefresh = refreshConnectorUsage(queryClient);
-    await waitFor(() => expect(result.current).toBeUndefined());
+    await waitFor(() => expect(result.current).toBe("loading"));
     expect(client.requests).toHaveLength(2);
 
     client.taskAccess = false;
     client.gate = null;
     await act(async () => refreshConnectorUsage(queryClient));
     expect(client.requests).toHaveLength(3);
-    expect(result.current).toBeUndefined();
+    await waitFor(() => expect(result.current).toBeUndefined());
 
     gate.resolve();
     await act(async () => supersededRefresh);
