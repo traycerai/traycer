@@ -581,7 +581,7 @@ afterEach(() => {
 });
 
 describe("useStagedSandboxSend's setup line", () => {
-  it("opens a folderless terminal on the new host from the Starting up step", () => {
+  it("opens a folderless terminal on the new host while the sandbox starts", () => {
     stageCreated("booting", null);
     const openTerminal =
       vi.fn<
@@ -595,7 +595,7 @@ describe("useStagedSandboxSend's setup line", () => {
     fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
     expect(
       screen.getByTestId("sandbox-setup-step-booting").textContent,
-    ).toContain("Starting up");
+    ).toContain("Starting sandbox");
     fireEvent.click(screen.getByTestId("sandbox-setup-booting-open-terminal"));
 
     expect(openTerminal).toHaveBeenCalledWith(
