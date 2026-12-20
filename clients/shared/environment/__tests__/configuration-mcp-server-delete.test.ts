@@ -7,12 +7,13 @@ import {
   putConfigurationMcpServer,
 } from "../configuration-settings";
 import { ConnectorStartRefusal } from "../configuration-connectors";
-import { SETTINGS_REFUSED_MESSAGE } from "../environment-cloud";
 import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   createEnvironmentCloud,
   MCP_SERVER_BODY,
 } from "./environment-cloud-test-support";
+
+const GITHUB_CONNECT_REQUIRED_MESSAGE = "Connect GitHub in Connectors.";
 
 const ENVIRONMENT_ID = "env-1";
 const ENVIRONMENT_URL = `https://authn.example.test/api/v3/environments/${ENVIRONMENT_ID}`;
@@ -159,7 +160,7 @@ describe("an MCP server row's DELETE", () => {
     ).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
       `${ENVIRONMENT_URL}/items?kind=mcp_server`,
@@ -338,7 +339,7 @@ describe("a write without a rendered snapshot", () => {
     ).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
       `${ENVIRONMENT_URL}/items?kind=mcp_server`,
@@ -399,7 +400,7 @@ describe("a write without a rendered snapshot", () => {
     ).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(connectFetch).toHaveBeenCalledTimes(1);
     expect(connectFetch.mock.calls[0]?.[1]?.method).toBe("POST");
@@ -408,7 +409,7 @@ describe("a write without a rendered snapshot", () => {
     );
   });
 
-  it("maps a managed disconnect refusal to the settings error", async () => {
+  it("maps a managed disconnect refusal to the GitHub Connect guidance", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       Response.json({ code: "github_connect_required" }, { status: 409 }),
     );
@@ -424,7 +425,7 @@ describe("a write without a rendered snapshot", () => {
     ).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");

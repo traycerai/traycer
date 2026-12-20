@@ -4,7 +4,7 @@ import {
   type GithubChoice,
   type GithubConnection,
 } from "@/hooks/environment/use-github-connect";
-import { GithubConnectorRow, GITHUB_UNAVAILABLE } from "./github-connector-row";
+import { GithubConnectorRow } from "./github-connector-row";
 import {
   type ConnectorUsageRead,
   useConnectorUsageQuery,
@@ -240,7 +240,11 @@ function connectRefusalLine(code: string): string {
 
 function directConnectFailureLine(error: unknown): string {
   if (!(error instanceof EnvironmentCloudError)) return CONNECT_FAILED;
-  if (error.kind === "refused" && error.message === SETTINGS_REFUSED_MESSAGE)
+  if (
+    error instanceof ConnectorStartRefusal &&
+    error.kind === "refused" &&
+    error.code === "github_connect_required"
+  )
     return SETTINGS_REFUSED_MESSAGE;
   if (error.kind === "unauthorized") return CONNECT_SIGN_IN_REQUIRED;
   if (error instanceof ConnectorRevisionConflictError)
@@ -320,7 +324,7 @@ function GithubVisit({
   const unavailable = services.isFetching ? (
     <MutedAgentSpinner />
   ) : (
-    <span role="status">{GITHUB_UNAVAILABLE}</span>
+    <span role="status">{GITHUB_ACCOUNT_COPY.unavailable}</span>
   );
   return (
     <McpPage>
@@ -2547,7 +2551,10 @@ function GithubTools(props: {
                   </span>
                   <Switch
                     checked={enabled}
-                    aria-label={`${managedGithub.accountLogin} ${label}`}
+                    aria-label={GITHUB_ACCOUNT_COPY.toolsSwitch(
+                      managedGithub.accountLogin,
+                      label,
+                    )}
                     disabled={!canEdit}
                     onCheckedChange={(next) => {
                       if (

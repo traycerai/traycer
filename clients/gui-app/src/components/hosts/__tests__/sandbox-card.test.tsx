@@ -214,6 +214,19 @@ import {
 const NAME = "build-box";
 const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
+/** The card's GitHub block: one visible GitHub label over one list item per line. */
+function expectGithubLines(lines: readonly string[]): void {
+  const block = screen.getByTestId("sandbox-card-github");
+  expect(block.closest("details:not([open])")).toBeNull();
+  expect(within(block).getByText("GitHub", { exact: true })).toBeTruthy();
+  expect(block.querySelectorAll("ul")).toHaveLength(1);
+  expect(
+    within(block)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(lines);
+}
+
 function renderCard(sandbox: HostScopeSandbox): void {
   renderCardOnHost(sandbox, null, "online");
 }
@@ -2581,9 +2594,7 @@ describe("inline secrets and network", () => {
     expect(screen.getByTestId("sandbox-card-grant-rotation").textContent).toBe(
       "New value enforced: postgres, 1 session closed.",
     );
-    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      "GitHub: traycerai: traycerai/traycer",
-    );
+    expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
     fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
     expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
       configurationId: "personal",
@@ -2747,12 +2758,10 @@ describe("inline secrets and network", () => {
     expect(
       screen.getByTestId("sandbox-card-github").closest("details:not([open])"),
     ).toBeNull();
-    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      exactLine,
-    );
+    expectGithubLines([exactLine]);
   });
 
-  it("starts each account's line with the account when its repositories are unavailable or none", () => {
+  it("gives each account its own line with the account when its repositories are unavailable or none", () => {
     mocks.grantsData = {
       ...grantsOf([]),
       github: {
@@ -2775,9 +2784,31 @@ describe("inline secrets and network", () => {
     };
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
-    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      "traycerai · Repository list unavailable · alice · No repositories · GitHub: bob: bob/site",
-    );
+    expectGithubLines([
+      "traycerai · Repository list unavailable",
+      "alice · No repositories",
+      "GitHub: bob: bob/site",
+    ]);
+  });
+
+  it("lists an account with no repositories on its own, under the GitHub label", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expectGithubLines(["alice · No repositories"]);
   });
 
   it.each([
@@ -2802,9 +2833,7 @@ describe("inline secrets and network", () => {
       };
       renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
-      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-        exactLine,
-      );
+      expectGithubLines([exactLine]);
       expect(document.body.textContent).not.toContain("traycerai/private");
     },
   );
@@ -2849,9 +2878,7 @@ describe("inline secrets and network", () => {
       };
       mocks.grantsError = true;
       renderCard(sandboxOf("awake", false, { phase: "ready" }));
-      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-        "Couldn't check GitHub access.",
-      );
+      expectGithubLines(["Couldn't check GitHub access."]);
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(
         within(screen.getByTestId("sandbox-card-grants")).getByTestId(
@@ -2877,9 +2904,7 @@ describe("inline secrets and network", () => {
       mocks.grantsFetchStatus = "fetching";
       renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
-      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-        "GitHub: traycerai: traycerai/traycer",
-      );
+      expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
     });
   });
 

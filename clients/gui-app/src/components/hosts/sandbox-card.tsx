@@ -6,6 +6,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { toast } from "sonner";
+import { GITHUB_SANDBOX_COPY } from "@traycer/protocol/environment/connector-installs";
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
@@ -103,7 +104,7 @@ import {
   SANDBOX_STAND_IN_CLAUSE,
   sandboxHasBrokeredGrant,
   sandboxGrantViews,
-  sandboxGitHubReadLine,
+  sandboxGitHubReadLines,
   type SandboxGrantView,
 } from "@/lib/sandboxes/sandbox-grants-view";
 import { useSandboxRepairGuestConfiguration } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
@@ -903,7 +904,7 @@ function SandboxSecretsSection(props: {
   // Query retains the last success on error. A previous list can include
   // private names removed without a change to the grant set's version.
   const grantsSummary = grants.data ?? null;
-  const github = sandboxGitHubReadLine(
+  const github = sandboxGitHubReadLines(
     grantsSummary?.github ?? null,
     grants.isError,
     grants.fetchStatus === "paused",
@@ -968,7 +969,7 @@ function SandboxSecretsSection(props: {
 }
 
 function SandboxGrantsList(props: {
-  readonly github: string | null;
+  readonly github: readonly string[];
   readonly summary: SandboxGrantsSummary | null;
   readonly readiness: SandboxSecretsReadiness | null;
   readonly routes: SandboxSummary["routes"];
@@ -1016,13 +1017,18 @@ function SandboxGrantsList(props: {
           ))}
         </ul>
       )}
-      {github === null ? null : (
-        <p
+      {github.length === 0 ? null : (
+        <div
           className="wrap-anywhere text-muted-foreground"
           data-testid="sandbox-card-github"
         >
-          {github}
-        </p>
+          <h4>{GITHUB_SANDBOX_COPY.label}</h4>
+          <ul>
+            {github.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

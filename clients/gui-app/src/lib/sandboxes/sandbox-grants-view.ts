@@ -186,25 +186,26 @@ export function sandboxRouteAddresses(
   return addresses;
 }
 
-export function sandboxGitHubLine(github: SandboxGitHubAccess): string | null {
-  if (github.reach === undefined) return null;
-  if (github.reach !== "available") return GITHUB_REACH[github.reach];
-  if (github.installations.length === 0) return GITHUB_REACH.empty;
-  const accounts = github.installations.map(({ account, repositories }) => {
+export function sandboxGitHubLines(
+  github: SandboxGitHubAccess,
+): readonly string[] {
+  if (github.reach === undefined) return [];
+  if (github.reach !== "available") return [GITHUB_REACH[github.reach]];
+  if (github.installations.length === 0) return [GITHUB_REACH.empty];
+  return github.installations.map(({ account, repositories }) => {
     if (!repositories) return GITHUB_REACH.partial(account);
     return repositories.length
       ? GITHUB_REACH.repositories(account, repositories)
       : GITHUB_REACH.none(account);
   });
-  return accounts.join(" · ");
 }
 
-export function sandboxGitHubReadLine(
+export function sandboxGitHubReadLines(
   github: SandboxGitHubAccess | null,
   failed: boolean,
   paused: boolean,
-): string | null {
-  if (github?.reach === undefined || paused) return null;
-  if (failed) return GITHUB_REACH.unknown;
-  return sandboxGitHubLine(github);
+): readonly string[] {
+  if (github?.reach === undefined || paused) return [];
+  if (failed) return [GITHUB_REACH.unknown];
+  return sandboxGitHubLines(github);
 }

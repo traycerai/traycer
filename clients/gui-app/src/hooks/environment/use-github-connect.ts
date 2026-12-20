@@ -15,12 +15,10 @@ import {
   unlinkConfigurationGithubPerson,
   type GithubPress,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import {
-  EnvironmentCloudError,
-  SETTINGS_REFUSED_MESSAGE,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
+  GITHUB_ACCOUNT_COPY,
   type GithubConnectorAccount,
   type GithubConnectorSummary,
   type GithubPressResponse,
@@ -57,8 +55,16 @@ export function githubChoiceMatches(
   );
 }
 
-function refusal(code: string): string {
-  switch (code) {
+function refusal(result: Extract<Result, { kind: "refused" }>): string {
+  switch (result.code) {
+    case "github_identity_mismatch":
+      return result.linkedLogin
+        ? COPY.mismatch(result.linkedLogin)
+        : COPY.failed;
+    case "github_owner_required":
+      return result.accountLogin
+        ? COPY.ownerRequired(result.accountLogin)
+        : COPY.failed;
     case "connector_app_update_required":
       return COPY.update;
     case "revision_conflict":
@@ -69,13 +75,10 @@ function refusal(code: string): string {
 }
 
 function startRefusal(error: unknown): string | null {
-  if (
-    error instanceof EnvironmentCloudError &&
-    error.kind === "refused" &&
-    error.message === SETTINGS_REFUSED_MESSAGE
-  )
-    return SETTINGS_REFUSED_MESSAGE;
-  return error instanceof ConnectorStartRefusal ? refusal(error.code) : null;
+  if (!(error instanceof ConnectorStartRefusal)) return null;
+  if (error.kind === "refused" && error.code === "github_connect_required")
+    return GITHUB_ACCOUNT_COPY.reserved;
+  return refusal({ kind: "refused", code: error.code });
 }
 
 function uncertainStart(error: unknown): boolean {
@@ -256,7 +259,7 @@ export function useGithubConnect(
     else
       finish(
         attempt,
-        result.kind === "refused" ? refusal(result.code) : COPY[result.kind],
+        result.kind === "refused" ? refusal(result) : COPY[result.kind],
       );
   }
 
@@ -283,12 +286,7 @@ export function useGithubConnect(
           action.press,
           operation,
         ).catch((error) => {
-          if (
-            operation !== "cancel" ||
-            !current() ||
-            error instanceof ConnectorStartRefusal
-          )
-            throw error;
+          if (operation !== "cancel" || !current()) throw error;
           // A lost cancellation response can conceal a winning commit.
           return configurationGithubPressResult(
             read.cloud,
@@ -299,15 +297,8 @@ export function useGithubConnect(
         });
         if (!current()) return;
         await settle(attempt, result, current);
-      } catch (error) {
+      } catch {
         if (!current()) return;
-        if (
-          error instanceof ConnectorStartRefusal &&
-          error.code === "connector_app_update_required"
-        ) {
-          finish(attempt, COPY.update);
-          return;
-        }
         pending(attempt, COPY.failed);
       }
     });

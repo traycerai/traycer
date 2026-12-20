@@ -56,7 +56,7 @@ describe("useOpenExternalLink", () => {
     const { result } = renderBridge(null);
 
     await expect(result.current.mutateAsync(URL_UNDER_TEST)).rejects.toThrow(
-      "The desktop link opener is unavailable.",
+      "Couldn't open your browser. Try again.",
     );
     expect(toastFromRunnerError).toHaveBeenCalledWith(
       expect.any(Error),

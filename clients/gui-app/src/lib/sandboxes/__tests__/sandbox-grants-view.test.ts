@@ -7,7 +7,8 @@ import type {
 } from "@traycer/protocol/host/sandbox-secrets";
 import {
   SANDBOX_STAND_IN_CLAUSE,
-  sandboxGitHubLine,
+  sandboxGitHubLines,
+  sandboxGitHubReadLines,
   sandboxGrantViews,
   sandboxHasBrokeredGrant,
   sandboxRouteAddresses,
@@ -445,7 +446,7 @@ describe("sandboxRouteAddresses", () => {
   });
 });
 
-describe("sandboxGitHubLine", () => {
+describe("sandboxGitHubLines", () => {
   function reach(
     value: SandboxGitHubAccess["reach"],
     linked: boolean,
@@ -460,11 +461,11 @@ describe("sandboxGitHubLine", () => {
     repositories: ["traycerai/private"],
   };
 
-  it("says nothing for a host that reports no reach, whether or not it is linked", () => {
+  it("returns no lines for a host that reports no reach, whether or not it is linked", () => {
     for (const linked of [true, false]) {
       expect(
-        sandboxGitHubLine(reach(undefined, linked, [PRIVATE_REPO])),
-      ).toBeNull();
+        sandboxGitHubLines(reach(undefined, linked, [PRIVATE_REPO])),
+      ).toEqual([]);
     }
   });
 
@@ -474,19 +475,21 @@ describe("sandboxGitHubLine", () => {
   ] as const)(
     "says %s without naming a repository, even when installations and a link are present",
     (value, line) => {
-      expect(sandboxGitHubLine(reach(value, true, [PRIVATE_REPO]))).toBe(line);
+      expect(sandboxGitHubLines(reach(value, true, [PRIVATE_REPO]))).toEqual([
+        line,
+      ]);
     },
   );
 
   it("says no repositories are available when reach is available and the set is empty", () => {
-    expect(sandboxGitHubLine(reach("available", false, []))).toBe(
+    expect(sandboxGitHubLines(reach("available", false, []))).toEqual([
       "No GitHub repositories are available.",
-    );
+    ]);
   });
 
   it("lists the full owner/repository names of an available installation", () => {
     expect(
-      sandboxGitHubLine(
+      sandboxGitHubLines(
         reach("available", true, [
           {
             account: "traycerai",
@@ -495,12 +498,12 @@ describe("sandboxGitHubLine", () => {
           },
         ]),
       ),
-    ).toBe("GitHub: traycerai: traycerai/traycer, traycerai/docs");
+    ).toEqual(["GitHub: traycerai: traycerai/traycer, traycerai/docs"]);
   });
 
-  it("marks an installation whose repository list is missing or empty, and joins accounts in order", () => {
+  it("gives one line per account in order, marking one whose repository list is missing or empty", () => {
     expect(
-      sandboxGitHubLine(
+      sandboxGitHubLines(
         reach("available", true, [
           { account: "traycerai", repositorySelection: "all" },
           {
@@ -515,8 +518,65 @@ describe("sandboxGitHubLine", () => {
           },
         ]),
       ),
-    ).toBe(
-      "traycerai · Repository list unavailable · alice · No repositories · GitHub: bob: bob/site",
-    );
+    ).toEqual([
+      "traycerai · Repository list unavailable",
+      "alice · No repositories",
+      "GitHub: bob: bob/site",
+    ]);
+  });
+
+  it("gives an account with no repositories its own line", () => {
+    expect(
+      sandboxGitHubLines(
+        reach("available", true, [
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+        ]),
+      ),
+    ).toEqual(["alice · No repositories"]);
+  });
+});
+
+describe("sandboxGitHubReadLines", () => {
+  const AVAILABLE: SandboxGitHubAccess = {
+    reach: "available",
+    linked: true,
+    installations: [
+      {
+        account: "traycerai",
+        repositorySelection: "selected",
+        repositories: ["traycerai/traycer"],
+      },
+      {
+        account: "alice",
+        repositorySelection: "selected",
+        repositories: [],
+      },
+    ],
+  };
+
+  it("returns the account lines of a current read", () => {
+    expect(sandboxGitHubReadLines(AVAILABLE, false, false)).toEqual([
+      "GitHub: traycerai: traycerai/traycer",
+      "alice · No repositories",
+    ]);
+  });
+
+  it("returns the one unknown line when the read failed, whatever the earlier read named", () => {
+    expect(sandboxGitHubReadLines(AVAILABLE, true, false)).toEqual([
+      "Couldn't check GitHub access.",
+    ]);
+  });
+
+  it.each([
+    ["no read", null, false, false],
+    ["a host with no reach", { linked: true, installations: [] }, false, false],
+    ["a paused read", AVAILABLE, false, true],
+    ["a paused failed read", AVAILABLE, true, true],
+  ] as const)("returns no lines for %s", (_case, github, failed, paused) => {
+    expect(sandboxGitHubReadLines(github, failed, paused)).toEqual([]);
   });
 });

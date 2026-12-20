@@ -18,8 +18,6 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { ConnectorMark } from "./connector-mark";
 
-export const GITHUB_UNAVAILABLE = "Unavailable";
-
 export function GithubFeedback({
   connection,
 }: {
@@ -72,12 +70,24 @@ export function GithubFeedback({
   );
 }
 
-function accountDetail(account: GithubConnectorAccount): string | null {
+function needsOwner(account: GithubConnectorAccount): boolean {
+  return (
+    account.status === "awaiting_approval" &&
+    account.statusReason === "github_install_approved" &&
+    account.viewerCanFinish === false
+  );
+}
+
+function accountDetail(
+  account: GithubConnectorAccount,
+  login: string,
+): string | null {
   if (account.status === "disconnected") return COPY.disconnected;
-  if (account.status === "awaiting_approval")
-    return account.statusReason === "github_install_approved"
-      ? COPY.approved
-      : COPY.requested;
+  if (account.status === "awaiting_approval") {
+    if (account.statusReason !== "github_install_approved")
+      return COPY.requested;
+    return needsOwner(account) ? COPY.approvedByOwner(login) : COPY.approved;
+  }
   if (account.repositorySelection === "all") return COPY.all;
   if (account.repositoryCount !== null)
     return COPY.count(account.repositoryCount);
@@ -104,9 +114,9 @@ function AccountRow({
 }) {
   const open = useOpenLink();
   const loginId = useId();
-  const detail = accountDetail(account);
-  const manageUrl = account.status === "connected" ? account.manageUrl : null;
   const login = account.accountLogin ?? COPY.account;
+  const detail = accountDetail(account, login);
+  const manageUrl = account.status === "connected" ? account.manageUrl : null;
   const actions = githubAccountActions(account.status, account.statusReason);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-2">
@@ -128,7 +138,7 @@ function AccountRow({
           <span className="sr-only">{COPY.connected}</span>
         ) : null}
       </span>
-      {canEdit && actions.connect ? (
+      {canEdit && actions.connect && !needsOwner(account) ? (
         <Button
           type="button"
           variant="outline"
@@ -189,7 +199,7 @@ function GithubPerson({
         }}
       >
         {pending ? <MutedAgentSpinner /> : null}
-        {github.personLinked ? COPY.unlink : COPY.link}
+        {github.personLinked ? COPY.confirmUnlink : COPY.link}
       </Button>
       {github.personLinked ? (
         <ConfirmDestructiveDialog
@@ -197,7 +207,11 @@ function GithubPerson({
           onOpenChange={(open) => {
             if (!open) setConfirm(null);
           }}
-          title={COPY.unlinkTitle}
+          title={
+            github.viewerLogin
+              ? COPY.unlinkTitleFor(github.viewerLogin)
+              : COPY.unlinkTitle
+          }
           description={GITHUB_UNLINK_COST}
           actionLabel={COPY.confirmUnlink}
           isPending={connection.busy}
@@ -256,7 +270,7 @@ export function GithubConnectorRow({
         <div className="flex flex-wrap items-center gap-2">
           <span className="grow text-ui-sm font-medium">GitHub</span>
           {github === undefined ? (
-            <span role="status">{GITHUB_UNAVAILABLE}</span>
+            <span role="status">{COPY.unavailable}</span>
           ) : (
             <>
               {!focused ? (
@@ -278,7 +292,9 @@ export function GithubConnectorRow({
                   }}
                 >
                   {pending === "add" ? <MutedAgentSpinner /> : null}
-                  {focused || !accounts.length ? COPY.connect : COPY.add}
+                  {focused || connection.row?.events.status !== "connected"
+                    ? COPY.connect
+                    : COPY.add}
                 </Button>
               ) : null}
             </>

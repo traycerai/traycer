@@ -504,6 +504,7 @@ export const githubConnectorAccountSchema = lazySchema(() =>
     installKey: githubInstallKey.nullable(),
     accountLogin: z.string().min(1).nullable(),
     accountType: z.string().min(1).nullable(),
+    viewerCanFinish: z.boolean().optional(),
     status: connectorInstallStatusSchema,
     statusReason: z.string().nullable(),
     repositorySelection: z.enum(["all", "selected"]).nullable(),
@@ -533,7 +534,9 @@ export const GITHUB_ACCOUNT_COPY = {
     `Approved on GitHub. An owner of ${account} can finish connecting.`,
   disconnected: "Not connected",
   link: "Link my account",
-  unlink: "Unlink my account",
+  unavailable: "Couldn't load GitHub accounts. Try again.",
+  toolsSwitch: (login: string, label: string) =>
+    `GitHub tools for ${login} in ${label}`,
   choose: "Choose a GitHub account",
   another: "Another account",
   unlinkTitle: "Unlink GitHub?",
@@ -551,7 +554,7 @@ export const GITHUB_UNLINK_COST =
 
 export const GITHUB_CONNECT_COPY = {
   failed: "Couldn't connect",
-  changed: "Connection changed",
+  changed: "The GitHub connection changed. Try again.",
   update: "Update Traycer to connect GitHub.",
   denied: "GitHub denied access.",
   cancelled: "Cancelled on GitHub. Nothing changed.",
@@ -566,6 +569,7 @@ export const GITHUB_CONNECT_COPY = {
 } as const;
 
 export const GITHUB_SANDBOX_COPY = {
+  label: "GitHub",
   repositories: (login: string, repos: readonly string[]) =>
     `GitHub: ${login}: ${repos.join(", ")}`,
   unknown: "Couldn't check GitHub access.",
@@ -625,8 +629,23 @@ const githubPressState = lazySchema(() =>
     kind: z.enum(["pending", "denied", "cancelled", "expired"]),
   }),
 );
+const githubPressRefusalFields = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("refused"),
+    code: z.string().min(1),
+    linkedLogin: z.string().min(1).optional(),
+    accountLogin: z.string().min(1).optional(),
+  }),
+);
+export const githubPressRefusalBodyReaderSchema = lazySchema(() =>
+  githubPressRefusalFields.omit({ kind: true }).strip(),
+);
 const githubPressRefusal = lazySchema(() =>
-  z.strictObject({ kind: z.literal("refused"), code: z.string().min(1) }),
+  githubPressRefusalFields.refine(
+    ({ code, linkedLogin, accountLogin }) =>
+      (linkedLogin === undefined || code === "github_identity_mismatch") &&
+      (accountLogin === undefined || code === "github_owner_required"),
+  ),
 );
 const githubPressWait = lazySchema(() =>
   z.strictObject({ kind: z.literal("awaiting_approval") }),
@@ -665,7 +684,7 @@ export const githubPressResponseReaderSchema = lazySchema(() =>
     githubInstallPress.strip().extend({
       result: z.discriminatedUnion("kind", [
         githubPressState.strip(),
-        githubPressRefusal.strip(),
+        githubPressRefusalFields.strip(),
         githubPressWait.strip(),
         githubCommittedLink.strip(),
       ]),
@@ -673,7 +692,7 @@ export const githubPressResponseReaderSchema = lazySchema(() =>
     githubPersonPress.strip().extend({
       result: z.discriminatedUnion("kind", [
         githubPressState.strip(),
-        githubPressRefusal.strip(),
+        githubPressRefusalFields.strip(),
         githubPersonLinked.strip(),
       ]),
     }),
@@ -685,6 +704,7 @@ const githubAccountsSchema = lazySchema(() =>
   z.strictObject({
     selectionVersion: githubSelectionVersion,
     personLinked: z.boolean(),
+    viewerLogin: z.string().min(1).optional(),
     accounts: z.array(githubConnectorAccountSchema),
   }),
 );

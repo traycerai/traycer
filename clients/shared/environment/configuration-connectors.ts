@@ -15,6 +15,7 @@ import {
   githubPersonUnlinkResponseReaderSchema,
   githubPressCancelBodySchema,
   githubPressIdSchema,
+  githubPressRefusalBodyReaderSchema,
   githubPressResponseReaderSchema,
   githubPressStatusBodySchema,
   githubConnectorDisconnectBodySchema,
@@ -169,22 +170,30 @@ export async function startConfigurationConnectorInstall(
   return parsed;
 }
 
-function checkStartAnswer(
-  cloud: EnvironmentCloud,
-  answer: EnvironmentAnswer,
-): void {
+function requireOriginSignIn(cloud: EnvironmentCloud): void {
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
       "Could not connect this connector.",
     );
   }
+}
+
+function checkStartAnswer(
+  cloud: EnvironmentCloud,
+  answer: EnvironmentAnswer,
+): void {
+  requireOriginSignIn(cloud);
   if (!isSuccess(answer)) {
     const code = errorBodyCode(answer.body);
     if (answer.status === 409 && code === "revision_conflict")
       throw new ConnectorRevisionConflictError(CONNECT_FAILED);
     if (answer.status === 409 && code === "github_connect_required")
-      throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+      throw new ConnectorStartRefusal(
+        "refused",
+        code,
+        SETTINGS_REFUSED_MESSAGE,
+      );
     const refusal = settingsRefusal(answer);
     if (code === "connector_app_update_required" && answer.status !== 409)
       throw refusal;
@@ -255,7 +264,18 @@ export async function configurationGithubPressResult(
     `${environmentPath(environmentId)}/connector-installs/github/presses/${id.data}/${operation}`,
     body.data,
   );
-  checkStartAnswer(cloud, answer);
+  requireOriginSignIn(cloud);
+  // A coded refusal settles this press. A server failure can still hide
+  // a successful commit, even when its body contains a code.
+  if (answer.status >= 400 && answer.status < 500) {
+    const code = errorBodyCode(answer.body);
+    if (code !== null) {
+      const detail = githubPressRefusalBodyReaderSchema.safeParse(answer.body);
+      return detail.success
+        ? { ...detail.data, kind: "refused" }
+        : { kind: "refused", code };
+    }
+  }
   const result = parseSettings(answer, githubPressResponseReaderSchema);
   if (result.pressId !== press.pressId || result.purpose !== press.purpose) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);

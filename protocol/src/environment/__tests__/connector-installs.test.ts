@@ -653,6 +653,66 @@ describe("GitHub account connector summaries", () => {
     ).toEqual({ connectors: [summary] });
   });
 
+  it("keeps an optional viewerCanFinish boolean for producers and readers", () => {
+    for (const viewerCanFinish of [true, false]) {
+      const account = { ...awaitingGithubAccount, viewerCanFinish };
+      const summary = githubSummary([account], "awaiting_approval");
+
+      expect(environmentConnectorSummarySchema.parse(summary)).toEqual(summary);
+      expect(
+        environmentConnectorsResponseReaderSchema.parse({
+          connectors: [
+            {
+              ...summary,
+              github: {
+                ...summary.github,
+                accounts: [{ ...account, futureAccountFact: true }],
+              },
+            },
+          ],
+        }),
+      ).toEqual({ connectors: [summary] });
+    }
+    const absent = githubSummary([awaitingGithubAccount], "awaiting_approval");
+    expect(environmentConnectorSummarySchema.parse(absent)).toEqual(absent);
+    expect(
+      environmentConnectorSummarySchema.safeParse({
+        ...absent,
+        github: {
+          ...absent.github,
+          accounts: [{ ...awaitingGithubAccount, viewerCanFinish: "no" }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps an optional viewerLogin beside personLinked for producers and readers", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const named = {
+      ...summary,
+      github: { ...summary.github, viewerLogin: "octo-9" },
+    };
+
+    expect(environmentConnectorSummarySchema.parse(named)).toEqual(named);
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [
+          {
+            ...named,
+            github: { ...named.github, futureGithubFact: true },
+          },
+        ],
+      }),
+    ).toEqual({ connectors: [named] });
+    expect(environmentConnectorSummarySchema.parse(summary)).toEqual(summary);
+    expect(
+      environmentConnectorSummarySchema.safeParse({
+        ...summary,
+        github: { ...summary.github, viewerLogin: 9 },
+      }).success,
+    ).toBe(false);
+  });
+
   it("strips additive account-list fields for readers while strict serializers reject them", () => {
     const summary = githubSummary([githubAccount], "connected");
     const additive = {
@@ -804,6 +864,49 @@ describe("GitHub start, press, and unlink contracts", () => {
       }).success,
     ).toBe(false);
   });
+
+  it.each([
+    { code: "github_identity_mismatch", field: "linkedLogin", login: "octo-1" },
+    {
+      code: "github_owner_required",
+      field: "accountLogin",
+      login: "traycerai",
+    },
+  ] as const)(
+    "keeps $field on a $code refusal for producers and readers, and rejects it on another code",
+    ({ code, field, login }) => {
+      const press = (result: Record<string, unknown>) => ({
+        pressId: PRESS_ID,
+        purpose: "install",
+        result,
+      });
+      const withLogin = press({ kind: "refused", code, [field]: login });
+      const bare = press({ kind: "refused", code });
+
+      expect(githubPressResponseSchema.parse(withLogin)).toEqual(withLogin);
+      expect(githubPressResponseSchema.parse(bare)).toEqual(bare);
+      expect(
+        githubPressResponseReaderSchema.parse({
+          ...withLogin,
+          result: { ...withLogin.result, futureResultFact: true },
+        }),
+      ).toEqual(withLogin);
+      for (const other of ["revision_conflict", "github_new_code"]) {
+        expect(
+          githubPressResponseSchema.safeParse(
+            press({ kind: "refused", code: other, [field]: login }),
+          ).success,
+        ).toBe(false);
+      }
+      // The other login belongs to the other code.
+      const crossed = field === "linkedLogin" ? "accountLogin" : "linkedLogin";
+      expect(
+        githubPressResponseSchema.safeParse(
+          press({ kind: "refused", code, [crossed]: login }),
+        ).success,
+      ).toBe(false);
+    },
+  );
 
   it("keeps press outcomes tied to their purpose and projects additive read fields", () => {
     const installPress = {

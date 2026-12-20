@@ -55,6 +55,7 @@ import { sameConfigurationOs } from "./configuration-item-os";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
+  GithubToolsRefusal,
   environmentPath,
   errorBodyCode,
   isRedirect,
@@ -89,7 +90,7 @@ function checkMcpWrite(answer: EnvironmentAnswer): void {
     answer.status === 409 &&
     errorBodyCode(answer.body) === "github_connect_required"
   ) {
-    throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+    throw new GithubToolsRefusal();
   }
 }
 
@@ -955,7 +956,7 @@ export async function setConfigurationMcpServerEnabled(
     return { outcome: "refused", reason: "mcp_server_not_found" };
   }
   if (server.managedGithub !== undefined) {
-    throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+    throw new GithubToolsRefusal();
   }
   if (items.some((row) => row.key === server.name)) {
     return { outcome: "refused", reason: "name_taken" };

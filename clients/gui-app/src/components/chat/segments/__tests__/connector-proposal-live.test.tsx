@@ -1512,7 +1512,9 @@ describe("ConnectorProposalLive", () => {
 
     // The result names revision 4, and the fresh read still shows the old row.
     page.focusWindow();
-    expect(await screen.findByText("Connection changed")).toBeTruthy();
+    expect(
+      await screen.findByText("The GitHub connection changed. Try again."),
+    ).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
   });
 
@@ -1589,7 +1591,9 @@ describe("ConnectorProposalLive", () => {
 
       page.focusWindow();
 
-      expect(await screen.findByText("Connection changed")).toBeTruthy();
+      expect(
+        await screen.findByText("The GitHub connection changed. Try again."),
+      ).toBeTruthy();
     },
   );
 

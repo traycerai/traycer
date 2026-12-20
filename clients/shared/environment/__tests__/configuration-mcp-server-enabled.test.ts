@@ -20,6 +20,7 @@ import {
   MCP_SERVER_BODY,
 } from "./environment-cloud-test-support";
 
+const GITHUB_CONNECT_REQUIRED_MESSAGE = "Connect GitHub in Connectors.";
 const ENVIRONMENT_ID = "env-1";
 const SERVER_ID = MCP_SERVER_BODY.server.id;
 const ITEM_KEY = MCP_SERVER_BODY.server.name;
@@ -139,7 +140,7 @@ describe("GitHub managed server reads and writes", () => {
     ).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
       ITEMS_PATH,
@@ -200,6 +201,7 @@ describe("GitHub managed server reads and writes", () => {
     readonly status: number;
     readonly code: string;
     readonly expectedKind: "refused" | "invalid";
+    readonly message: string;
     readonly run: (cloud: EnvironmentCloud) => Promise<unknown>;
   }[] = [
     {
@@ -208,6 +210,7 @@ describe("GitHub managed server reads and writes", () => {
       status: 409,
       code: "github_connect_required",
       expectedKind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
       run: (cloud) =>
         putConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -225,6 +228,7 @@ describe("GitHub managed server reads and writes", () => {
       status: 409,
       code: "github_connect_required",
       expectedKind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
       run: (cloud) =>
         deleteConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -240,6 +244,7 @@ describe("GitHub managed server reads and writes", () => {
       status: 400,
       code: "item_invalid",
       expectedKind: "invalid",
+      message: SETTINGS_REFUSED_MESSAGE,
       run: (cloud) =>
         putConfigurationItem(cloud, {
           environmentId: ENVIRONMENT_ID,
@@ -273,7 +278,7 @@ describe("GitHub managed server reads and writes", () => {
     await expect(entry.run(cloud)).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: entry.expectedKind,
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: entry.message,
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe(entry.method);
@@ -509,7 +514,7 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
     await expect(switchOff(transport, FENCE)).rejects.toMatchObject({
       name: "EnvironmentCloudError",
       kind: "refused",
-      message: SETTINGS_REFUSED_MESSAGE,
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
     });
     expect(requests.map((request) => request.method)).toEqual(["GET", "PATCH"]);
     expect(requests[1]?.path).toBe(SERVER_PATH);

@@ -1,5 +1,6 @@
 // The transport the environment calls share: one call on the person's bearer, its
 // answer, and each outcome's error. Nothing here logs.
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { z } from "zod";
 import { fetchServer } from "#server-fetch";
 import type { CloudBearerSource } from "../auth/bearer-source";
@@ -36,6 +37,12 @@ export class EnvironmentCloudError extends Error {
     super(message);
     this.name = "EnvironmentCloudError";
     this.kind = kind;
+  }
+}
+
+export class GithubToolsRefusal extends EnvironmentCloudError {
+  constructor() {
+    super("refused", GITHUB_ACCOUNT_COPY.reserved);
   }
 }
 

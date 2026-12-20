@@ -5,7 +5,7 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 
-const UNAVAILABLE = "The desktop link opener is unavailable.";
+const UNAVAILABLE = "Couldn't open your browser. Try again.";
 
 // An authorization URL can carry state. Give each call its own one-use
 // handoff before TanStack yields, leaving the cached variables empty.
