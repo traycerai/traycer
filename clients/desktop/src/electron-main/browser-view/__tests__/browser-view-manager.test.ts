@@ -14,6 +14,7 @@ import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
@@ -1889,6 +1890,163 @@ describe("BrowserViewManager native tab lifecycle", () => {
       if (!managerDisposed) harness.manager.dispose();
       restoreMonotonic.mockRestore();
     }
+  });
+
+  describe("private connector URLs on the native tab", () => {
+    const callbackUrl =
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test#synthetic-fragment";
+    const callbackRoute =
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira";
+    const launchUrl =
+      "https://authn.dev.traycer.ai/api/connector-returns/launch?state=synthetic-test";
+
+    function dispatchFor(
+      harness: Harness,
+      capability: { readonly registrationId: string },
+      command: BrowserCdpCommand,
+    ): Promise<BrowserCdpResult> {
+      return harness.manager.dispatchElectronTabCdp({
+        refusal: noRefusal,
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        registrationId: capability.registrationId,
+        target: { kind: "root" },
+        command,
+      });
+    }
+
+    it("publishes a private page to the renderer and the host stream as its route, with no title", async () => {
+      const harness = createHarness();
+      const hostStream: BrowserViewNativeTabStatusChange[] = [];
+      harness.manager.onNativeTabStatusChange((change) => {
+        hostStream.push(change);
+      });
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+
+      // Chromium titles an untitled document with its URL.
+      view.title = callbackUrl;
+      view.emit("did-navigate", {}, callbackUrl, 200, "OK");
+      view.emit("page-title-updated", {}, callbackUrl);
+
+      for (const status of [
+        harness.nativeTabStatuses.at(-1),
+        hostStream.at(-1),
+      ]) {
+        expect(status).toMatchObject({ url: callbackRoute, title: null });
+      }
+      expect(
+        JSON.stringify([harness.nativeTabStatuses, hostStream]),
+      ).not.toContain("synthetic-test");
+
+      view.title = "Ordinary page";
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      view.emit("page-title-updated", {}, "Ordinary page");
+      expect(hostStream.at(-1)).toMatchObject({
+        url: "https://example.com/next",
+        title: "Ordinary page",
+      });
+    });
+
+    it("tells the tile about a refused connector link without reporting a tab state change to the host", async () => {
+      const harness = createHarness();
+      const hostStream: BrowserViewNativeTabStatusChange[] = [];
+      harness.manager.onNativeTabStatusChange((change) => {
+        hostStream.push(change);
+      });
+      const { view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const handler = view.windowOpenHandler;
+      if (handler === null) throw new Error("expected a popup handler");
+      const hostStatusesBefore = hostStream.length;
+      const rendererStatusesBefore = harness.nativeTabStatuses.length;
+
+      expect(
+        handler({
+          url: launchUrl,
+          frameName: "_blank",
+          features: "",
+          disposition: "foreground-tab",
+        }),
+      ).toEqual({ action: "deny" });
+
+      expect(harness.nativeTabStatuses).toHaveLength(
+        rendererStatusesBefore + 1,
+      );
+      expect(harness.nativeTabStatuses.at(-1)?.reason).toBe(
+        CONNECTOR_GUEST_REFUSAL,
+      );
+      expect(hostStream).toHaveLength(hostStatusesBefore);
+    });
+
+    it("refuses an agent navigation to a connector launcher before the page is asked to load it", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const navigations = (): number =>
+        view.lifecycle.filter(
+          (step) => step === "loadURL" || step === "Page.navigate",
+        ).length;
+      const before = navigations();
+
+      const result = await dispatchFor(harness, capability, {
+        kind: "cdpNavigate",
+        url: launchUrl,
+      });
+
+      expect(result).toEqual({
+        kind: "cdpNavigate",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: CONNECTOR_GUEST_REFUSAL,
+          code: null,
+        },
+      });
+      expect(navigations()).toBe(before);
+    });
+
+    it("returns a frame tree whose private URL is reduced to its route", async () => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_TILE_KEY,
+        "https://example.com/",
+      );
+      const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+      vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+        (method, commandParams, sessionId) =>
+          method === "Page.getFrameTree"
+            ? Promise.resolve({
+                frameTree: { frame: { id: "FRAME-1", url: callbackUrl } },
+              })
+            : sendCommand(method, commandParams, sessionId),
+      );
+
+      const result = await dispatchFor(harness, capability, {
+        kind: "cdpGetFrameTree",
+      });
+
+      expect(result).toMatchObject({
+        ok: true,
+        frames: [{ frameId: "FRAME-1", url: callbackRoute }],
+      });
+      expect(JSON.stringify(result)).not.toContain("synthetic-test");
+    });
   });
 
   describe("a person's press on the guest as an interaction", () => {

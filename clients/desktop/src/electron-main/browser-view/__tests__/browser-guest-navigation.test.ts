@@ -230,4 +230,32 @@ describe("guestNavigationGuards external routing", () => {
     expect(framePrevented).toBe(1);
     expect(onConnectorRefusal).not.toHaveBeenCalled();
   });
+
+  it.each([
+    "traycer://connector/return?code=synthetic-test",
+    "traycer-staging://connector/return?code=synthetic-test",
+  ])(
+    "refuses a gesture-backed main-frame will-navigate to %s, reports it, and hands nothing to the OS",
+    (url) => {
+      const onConnectorRefusal = vi.fn();
+      const guards = guestNavigationGuards(() => true, onConnectorRefusal);
+      let prevented = 0;
+
+      guards["will-navigate"](
+        {
+          url,
+          isMainFrame: true,
+          preventDefault: () => (prevented += 1),
+        },
+        url,
+      );
+
+      expect(prevented).toBe(1);
+      expect(onConnectorRefusal).toHaveBeenCalledOnce();
+      expect(securityMock.launchExternalFromGuest).not.toHaveBeenCalled();
+      expect(
+        securityMock.confirmAndLaunchExternalScheme,
+      ).not.toHaveBeenCalled();
+    },
+  );
 });

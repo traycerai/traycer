@@ -1029,6 +1029,33 @@ describe("browser view session policy", () => {
     stop();
   });
 
+  it("reports a certificate error on a private URL as its route", async () => {
+    const mod = await import("../browser-session");
+    const webContents = new FakeTrackedWebContents(43);
+    const certificateErrors: BrowserSessionCertificateErrorChange[] = [];
+    const stop = mod.onBrowserViewCertificateError((change) => {
+      certificateErrors.push(change);
+    });
+    mod.registerBrowserViewWebContents(webContents);
+
+    mod.handleBrowserViewCertificateError({
+      webContentsId: webContents.id,
+      url: "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test",
+      hostname: "authn.dev.traycer.ai",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "fingerprint",
+      certificate: new FakeCertificate(),
+    });
+
+    expect(certificateErrors).toHaveLength(1);
+    expect(certificateErrors[0]?.url).toBe(
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira",
+    );
+    expect(JSON.stringify(certificateErrors)).not.toContain("synthetic-test");
+    webContents.emit("destroyed");
+    stop();
+  });
+
   it("cancels gated guest https until a disposer runs", async () => {
     const mod = await import("../browser-session");
     const session = electronState.browserSession;
