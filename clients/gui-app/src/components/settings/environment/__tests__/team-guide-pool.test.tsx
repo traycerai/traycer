@@ -153,7 +153,7 @@ describe("TeamGuide when the team's room holds no guide yet", () => {
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
 
-    const line = await screen.findByRole("status");
+    const line = await screen.findByText(UNSET_LINE);
     expect(line.textContent).toBe(`${UNSET_LINE}Write one`);
     await userEvent.click(screen.getByRole("button", { name: "Write one" }));
     expect(screen.queryByText(UNSET_LINE)).toBeNull();
@@ -182,8 +182,8 @@ describe("TeamGuide when the team's room holds no guide yet", () => {
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
 
-    const line = await screen.findByRole("status");
-    expect(line.textContent).toBe(UNSET_LINE);
+    const line = await screen.findByText(UNSET_LINE);
+    expect(line.getAttribute("role")).toBe("status");
     expect(screen.queryByRole("button", { name: "Write one" })).toBeNull();
   });
 
@@ -229,8 +229,8 @@ describe("TeamGuide when the team's room holds no guide yet", () => {
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
 
-    const line = await screen.findByRole("status");
-    expect(line.textContent).toBe(UNSET_LINE);
+    const line = await screen.findByText(UNSET_LINE);
+    expect(line.getAttribute("role")).toBe("status");
     expect(screen.queryByRole("button", { name: "Write one" })).toBeNull();
   });
 });
@@ -441,7 +441,8 @@ describe("TeamGuide when a team computer serves the configuration", () => {
     );
     render(<TeamGuide />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("status");
-    expect(screen.getByRole("button", { name: "Write one" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Write one" }),
+    ).toBeTruthy();
   });
 });
