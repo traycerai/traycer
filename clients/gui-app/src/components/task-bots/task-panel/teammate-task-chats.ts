@@ -1,7 +1,14 @@
-import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type {
+  CloudChatSummaryV13,
+  CloudChatSummaryV14,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
+import {
+  threadDisplayRows,
+  type ThreadDisplayRow,
+} from "./thread-display-rows";
 
 /**
  * A teammate's bot in the task, as the task's cloud chat list shows it, with
@@ -116,4 +123,41 @@ export function teammateTaskBots(
         threads: (threadsByBot.get(key) ?? []).sort(newestStartedFirst),
       };
     });
+}
+
+/**
+ * The id of the thread a cloud row's thread was started from, as an own
+ * chat's `originThreadId` carries it: the stored parent of a stated thread
+ * that names its bot, when that parent is not the bot. `null` for a thread
+ * started from its bot and for every other chat.
+ */
+export function cloudThreadOriginOf(chat: CloudChatSummaryV13): string | null {
+  const bot = chat.threadOf ?? "";
+  return chat.chatKind === "thread" && bot !== "" && chat.parentChatId !== bot
+    ? chat.parentChatId
+    : null;
+}
+
+/**
+ * A teammate's threads of one of their bots (`TeammateTaskBot.threads`) in
+ * the order the Bots list draws them (`threadDisplayRows`): each under the
+ * thread it was started from (`cloudThreadOriginOf`) while that one is among
+ * `threads` too, else under the bot. `threads` are one owner's, so a source
+ * is only ever found among that owner's threads of the same bot.
+ */
+export function teammateThreadRows(
+  threads: ReadonlyArray<CloudChatSummaryV14>,
+): ReadonlyArray<ThreadDisplayRow<CloudChatSummaryV14>> {
+  return threadDisplayRows(
+    threads.map((row) => ({
+      chat: {
+        id: row.identity.chatId,
+        hostId: row.ownerHostId,
+        userId: row.identity.ownerUserId,
+        createdAt: row.createdAt,
+        originThreadId: cloudThreadOriginOf(row),
+      },
+      row,
+    })),
+  ).map(({ thread, ...line }) => ({ ...line, thread: thread.row }));
 }
