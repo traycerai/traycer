@@ -1018,36 +1018,47 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     null,
   );
+  // Profiles the active provider's strip renders (provisional/mid-OAuth
+  // profiles filtered out) - none means no dropdown and no rail dot.
+  const activeProviderProfiles = useMemo(
+    () => profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
+    [profilesByHarnessId, resolvedActiveProviderId],
+  );
+  const ambientSignedOut = degradedHarnessIds.has(resolvedActiveProviderId);
+  const activeProviderBrowseOnly = railEntryBrowseOnly({
+    profiles: activeProviderProfiles,
+    ambientSignedOut,
+  });
   const activePanelProfileId = useMemo(() => {
-    if (defaultsAccount) {
-      return selection.harnessId === resolvedActiveProviderId
-        ? selection.profileId
-        : defaultProfileId;
-    }
+    if (selection.harnessId === resolvedActiveProviderId)
+      return selection.profileId;
+    if (defaultsAccount) return defaultProfileId;
+    // A model belongs to one account's catalog. Wait for the choice before
+    // fetching or presenting models, even if another account's rows are cached.
+    if (activeProviderBrowseOnly) return undefined;
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
-      ambientSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
-      profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
+      ambientSignedOut,
+      profiles: activeProviderProfiles,
       browsedProfileId:
         activeProviderId === resolvedActiveProviderId
           ? activeProfileId
           : undefined,
-      selectedProfileId:
-        selection.harnessId === resolvedActiveProviderId
-          ? selection.profileId
-          : undefined,
+      selectedProfileId: undefined,
     });
   }, [
     activeProfileId,
     activeProviderId,
+    activeProviderProfiles,
+    activeProviderBrowseOnly,
+    ambientSignedOut,
     defaultsAccount,
-    degradedHarnessIds,
-    profilesByHarnessId,
     defaultProfileId,
     resolvedActiveProviderId,
     selection.harnessId,
     selection.profileId,
   ]);
+  const needsAccountChoice = activePanelProfileId === undefined;
   const {
     entry: activeProvider,
     retryModels,
@@ -1079,7 +1090,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   function focusProviderSettings(
     focusTab: string,
     startSignIn: boolean,
-    profileId: string | null,
+    profileId: string | null | undefined,
   ): void {
     // Settings has its own host scope. The picker may be following the
     // app-wide default (`runTargetHostId === null`), so hand Settings the
@@ -1126,12 +1137,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       "",
     [activeProvider, harnesses, resolvedActiveProviderId],
   );
-  // Profiles the active provider's strip renders (provisional/mid-OAuth
-  // profiles filtered out) - none means no dropdown and no rail dot.
-  const activeProviderProfiles = useMemo(
-    () => profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-    [profilesByHarnessId, resolvedActiveProviderId],
-  );
   const activeProviderProfileEnablementPending =
     useProviderProfileEnablementPending(
       runTargetClient,
@@ -1166,7 +1171,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // falls back to its own first selectable profile inside `visibleRailEntries`.
   const activeProfileIdByHarnessId = useMemo(() => {
     const map = new Map<GuiHarnessId, string | null>([
-      [resolvedActiveProviderId, activePanelProfileId],
+      [resolvedActiveProviderId, activePanelProfileId ?? null],
     ]);
     if (selection.harnessId !== resolvedActiveProviderId) {
       map.set(selection.harnessId, selection.profileId);
@@ -1248,13 +1253,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     [providerRows],
   );
   const visibleRows = useMemo(() => {
+    if (needsAccountChoice) return [];
     if (!hasQuery) return providerRows;
     return flattenModelRowSections(
       sectionModelRowsByProviderRank(
         filterModelRows(providerRows, providerSearchIndex, query),
       ),
     );
-  }, [hasQuery, providerRows, providerSearchIndex, query]);
+  }, [hasQuery, needsAccountChoice, providerRows, providerSearchIndex, query]);
   const visibleRowsById = useMemo(
     () => new Map(visibleRows.map((row) => [row.id, row])),
     [visibleRows],
@@ -1287,12 +1293,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // An existing composer's model click would commit the browsed account.
       // A new composer can still resolve its default after switching models.
       if (
-        row.harnessId !== state.selection.harnessId &&
-        !state.catalog.defaultsSignedOutAccount &&
-        railEntryBrowseOnly({
-          profiles: profilesByHarnessId.get(row.harnessId) ?? [],
-          ambientSignedOut: degradedHarnessIds.has(row.harnessId),
-        })
+        activePanelProfileId === undefined ||
+        (row.harnessId !== state.selection.harnessId &&
+          !state.catalog.defaultsSignedOutAccount &&
+          activeProviderBrowseOnly)
       )
         return;
       const profileId = profileForModelCommit(
@@ -1305,10 +1309,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [
       activePanelProfileId,
+      activeProviderBrowseOnly,
       closeOnly,
-      degradedHarnessIds,
       disabled,
-      profilesByHarnessId,
       store,
     ],
   );
@@ -1456,14 +1459,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // still returns the composer its caret. The pointer decides, not the
   // viewport and not the build.
   useEffect(() => {
-    if (!visibleOpen || coarsePointer || controlsHidden) return;
+    if (!visibleOpen || coarsePointer || controlsHidden || needsAccountChoice)
+      return;
     const timer = window.setTimeout(() => {
       inputRef.current?.focus();
     }, 0);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [coarsePointer, controlsHidden, visibleOpen]);
+  }, [coarsePointer, controlsHidden, needsAccountChoice, visibleOpen]);
 
   // Leader-key scope: while open, ⌘+digit switches the browsed rail entry
   // (suppressing epic-tab switching), ⌥+1–9 sets thinking, and ⌥+0 toggles Fast.
@@ -2026,7 +2030,7 @@ function serviceTierTooltip(
 }
 
 function labelForLocalPin(input: {
-  readonly profileId: string | null;
+  readonly profileId: string | null | undefined;
   readonly provider:
     | ProvidersListResponse["providers"][number]
     | null
@@ -2114,7 +2118,7 @@ function modelPickerSelectionSummary(
 function useBrowsedProviderCatalogEntry(input: {
   readonly runTargetClient: HostClient<HostRpcRegistry> | null;
   readonly browsedProviderId: ProviderId;
-  readonly browsedProfileId: string | null;
+  readonly browsedProfileId: string | null | undefined;
   readonly catalogHarnesses: ReadonlyArray<GuiHarnessCatalogEntry>;
   readonly catalogActive: boolean;
   /** Traycer's cloud rows, which no host is asked for; `null` off a sandbox. */
@@ -2130,23 +2134,20 @@ function useBrowsedProviderCatalogEntry(input: {
     ) ?? null;
   const hostListsModels =
     input.cloudTraycer === null || input.browsedProviderId !== "traycer";
-  // A pending entry promoted by cached models needs no fetch. A known-positive
-  // host verdict with no models still needs this targeted cold-cache load.
+  const subscribed =
+    input.catalogActive && input.browsedProfileId !== undefined;
   const fetchGate =
-    input.catalogActive &&
+    subscribed &&
     hostListsModels &&
-    entry?.available === true &&
-    (input.browsedProfileId !== null ||
-      !entry.availabilityPending ||
-      entry.models.length === 0);
+    needsProfileModels(entry, input.browsedProfileId);
   const modelsQuery = useGuiHarnessModelsQueryForClient(
     input.runTargetClient,
     input.browsedProviderId,
     null,
     {
       enabled: fetchGate,
-      subscribed: input.catalogActive,
-      profileId: input.browsedProfileId,
+      subscribed,
+      profileId: input.browsedProfileId ?? null,
     },
   );
   const modelsLoading = fetchGate && modelsQuery.isPending;
@@ -2193,6 +2194,20 @@ function useBrowsedProviderCatalogEntry(input: {
     modelsQuery.error,
   ]);
   return { entry: browsedEntry, retryModels, ambientSignOutAt };
+}
+
+// A pending entry promoted by cached models needs no ambient fetch. Its
+// cached models never stand in for a managed account's catalog.
+function needsProfileModels(
+  entry: GuiHarnessCatalogEntry | null,
+  profileId: string | null | undefined,
+): boolean {
+  return (
+    entry?.available === true &&
+    (profileId !== null ||
+      !entry.availabilityPending ||
+      entry.models.length === 0)
+  );
 }
 
 // The catalog can discover sign-out while providers.list is still cached.

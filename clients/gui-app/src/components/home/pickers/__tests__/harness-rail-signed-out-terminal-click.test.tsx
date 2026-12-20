@@ -1,12 +1,15 @@
 /**
  * A click on a provider's rail tab while its Terminal login is signed out: one
- * signed-in managed profile commits, two or more only browse, none dims the
- * tab.
+ * signed-in managed profile commits, multiple profiles prompt for a choice
+ * in an existing chat, and no signed-in profile dims the tab.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Fragment, type Key, type ReactNode } from "react";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type {
   HarnessModelSelection,
   HarnessOption,
@@ -37,7 +40,7 @@ const mocks = vi.hoisted(() => ({
   catalogHarnesses: [] as CatalogHarness[],
   modelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   onTeamSandbox: { current: false },
-  providers: [] as ProviderCliState[],
+  providers: [] as ProvidersListResponse["providers"],
 }));
 
 // Mocked: its host-options read needs the runner-host provider.
@@ -384,9 +387,9 @@ interface RenderedPicker {
   readonly selections: HarnessModelSelection[];
 }
 
-function renderPicker(): RenderedPicker {
+function renderPicker(surface: "composer" | "routing"): RenderedPicker {
   const store = createComposerToolbarStore({
-    purpose: "run",
+    purpose: surface === "routing" ? "setting" : "run",
     reasoningFallback: "model-default",
     seedKey: "signed-out-terminal-click-test",
     values: {
@@ -403,7 +406,7 @@ function renderPicker(): RenderedPicker {
     onSettingsChange: null,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
-    hostId: HOST_ID,
+    hostId: surface === "routing" ? null : HOST_ID,
   });
   const selections: HarnessModelSelection[] = [];
   store.subscribe((state, previous) => {
@@ -427,7 +430,20 @@ function renderPicker(): RenderedPicker {
           runTargetHostId={null}
           profileAdmission={null}
           terminalLoginSurface={null}
-          embedding={null}
+          embedding={
+            surface === "routing"
+              ? {
+                  trigger: <button type="button">codex-main</button>,
+                  selectionMarked: true,
+                  providerSwitchModel: () => "",
+                  openRef: { current: null },
+                  closeRef: null,
+                  followSelectionRef: null,
+                  onOpenChange: null,
+                  footer: <button type="button">Confirm route</button>,
+                }
+              : null
+          }
         />
       </TooltipProvider>
     </SurfaceActivityProvider>,
@@ -457,7 +473,7 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
     mocks.providers = [
       claudeWithSignedOutTerminal([{ profileId: "work-uuid", signedIn: true }]),
     ];
-    const { store } = renderPicker();
+    const { store } = renderPicker("composer");
     await openPicker();
 
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
@@ -470,25 +486,57 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
     ).toEqual({});
   });
 
-  it("commits nothing for two signed-in managed profiles: the person picks", async () => {
-    mocks.providers = [
-      claudeWithSignedOutTerminal([
+  it.each(["composer", "routing"] as const)(
+    "%s asks which account to use before showing its models",
+    async (surface) => {
+      const provider = claudeWithSignedOutTerminal([
         { profileId: "work-uuid", signedIn: true },
         { profileId: "side-uuid", signedIn: true },
-      ]),
-    ];
-    const { store, selections } = renderPicker();
-    await openPicker();
+      ]);
+      mocks.providers = [
+        {
+          ...provider,
+          profiles: provider.profiles.filter(
+            (profile) => profile.kind === "managed",
+          ),
+          localSignIn: { status: "signed-out", needsSignIn: false },
+        },
+      ];
+      const { store, selections } = renderPicker(surface);
+      await openPicker();
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      const menu = screen.getByRole("menu");
+      expect(screen.queryByRole("option")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Confirm route" }),
+      ).toBeNull();
+      expect(
+        screen
+          .getByRole("menuitem", { name: /^work-uuid/ })
+          .getAttribute("aria-current"),
+      ).toBeNull();
+      expect(selections).toEqual([]);
 
-    expect(selections).toEqual([]);
-    expect(store.getState().selection).toEqual({
-      harnessId: "codex",
-      modelSlug: "codex-main",
-      profileId: null,
-    });
-  });
+      fireEvent.keyDown(menu, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(store.getState().selection.harnessId).toBe("codex");
+      fireEvent.keyDown(
+        screen.getByRole("button", { name: /Choose an account/ }),
+        { key: "Enter" },
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: /^side-uuid/ }));
+      fireEvent.click(screen.getByRole("option", { name: /claude-main/ }));
+      expect(
+        screen.queryAllByRole("button", { name: "Confirm route" }),
+      ).toHaveLength(surface === "routing" ? 1 : 0);
+      expect(store.getState().selection).toEqual({
+        harnessId: "claude",
+        modelSlug: "claude-main",
+        profileId: "side-uuid",
+      });
+    },
+  );
 
   it("a model row after a browse-only click leaves a new composer's account to the default", async () => {
     mocks.providers = [
@@ -500,7 +548,7 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
     useComposerHarnessMemoryStore
       .getState()
       .recordProfileSelection(HOST_ID, "claude", "side-uuid");
-    const { store } = renderPicker();
+    const { store } = renderPicker("composer");
     store.getState().setCatalog({
       ...store.getState().catalog,
       defaultsSignedOutAccount: true,
@@ -527,7 +575,7 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
         { profileId: "work-uuid", signedIn: false },
       ]),
     ];
-    const { store, selections } = renderPicker();
+    const { store, selections } = renderPicker("composer");
     await openPicker();
 
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));

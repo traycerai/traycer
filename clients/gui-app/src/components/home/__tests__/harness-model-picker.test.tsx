@@ -3146,7 +3146,7 @@ describe("<HarnessModelPicker />", () => {
   });
 
   it.each(["older authenticated report", "current signed-out report"] as const)(
-    "only browses a provider with multiple managed sign-ins after local sign-out with a %s",
+    "waits for an account before offering its models after local sign-out with a %s",
     async (report) => {
       queryMock.harnessesUpdatedAt = 2000;
       queryMock.providersUpdatedAt =
@@ -3177,6 +3177,13 @@ describe("<HarnessModelPicker />", () => {
           }),
         },
       ];
+      queryMock.selectedModelsByProfile.set("claude:personal-profile", [
+        model({
+          harnessId: "claude",
+          slug: "personal-only",
+          label: "Personal model",
+        }),
+      ]);
       const { store, selections } = renderPicker(undefined);
 
       await openPicker();
@@ -3185,15 +3192,18 @@ describe("<HarnessModelPicker />", () => {
       fireEvent.click(claudeTab);
 
       expect(claudeTab.getAttribute("aria-selected")).toBe("true");
-      expect(store.getState().selection.harnessId).toBe("codex");
-      fireEvent.click(screen.getByRole("option", { name: /Claude Opus 4\.7/ }));
-      expect(store.getState().selection.harnessId).toBe("codex");
+      expect(screen.queryByRole("option")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("dialog", { name: "Select model" }), {
+        key: "Enter",
+      });
       expect(selections).toEqual([]);
 
       fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
-      expect(store.getState().selection).toMatchObject({
+      fireEvent.click(screen.getByRole("option", { name: "Personal model" }));
+      expect(store.getState().selection).toEqual({
         harnessId: "claude",
         profileId: "personal-profile",
+        modelSlug: "personal-only",
       });
     },
   );
