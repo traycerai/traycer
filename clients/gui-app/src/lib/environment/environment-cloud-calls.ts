@@ -6,6 +6,7 @@ import type {
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   EnvironmentCloudError,
+  GithubToolsRefusal,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentErrorKind,
@@ -213,13 +214,15 @@ export function environmentCloudHostError(
   error: unknown,
 ): unknown {
   if (!(error instanceof EnvironmentCloudError)) return error;
-  return new HostRpcError({
+  const hostError = new HostRpcError({
     code: HOST_CODE_OF[error.kind],
     message: error.message,
     requestId: "",
     method,
     fatalDetails: null,
   });
+  if (error instanceof GithubToolsRefusal) hostError.cause = error;
+  return hostError;
 }
 
 /**

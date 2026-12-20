@@ -2,12 +2,10 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { startConfigurationConnectorInstall } from "@traycer-clients/shared/environment/configuration-connectors";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
-import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentCloud,
   EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import { useQueryClient } from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -16,7 +14,6 @@ import {
   invalidateBotConnectorSettings,
   readHandoffReturn,
   type ConnectorHandoff,
-  type ConnectorOwedStep,
 } from "@/hooks/environment/use-direct-connector-action";
 import {
   captureConnectorServicesContinuation,
@@ -24,10 +21,8 @@ import {
   type ConnectorServicesContinuation,
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -38,19 +33,6 @@ import {
   isManagedElsewhere,
   type UnifiedConnectorConnectRuntime,
 } from "./unified-connector-connect";
-
-function teamHandleFor(
-  listed: EnvironmentListResponseV11 | undefined,
-  environmentId: string,
-): string | null {
-  const row = listed?.environments.find(
-    (environment) => environment.environmentId === environmentId,
-  );
-  if (row === undefined || row.kind !== "team" || row.providerHandle === null) {
-    return null;
-  }
-  return row.providerHandle;
-}
 
 function signInStillCurrent(
   cloud: EnvironmentCloud,
@@ -146,13 +128,11 @@ export function UnifiedConnectorConnectMount(): null {
   const queries = useQueryClient();
   const cloudSource = useEnvironmentCloud();
   const openLink = useOpenLink();
-  const runner = useRunnerHostOrNull();
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const environments = useEnvironmentListQuery(authorized);
   const watches = useRef(new Map<string, () => void>());
   function placeWatch(environmentId: string, handoff: ConnectorHandoff): void {
     const watching = captureConnectorServicesContinuation({
@@ -198,63 +178,29 @@ export function UnifiedConnectorConnectMount(): null {
     const owed = press.owed;
     if (owed === null) return;
     const events = row.events;
-    // Whatever the step, the part it would write must still be owed.
-    if (events === null || events.status === "connected") return;
-    // One start per owed kind: a further variant of the union needs an entry
-    // here, which is a type-checked change rather than a silent fall-through.
-    // Each start decides what its own events shape must be.
-    const starts: Record<ConnectorOwedStep["kind"], () => void> = {
-      "direct-start": () => {
-        if (
-          owed.kind !== "direct-start" ||
-          events.status !== "disconnected" ||
-          isManagedElsewhere(events) ||
-          connectorCatalogueProvider(row.catalogueId) !== owed.provider
-        )
+    if (events === null) return;
+    if (
+      events.status !== "disconnected" ||
+      isManagedElsewhere(events) ||
+      connectorCatalogueProvider(row.catalogueId) !== owed.provider
+    )
+      return;
+    const cloud = cloudSource?.() ?? null;
+    if (
+      cloud === null ||
+      !press.lifetime() ||
+      !signInStillCurrent(cloud, viewerId, auth)
+    )
+      return;
+    void startConfigurationConnectorInstall(
+      cloud,
+      environmentId,
+      owed.provider,
+      row.actionSnapshot,
+    )
+      .then((answer) => {
+        if (!press.lifetime() || !signInStillCurrent(cloud, viewerId, auth))
           return;
-        const cloud = cloudSource?.() ?? null;
-        if (
-          cloud === null ||
-          !press.lifetime() ||
-          !signInStillCurrent(cloud, viewerId, auth)
-        )
-          return;
-        void startConfigurationConnectorInstall(
-          cloud,
-          environmentId,
-          owed.provider,
-          row.actionSnapshot,
-        )
-          .then((answer) => {
-            if (!press.lifetime() || !signInStillCurrent(cloud, viewerId, auth))
-              return;
-            placeWatch(environmentId, {
-              catalogueId: row.catalogueId,
-              part: "events",
-              serverId: null,
-              owed: null,
-              lifetime: press.lifetime,
-            });
-            if (!press.lifetime() || !signInStillCurrent(cloud, viewerId, auth))
-              return;
-            return openLink(answer.url, "auth", null);
-          })
-          .catch(() => {
-            void queries.invalidateQueries({
-              queryKey: connectorServicesScopeKey(environmentId, viewerId),
-            });
-          });
-      },
-      "github-team": () => {
-        const handle = teamHandleFor(environments.data, environmentId);
-        if (
-          row.catalogueId !== "github" ||
-          !isManagedElsewhere(events) ||
-          handle === null ||
-          runner === null
-        ) {
-          return;
-        }
         placeWatch(environmentId, {
           catalogueId: row.catalogueId,
           part: "events",
@@ -262,21 +208,19 @@ export function UnifiedConnectorConnectMount(): null {
           owed: null,
           lifetime: press.lifetime,
         });
-        void openLink(
-          teamGithubDashboardUrl(runner.signInUrl, handle),
-          "account",
-          null,
-        );
-      },
-    };
-    starts[owed.kind]();
+        if (!press.lifetime() || !signInStillCurrent(cloud, viewerId, auth))
+          return;
+        return openLink(answer.url, "auth", null);
+      })
+      .catch(() => {
+        void queries.invalidateQueries({
+          queryKey: connectorServicesScopeKey(environmentId, viewerId),
+        });
+      });
   }
   const runtime = useEffectEvent((): UnifiedConnectorConnectRuntime => ({
     cloud: () => cloudSource?.() ?? null,
     openLink: (url, kind) => openLink(url, kind, null),
-    signInUrl: runner?.signInUrl ?? null,
-    teamHandle: (environmentId) =>
-      teamHandleFor(environments.data, environmentId),
     stillCurrent: (cloud) => signInStillCurrent(cloud, viewerId, auth),
     invalidate: (environmentId) => {
       invalidateConfigurationReads(queries, environmentId, [

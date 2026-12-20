@@ -1,3 +1,12 @@
+import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import {
+  configurationRoleOf,
+  mayChangeConfiguration,
+  personalReadOnlyOnTeamComputer,
+} from "@/components/settings/environment/configuration-source";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useGithubConnect } from "@/hooks/environment/use-github-connect";
 import { useCanEditProposals } from "./trigger-proposal-context";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -151,7 +160,12 @@ function useProposalEnvironmentRead(
   dismissed: boolean,
   catalogueId: string,
   resolver: ProposalEnvironmentResolver | undefined,
-): ProposalEnvironmentRead {
+) {
+  const placed = useTranscriptPlacement(
+    dismissed,
+    catalogueId,
+    resolver === undefined,
+  );
   const subject = environmentSubjectOf(session);
   const taskId = subject.taskId;
   const chatId = subject.chatId;
@@ -179,7 +193,13 @@ function useProposalEnvironmentRead(
       },
     }),
   );
-  return environmentReadOf(enabled, query);
+  const environment =
+    resolver === undefined ? placed : environmentReadOf(enabled, query);
+  return {
+    environment,
+    environmentId:
+      environment.kind === "environment" ? environment.environmentId : null,
+  };
 }
 
 function useTranscriptPlacement(
@@ -334,23 +354,14 @@ export function ConnectorProposalLive(props: {
   const connectingRef = useRef(false);
   const connect =
     props.connect !== undefined ? props.connect : registeredConnect;
-  const livePlacement = props.environmentResolver === undefined;
 
   const environmentSubject = environmentSubjectOf(session);
-  const placed = useTranscriptPlacement(
-    props.dismissed,
-    props.catalogueId,
-    livePlacement,
-  );
-  const injected = useProposalEnvironmentRead(
+  const { environment, environmentId } = useProposalEnvironmentRead(
     session,
     props.dismissed,
     props.catalogueId,
     props.environmentResolver,
   );
-  const environment = livePlacement ? placed : injected;
-  const environmentId =
-    environment.kind === "environment" ? environment.environmentId : null;
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
   const committedRef = useRef<CommittedProposal | null>(null);
@@ -384,7 +395,7 @@ export function ConnectorProposalLive(props: {
     dismissed: props.dismissed,
     environment,
     services,
-    connectReady: connect !== null,
+    connectReady: catalogueId === "github" || connect !== null,
   });
 
   // A host without the method is offered no Dismiss.
@@ -495,6 +506,26 @@ export function ConnectorProposalLive(props: {
       ? dismissedConnector(catalogueId, props.renderRequest)
       : null;
   }
+  if (catalogueId === "github" && environmentId !== null) {
+    return (
+      <GithubProposal
+        key={JSON.stringify([
+          blockId,
+          placementHostId,
+          connectorServices.viewKey,
+          readOnly,
+        ])}
+        readOnly={readOnly}
+        renderRequest={props.renderRequest}
+        services={connectorServices}
+        environmentId={environmentId}
+        view={view}
+        dismissDisabled={dismissDisabled}
+        busy={busy}
+        onDismiss={onDismiss}
+      />
+    );
+  }
   return (
     <ConnectorProposalCard
       readOnly={readOnly}
@@ -508,6 +539,60 @@ export function ConnectorProposalLive(props: {
       onConnect={onConnect}
       onDismiss={onDismiss}
     />
+  );
+}
+
+function GithubProposal(props: {
+  readonly readOnly: boolean;
+  readonly renderRequest: RenderProposalRequest | undefined;
+  readonly services: ConnectorServicesResult;
+  readonly environmentId: string;
+  readonly view: Exclude<ProposalCardView, { kind: "hidden" }>;
+  readonly busy: boolean;
+  readonly dismissDisabled: boolean;
+  readonly onDismiss: () => void;
+}) {
+  const list = useEnvironmentListQuery(true);
+  const descriptor = list.data?.environments.find(
+    (item) => item.environmentId === props.environmentId,
+  );
+  const windowOwnership = useWindowHostOwnership();
+  const canEdit =
+    !props.busy &&
+    list.isSuccess &&
+    descriptor !== undefined &&
+    !personalReadOnlyOnTeamComputer(
+      descriptor.ownerKind === "user" ? "personal" : "team",
+      windowOwnership !== "not-team",
+    ) &&
+    mayChangeConfiguration(configurationRoleOf(descriptor));
+  const github = useGithubConnect(
+    props.services,
+    canEdit,
+    props.environmentId,
+    () => undefined,
+  );
+  const pending = github.busy || github.message !== null;
+  return (
+    <ConnectorProposalCard
+      readOnly={props.readOnly}
+      renderRequest={props.renderRequest}
+      name={props.view.name}
+      connected={props.view.kind === "connected" && !pending}
+      dismissed={false}
+      showConnect={canEdit ? github.row !== undefined || github.busy : false}
+      connectDisabled={!canEdit}
+      connectPending={github.busy}
+      dismissDisabled={props.dismissDisabled || github.busy}
+      onConnect={github.connect}
+      onDismiss={props.onDismiss}
+    >
+      {pending ? (
+        <div className="px-3 pb-2">
+          <GithubFeedback connection={github} />
+        </div>
+      ) : null}
+    </ConnectorProposalCard>
   );
 }
 

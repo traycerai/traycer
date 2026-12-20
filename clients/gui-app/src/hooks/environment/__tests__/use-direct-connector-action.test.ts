@@ -38,32 +38,58 @@ function cloudServing(connectors: unknown, reads: string[]): EnvironmentCloud {
   };
 }
 
-function githubHandoff(part: "tools" | "events"): ConnectorHandoff {
+function linearHandoff(part: "tools" | "events"): ConnectorHandoff {
   return {
-    catalogueId: "github",
+    catalogueId: "linear",
     part,
     serverId: part === "tools" ? TOOLS_SERVER_ID : null,
-    owed: part === "tools" ? { kind: "github-team" } : null,
+    owed:
+      part === "tools" ? { kind: "direct-start", provider: "linear" } : null,
     lifetime: () => true,
   };
 }
 
-/** GitHub's row: its tools server, and its events finished in GitHub. */
-function githubRow(input: {
+const LINEAR_INSTALL_ID = "33333333-3333-4333-8333-333333333333";
+
+/** Linear's row: its tools server, and its events install once connected. */
+function linearRow(input: {
   readonly tools: "connected" | "disconnected";
   readonly events: "connected" | "disconnected";
   readonly toolsServerId: string;
 }): unknown {
+  const eventsConnected = input.events === "connected";
   return {
-    catalogueId: "github",
+    catalogueId: "linear",
     tools: { status: input.tools, serverId: input.toolsServerId },
-    events: { kind: "managed_elsewhere", status: input.events, installs: [] },
+    events: {
+      status: input.events,
+      installs: eventsConnected
+        ? [
+            {
+              id: LINEAR_INSTALL_ID,
+              environmentId: ENVIRONMENT_ID,
+              provider: "linear",
+              vendorAccountId: null,
+              vendorAccountLabel: null,
+              botAddress: null,
+              status: "connected",
+              statusReason: null,
+            },
+          ]
+        : [],
+    },
     actionSnapshot: {
       tools: {
         serverId: input.toolsServerId,
         updatedAt: "2026-12-12T09:00:00.000Z",
       },
-      install: null,
+      install: eventsConnected
+        ? {
+            installKey: LINEAR_INSTALL_ID,
+            ownershipGeneration: "44444444-4444-4444-8444-444444444444",
+            credentialRevision: 1,
+          }
+        : null,
     },
   };
 }
@@ -73,7 +99,7 @@ describe("readHandoffReturn", () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
-        githubRow({
+        linearRow({
           tools: "connected",
           events: "disconnected",
           toolsServerId: TOOLS_SERVER_ID,
@@ -85,7 +111,7 @@ describe("readHandoffReturn", () => {
     const answer = await readHandoffReturn(
       cloud,
       ENVIRONMENT_ID,
-      githubHandoff("tools"),
+      linearHandoff("tools"),
       () => true,
     );
 
@@ -94,7 +120,7 @@ describe("readHandoffReturn", () => {
     expect(answer).toMatchObject({
       kind: "connected",
       row: {
-        catalogueId: "github",
+        catalogueId: "linear",
         tools: { serverId: TOOLS_SERVER_ID },
         actionSnapshot: { tools: { updatedAt: "2026-12-12T09:00:00.000Z" } },
       },
@@ -106,7 +132,7 @@ describe("readHandoffReturn", () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
-        githubRow({
+        linearRow({
           tools: "connected",
           events: "disconnected",
           toolsServerId: "22222222-2222-4222-8222-222222222222",
@@ -121,7 +147,7 @@ describe("readHandoffReturn", () => {
       readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
-        githubHandoff("tools"),
+        linearHandoff("tools"),
         () => true,
       ),
     ).resolves.toEqual({ kind: "moved" });
@@ -131,7 +157,7 @@ describe("readHandoffReturn", () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
-        githubRow({
+        linearRow({
           tools: "disconnected",
           events: "disconnected",
           toolsServerId: TOOLS_SERVER_ID,
@@ -144,7 +170,7 @@ describe("readHandoffReturn", () => {
       readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
-        githubHandoff("tools"),
+        linearHandoff("tools"),
         () => true,
       ),
     ).resolves.toEqual({ kind: "pending" });
@@ -154,7 +180,7 @@ describe("readHandoffReturn", () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
-        githubRow({
+        linearRow({
           tools: "connected",
           events: "disconnected",
           toolsServerId: TOOLS_SERVER_ID,
@@ -167,7 +193,7 @@ describe("readHandoffReturn", () => {
       readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
-        githubHandoff("events"),
+        linearHandoff("events"),
         () => true,
       ),
     ).resolves.toEqual({ kind: "pending" });
@@ -177,7 +203,7 @@ describe("readHandoffReturn", () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
-        githubRow({
+        linearRow({
           tools: "disconnected",
           events: "connected",
           toolsServerId: TOOLS_SERVER_ID,
@@ -189,7 +215,7 @@ describe("readHandoffReturn", () => {
     const answer = await readHandoffReturn(
       cloud,
       ENVIRONMENT_ID,
-      githubHandoff("events"),
+      linearHandoff("events"),
       () => true,
     );
 
@@ -207,7 +233,7 @@ describe("readHandoffReturn", () => {
       readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
-        githubHandoff("tools"),
+        linearHandoff("tools"),
         () => false,
       ),
     ).resolves.toEqual({ kind: "pending" });

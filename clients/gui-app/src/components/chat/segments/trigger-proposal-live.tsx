@@ -1,4 +1,8 @@
-import { use, useState } from "react";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
+import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { githubChoiceMatches } from "@/hooks/environment/use-github-connect";
+import { use, useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
@@ -52,6 +56,7 @@ import {
   TriggerProposalContext,
   useCanEditProposals,
   type TriggerProposalSession,
+  type ProposalConfirmation,
 } from "./trigger-proposal-context";
 
 interface CardProps {
@@ -121,7 +126,7 @@ function useConnection({ session, proposal, viewer, blockId }: EditableProps) {
 
 function useProposalRead(
   props: EditableProps,
-  confirmed: readonly string[] | null,
+  confirmed: ProposalConfirmation | null,
   duplicateId: string | null,
 ) {
   const {
@@ -173,10 +178,41 @@ function useProposalRead(
   };
 }
 
+class ConnectionChanged extends Error {
+  constructor(readonly confirmation: ProposalConfirmation) {
+    super("Connection changed");
+  }
+}
+
+async function checkGithub(
+  confirmed: ProposalConfirmation | null,
+  cloud: EnvironmentCloud | null | undefined,
+  installKey: string,
+) {
+  if (confirmed?.github) {
+    if (!cloud?.onOriginSignIn() || confirmed.github.installKey !== installKey)
+      throw new ConnectionChanged(confirmed);
+    const listed = await listConfigurationConnectors(
+      cloud,
+      confirmed.environmentId,
+    ).catch(() => {
+      throw new BotConnectorSettingsError({ kind: "unavailable" });
+    });
+    const row = listed.connectors.find((item) => item.catalogueId === "github");
+    if (
+      !cloud.onOriginSignIn() ||
+      !row ||
+      !("github" in row) ||
+      !githubChoiceMatches(row, confirmed.github)
+    )
+      throw new ConnectionChanged(confirmed);
+  }
+}
+
 function useProposalWrites(
   props: EditableProps,
   client: HostClient<HostRpcRegistry> | null,
-  confirmed: readonly string[] | null,
+  confirmed: ProposalConfirmation | null,
 ) {
   const { session, proposal, blockId, viewer } = props;
   const { bot, hostId } = session;
@@ -203,14 +239,29 @@ function useProposalWrites(
   );
   const refresh = () =>
     refreshBotConnectorReads(queries, botConnectorReadsOf(viewer, bot));
+  const environmentCloud = useEnvironmentCloud();
+  // A placement change or a later Settings visit retires an in-flight Allow.
+  const confirmationLife = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      confirmationLife.current += 1;
+    },
+    [confirmed],
+  );
   const allow = usePressCapturedMutation(
-    (installKey: string) => ({ installKey, confirmed }),
+    (installKey: string) => ({
+      installKey,
+      confirmed,
+      life: confirmationLife.current,
+      cloud: confirmed?.github ? environmentCloud?.() : null,
+    }),
     {
       mutationKey,
       retry: false,
       mutationFn: async (_variables, pressed) => {
         const { installKey, confirmed } = pressed;
-        if (!mayWrite()) return null;
+        if (!mayWrite() || confirmationLife.current !== pressed.life)
+          return null;
         const [freshList, fresh] = await Promise.all([
           sendBotConnectorRead(viewer, { op: "bindings.list", bot: reference }),
           sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
@@ -227,14 +278,21 @@ function useProposalWrites(
           confirmed,
           duplicateId: null,
         });
+        await checkGithub(confirmed, pressed.cloud, installKey);
         const origin = liveSignIn(viewer.client, viewer.signIn);
         if (
           origin === null ||
-          !mayWrite() ||
-          current.action !== "allow" ||
-          !current.accounts.some((row) => row.installKey === installKey)
+          confirmationLife.current !== pressed.life ||
+          !mayWrite()
         )
           return null;
+        if (
+          current.action !== "allow" ||
+          !current.accounts.some((row) => row.installKey === installKey)
+        ) {
+          if (confirmed?.github) throw new ConnectionChanged(confirmed);
+          return null;
+        }
         const { catalogueId, scopeKey, eventKind, filters, installSnapshot } =
           proposal;
         return sendBotConnectorCall(
@@ -299,6 +357,14 @@ function proposalStatus(
   return status;
 }
 
+function proposalVerdict(view: ProposalView) {
+  return view.action === "manage" ||
+    view.status === "Removed" ||
+    view.status === "Disconnected"
+    ? view.status
+    : null;
+}
+
 function dismissible(view: ProposalView) {
   return (
     view.action === "allow" ||
@@ -332,9 +398,12 @@ function EditableCard(props: EditableProps) {
     canDismiss,
     inFlight,
   } = useProposalWrites(props, client, confirmed);
+  const changed =
+    allow.error instanceof ConnectionChanged &&
+    allow.error.confirmation === confirmed;
   const { view, loading, label, disconnected } = useProposalRead(
     props,
-    confirmed,
+    changed ? { ...confirmed, installKey: null, github: null } : confirmed,
     duplicate,
   );
   const [selection, select] = useState("");
@@ -379,7 +448,7 @@ function EditableCard(props: EditableProps) {
   const status = proposalStatus(view, {
     loading,
     dismissFailed,
-    allowFailed: allow.isError,
+    allowFailed: allow.isError && !(allow.error instanceof ConnectionChanged),
     scopeGone,
   });
   const retry =
@@ -392,13 +461,7 @@ function EditableCard(props: EditableProps) {
       eventLabel={label}
       disconnected={disconnected}
       status={status}
-      verdict={
-        view.action === "manage" ||
-        view.status === "Removed" ||
-        view.status === "Disconnected"
-          ? view.status
-          : null
-      }
+      verdict={proposalVerdict(view)}
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}

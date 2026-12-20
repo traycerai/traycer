@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
 const COPY = {
@@ -13,10 +15,12 @@ interface ConnectorProposalCardProps {
   readonly readOnly?: boolean;
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly name: string;
+  readonly children?: ReactNode;
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
   readonly connectDisabled: boolean;
+  readonly connectPending?: boolean;
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
   readonly onDismiss: () => void;
@@ -33,12 +37,15 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
       subject: props.name,
       verdict: props.connected ? "Connected" : null,
       body: (
-        <span
-          data-testid="connector-proposal"
-          className="wrap-anywhere font-medium"
-        >
-          {props.name}
-        </span>
+        <>
+          <span
+            data-testid="connector-proposal"
+            className="wrap-anywhere font-medium"
+          >
+            {props.name}
+          </span>
+          {props.children}
+        </>
       ),
       footer: actions,
     });
@@ -64,6 +71,7 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
           actions
         )}
       </div>
+      {props.children}
     </div>
   );
 }
@@ -78,12 +86,10 @@ function ConnectorActions(props: ConnectorProposalCardProps) {
           variant={focused ? "default" : "outline"}
           className={focused ? REQUEST_PRIMARY_TARGET : undefined}
           size="sm"
-          disabled={props.connectDisabled}
-          onClick={() => {
-            if (props.connectDisabled) return;
-            props.onConnect();
-          }}
+          disabled={props.connectDisabled || props.connectPending}
+          onClick={props.onConnect}
         >
+          {props.connectPending ? <MutedAgentSpinner /> : null}
           {COPY.connect}
         </Button>
       ) : null}

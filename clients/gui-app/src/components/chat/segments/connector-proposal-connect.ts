@@ -43,7 +43,7 @@ function readRegistered(): UnifiedConnectorConnect | null {
 }
 
 /**
- * Registers the Connect the service row already runs. The returned
+ * Registers generic service actions. GitHub owns its press on the card. The returned
  * function removes that registration when it is still the current one.
  * Until a function is registered, the proposal card leaves Connect disabled
  * and sends nothing.

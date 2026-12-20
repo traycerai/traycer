@@ -34,14 +34,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-/**
- * What a service still owes once the part a hand-off wrote reads connected.
- * A further direct provider is a variant beside this one, and every consumer
- * is exhaustive over the union, so adding it is a type-checked change.
- */
-export type ConnectorOwedStep =
-  | { readonly kind: "github-team" }
-  | { readonly kind: "direct-start"; readonly provider: DirectStartProvider };
+export type ConnectorOwedStep = {
+  readonly kind: "direct-start";
+  readonly provider: DirectStartProvider;
+};
 
 /**
  * One browser hand-off: which part of the service was written, the tools
@@ -78,7 +74,7 @@ export type DirectConnectorAction = DirectConnectorScope & {
     | { readonly kind: "start"; readonly provider: DirectStartProvider }
     | {
         readonly kind: "disconnect";
-        readonly catalogueId: DirectDisconnectCatalogue;
+        readonly catalogueId: Exclude<DirectDisconnectCatalogue, "github">;
       }
   );
 

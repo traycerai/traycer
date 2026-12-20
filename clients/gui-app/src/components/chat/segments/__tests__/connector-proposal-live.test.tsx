@@ -10,7 +10,10 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import type {
+  EnvironmentConnectorsResponse,
+  GithubConnectorAccount,
+} from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
@@ -57,6 +60,17 @@ import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
+  GITHUB_SELECTION_VERSION,
+  GITHUB_AUTHORIZE_URL,
+  githubStartPath,
+  githubStartAnswer,
+  committedInstall,
+  withHeldConnectorNotifications,
+  githubAccount,
+  githubRow,
+  releasedGithubRow,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
+import {
   authnHostRowFixture,
   createOwnEnvironmentAuthRuntime,
   installOwnEnvironmentTransport,
@@ -79,6 +93,14 @@ import {
 /** The mounted runtime opens its hand-off through `useOpenLink`. */
 const openedLinks = vi.hoisted(() => ({
   open: vi.fn(() => Promise.resolve()),
+}));
+
+// The spinner has no accessible name; a marker lets the cases see which control shows it.
+vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/ui/agent-spinning-dots")
+  >()),
+  MutedAgentSpinner: () => <span data-testid="pending-spinner" />,
 }));
 
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
@@ -141,7 +163,9 @@ beforeEach(async () => {
   };
   transport = installOwnEnvironmentTransport(
     (request) => servicesAnswer(request),
-    { environments: [] },
+    {
+      environments: [],
+    },
   );
   runtime = createOwnEnvironmentAuthRuntime();
   await signInOwnEnvironment(runtime);
@@ -893,7 +917,7 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("hides the card when the list omits the catalogue id", async () => {
-    serveListed("github", "connected");
+    serveListed("sentry", "connected");
     renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect: vi.fn(),
@@ -1250,51 +1274,79 @@ describe("ConnectorProposalLive", () => {
     };
   }
 
-  /**
-   * The mounted runtime over GitHub's row, whose events are finished in GitHub:
-   * a tools write there leaves the team step owed, and the whole service is
-   * never connected on the return that answers it.
-   */
-  function mountGithubToolsPress(input: {
-    readonly tools: () => "connected" | "disconnected";
-    readonly toolsServerId: () => string;
-  }): {
-    readonly botRefreshes: () => number;
-    readonly focusWindow: () => void;
-  } {
-    const connectPath = `/api/v3/environments/${ENVIRONMENT_ID}/mcp-servers/${SERVER_ID}/connect`;
+  interface GithubWorld {
+    /** The accounts the combined read answers now. */
+    accounts: GithubConnectorAccount[];
+    /** What the start answers; its body carries the press the card made. */
+    start: (pressId: string) => Response | Promise<Response>;
+    /** What a status or cancel read of that press answers. */
+    press: (pressId: string, operation: string) => Response;
+  }
+
+  function jsonBody(request: OwnEnvironmentTransportRequest): unknown {
+    if (typeof request.body !== "string") throw new Error("Expected JSON");
+    return JSON.parse(request.body);
+  }
+  function pressIdOf(request: OwnEnvironmentTransportRequest): string {
+    const body = jsonBody(request);
+    if (typeof body !== "object" || body === null || !("pressId" in body)) {
+      throw new Error("The start carried no press.");
+    }
+    return String(body.pressId);
+  }
+
+  function githubPosts(suffix: string): OwnEnvironmentTransportRequest[] {
+    return (transport?.requests ?? []).filter(
+      (request) =>
+        request.method === "POST" && request.url.pathname.endsWith(suffix),
+    );
+  }
+
+  function startedAnswer(pressId: string): Response {
+    return jsonResponse(200, githubStartAnswer(pressId));
+  }
+
+  function install(
+    pressId: string,
+    kind: "pending" | "denied" | "cancelled" | "expired",
+  ): Response {
+    return jsonResponse(200, { pressId, purpose: "install", result: { kind } });
+  }
+
+  function committed(
+    pressId: string,
+    account: GithubConnectorAccount,
+  ): Response {
+    return jsonResponse(200, committedInstall(pressId, account));
+  }
+
+  /** The signed-in card over a native GitHub row whose accounts the test moves. */
+  function mountGithubProposal(
+    world: GithubWorld,
+    role: "editor" | "viewer",
+  ): { readonly focusWindow: () => void } {
+    const directory: EnvironmentListResponseV11 = {
+      environments: githubTeam.environments.map((environment) => ({
+        ...environment,
+        effectiveRole: role,
+      })),
+    };
     transport?.restore();
     transport = installOwnEnvironmentTransport(
       (request) => {
         const services = servicesAnswer(request);
         if (services !== undefined) return services;
-        if (request.method === "POST" && request.url.pathname === connectPath) {
-          return jsonResponse(200, {
-            server: {
-              id: SERVER_ID,
-              name: "GitHub",
-              transport: "http",
-              url: "https://api.githubcopilot.com/mcp/",
-              command: null,
-              args: [],
-              env: [],
-              toolToggles: {},
-              status: "CONNECTING",
-              authType: "OAUTH",
-              credentials: {
-                pat: { present: false, secretId: null },
-                customHeaders: { present: false, secretId: null },
-                oauth: { present: false },
-              },
-            },
-            authorizationUrl: "https://github.example.test/oauth/authorize",
-          });
+        if (request.method === "POST") {
+          const path = request.url.pathname;
+          if (path === githubStartPath(ENVIRONMENT_ID)) {
+            return world.start(pressIdOf(request));
+          }
+          const press = /\/presses\/([^/]+)\/(status|cancel)$/u.exec(path);
+          if (press !== null) return world.press(press[1], press[2]);
         }
         if (request.url.pathname === "/api/environments") {
-          return jsonResponse(200, { environments: githubTeam.environments });
+          return jsonResponse(200, { environments: directory.environments });
         }
-        // The directory's rows are joined with each row's facts; a row whose
-        // facts went unread lists degraded, and names no team handle.
         if (
           request.method === "GET" &&
           request.url.pathname.endsWith("/hosts")
@@ -1305,58 +1357,23 @@ describe("ConnectorProposalLive", () => {
           request.method === "GET" &&
           request.url.pathname.endsWith("/members")
         ) {
-          return jsonResponse(200, { viewer: { effectiveRole: "admin" } });
+          return jsonResponse(200, { viewer: { effectiveRole: role } });
         }
         return undefined;
       },
-      { environments: githubTeam.environments },
+      { environments: directory.environments },
     );
     servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          {
-            catalogueId: "github",
-            tools: {
-              status: input.tools(),
-              serverId: input.toolsServerId(),
-            },
-            events: {
-              kind: "managed_elsewhere",
-              status: "disconnected",
-              installs: [],
-            },
-            // A row's snapshot names the server its tools part selects: the
-            // reader rejects a row where the two disagree, so a moved
-            // selection moves the snapshot with it.
-            actionSnapshot: {
-              tools: {
-                serverId: input.toolsServerId(),
-                updatedAt: UPDATED_AT,
-              },
-              install: null,
-            },
-          },
-        ],
-      });
-    // The team page is named by the team's slug from the person's account.
-    useAuthStore.setState({
-      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
-    });
-    const live = renderLive({
+      jsonResponse(200, { connectors: [githubRow(world.accounts, false)] });
+    renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect: undefined,
       dismiss: vi.fn(),
       mountRuntime: true,
       catalogueId: "github",
     });
-    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
     openedLinks.open.mockClear();
     return {
-      botRefreshes: () =>
-        invalidate.mock.calls.filter((call) => {
-          const key = call[0]?.queryKey;
-          return Array.isArray(key) && key[0] === "bot-connector-settings";
-        }).length,
       focusWindow: () => {
         act(() => {
           window.dispatchEvent(new Event("focus"));
@@ -1365,119 +1382,328 @@ describe("ConnectorProposalLive", () => {
     };
   }
 
-  /** One Connect press on the mounted card, through to the page it opens. */
-  async function pressGithubConnect(opened: number): Promise<void> {
+  const NOT_CONNECTED = githubAccount(1, {
+    status: "disconnected",
+    statusReason: null,
+  });
+
+  it("offers no GitHub action on the released row shape", async () => {
+    transport?.restore();
+    transport = installOwnEnvironmentTransport(
+      (request) => servicesAnswer(request),
+      {
+        environments: githubTeam.environments,
+      },
+    );
+    servicesRoute = () =>
+      jsonResponse(200, { connectors: [releasedGithubRow()] });
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: undefined,
+      dismiss: vi.fn(),
+      mountRuntime: true,
+      catalogueId: "github",
+    });
+
+    expect(await screen.findByText("GitHub")).toBeTruthy();
+    await waitFor(() => expect(servicesCalls.length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(githubPosts("/start")).toEqual([]);
+  });
+
+  it("starts one press for two quick presses and waits for GitHub", async () => {
+    const release = deferred<void>();
+    mountGithubProposal(
+      {
+        accounts: [NOT_CONNECTED],
+        start: async (pressId) => {
+          await release.promise;
+          return startedAnswer(pressId);
+        },
+        press: (pressId) => install(pressId, "pending"),
+      },
+      "editor",
+    );
+
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await withHeldConnectorNotifications(async () => {
+      fireEvent.click(connect);
+      await waitFor(() => expect(githubPosts("/start")).toHaveLength(1));
+      fireEvent.click(connect);
+      release.resolve(undefined);
+      await waitFor(() => expect(queryClient?.isMutating()).toBe(0));
+    });
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+
+    expect(openedLinks.open).toHaveBeenCalledWith(
+      GITHUB_AUTHORIZE_URL,
+      "github-connect",
+      null,
+    );
+    const starts = githubPosts("/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].headers.get("x-traycer-host-capabilities")).toContain(
+      "github-connect",
+    );
+    expect(pressIdOf(starts[0])).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(jsonBody(starts[0])).toEqual({
+      origin: "app",
+      selectionVersion: GITHUB_SELECTION_VERSION,
+      pressId: pressIdOf(starts[0]),
+      actionSnapshot: { tools: null, install: null },
+    });
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    // Connect stays on the card, held by native `disabled`; focus moves to the
+    // waiting Refresh, and Refresh and Cancel stay usable.
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    // Only the pressed Connect shows the spinner.
+    expect(
+      screen
+        .getAllByRole("button")
+        .filter(
+          (button) =>
+            button.querySelector('[data-testid="pending-spinner"]') !== null,
+        ),
+    ).toEqual([screen.getByRole("button", { name: "Connect" })]);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    expect(refresh).toHaveProperty("disabled", false);
+    await waitFor(() => expect(document.activeElement).toBe(refresh));
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
+  it("keeps waiting when another editor's account connects but this press has no result", async () => {
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId) => install(pressId, "pending"),
+    };
+    const page = mountGithubProposal(world, "editor");
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(opened));
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      "https://github.example.test/oauth/authorize",
-      "auth",
-      null,
-    );
-  }
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
 
-  it("starts the GitHub step the service still owes on the return that connected its tools", async () => {
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => SERVER_ID,
-    });
+    // Someone else connects an account: the aggregate reads connected.
+    world.accounts = [githubAccount(2, { status: "connected" })];
+    page.focusWindow();
+    await waitFor(() => expect(githubPosts("/status")).toHaveLength(1));
+    await waitFor(() => expect(queryClient?.isMutating()).toBe(0));
 
-    await pressGithubConnect(1);
-
-    // Still disconnected: the watch holds, and the owed step does not start.
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-
-    toolsConnected = true;
-    press.focusWindow();
-
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(2));
-    // The team's own GitHub page, where the install is finished.
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      expect.stringContaining("/team/acme/environment/github"),
-      "account",
-      null,
-    );
-    expect(press.botRefreshes()).toBe(1);
+    expect(screen.getByText("Waiting for GitHub")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(githubPosts("/start")).toHaveLength(1);
   });
 
-  it("starts nothing on a later return once a return read the selection moved to another server", async () => {
-    const OTHER_SERVER_ID = "22222222-2222-4222-8222-222222222222";
-    let selected = SERVER_ID;
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => selected,
-    });
+  it("reports a change when the committed account is missing from the fresh read", async () => {
+    const account = githubAccount(1, { status: "connected", revision: 4 });
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId) => committed(pressId, account),
+    };
+    const page = mountGithubProposal(world, "editor");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
 
-    await pressGithubConnect(1);
-
-    // The row now selects another server, connected: whatever connected it,
-    // this press did not, so its hand-off is finished.
-    selected = OTHER_SERVER_ID;
-    toolsConnected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-
-    // The selection moves back, still connected, which is what this press's
-    // own write finishing would have read. The watch retired on the move, so
-    // this focus reads nothing, the owed page stays shut, and no bot read is
-    // refreshed.
-    selected = SERVER_ID;
-    const readsMoved = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(servicesCalls.length).toBe(readsMoved);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-    expect(press.botRefreshes()).toBe(0);
+    // The result names revision 4, and the fresh read still shows the old row.
+    page.focusWindow();
+    expect(
+      await screen.findByText("The GitHub connection changed. Try again."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
   });
 
-  it("opens the owed team page once when two presses on one card wait for the same return", async () => {
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => SERVER_ID,
+  it("shows Connected when the fresh read holds the committed tuple", async () => {
+    const account = githubAccount(1, { status: "connected", revision: 4 });
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId) => {
+        world.accounts = [account];
+        return committed(pressId, account);
+      },
+    };
+    const page = mountGithubProposal(world, "editor");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+
+    page.focusWindow();
+
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+  });
+
+  it("accepts a fresh account whose revision moved past the committed one", async () => {
+    const committedAccount = githubAccount(1, {
+      status: "connected",
+      revision: 4,
     });
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId) => {
+        world.accounts = [{ ...committedAccount, revision: 5 }];
+        return committed(pressId, committedAccount);
+      },
+    };
+    const page = mountGithubProposal(world, "editor");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
 
-    // Two attempts, one card: the proposal they were pressed on is the same,
-    // so neither press's lifetime ends the other's watch.
-    await pressGithubConnect(1);
-    await pressGithubConnect(2);
+    page.focusWindow();
 
-    toolsConnected = true;
-    press.focusWindow();
+    expect(await screen.findByText("Connected")).toBeTruthy();
+  });
 
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(3));
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      expect.stringContaining("/team/acme/environment/github"),
-      "account",
-      null,
+  it.each([
+    {
+      field: "ownershipGeneration",
+      change: { ownershipGeneration: "22222222-0000-4000-8000-0000000000aa" },
+    },
+    { field: "installKey", change: { installKey: `github:${"9".repeat(64)}` } },
+    {
+      field: "linkId",
+      change: { linkId: "11111111-0000-4000-8000-0000000000aa" },
+    },
+  ])(
+    "does not accept a fresh account with another $field",
+    async ({ change }) => {
+      const committedAccount = githubAccount(1, {
+        status: "connected",
+        revision: 4,
+      });
+      const world: GithubWorld = {
+        accounts: [NOT_CONNECTED],
+        start: (pressId) => startedAnswer(pressId),
+        press: (pressId) => {
+          world.accounts = [{ ...committedAccount, ...change }];
+          return committed(pressId, committedAccount);
+        },
+      };
+      const page = mountGithubProposal(world, "editor");
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+      await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+
+      page.focusWindow();
+
+      expect(
+        await screen.findByText("The GitHub connection changed. Try again."),
+      ).toBeTruthy();
+    },
+  );
+
+  it("shows no line when the person cancels in the app", async () => {
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId) => install(pressId, "cancelled"),
+    };
+    mountGithubProposal(world, "editor");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    expect(githubPosts("/cancel")).toHaveLength(1);
+    expect(
+      screen.queryByText("Cancelled on GitHub. Nothing changed."),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it.each([
+    ["denied", "GitHub denied access."],
+    ["expired", "This request expired. Connect again."],
+    ["cancelled", "Cancelled on GitHub. Nothing changed."],
+  ] as const)(
+    "says %s once and leaves the account list alone",
+    async (kind, line) => {
+      const world: GithubWorld = {
+        accounts: [NOT_CONNECTED],
+        start: (pressId) => startedAnswer(pressId),
+        press: (pressId) => install(pressId, kind),
+      };
+      const page = mountGithubProposal(world, "editor");
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+      await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+
+      page.focusWindow();
+
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+      expect(githubPosts("/start")).toHaveLength(1);
+    },
+  );
+
+  it("cancels the press with its purpose and reads a late commit as the result", async () => {
+    const account = githubAccount(1, { status: "connected", revision: 2 });
+    const world: GithubWorld = {
+      accounts: [NOT_CONNECTED],
+      start: (pressId) => startedAnswer(pressId),
+      press: (pressId, operation) => {
+        if (operation !== "cancel") return install(pressId, "pending");
+        world.accounts = [account];
+        return committed(pressId, account);
+      },
+    };
+    mountGithubProposal(world, "editor");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    const cancels = githubPosts("/cancel");
+    expect(cancels).toHaveLength(1);
+    expect(jsonBody(cancels[0])).toEqual({
+      purpose: "install",
+    });
+  });
+
+  it("shows the update line for a start refused with 409 connector_app_update_required", async () => {
+    mountGithubProposal(
+      {
+        accounts: [NOT_CONNECTED],
+        start: () =>
+          jsonResponse(409, { code: "connector_app_update_required" }),
+        press: (pressId) => install(pressId, "pending"),
+      },
+      "editor",
     );
 
-    // The later attempt superseded the earlier watch, so the return that
-    // connected the tools opened the owed page once and refreshed bot reads
-    // once.
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(openedLinks.open).toHaveBeenCalledTimes(3);
-    expect(press.botRefreshes()).toBe(1);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+
+    expect(
+      await screen.findByText("Update Traycer to connect GitHub."),
+    ).toBeTruthy();
+    expect(openedLinks.open).not.toHaveBeenCalled();
+  });
+
+  it("offers a viewer no Connect", async () => {
+    mountGithubProposal(
+      {
+        accounts: [NOT_CONNECTED],
+        start: (pressId) => startedAnswer(pressId),
+        press: (pressId) => install(pressId, "pending"),
+      },
+      "viewer",
+    );
+
+    expect(await screen.findByText("GitHub")).toBeTruthy();
+    await waitFor(() => expect(servicesCalls.length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(githubPosts("/start")).toEqual([]);
   });
 
   it("refreshes bot reads on the mounted watcher's return that reads Slack connected", async () => {

@@ -6,6 +6,7 @@
 // repository. Non-strict, so a field a newer authn adds still parses.
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentConfigurationItemPutRequest } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ITEM_OS_VALUES } from "./authn-environment-schemas";
 import {
@@ -16,6 +17,7 @@ import {
   errorBodyCode,
   isSuccess,
   parseSettings,
+  readSettings,
   sendSettings,
   settingsRefusal,
   type EnvironmentAnswer,
@@ -314,10 +316,10 @@ export async function listMcpServerNames(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<readonly McpServerName[]> {
-  const answer = await sendSettings(
+  const answer = await readSettings(
     cloud,
-    "GET",
     `${environmentPath(environmentId)}/mcp-servers`,
+    [GITHUB_CONNECT_CAPABILITY],
     null,
   );
   throwIfNotReadable(answer);
