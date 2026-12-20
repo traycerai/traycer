@@ -1,8 +1,3 @@
-/**
- * A click on a provider's rail tab while its Terminal login is signed out: one
- * signed-in managed profile commits, multiple profiles prompt for a choice
- * in an existing chat, and no signed-in profile dims the tab.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Fragment, type Key, type ReactNode } from "react";
@@ -337,7 +332,7 @@ function installCatalog(): void {
     },
     {
       option: harnessOption("claude", "Claude", "unauthenticated"),
-      models: [model("claude", "claude-main")],
+      models: [model("claude", "claude-main"), model("claude", "claude-alt")],
     },
   ];
   mocks.harnesses = entries.map((entry) => entry.option);
@@ -427,7 +422,7 @@ function renderPicker(surface: "composer" | "routing"): RenderedPicker {
           disabled={false}
           registerActivation={false}
           createProfileHostId={null}
-          runTargetHostId={null}
+          runTargetHostId={HOST_ID}
           profileAdmission={null}
           terminalLoginSurface={null}
           embedding={
@@ -440,7 +435,7 @@ function renderPicker(surface: "composer" | "routing"): RenderedPicker {
                   closeRef: null,
                   followSelectionRef: null,
                   onOpenChange: null,
-                  footer: <button type="button">Confirm route</button>,
+                  footer: null,
                 }
               : null
           }
@@ -487,7 +482,7 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
   });
 
   it.each(["composer", "routing"] as const)(
-    "%s asks which account to use before showing its models",
+    "%s restores the target computer’s last profile and accepts the first model click",
     async (surface) => {
       const provider = claudeWithSignedOutTerminal([
         { profileId: "work-uuid", signedIn: true },
@@ -502,43 +497,57 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
           localSignIn: { status: "signed-out", needsSignIn: false },
         },
       ];
-      const { store, selections } = renderPicker(surface);
+      const memory = useComposerHarnessMemoryStore.getState();
+      memory.recordProfileSelection(HOST_ID, "claude", "side-uuid");
+      memory.recordProfileSelection("other-host", "claude", "work-uuid");
+      const { store } = renderPicker(surface);
       await openPicker();
       fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
-      const menu = screen.getByRole("menu");
-      expect(screen.queryByRole("option")).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Confirm route" }),
-      ).toBeNull();
-      expect(
-        screen
-          .getByRole("menuitem", { name: /^work-uuid/ })
-          .getAttribute("aria-current"),
-      ).toBeNull();
-      expect(selections).toEqual([]);
-
-      fireEvent.keyDown(menu, { key: "Escape" });
       expect(screen.queryByRole("menu")).toBeNull();
-      expect(store.getState().selection.harnessId).toBe("codex");
-      fireEvent.keyDown(
-        screen.getByRole("button", { name: /Choose an account/ }),
-        { key: "Enter" },
-      );
-      fireEvent.click(screen.getByRole("menuitem", { name: /^side-uuid/ }));
-      fireEvent.click(screen.getByRole("option", { name: /claude-main/ }));
       expect(
-        screen.queryAllByRole("button", { name: "Confirm route" }),
-      ).toHaveLength(surface === "routing" ? 1 : 0);
+        screen.getByRole("button", { name: /Claude profile: side-uuid/ }),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("option", { name: /claude-alt/ }));
       expect(store.getState().selection).toEqual({
         harnessId: "claude",
-        modelSlug: "claude-main",
+        modelSlug: "claude-alt",
         profileId: "side-uuid",
       });
+      expect(
+        useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+      ).toEqual({});
     },
   );
 
-  it("a model row after a browse-only click leaves a new composer's account to the default", async () => {
+  it("routing falls back to the first active profile without replacing the saved one", async () => {
+    mocks.providers = [
+      claudeWithSignedOutTerminal([
+        { profileId: "old", signedIn: false },
+        { profileId: "work", signedIn: true },
+        { profileId: "side", signedIn: true },
+      ]),
+    ];
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection(HOST_ID, "claude", "old");
+    const { store } = renderPicker("routing");
+    await openPicker();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+    fireEvent.click(screen.getByRole("option", { name: /claude-alt/ }));
+    expect(store.getState().selection).toEqual({
+      harnessId: "claude",
+      profileId: "work",
+      modelSlug: "claude-alt",
+    });
+    expect(
+      useComposerHarnessMemoryStore
+        .getState()
+        .resolveLastProfile(HOST_ID, "claude"),
+    ).toBe("old");
+  });
+
+  it("switching models leaves a new composer's account to the default", async () => {
     mocks.providers = [
       claudeWithSignedOutTerminal([
         { profileId: "work-uuid", signedIn: true },

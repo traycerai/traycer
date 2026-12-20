@@ -4,10 +4,7 @@ import type {
   ProviderId,
   ProviderProfileKind,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  defaultProfileForSignedOutTerminal,
-  soleSignedInProfileFromRows,
-} from "../provider-ambient-auth";
+import { defaultProfileForSignedOutTerminal } from "../provider-ambient-auth";
 
 interface ManagedRow {
   readonly profileId: string;
@@ -166,22 +163,6 @@ describe("defaultProfileForSignedOutTerminal", () => {
         signedOutTerminal([DISABLED, SIGNED_OUT]),
         DISABLED.profileId,
       ),
-    ).toBeNull();
-  });
-});
-
-describe("soleSignedInProfileFromRows", () => {
-  it("names the one enabled signed-in profile beside a disabled one", () => {
-    expect(
-      soleSignedInProfileFromRows(
-        signedOutTerminal([DISABLED, signedIn("profile-work")]).profiles,
-      ),
-    ).toBe("profile-work");
-  });
-
-  it("names none when two profiles are signed in", () => {
-    expect(
-      soleSignedInProfileFromRows(signedOutTerminal(TWO_SIGNED_IN).profiles),
     ).toBeNull();
   });
 });

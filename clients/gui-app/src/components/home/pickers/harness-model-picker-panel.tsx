@@ -92,8 +92,7 @@ export interface HarnessModelPickerPanelBodyProps {
     readonly RemovedProviderProfile[]
   >;
   readonly resolvedActiveProviderId: ProviderId;
-  /** Undefined awaits an account choice. Null is a chosen local sign-in. */
-  readonly activeProfileId: string | null | undefined;
+  readonly activeProfileId: string | null;
   readonly localPinLabel?: string | null;
   readonly runTargetComputerName?: string | null;
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
@@ -206,11 +205,9 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
     onQueryChange,
     onKeyDown,
     closeFocusesComposer,
-    footer: embeddingFooter,
+    footer,
     ...body
   } = props;
-  // A routing confirmation would still act on the previous provider.
-  const footer = body.activeProfileId === undefined ? null : embeddingFooter;
 
   return (
     <PickerPopoverContent
@@ -369,27 +366,35 @@ export function HarnessModelPickerPanelBody(
     },
     [],
   );
+  const activeRemovedProfiles = removedProfilesForHarness(
+    removedProfilesByHarnessId,
+    resolvedActiveProviderId,
+  );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
-  const { showsProfileDropdown, browsedProfileRow } = panelProfileState(props);
+  const showsProfileDropdown =
+    localPinLabel !== null ||
+    profileDropdownShown(
+      guiHarnessIdToProviderId(resolvedActiveProviderId),
+      profilesByHarnessId.get(resolvedActiveProviderId),
+      activeRemovedProfiles,
+      activeProfileId,
+    );
+  const browsedProfileRow = resolvedProfileRow(
+    activeProviderProfiles,
+    activeRemovedProfiles,
+    activeProfileId,
+  );
 
   return (
     <>
-      {activeProfileId === undefined ? (
-        <div className="shrink-0 border-b p-2">
-          <p className="flex min-h-9 items-center px-2 text-ui-sm">
-            Choose an account to see {activeProviderLabel} models.
-          </p>
-        </div>
-      ) : (
-        <HarnessModelPickerSearch
-          inputRef={inputRef}
-          value={query}
-          onChange={onQueryChange}
-          providerLabel={activeProviderLabel}
-          listboxId={listboxId}
-          activeDescendant={activeDescendant}
-        />
-      )}
+      <HarnessModelPickerSearch
+        inputRef={inputRef}
+        value={query}
+        onChange={onQueryChange}
+        providerLabel={activeProviderLabel}
+        listboxId={listboxId}
+        activeDescendant={activeDescendant}
+      />
       {/* The provider rail stays mounted while searching: search is local to the
           active harness, so the rail keeps its role as the only way to switch
           scope. The grid is always two columns - no width jump on query. */}
@@ -425,14 +430,7 @@ export function HarnessModelPickerPanelBody(
           {showsProfileDropdown ? (
             <>
               <div className="shrink-0 border-b p-2">
-                {/* Start each account choice with its own open menu. Dismissing
-                    it lasts through updates to that provider's profile list. */}
                 <PickerProfileDropdown
-                  key={
-                    activeProfileId === undefined
-                      ? resolvedActiveProviderId
-                      : undefined
-                  }
                   providerId={resolvedActiveProviderId}
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}
@@ -496,99 +494,63 @@ export function HarnessModelPickerPanelBody(
               />
             ))
           )}
-          {activeProfileId !== undefined && (
-            <>
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <HarnessModelPickerList
-                  idPrefix={idPrefix}
-                  listboxId={listboxId}
-                  listRef={listRef}
-                  listKey={listKey}
-                  rows={visibleRows}
-                  hiddenModelProviders={hiddenModelProviders}
-                  maxModeContextKind={maxModeContextKind ?? "none"}
-                  selectedRowId={selectedRowId}
-                  activeRowId={effectiveActiveRowId}
-                  hoveredRowId={hoveredRowId}
-                  hasQuery={hasQuery}
-                  initialTopMostItemIndex={initialTopMostItemIndex}
-                  catalogLoading={catalogHarnessesLoading}
-                  catalogError={catalogHarnessesError}
-                  hostUnavailableLabel={hostUnavailableLabel}
-                  activeProvider={activeProvider}
-                  activeProviderState={activeProviderState}
-                  localSignInShown={localSignIn !== null}
-                  onHover={onHoverRow}
-                  onActive={onActiveRow}
-                  onSelect={onSelectRow}
-                  onOpenProviderSettings={onOpenProviderSettings}
-                  onOpenHostUpdates={onOpenHostUpdates}
-                  terminalLoginSurface={terminalLoginSurface}
-                  runTargetHostId={runTargetHostId}
-                  onClosePicker={onClosePicker}
-                  // The model list's refusal and the account row are separate
-                  // reads: a row that now reads waiting withholds the sign-in.
-                  onSignInProfile={
-                    browsedProfileRow !== null &&
-                    profileSignInWithheld(browsedProfileRow)
-                      ? null
-                      : onSignInProfile
-                  }
-                  onChooseAccount={
-                    showsProfileDropdown
-                      ? () => profileDropdown.current?.open()
-                      : null
-                  }
-                  onRetryModels={onRetryModels}
-                />
-              </div>
-              {ultracodeFooter === null ? null : (
-                <UltracodeFooterButton {...ultracodeFooter} />
-              )}
-              <HarnessModelPickerModelSettingsFooter
-                reasoning={reasoningFooter}
-                pickerOpen={reasoningPickerOpen}
-                serviceTier={serviceTierFooter}
-                maxMode={maxModeRequired === true}
-              />
-            </>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <HarnessModelPickerList
+              idPrefix={idPrefix}
+              listboxId={listboxId}
+              listRef={listRef}
+              listKey={listKey}
+              rows={visibleRows}
+              hiddenModelProviders={hiddenModelProviders}
+              maxModeContextKind={maxModeContextKind ?? "none"}
+              selectedRowId={selectedRowId}
+              activeRowId={effectiveActiveRowId}
+              hoveredRowId={hoveredRowId}
+              hasQuery={hasQuery}
+              initialTopMostItemIndex={initialTopMostItemIndex}
+              catalogLoading={catalogHarnessesLoading}
+              catalogError={catalogHarnessesError}
+              hostUnavailableLabel={hostUnavailableLabel}
+              activeProvider={activeProvider}
+              activeProviderState={activeProviderState}
+              localSignInShown={localSignIn !== null}
+              onHover={onHoverRow}
+              onActive={onActiveRow}
+              onSelect={onSelectRow}
+              onOpenProviderSettings={onOpenProviderSettings}
+              onOpenHostUpdates={onOpenHostUpdates}
+              terminalLoginSurface={terminalLoginSurface}
+              runTargetHostId={runTargetHostId}
+              onClosePicker={onClosePicker}
+              // The model list's refusal and the account row are separate
+              // reads: a row that now reads waiting withholds the sign-in.
+              onSignInProfile={
+                browsedProfileRow !== null &&
+                profileSignInWithheld(browsedProfileRow)
+                  ? null
+                  : onSignInProfile
+              }
+              onChooseAccount={
+                showsProfileDropdown
+                  ? () => profileDropdown.current?.open()
+                  : null
+              }
+              onRetryModels={onRetryModels}
+            />
+          </div>
+          {ultracodeFooter === null ? null : (
+            <UltracodeFooterButton {...ultracodeFooter} />
           )}
+          <HarnessModelPickerModelSettingsFooter
+            reasoning={reasoningFooter}
+            pickerOpen={reasoningPickerOpen}
+            serviceTier={serviceTierFooter}
+            maxMode={maxModeRequired === true}
+          />
         </div>
       </div>
     </>
   );
-}
-
-function panelProfileState({
-  removedProfilesByHarnessId,
-  resolvedActiveProviderId,
-  activeProfileId,
-  localPinLabel = null,
-  profilesByHarnessId,
-  activeProviderProfiles,
-}: HarnessModelPickerPanelBodyProps) {
-  if (activeProfileId === undefined) {
-    return { showsProfileDropdown: true, browsedProfileRow: null };
-  }
-  const activeRemovedProfiles = removedProfilesForHarness(
-    removedProfilesByHarnessId,
-    resolvedActiveProviderId,
-  );
-  const showsProfileDropdown =
-    localPinLabel !== null ||
-    profileDropdownShown(
-      guiHarnessIdToProviderId(resolvedActiveProviderId),
-      profilesByHarnessId.get(resolvedActiveProviderId),
-      activeRemovedProfiles,
-      activeProfileId,
-    );
-  const browsedProfileRow = resolvedProfileRow(
-    activeProviderProfiles,
-    activeRemovedProfiles,
-    activeProfileId,
-  );
-
-  return { showsProfileDropdown, browsedProfileRow };
 }
 
 /** The embedding footer's subtree, which the list key handling skips. */

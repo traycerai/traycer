@@ -100,8 +100,7 @@ interface ProfileDropdownProps {
   readonly providerLabel: string;
   /** Whether to draw the dropdown at all is the caller's gate (`profileDropdownShown`). */
   readonly profiles: ReadonlyArray<ProviderProfile>;
-  /** A null pin asks for an account before the picker can show models. */
-  readonly pin: ProfilePinResolution | null;
+  readonly pin: ProfilePinResolution;
   /** Display-only fallback for a Settings selection whose pin has no row. */
   readonly unresolvedTriggerProfile: ProviderProfile | null;
   readonly onSelectProfile: (profileId: string | null) => void;
@@ -222,7 +221,7 @@ function ProfileDropdownView({
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
   // A non-row pin never checks a row; Settings may still display its fallback.
-  const checkedProfile = pin?.kind === "row" ? pin.profile : null;
+  const checkedProfile = pin.kind === "row" ? pin.profile : null;
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
   const { identity: triggerIdentity, commitId: activeCommitId } =
     profileDropdownTrigger(
@@ -231,7 +230,7 @@ function ProfileDropdownView({
       showTerminalBadge,
       terminalComputerName,
     );
-  const [open, setOpen] = useState(pin === null);
+  const [open, setOpen] = useState(false);
   const [previewProfileId, setPreviewProfileId] = useState<string | null>(
     activeCommitId,
   );
@@ -985,12 +984,6 @@ function profileDropdownTrigger(
         computerName,
       ),
       commitId: profileCommitId(profile),
-    };
-  }
-  if (pin === null) {
-    return {
-      identity: { label: "Choose an account", badge: null },
-      commitId: null,
     };
   }
   const label =

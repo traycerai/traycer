@@ -34,7 +34,7 @@ interface PickerProfileDropdownProps {
   readonly providerId: GuiHarnessId;
   readonly providerLabel: string;
   readonly profiles: ReadonlyArray<ProviderProfile>;
-  readonly activeProfileId: string | null | undefined;
+  readonly activeProfileId: string | null;
   readonly localPinLabel?: string | null;
   readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
@@ -258,16 +258,12 @@ function PickerProfileDropdownRows({
       unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}
-      pin={
-        props.activeProfileId === undefined
-          ? null
-          : resolvePickerProfilePin(
-              props.profiles,
-              removedProfiles,
-              props.activeProfileId,
-              props.localPinLabel ?? null,
-            )
-      }
+      pin={resolvePickerProfilePin(
+        props.profiles,
+        removedProfiles,
+        props.activeProfileId,
+        props.localPinLabel ?? null,
+      )}
       onSelectProfile={props.onSelectProfile}
       onCreateProfile={props.onCreateProfile}
       createProfileDisabled={props.createProfileDisabled}
@@ -275,11 +271,7 @@ function PickerProfileDropdownRows({
       shortcutHintForIndex={props.shortcutHintForIndex}
       profileEnablementPending={props.profileEnablementPending}
       contentContainer={props.contentContainer}
-      onCloseAutoFocus={
-        props.activeProfileId === undefined
-          ? null
-          : () => props.inputRef.current?.focus()
-      }
+      onCloseAutoFocus={() => props.inputRef.current?.focus()}
       usagePresentation={usagePresentation}
       eligibilityControls={null}
       admissionByProfileId={props.admissionByProfileId}
