@@ -60,10 +60,16 @@ import {
 
 import {
   nextListRead,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
   recordSetupRead,
+  setupFor,
   useSetupAfter,
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -2778,39 +2784,210 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
       expect(mocks.wake).not.toHaveBeenCalled();
     },
   );
-  it("keeps an unplaced terminal send pending and completes it after placement succeeds", async () => {
-    seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
-    const row = sandboxSummaryFixture({
-      id: SANDBOX_ID,
-      hostId: SANDBOX_HOST,
-      state: "awake",
-      guestConfigured: true,
-      phase: "ready",
-    });
-    answerSandboxRows([row], FRESH);
-    answerHost(SANDBOX_HOST, CODEX_READY);
-    mocks.terminalPlaced = false;
-    onTestFinished(() => {
+  describe("rejected terminal placement", () => {
+    function prepare(registration: "cold" | "warm") {
+      const hostId =
+        registration === "cold"
+          ? "sbx-placement-first-registration"
+          : SANDBOX_HOST;
+      seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
+      if (registration === "cold") {
+        expect(readHostRegistrationEpoch(hostId)).toBe(0);
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { createdHostId: hostId });
+      } else {
+        const entry = mocks.findById(hostId);
+        if (entry === null) throw new Error("Expected a registered sandbox");
+        observeHostRegistration(hostId, entry);
+      }
+      answerHost(hostId, CODEX_READY);
+      mocks.terminalPlaced = false;
+      onTestFinished(() => {
+        mocks.terminalPlaced = true;
+      });
+      return sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId,
+        state: "awake",
+        guestConfigured: true,
+        phase: "ready",
+      });
+    }
+
+    function expectRejected() {
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    }
+
+    async function rejectOnce(row: SandboxSummary) {
+      const view = mount();
+      await settleAsyncWork();
+      expectRejected();
+      expect(mocks.openTile.mock.calls).toMatchObject([
+        [
+          {
+            node: { type: "terminal", authority: "host", hostId: row.hostId },
+            target: { tabId: "tab-1" },
+            gesture: "explicit",
+            source: "direct_ui",
+          },
+          "automatic",
+        ],
+      ]);
       mocks.terminalPlaced = true;
+      return view;
+    }
+
+    function expectRecovered(hostId: string) {
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile.mock.calls[1]).toEqual(
+        mocks.openTile.mock.calls[0],
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined();
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId }, status: "accepted" },
+      ]);
+    }
+
+    it.each(["cold", "warm"] as const)(
+      "keeps an unplaced terminal send pending and completes it after placement succeeds (%s registration)",
+      async (registration) => {
+        const row = prepare(registration);
+        const before = readHostRegistrationEpoch(row.hostId);
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        expect(readHostRegistrationEpoch(row.hostId)).toBe(
+          registration === "cold" ? before + 1 : before,
+        );
+
+        // Placement would now succeed, but no new read has arrived.
+        notifyAnswerListeners();
+        expectRejected();
+        answerSandboxRows([row], FRESH + 1);
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
+
+    function currentSequence(): number {
+      const response = mocks.setupAnswer;
+      if (response === null) throw new Error("Expected a list response");
+      const sequence = sandboxListReadSequence(response);
+      if (sequence === null) throw new Error("Expected a dispatched list read");
+      return sequence;
+    }
+
+    it("allows a distinct list read in the same millisecond on the same admission", async () => {
+      const row = prepare("warm");
+      const answer = setupAnswers();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(FRESH);
+      try {
+        await answer(row, FRESH);
+        const first = currentSequence();
+        const stamp = setupFor(row.hostId)?.stamp;
+        expect(stamp).toBeDefined();
+        await rejectOnce(row);
+        notifyAnswerListeners();
+        expectRejected();
+        await answer(row, FRESH);
+        expect(currentSequence()).toBeGreaterThan(first);
+        expect(setupFor(row.hostId)?.stamp).toBe(stamp);
+        expectRecovered(row.hostId);
+      } finally {
+        clock.mockRestore();
+      }
     });
-    mount();
-    await settleAsyncWork();
 
-    expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    it.each(["admission", "registration"] as const)(
+      "requires ready settings after replacement of the %s with the displayed list unchanged",
+      async (replacement) => {
+        const row = prepare("warm");
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        mocks.settingsReady = false;
+        if (replacement === "admission") {
+          const stamp = setupFor(row.hostId)?.stamp;
+          expect(stamp).toBeDefined();
+          act(() => {
+            recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+            recordSetupRead([row], nextListRead());
+          });
+          expect(setupFor(row.hostId)?.stamp).toBeGreaterThan(stamp ?? 0);
+        } else {
+          const epoch = readHostRegistrationEpoch(row.hostId);
+          const find = mocks.findById.getMockImplementation();
+          if (!find) throw new Error("Expected the host directory");
+          mocks.findById.mockImplementation((id) => {
+            const entry = find(id);
+            return id === row.hostId && entry !== null
+              ? { ...entry, websocketUrl: "ws://replacement.test" }
+              : entry;
+          });
+          notifyAnswerListeners();
+          expect(readHostRegistrationEpoch(row.hostId)).toBeGreaterThan(epoch);
+        }
+        expectRejected();
+        answerReadySettings();
+        notifyAnswerListeners();
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
 
-    mocks.terminalPlaced = true;
-    answerSandboxRows([row], FRESH + 1);
-    await settleAsyncWork();
+    it("ignores a stale read and a fresh read withdrawn before the open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      answerSandboxRows([row], 0);
+      expectRejected();
+      mocks.afterSettingsRender = () => {
+        mocks.settingsReady = false;
+      };
+      answerSandboxRows([row], FRESH + 1);
+      expectRejected();
+      answerReadySettings();
+      notifyAnswerListeners();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(2);
-    expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID],
-    ).toBeUndefined();
-    expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
-      { request: { hostId: SANDBOX_HOST }, status: "accepted" },
-    ]);
+    it("allows the remounted strip to recover the same saved request", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      const view = await rejectOnce(row);
+      view.unmount();
+      await settleAsyncWork();
+      expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
+      expectRejected();
+      mount();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
+
+    it("allows a manual open on the rejected read without repeating the automatic open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+      fireEvent.click(
+        screen.getByTestId("sandbox-setup-booting-open-terminal"),
+      );
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile).toHaveBeenLastCalledWith(
+        mocks.openTile.mock.calls[0][0],
+        "user",
+      );
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId: row.hostId }, status: "accepted" },
+      ]);
+    });
   });
 
   it("does not open a ready terminal target after this send's stage is replaced post-render", async () => {

@@ -135,6 +135,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import {
   useSandboxList,
   sandboxListReadSentAt,
+  sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   decodePendingSandboxObservation,
@@ -1271,6 +1272,7 @@ function executePendingStageDecision(
 }
 
 interface ConfirmedClaim {
+  readonly readSequence: number | null;
   readonly start: ConfirmedSandboxStart;
   readonly episode: string;
 }
@@ -1493,6 +1495,7 @@ function useRequestedAgentOnHost(
  * on the line; `failed` is whether it did.
  */
 interface PendingSandboxRowFacts {
+  readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
   readonly issuingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
@@ -1602,6 +1605,9 @@ function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    readSequence: sandboxList.data
+      ? sandboxListReadSequence(sandboxList.data)
+      : null,
     refetch,
   };
 }
@@ -1628,7 +1634,7 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch"> {
+): Omit<PendingSandboxRowFacts, "refetch" | "readSequence"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -1922,6 +1928,7 @@ function useWatchedSandboxRow(
               page: performance.timeOrigin,
             },
             episode: settings.episode,
+            readSequence: row.readSequence,
           }
         : null,
     rowState,
@@ -5100,7 +5107,7 @@ function PendingStagedSendItem(props: {
     terminal,
     run,
   );
-  useOpenTerminalWhenUp(send, stage, newHost.onOpenTerminal);
+  useOpenTerminalWhenUp(send, stage, props.tabId, newHost.onOpenTerminal);
   if (stage === null || facts === null) {
     return <PendingSendMessage send={send} />;
   }
@@ -5364,6 +5371,7 @@ function isCurrentHandoff(
 function useOpenTerminalWhenUp(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
+  tabId: string,
   openTerminal: ((provenance: NestedFocusProvenance) => boolean) | null,
 ): void {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
@@ -5375,9 +5383,12 @@ function useOpenTerminalWhenUp(
     stage,
     owned,
   );
+  const rejected = useRef<string | null>(null);
   const terminalReady = ready && openTerminal !== null;
   useEffect(() => {
-    if (!terminalReady || sendId === null || confirmedStart() === null) return;
+    if (!terminalReady || sendId === null || stage === null) return;
+    const confirmed = confirmedStart();
+    if (confirmed === null) return;
     const { sends } = usePendingSandboxSendStore.getState();
     if (!Object.hasOwn(sends, sendId)) return;
     const current = sends[sendId];
@@ -5393,11 +5404,31 @@ function useOpenTerminalWhenUp(
       }),
     );
     if (!decision.effects.includes("open-terminal")) return;
-    // Readiness may resume a persisted ask; it is not a new button click.
-    if (openTerminal("automatic") && isCurrentHandoff(surfaceKey, stage))
+    // A rejected placement waits for another read or admission. Publishing
+    // the registration already used by this render is neither.
+    const attempt = JSON.stringify([
+      current.userId,
+      sendId,
+      tabId,
+      stage.clientRequestId,
+      stage.createdSandboxId,
+      stage.createdHostId,
+      confirmed.episode,
+      confirmed.readSequence,
+      environment.observation.kind === "list"
+        ? environment.observation.sentAt
+        : null,
+    ]);
+    if (rejected.current === attempt) return;
+    if (!openTerminal("automatic")) {
+      rejected.current = attempt;
+      return;
+    }
+    if (isCurrentHandoff(surfaceKey, stage))
       completePendingSandboxTerminal(sendId);
   }, [
     stage,
+    tabId,
     openTerminal,
     environment,
     confirmedStart,
