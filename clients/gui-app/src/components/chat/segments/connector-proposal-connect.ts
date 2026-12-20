@@ -1,4 +1,4 @@
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
 
@@ -17,7 +17,7 @@ export interface UnifiedConnectorConnectInput {
   /** The rendered services row. Connect retires this query and does not look one up. */
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
-  readonly actionSnapshot: ConnectorServiceActionSnapshot;
+  readonly row: EnvironmentConnectorSummary;
 }
 
 export type UnifiedConnectorConnect = (
