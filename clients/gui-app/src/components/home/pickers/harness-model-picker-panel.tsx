@@ -431,6 +431,8 @@ export function HarnessModelPickerPanelBody(
             <>
               <div className="shrink-0 border-b p-2">
                 <PickerProfileDropdown
+                  key={resolvedActiveProviderId}
+                  onManageProfiles={() => onOpenProviderSettings("usage")}
                   providerId={resolvedActiveProviderId}
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}

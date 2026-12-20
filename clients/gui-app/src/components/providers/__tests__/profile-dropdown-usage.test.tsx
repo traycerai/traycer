@@ -6,92 +6,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type {
   ProfileDropdownUsageEntry,
   ProfileDropdownUsagePresentation,
 } from "../profile-dropdown-usage";
 
-vi.mock("@/components/ui/dropdown-menu", async () => {
-  const React = await import("react");
-  const passthrough = (props: { readonly children: ReactNode }): ReactNode =>
-    props.children;
-  const DropdownMenu = (props: {
-    readonly children: ReactNode;
-    readonly onOpenChange: ((open: boolean) => void) | undefined;
-  }): ReactNode => {
-    const initialOpenChange = React.useRef(props.onOpenChange);
-    React.useEffect(() => initialOpenChange.current?.(true), []);
-    return <div>{props.children}</div>;
-  };
-  const DropdownMenuItem = React.forwardRef<
-    HTMLButtonElement,
-    {
-      readonly children: ReactNode;
-      readonly onSelect: (() => void) | undefined;
-      readonly onFocus:
-        | ((event: React.FocusEvent<HTMLButtonElement>) => void)
-        | undefined;
-      readonly onPointerMove:
-        | ((event: React.PointerEvent<HTMLButtonElement>) => void)
-        | undefined;
-      readonly "aria-label": string | undefined;
-      readonly "aria-keyshortcuts": string | undefined;
-      readonly "aria-current": "true" | undefined;
-      readonly className: string | undefined;
-      readonly disabled: boolean | undefined;
-      readonly title: string | undefined;
-    }
-  >((props, ref) => (
-    <button
-      ref={ref}
-      type="button"
-      role="menuitem"
-      aria-label={props["aria-label"]}
-      aria-keyshortcuts={props["aria-keyshortcuts"]}
-      aria-current={props["aria-current"]}
-      className={props.className}
-      disabled={props.disabled}
-      title={props.title}
-      onFocus={props.onFocus}
-      onPointerMove={props.onPointerMove}
-      onClick={props.onSelect}
-    >
-      {props.children}
-    </button>
-  ));
-  DropdownMenuItem.displayName = "DropdownMenuItem";
-  return {
-    DropdownMenu,
-    DropdownMenuTrigger: passthrough,
-    DropdownMenuContent: (props: {
-      readonly children: ReactNode;
-      readonly onKeyDown:
-        | ((event: React.KeyboardEvent<HTMLDivElement>) => void)
-        | undefined;
-    }): ReactNode => (
-      <div
-        role="menu"
-        tabIndex={-1}
-        data-testid="profile-menu"
-        onKeyDown={props.onKeyDown}
-      >
-        {props.children}
-      </div>
-    ),
-    DropdownMenuItem,
-    DropdownMenuSeparator: (): ReactNode => <div role="separator" />,
-    DropdownMenuShortcut: (props: {
-      readonly children: ReactNode;
-      readonly "data-testid": string | undefined;
-    }): ReactNode => (
-      <span data-testid={props["data-testid"]}>{props.children}</span>
-    ),
-  };
-});
-
-import { ProfileDropdown } from "../profile-dropdown";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ProfileDropdownWithOpenHandle } from "../profile-dropdown";
 import { resolveProfilePin } from "../provider-profile-model";
 
 const NOW = Date.now();
@@ -219,30 +141,38 @@ function renderDropdown(
   usagePresentation: ProfileDropdownUsagePresentation | null,
   onSelectProfile: (profileId: string | null) => void,
 ) {
-  return render(
-    <ProfileDropdown
-      unresolvedTriggerProfile={null}
-      providerLabel="Codex"
-      profiles={profiles}
-      pin={resolveProfilePin(profiles, [], "work")}
-      onSelectProfile={onSelectProfile}
-      onCreateProfile={vi.fn()}
-      createProfileDisabled={false}
-      createProfileDisabledReason={undefined}
-      shortcutHintForIndex={(index) => ({
-        digit: String(index + 1),
-        label: `Hint ${index + 1}`,
-      })}
-      profileEnablementPending={null}
-      contentContainer={null}
-      onCloseAutoFocus={null}
-      usagePresentation={usagePresentation}
-      eligibilityControls={null}
-      admissionByProfileId={null}
-      showTerminalBadge
-      terminalComputerName={null}
-      offersSignIns={false}
-    />,
+  render(
+    <TooltipProvider>
+      <ProfileDropdownWithOpenHandle
+        openHandle={null}
+        onManageProfiles={vi.fn()}
+        unresolvedTriggerProfile={null}
+        providerLabel="Codex"
+        profiles={profiles}
+        pin={resolveProfilePin(profiles, [], "work")}
+        onSelectProfile={onSelectProfile}
+        onCreateProfile={vi.fn()}
+        createProfileDisabled={false}
+        createProfileDisabledReason={undefined}
+        shortcutHintForIndex={(index) => ({
+          digit: String(index + 1),
+          label: `Hint ${index + 1}`,
+        })}
+        profileEnablementPending={null}
+        contentContainer={null}
+        onCloseAutoFocus={null}
+        usagePresentation={usagePresentation}
+        eligibilityControls={null}
+        admissionByProfileId={null}
+        showTerminalBadge
+        terminalComputerName={null}
+        offersSignIns={false}
+      />
+    </TooltipProvider>,
+  );
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: /^Codex profile:/ }),
+    { button: 0, ctrlKey: false },
   );
 }
 
@@ -267,16 +197,19 @@ describe("ProfileDropdown picker usage opt-in", () => {
     cleanup();
   });
 
-  it("keeps Settings/default rows identity-only with no bars or sidecar", async () => {
+  it("keeps the searchable picker when the host has no usage data", async () => {
     renderDropdown(PROFILES, null, vi.fn());
     await screen.findByRole("menuitem", {
       name: "Local sign-in on this computer",
     });
+    expect(
+      screen.getByRole("searchbox", { name: "Search profiles" }),
+    ).toBeDefined();
     expect(screen.queryByTestId("profile-usage-bar-null")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
-  it("renders concise accessible rows, compact bars, and the selected profile sidecar", async () => {
+  it("opens usage details only when a compact row is focused or hovered", async () => {
     const usagePresentation = {
       isHostReady: true,
       entries: new Map([
@@ -303,6 +236,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
       name: "Work profile with a very long label, Signed in, Selected, Running low",
     });
     expect(selected.getAttribute("aria-keyshortcuts")).toBe("R");
+    expect(selected.textContent).toBe(WORK.label);
     expect(screen.getByTestId("profile-usage-bar-work").textContent).toBe("");
     expect(
       screen
@@ -313,6 +247,8 @@ describe("ProfileDropdown picker usage opt-in", () => {
       0,
     );
 
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.focus(selected);
     const sidecar = await screen.findByRole("complementary", {
       name: "Usage details for Work profile with a very long label",
     });
@@ -425,11 +361,14 @@ describe("ProfileDropdown picker usage opt-in", () => {
       ]),
     } satisfies ProfileDropdownUsagePresentation;
     renderDropdown(PROFILES, usagePresentation, onSelect);
+    fireEvent.focus(
+      await screen.findByRole("menuitem", { name: /Work profile/ }),
+    );
     await screen.findByRole("complementary", {
       name: "Usage details for Work profile with a very long label",
     });
 
-    fireEvent.keyDown(screen.getByTestId("profile-menu"), { key: "r" });
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "r" });
     expect(refreshWork).toHaveBeenCalledTimes(1);
     expect(refreshAmbient).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
