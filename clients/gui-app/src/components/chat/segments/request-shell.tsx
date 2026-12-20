@@ -91,7 +91,7 @@ export function RequestShell(props: {
         COURIER_BOT_BUBBLE,
       )}
     >
-      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
         {props.readOnly ? null : (
           <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
             <span
@@ -102,9 +102,9 @@ export function RequestShell(props: {
           </span>
         )}
         <span className="shrink-0">{props.kind}</span>
-        <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className="flex min-w-0 flex-auto items-center justify-end gap-2">
           {props.aside}
-        </span>
+        </div>
         {props.askedAt === null || !Number.isFinite(props.askedAt) ? null : (
           <RequestTime at={props.askedAt} />
         )}

@@ -73,14 +73,37 @@ test.describe("pending requests in narrow touch columns", () => {
       for (const card of await requests.all()) {
         await expectNoOverflow(card, width);
         const time = card.locator("time");
-        await expect(time).toHaveText(/^12:01\sAM$/);
+        const question = (await card.getAttribute("aria-label")) === "Question";
+        await expect(time).toHaveText(
+          question ? /^Sep 18, 2025, 12:01\sAM$/ : /^12:01\sAM$/,
+        );
+        await expect(
+          card.getByRole("button", { name: /question$/ }),
+        ).toHaveCount(question ? 2 : 0);
         const fits = await time.evaluate((element) => {
           const header = element.parentElement;
           if (!header) throw new Error("Missing request header");
+          const edge = header.getBoundingClientRect();
+          // The header's visible parts, the pager's own controls among them.
+          const parts = Array.from(
+            header.querySelectorAll(":scope > span, button, [aria-live], time"),
+          ).map((part) => part.getBoundingClientRect());
           return (
             header.scrollWidth <= header.clientWidth &&
-            element.getBoundingClientRect().right <=
-              header.getBoundingClientRect().right + 0.5
+            parts.every(
+              (rect, index) =>
+                rect.left >= edge.left - 0.5 &&
+                rect.right <= edge.right + 0.5 &&
+                parts
+                  .slice(0, index)
+                  .every(
+                    (other) =>
+                      rect.left >= other.right - 0.5 ||
+                      rect.right <= other.left + 0.5 ||
+                      rect.top >= other.bottom - 0.5 ||
+                      rect.bottom <= other.top + 0.5,
+                  ),
+            )
           );
         });
         expect(fits, (await card.getAttribute("aria-label")) ?? "request").toBe(

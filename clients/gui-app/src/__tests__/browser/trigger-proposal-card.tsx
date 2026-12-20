@@ -3,6 +3,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorProposalCard } from "@/components/chat/segments/connector-proposal-card";
+import { InterviewQuestionPager } from "@/components/chat/segments/interview-visuals";
 import {
   RequestShell,
   type RequestKindLabel,
@@ -103,6 +104,7 @@ function PendingRequestsFixture() {
     "Trigger",
   ];
   const askedAt = new Date().setHours(0, 1, 0, 0);
+  const priorYear = new Date(2025, 8, 18, 0, 1).getTime();
   return (
     // Transcript widths with the sidebar open on a phone and a split tablet.
     <main className="ml-auto flex w-[234px] flex-col gap-2 px-[15px] md:w-[141px]">
@@ -111,8 +113,18 @@ function PendingRequestsFixture() {
           key={kind}
           label={kind}
           kind={kind}
-          askedAt={askedAt}
-          aside={null}
+          askedAt={kind === "Question" ? priorYear : askedAt}
+          aside={
+            kind === "Question" ? (
+              <InterviewQuestionPager
+                current={2}
+                total={3}
+                disabled={false}
+                onPrevious={() => undefined}
+                onNext={() => undefined}
+              />
+            ) : null
+          }
           footer={null}
           settled={null}
         >
