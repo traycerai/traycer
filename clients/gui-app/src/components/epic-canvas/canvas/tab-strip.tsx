@@ -49,7 +49,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import type { ChatProgressRollup } from "@/components/chat/chat-progress-icon";
-import { useThreadTabRollup } from "@/components/task-bots/use-bot-tab-live-chat";
+import { useThreadTabStatus } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
   TaskChatTabIcon,
@@ -1694,21 +1694,31 @@ export function TabIcon(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
   return (
-    <TabIconBody {...props} chatRestingIcon={undefined} chatRollup={null} />
+    <TabIconBody
+      {...props}
+      chatRestingIcon={undefined}
+      chatRollup={null}
+      chatLiveStatusAllowed
+    />
   );
 }
 
 /**
  * A thread's chat tab icon: the thread's live status (including rolled-up
  * child worker status from the canvas scope) as {@link TabIcon} draws it, with
- * the thread mark in place of the chat glyph while it is at rest.
+ * the thread mark in place of the chat glyph while it is at rest. Withholds
+ * live status when the live-chat ownership, powers, session-access,
+ * remote-deletion, or reachability guards fail.
  */
 function ThreadTabIcon(props: {
   readonly epicId: string;
   readonly tab: EpicArtifactRef;
   readonly titleGenerationPending: boolean;
 }): ReactNode {
-  const rollup = useThreadTabRollup(props.epicId, props.tab);
+  const { showsLiveStatus, rollup } = useThreadTabStatus(
+    props.epicId,
+    props.tab,
+  );
   return (
     <TabIconBody
       epicId={props.epicId}
@@ -1717,6 +1727,7 @@ function ThreadTabIcon(props: {
       browserPresentation={null}
       chatRestingIcon={<ThreadMark className="size-3.5" />}
       chatRollup={rollup}
+      chatLiveStatusAllowed={showsLiveStatus}
     />
   );
 }
@@ -1738,6 +1749,7 @@ export function WorkerTabIcon(props: {
       browserPresentation={null}
       chatRestingIcon={<WorkerMark className="size-3.5" />}
       chatRollup={null}
+      chatLiveStatusAllowed
     />
   );
 }
@@ -1770,6 +1782,7 @@ export function TileStatusIcon(props: {
         )
       }
       chatRollup={null}
+      chatLiveStatusAllowed
     />
   );
 }
@@ -1783,6 +1796,8 @@ function TabIconBody(props: {
   readonly chatRestingIcon: ReactNode | undefined;
   /** Optional rolled-up status from child workers of a live chat tab. */
   readonly chatRollup: ChatProgressRollup | null;
+  /** Whether live running and notification indicators may render on chat tabs. */
+  readonly chatLiveStatusAllowed: boolean;
 }): ReactNode {
   // Unconditional so hook order holds across tab kinds; the placeholder
   // answers "reachable", which keeps every non-chat tab on its normal glyph.
@@ -1852,6 +1867,7 @@ function TabIconBody(props: {
       className="size-3.5 shrink-0"
       defaultIcon={defaultIcon}
       chatRollup={props.chatRollup}
+      chatLiveStatusAllowed={props.chatLiveStatusAllowed}
     />
   );
 }

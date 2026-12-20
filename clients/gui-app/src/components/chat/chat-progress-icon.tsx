@@ -54,6 +54,11 @@ interface ChatProgressIconProps {
   readonly defaultIcon: ReactNode | undefined;
   /** Optional rolled-up status from child workers under this chat. */
   readonly rollup?: ChatProgressRollup | null;
+  /**
+   * When `false`, withholds live running, notification, and rolled-up status
+   * indicators and draws only the resting/read-only icon. Defaults to `true`.
+   */
+  readonly liveStatusAllowed?: boolean;
 }
 
 export function ChatProgressIcon(props: ChatProgressIconProps) {
@@ -100,6 +105,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
     },
     props.hostId,
   );
+  const liveStatusAllowed = props.liveStatusAllowed ?? true;
   if (handle === null) {
     return (
       <ChatProgressPresentation
@@ -117,6 +123,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
         testId={props.testId}
         defaultIcon={props.defaultIcon}
         rollup={props.rollup ?? null}
+        liveStatusAllowed={liveStatusAllowed}
       />
     );
   }
@@ -131,6 +138,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
       subjectId={props.chatId}
       defaultIcon={props.defaultIcon}
       rollup={props.rollup ?? null}
+      liveStatusAllowed={liveStatusAllowed}
     />
   );
 }
@@ -145,6 +153,7 @@ function ChatProgressIconWithHandle(props: {
   readonly subjectId: string;
   readonly defaultIcon: ReactNode | undefined;
   readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
 }) {
   // `useStore(api, selector)` instead of `props.handle.store(...)`: the
   // bound-store call form isn't recognizable as a hook to the React Compiler,
@@ -185,6 +194,7 @@ function ChatProgressIconWithHandle(props: {
       testId={props.testId}
       defaultIcon={props.defaultIcon}
       rollup={props.rollup}
+      liveStatusAllowed={props.liveStatusAllowed}
     />
   );
 }
@@ -239,12 +249,8 @@ function ChatProgressPresentation(props: {
   readonly testId: string;
   readonly defaultIcon: ReactNode | undefined;
   readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
 }) {
-  const merged = mergeChatProgressRollup(
-    props.indicatorState,
-    props.running,
-    props.rollup,
-  );
   const icon = useChatIconDisplay(props.className, props.mutedClassName);
   let idleIcon: ReactNode;
   if (props.isReadOnly) {
@@ -262,6 +268,14 @@ function ChatProgressPresentation(props: {
       <EPIC_NODE_ICONS.chat className={icon.className} style={icon.style} />
     );
   }
+  if (!props.liveStatusAllowed) {
+    return idleIcon;
+  }
+  const merged = mergeChatProgressRollup(
+    props.indicatorState,
+    props.running,
+    props.rollup,
+  );
   return (
     <NotificationIndicatorIcon
       state={merged.indicatorState}

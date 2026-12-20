@@ -1034,20 +1034,76 @@ describe("thread tab child worker rollup", () => {
     ).toBeNull();
   });
 
-  it("hides child worker rollup on a thread tab tagged for another owner", () => {
+  it("withholds both child worker rollup and the thread's own running and notification state when tagged for another owner", () => {
     __setAgentActivityStateForTests(
-      { [EPIC]: { working: ["worker"], turn: ["worker"] } },
+      { [EPIC]: { working: ["thread", "worker"], turn: ["thread", "worker"] } },
       "local",
       "connected",
     );
     renderThreadTabWithWorker({
       threadOwner: "viewer-a",
       tileOwner: "owner-b",
+      threadIndicator: FAILED,
     });
     const threadSlot = screen.getByTestId("thread-slot");
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
       within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
     ).toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
+  });
+
+  it("withholds a running thread's own spinner and notifications when its session is read-only", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "thread",
+      connectionStatus: "open",
+      pendingApprovals: [],
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+    });
+    const session = __getChatSessionRegistryForTests().peek(
+      EPIC,
+      "thread",
+      "host-a",
+    );
+    if (session === null) throw new Error("chat session was not registered");
+    session.store.setState({
+      access: { role: "viewer", ownerUserId: "viewer-a", canAct: false },
+    });
+    renderThreadTabWithWorker({ threadIndicator: DONE });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-done-thread"),
+    ).toBeNull();
+    expect(within(threadSlot).getByRole("status")).not.toBeNull();
+  });
+
+  it("withholds a running thread's live spinner when the tab took a remote deletion inline", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+
+    act(() => reportChatRemoteDeletionState("thread-tab", true));
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
   });
 });

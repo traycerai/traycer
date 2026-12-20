@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import {
@@ -24,6 +24,7 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -34,8 +35,19 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 const EPIC_ID = "epic-tab-item-icon";
 const VIEWER_ID = "viewer";
 
+beforeEach(() => {
+  useAuthStore.setState({
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Viewer",
+      email: "viewer@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ profile: null });
   coolAllEpics();
   __resetAgentActivityStoreForTests();
 });

@@ -6,6 +6,7 @@ import {
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   readChatTileSurfaceMounted,
@@ -28,17 +29,27 @@ import {
 
 const EMPTY_THREAD_TAB_STATES_STORE = createThreadTabStatesStore();
 
+/** Live-status eligibility and optional child-worker rollup for a thread tab. */
+export interface ThreadTabStatus {
+  readonly showsLiveStatus: boolean;
+  readonly rollup: ChatProgressRollup | null;
+}
+
 /**
- * The rolled-up status of a thread and its child workers for its desktop
- * canvas tab, gated by the same live-chat ownership, powers, session-access,
- * remote-deletion, and host-reachability checks that guard a bot's tab mark.
- * Returns `null` outside a canvas scope, when idle, or when the tab does not
- * show the viewer's own live steerable thread.
+ * Live-status eligibility and rolled-up child-worker status for a thread's
+ * desktop canvas tab, gated by the same live-chat ownership, powers,
+ * session-access, remote-deletion, and host-reachability checks that guard a
+ * bot's tab mark.
+ *
+ * `showsLiveStatus` is returned separately from `rollup` so a thread tab that
+ * fails those guards withholds both its child-worker rollup and its own
+ * running/notification indicators (including on idle or read-only threads
+ * absent from the sparse rollup map).
  */
-export function useThreadTabRollup(
+export function useThreadTabStatus(
   epicId: string,
   tile: EpicArtifactRef,
-): ChatProgressRollup | null {
+): ThreadTabStatus {
   const store = use(ThreadTabStatesContext);
   const state = useStoreWithEqualityFn(
     store ?? EMPTY_THREAD_TAB_STATES_STORE,
@@ -46,12 +57,53 @@ export function useThreadTabRollup(
       store === null ? null : (states.get(tile.id) ?? null),
     sameThreadTabState,
   );
-  const shows = useTabShowsOwnLiveChat(epicId, tile, state);
-  if (state === null || !shows) return null;
+  const rowPresent = useMaybeEpicStore(
+    (epicState) => Object.hasOwn(epicState.chats.byId, tile.id),
+    false,
+  );
+  const rowArchived = useMaybeEpicStore(
+    (epicState) =>
+      Object.hasOwn(epicState.chats.byId, tile.id) &&
+      epicState.chats.byId[tile.id].archivedAt !== null,
+    false,
+  );
+  const rowHostId = useMaybeEpicStore(
+    (epicState) =>
+      Object.hasOwn(epicState.chats.byId, tile.id)
+        ? epicState.chats.byId[tile.id].hostId
+        : null,
+    null,
+  );
+  const rowOwnerUserId = useMaybeEpicStore(
+    (epicState) =>
+      Object.hasOwn(epicState.chats.byId, tile.id)
+        ? epicState.chats.byId[tile.id].userId
+        : null,
+    null,
+  );
+  let target: {
+    readonly hostId: string | null;
+    readonly ownerUserId: string | null;
+  } | null = null;
+  if (state !== null) {
+    target = state;
+  } else if (rowPresent && !rowArchived) {
+    target = { hostId: rowHostId, ownerUserId: rowOwnerUserId };
+  }
+  const showsLiveStatus = useTabShowsOwnLiveChat(epicId, tile, target);
+  if (!showsLiveStatus) {
+    return { showsLiveStatus: false, rollup: null };
+  }
   return {
-    activity: state.activity,
-    needsYou: state.needsYou,
-    failed: state.failed,
+    showsLiveStatus: true,
+    rollup:
+      state === null
+        ? null
+        : {
+            activity: state.activity,
+            needsYou: state.needsYou,
+            failed: state.failed,
+          },
   };
 }
 

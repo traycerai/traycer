@@ -47,6 +47,8 @@ export function EpicNodeTabIcon(props: {
   readonly defaultIcon: ReactNode | undefined;
   /** Optional rolled-up status from child workers of a live chat tab. */
   readonly chatRollup?: ChatProgressRollup | null;
+  /** When `false`, suppresses live running/notification status on chat tabs. */
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.variant === "live" && props.node.type === "chat") {
     return <ArchiveAwareEpicNodeTabIcon {...props} />;
@@ -66,6 +68,7 @@ function ArchiveAwareEpicNodeTabIcon(props: {
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
   readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   const isArchived = useRegisteredEpicNodeArchived(props.epicId, props.node.id);
   const icon = <EpicNodeTabIconContent {...props} />;
@@ -87,6 +90,7 @@ function EpicNodeTabIconContent(props: {
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
   readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.node.type === "chat" && props.variant === "live") {
     return (
@@ -101,6 +105,7 @@ function EpicNodeTabIconContent(props: {
         testId="chat-tab-spinner"
         defaultIcon={props.defaultIcon}
         rollup={props.chatRollup ?? null}
+        liveStatusAllowed={props.chatLiveStatusAllowed ?? true}
       />
     );
   }
