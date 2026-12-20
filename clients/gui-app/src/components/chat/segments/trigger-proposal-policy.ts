@@ -28,6 +28,10 @@ interface ProposalRead {
   readonly duplicateId: string | null;
 }
 
+export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
+export const SCOPE_UNAVAILABLE =
+  "No longer available. Ask the bot to propose this trigger again.";
+
 const unavailable: ProposalView = { action: "none", status: "Unavailable" };
 
 export function triggerProposalView(input: ProposalRead): ProposalView {
@@ -104,7 +108,7 @@ function unseenView({
     snapshot.state === "connected" &&
     live.installs.some((row) => connectedHere.has(row.installKey))
   ) {
-    return { action: "none", status: "New proposal needed" };
+    return { action: "none", status: NEW_PROPOSAL_NEEDED };
   }
   return {
     action: "connect",

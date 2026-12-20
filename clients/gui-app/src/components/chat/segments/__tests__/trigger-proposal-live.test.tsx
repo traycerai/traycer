@@ -404,6 +404,7 @@ afterEach(() => {
 
 describe("TriggerProposalLive", () => {
   function mountFocusedAssistant(input: {
+    readonly proposal: TriggerProposalStamp;
     readonly canEdit: boolean;
     readonly viewer: boolean;
     readonly bot: ConnectorBotKey | null;
@@ -418,7 +419,7 @@ describe("TriggerProposalLive", () => {
       ...personSend(BLOCK_ID, "", 1),
       toolName: "proposal",
       agentMessageSend: null,
-      triggerProposal: PROPOSAL,
+      triggerProposal: input.proposal,
     };
     const projected = projectCourierTranscript({
       messages: [
@@ -472,8 +473,33 @@ describe("TriggerProposalLive", () => {
     );
   }
 
+  const RECOVERY_VIEWS = [
+    {
+      name: "Detailed",
+      decline: "Not now",
+      mountView: (proposal: TriggerProposalStamp) =>
+        mount(proposal, { canEdit: true }),
+    },
+    {
+      name: "Focused",
+      decline: "Dismiss",
+      mountView: (proposal: TriggerProposalStamp) =>
+        mountFocusedAssistant({
+          proposal,
+          canEdit: true,
+          viewer: false,
+          bot: BOT,
+        }),
+    },
+  ] as const;
+
   it("renders the Focused decline in the mounted assistant bubble and records the dismissed verdict", async () => {
-    mountFocusedAssistant({ canEdit: true, viewer: false, bot: BOT });
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
 
     const dismiss = await screen.findByRole("button", { name: "Dismiss" });
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
@@ -491,7 +517,12 @@ describe("TriggerProposalLive", () => {
   });
 
   it("keeps the Focused trigger neutral without edit access and performs no connector reads", () => {
-    mountFocusedAssistant({ canEdit: false, viewer: false, bot: BOT });
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: false,
+      viewer: false,
+      bot: BOT,
+    });
 
     const trigger = screen.getByTestId("trigger-proposal");
     const request = trigger.closest("[data-request-card]");
@@ -514,7 +545,7 @@ describe("TriggerProposalLive", () => {
   ])(
     "keeps the Focused trigger informational for $name",
     ({ canEdit, viewer, bot }) => {
-      mountFocusedAssistant({ canEdit, viewer, bot });
+      mountFocusedAssistant({ proposal: PROPOSAL, canEdit, viewer, bot });
 
       const trigger = screen.getByTestId("trigger-proposal");
       const request = trigger.closest("[data-request-card]");
@@ -611,26 +642,33 @@ describe("TriggerProposalLive", () => {
     expect(state.allowWrites[0]).toMatchObject({ installKey: "install-b" });
   });
 
-  it("requires a new proposal when a connected original install was replaced", async () => {
-    state.installKeys = ["replacement-install"];
-    state.returnedInstallKey = "replacement-install";
-    const proposal: TriggerProposalStamp = {
-      ...PROPOSAL,
-      installSnapshot: {
-        state: "connected",
-        installKeys: ["original-install"],
-      },
-    };
-    mount(proposal, { canEdit: true });
-    await screen.findByText("Connection changed");
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await screen.findByTestId("connector-settings-visit");
-    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+  it.each(RECOVERY_VIEWS)(
+    "requires a new proposal when a connected original install was replaced in $name",
+    async ({ name, decline, mountView }) => {
+      state.installKeys = ["replacement-install"];
+      state.returnedInstallKey = "replacement-install";
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["original-install"],
+        },
+      };
+      mountView(proposal);
+      await screen.findByText("Connection changed");
+      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      await screen.findByTestId("connector-settings-visit");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
 
-    await screen.findByText("New proposal needed");
-    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
-    expect(state.allowWrites).toHaveLength(0);
-  });
+      await screen.findByText("Ask the bot to propose this trigger again.");
+      expect(screen.getByRole("button", { name: decline })).toBeTruthy();
+      expect(screen.queryByText("Needs you") !== null).toBe(name === "Focused");
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(0);
+    },
+  );
 
   it("ignores a late Settings return after Back and keeps a newer visit open", async () => {
     let releaseInvalidation = (): void => undefined;
@@ -684,22 +722,30 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 
-  it("shows Scope unavailable only when the Allow route refuses the scope", async () => {
-    state.installKeys = ["sentry-install-1"];
-    state.allowFailure = true;
-    const proposal: TriggerProposalStamp = {
-      ...PROPOSAL,
-      installSnapshot: {
-        state: "connected",
-        installKeys: ["sentry-install-1"],
-      },
-    };
-    mount(proposal, { canEdit: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
-    await screen.findByText("Scope unavailable");
-    expect(state.allowWrites).toHaveLength(1);
-    expect(state.binding).toBeNull();
-  });
+  it.each(RECOVERY_VIEWS)(
+    "asks for another proposal when Allow refuses the scope in $name",
+    async ({ name, decline, mountView }) => {
+      state.installKeys = ["sentry-install-1"];
+      state.allowFailure = true;
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1"],
+        },
+      };
+      mountView(proposal);
+      fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+      await screen.findByText(
+        "No longer available. Ask the bot to propose this trigger again.",
+      );
+      expect(screen.getByRole("button", { name: decline })).toBeTruthy();
+      expect(screen.queryByText("Needs you") !== null).toBe(name === "Focused");
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(1);
+      expect(state.binding).toBeNull();
+    },
+  );
 
   it("requires an explicit choice from the proposal's original accounts", async () => {
     const user = userEvent.setup();
@@ -870,17 +916,28 @@ describe("TriggerProposalLive", () => {
   it("keeps a missing decision, removed proposal or mismatched bound receipt actionless", async () => {
     const cases: ReadonlyArray<{
       readonly decision: ConnectorProposalDecision | undefined;
+      readonly proposal: TriggerProposalStamp;
       readonly status: string;
     }> = [
-      { decision: undefined, status: "Unavailable" },
-      { decision: { state: "removed" }, status: "Removed" },
-      { decision: { state: "disconnected" }, status: "Disconnected" },
+      { decision: undefined, proposal: PROPOSAL, status: "Unavailable" },
+      { decision: { state: "removed" }, proposal: PROPOSAL, status: "Removed" },
+      {
+        decision: { state: "disconnected" },
+        proposal: PROPOSAL,
+        status: "Sentry is disconnected. Reconnect it in Connectors.",
+      },
+      {
+        decision: { state: "disconnected" },
+        proposal: GITHUB_PROPOSAL,
+        status: "GitHub is disconnected. Reconnect it in Connectors.",
+      },
       {
         decision: {
           state: "bound",
           bindingId: "another-binding",
           createdAt: "2026-12-17T10:00:00.000Z",
         },
+        proposal: PROPOSAL,
         status: "Unavailable",
       },
     ];
@@ -888,12 +945,32 @@ describe("TriggerProposalLive", () => {
       cleanup();
       state.decision = entry.decision;
       state.binding = null;
-      mount(PROPOSAL, { canEdit: true });
+      state.descriptorProvider =
+        entry.proposal.catalogueId === "github" ? "github" : "sentry";
+      mount(entry.proposal, { canEdit: true });
       await screen.findByText(entry.status);
       expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
     }
+  });
+
+  it("collapses a disconnected Focused proposal to its service sentence without actions", async () => {
+    state.decision = { state: "disconnected" };
+    state.binding = null;
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
+
+    const toggle = await screen.findByRole("button", { name: /Disconnected/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getByText("Sentry is disconnected. Reconnect it in Connectors."),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("button")).toEqual([toggle]);
   });
 
   it("renders a proposal without edit access or settings reads", async () => {

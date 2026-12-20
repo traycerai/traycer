@@ -43,6 +43,8 @@ import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
 import { TriggerProposalCard } from "./trigger-proposal-card";
 import {
+  NEW_PROPOSAL_NEEDED,
+  SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
 } from "./trigger-proposal-policy";
@@ -292,7 +294,7 @@ function proposalStatus(
   if (status === "Unavailable" && loading) status = "Checking…";
   if (pending && dismissFailed) status = "Couldn’t dismiss";
   if (view.action === "allow" && allowFailed)
-    status = scopeGone ? "Scope unavailable" : "Couldn’t add trigger";
+    status = scopeGone ? SCOPE_UNAVAILABLE : "Couldn’t add trigger";
 
   return status;
 }
@@ -301,7 +303,7 @@ function dismissible(view: ProposalView) {
   return (
     view.action === "allow" ||
     view.action === "connect" ||
-    view.status === "New proposal needed"
+    view.status === NEW_PROPOSAL_NEEDED
   );
 }
 
