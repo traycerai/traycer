@@ -59,6 +59,8 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
@@ -2088,6 +2090,74 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     await waitFor(() => {
       expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
     });
+  });
+
+  it("reads afresh when Back returns to the notification after another request that held its chat with no read, though the first visit's read ran past the wait and is still out: the chat opens once that read brings it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const HELD_ID = "chat-held-y";
+    const heldRecord: TestRecord = {
+      id: HELD_ID,
+      parentId: null,
+      name: "Held",
+      type: "chat",
+      hostId: HOST_ID,
+    };
+    recordsStore.set([bystander()]);
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task, host, navigate } = mountOptional(() => gate.promise, null);
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([bystander(), heldRecord, listedChat()]);
+        });
+      }
+    });
+    onTestFinished(follow);
+    act(() => {
+      markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    vi.useRealTimers();
+    task.store
+      .getState()
+      .applyChatRecords(
+        [lookupRow(HELD_ID, { ownerUserId: LOOKUP_VIEWER })],
+        null,
+      );
+    recordsStore.set([bystander(), heldRecord]);
+    markOptionalFocusRequest(
+      { epicId: EPIC_ID, artifactId: HELD_ID, focusedAt: 9_100 },
+      null,
+    );
+    navigate({ ...BARE_INTENT, focusArtifactId: HELD_ID, focusedAt: 9_100 });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(HELD_ID);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+
+    const history = createMemoryHistory({
+      initialEntries: [
+        `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${CHAT_ID}&focusedAt=9000`,
+        `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${HELD_ID}&focusedAt=9100`,
+      ],
+      initialIndex: 1,
+    });
+    const unobserve = observeNestedFocusTraversals(history);
+    onTestFinished(unobserve);
+    act(() => {
+      history.back();
+    });
+    navigate(BARE_INTENT);
+
+    expect(openTiles().map((tile) => tile.id)).not.toContain(CHAT_ID);
+    gate.resolve(archivedChatRow(HOST_ID));
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
   });
 
   it("starts again from a replacement store's own coverage: a notification read on a partial store runs no wait against a store that lists every chat, and focuses the chat once that list supplies it", async () => {

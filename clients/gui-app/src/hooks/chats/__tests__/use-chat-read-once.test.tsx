@@ -154,4 +154,60 @@ describe("a request's read by id", () => {
 
     expect(result.current).toBeNull();
   });
+
+  it("starts no wait on a return to a request key whose earlier demand was dropped when it asks for nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = () => new Promise<LookupReply>(() => undefined);
+    const initialProps: {
+      readonly requestKey: string;
+      readonly pendingChatId: string | null;
+    } = { requestKey: "visit-x", pendingChatId: CHAT };
+    const { result, rerender } = renderHook(
+      (props) =>
+        useRequestChatRead(
+          session.store,
+          props.requestKey,
+          props.pendingChatId,
+          null,
+        ),
+      { initialProps },
+    );
+    expect(result.current).toBeNull();
+
+    rerender({ requestKey: "visit-other", pendingChatId: null });
+    rerender({ requestKey: "visit-x", pendingChatId: null });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS + 1);
+    });
+
+    expect(result.current).toBeNull();
+  });
+
+  it("does not hand a request key's earlier verdict back on a return to it that asks again: it waits on a read of its own", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.answer = () => new Promise<LookupReply>(() => undefined);
+    const initialProps: {
+      readonly requestKey: string;
+      readonly pendingChatId: string | null;
+    } = { requestKey: "visit-x", pendingChatId: CHAT };
+    const { result, rerender } = renderHook(
+      (props) =>
+        useRequestChatRead(
+          session.store,
+          props.requestKey,
+          props.pendingChatId,
+          null,
+        ),
+      { initialProps },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(result.current).toBe("failed");
+
+    rerender({ requestKey: "visit-other", pendingChatId: null });
+    rerender({ requestKey: "visit-x", pendingChatId: CHAT });
+
+    expect(result.current).toBeNull();
+  });
 });

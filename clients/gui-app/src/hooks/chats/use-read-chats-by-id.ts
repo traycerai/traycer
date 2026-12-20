@@ -74,7 +74,7 @@ export function useChatReadOnce(
     }, CHAT_READ_WAIT_MS);
     void whenChatLookupSettles(store, chatId, () => false, wait.signal).then(
       (verdict) => {
-        if (verdict === null) return;
+        if (verdict === null || wait.signal.aborted) return;
         if (chatLookupVerdictOnHost(store, chatId, boundHostId) === "unknown") {
           return;
         }
@@ -87,22 +87,25 @@ export function useChatReadOnce(
       wait.abort();
     };
   }, [store, chatId, boundHostId, visitKey]);
-  return settled !== null &&
+  if (settled === null) return null;
+  if (
     settled.store === store &&
     settled.chatId === chatId &&
     settled.boundHostId === boundHostId &&
     settled.visitKey === visitKey
-    ? settled.verdict
-    : null;
+  ) {
+    return settled.verdict;
+  }
+  setSettled(null);
+  return null;
 }
 
 /**
  * A request's one read by id: of the chat it first names as wanting one
  * (`pendingChatId`), kept for the rest of the request (`requestKey`) on the
  * store that asked, so what that read settled still stands once the chat
- * lands or the request moves on. A store that replaces it starts again from
- * what it holds and how much it lists. With no request key, the chat named
- * now is read.
+ * lands. Leaving the key or replacing the store drops that demand. With no
+ * request key, the chat named now is read.
  */
 export function useRequestChatRead(
   store: StoreApi<OpenEpicState>,
@@ -119,8 +122,12 @@ export function useRequestChatRead(
     asked !== null && asked.store === store && asked.requestKey === requestKey
       ? asked.chatId
       : null;
-  if (requestKey !== null && askedChatId === null && pendingChatId !== null) {
-    setAsked({ store, requestKey, chatId: pendingChatId });
+  if (askedChatId === null) {
+    if (requestKey !== null && pendingChatId !== null) {
+      setAsked({ store, requestKey, chatId: pendingChatId });
+    } else if (asked !== null) {
+      setAsked(null);
+    }
   }
   return useChatReadOnce(
     store,

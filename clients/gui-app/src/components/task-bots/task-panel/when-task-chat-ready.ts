@@ -11,6 +11,7 @@ import {
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   lastExplicitNestedFocusIntentSeq,
+  lastReturnedToNestedFocusRequestSeq,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -55,8 +56,9 @@ export interface TaskChatGiveUp {
  * when that tab closes or stops being the active tab, or when the task's
  * session changes, since the person has moved on. While the task lists only
  * unarchived chats, a read can hold it well past the landing, so it is also
- * dropped once the person chooses a tile in that tab. Past the deadline it is
- * dropped and the person is told, with a way to try again.
+ * dropped once the person chooses a tile in that tab or returns to an earlier
+ * focus request. Past the deadline it is dropped and the person is told, with
+ * a way to try again.
  */
 export function whenTaskChatReady(
   taskId: string,
@@ -72,8 +74,8 @@ export function whenTaskChatReady(
   let unwatchRegistry: (() => void) | null = null;
   let unwatchCanvas: (() => void) | null = null;
   let unwatchFocus: (() => void) | null = null;
-  /** The bound tab's last chosen tile when the wait bound it. */
   let focusBaseline = 0;
+  let returnBaseline = 0;
   let readById = false;
   const stop = (): void => {
     clearTimeout(timer);
@@ -94,6 +96,10 @@ export function whenTaskChatReady(
       ) {
         boundTabId = activeTabId;
         focusBaseline = lastExplicitNestedFocusIntentSeq(taskId, activeTabId);
+        returnBaseline = lastReturnedToNestedFocusRequestSeq(
+          taskId,
+          activeTabId,
+        );
       }
     } else if (
       canvas.activeTabId !== boundTabId ||
@@ -112,10 +118,11 @@ export function whenTaskChatReady(
     }
     return true;
   };
-  /** Whether the person chose a tile in the bound tab during a partial wait. */
-  const choseTile = (tabId: string, state: OpenEpicState): boolean =>
+  /** Whether the person navigated within the bound tab during a partial wait. */
+  const focusSuperseded = (tabId: string, state: OpenEpicState): boolean =>
     state.chatListCoverage !== "whole" &&
-    lastExplicitNestedFocusIntentSeq(taskId, tabId) > focusBaseline;
+    (lastExplicitNestedFocusIntentSeq(taskId, tabId) > focusBaseline ||
+      lastReturnedToNestedFocusRequestSeq(taskId, tabId) > returnBaseline);
   const check = (): void => {
     if (!stillBound()) {
       stop();
@@ -123,7 +130,7 @@ export function whenTaskChatReady(
     }
     if (boundTabId === null || boundHandle === null) return;
     const state = boundHandle.store.getState();
-    if (choseTile(boundTabId, state)) {
+    if (focusSuperseded(boundTabId, state)) {
       stop();
       return;
     }

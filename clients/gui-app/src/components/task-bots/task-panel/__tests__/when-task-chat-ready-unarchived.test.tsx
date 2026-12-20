@@ -4,12 +4,15 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
 import { toast } from "sonner";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   forgetExplicitNestedFocusIntents,
   markExplicitNestedFocusIntent,
@@ -246,6 +249,70 @@ describe("waiting for a chat of a task that lists only its unarchived chats", ()
 
   it("does not end the wait when the tab's earlier pick is forgotten while it waits for the parent, and still acts once the parent lands", async () => {
     markExplicitNestedFocusIntent(TASK, boundTabId());
+    const answers = answerChildBeforeParent();
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    forgetExplicitNestedFocusIntents(TASK, boundTabId());
+    answers.release();
+
+    await vi.waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  /** A real history on two focus requests of the bound tab, standing on the later one. */
+  function historyOnTwoRequests() {
+    const tabId = boundTabId();
+    const history = createMemoryHistory({
+      initialEntries: [
+        `/epics/${TASK}/${tabId}?focusArtifactId=artifact-earlier&focusedAt=1`,
+        `/epics/${TASK}/${tabId}?focusArtifactId=artifact-later&focusedAt=2`,
+      ],
+      initialIndex: 1,
+    });
+    onTestFinished(observeNestedFocusTraversals(history));
+    return history;
+  }
+
+  it("ends the wait silently when Back returns to an earlier focus request of the tab while it waits for the parent, and opens nothing once the parent lands", async () => {
+    const answers = answerChildBeforeParent();
+    const history = historyOnTwoRequests();
+    const open = vi.fn();
+
+    whenTaskChatReady(TASK, "chat-child", open, {
+      message: "Couldn't open the chat: it took too long to load.",
+      retry: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      ).toBe(true);
+    });
+    history.back();
+    answers.release();
+
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, "chat-parent"),
+      ).toBe(true);
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("does not end the wait when the return it began after is forgotten while it waits for the parent, and still acts once the parent lands", async () => {
+    const history = historyOnTwoRequests();
+    history.back();
     const answers = answerChildBeforeParent();
     const open = vi.fn();
 
