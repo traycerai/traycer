@@ -254,7 +254,8 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     noteJoined(reader, state, previous);
     if (
       state.chats.byId !== previous.chats.byId ||
-      state.chatRecordRefs.byKey !== previous.chatRecordRefs.byKey
+      state.chatRecordRefs.byKey !== previous.chatRecordRefs.byKey ||
+      state.confirmedChatDeletions !== previous.confirmedChatDeletions
     ) {
       for (const [id, refresh] of reader.refreshes) {
         if (!holdsRefreshTarget(state, refresh.target))
@@ -499,7 +500,12 @@ function holdsRefreshTarget(
   target: ScopedChatRefreshTarget,
 ): boolean {
   const { chatId, ownerUserId, originHostId } = target;
-  if (Object.hasOwn(state.chatRetractions, chatId)) return false;
+  if (
+    Object.hasOwn(state.chatRetractions, chatId) ||
+    deletedHere(state, target)
+  ) {
+    return false;
+  }
   if (Object.hasOwn(state.chats.byId, chatId)) {
     const chat = state.chats.byId[chatId];
     return (
@@ -1409,7 +1415,7 @@ function acceptScopedVerdicts(
 /** Whether `row`'s identity is one this app's own delete removed. */
 function deletedHere(
   state: OpenEpicState,
-  row: ChatRecordSummaryV112,
+  row: Pick<ChatRecordSummaryV112, "chatId" | "ownerUserId" | "originHostId">,
 ): boolean {
   return state.confirmedChatDeletions.some(
     (deletion) =>

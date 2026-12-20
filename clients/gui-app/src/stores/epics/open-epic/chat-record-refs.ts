@@ -266,8 +266,8 @@ export interface ChatRecordRefPointRead {
 /**
  * Rows a read by id answered, each its id's visible winner, written as stream
  * upserts of their own rows, with their public id when the row states one,
- * and marked {@link ChatRecordRef.readById}. A row the list wrote keeps its
- * provenance, so a read never takes a listed chat off the chips. The reader
+ * and marked {@link ChatRecordRef.readById}. A read of the same listed
+ * identity keeps its provenance, including the host. The reader
  * keeps no row of an id whose entries or removal moved while its read was
  * out, so none is older than what it replaces. A row already held as
  * answered changes nothing. Omission in a whole snapshot drops it.
@@ -287,7 +287,11 @@ export function applyChatRecordRefPointReads(
       row,
       Object.hasOwn(row, "publicId"),
       seq + 1,
-      current !== null && current.readById === null ? null : readById,
+      current !== null &&
+        current.readById === null &&
+        current.hostId === row.originHostId
+        ? null
+        : readById,
     );
     if (
       current !== null &&

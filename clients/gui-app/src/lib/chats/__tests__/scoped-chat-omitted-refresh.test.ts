@@ -805,11 +805,61 @@ describe("ordinary demands, other hosts and archived winners around a refresh", 
       .toBe("held");
 
     expect(readsOfB()).toHaveLength(2);
-    expect(
-      Object.values(rig.store.getState().chatRecordRefs.byKey).some(
-        (ref) => ref.chatId === "b" && ref.hostId === "host-2",
+    const crossHost = Object.values(
+      rig.store.getState().chatRecordRefs.byKey,
+    ).filter((ref) => ref.chatId === "b" && ref.hostId === "host-2");
+    expect(crossHost.map((ref) => ref.readById)).toEqual(["projected"]);
+  });
+
+  it("asks again as another host's tile when an exact confirmed delete lands while the omission refresh for own b is out, and the older reply is archived on another host", async () => {
+    const release = gated();
+    await omitB();
+    await expect.poll(() => release.length).toBe(1);
+
+    rig.store.getState().applyConfirmedChatMutation({
+      kind: "remove",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      chatId: "b",
+    });
+    await expect.poll(() => rig.store.getState().chats.byId.b).toBeUndefined();
+    ensureChatsHeld(rig.store, ["b"]);
+
+    release[0](
+      rowsReply(
+        lookupRow("b", {
+          originHostId: "host-2",
+          archived: true,
+          archivedAt: 9,
+          revision: 2,
+        }),
       ),
-    ).toBe(true);
+    );
+    await expect.poll(() => release.length).toBe(2);
+    release[1](
+      rowsReply(
+        lookupRow("b", {
+          originHostId: "host-2",
+          revision: 3,
+          title: "on host 2",
+        }),
+      ),
+    );
+
+    await expect
+      .poll(() => {
+        const { byId } = rig.store.getState().chats;
+        return Object.hasOwn(byId, "b") ? byId.b.title : null;
+      })
+      .toBe("on host 2");
+    expect(readsOfB()).toHaveLength(2);
+    expect(rig.store.getState().chats.byId.b.hostId).toBe("host-2");
+    const refs = Object.values(
+      rig.store.getState().chatRecordRefs.byKey,
+    ).filter((ref) => ref.chatId === "b");
+    expect(refs.map((ref) => [ref.hostId, ref.readById])).toEqual([
+      ["host-2", "projected"],
+    ]);
   });
 
   it("restores a foreign-only row withdrawn by an absent answer through a real archived upsert and ref delta, without projecting it", async () => {
