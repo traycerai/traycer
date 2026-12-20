@@ -268,3 +268,10 @@ paths = [
   '''^clients/gui-app/browser-tests/new-task-send-to-snapshot\.spec\.ts$''',
 ]
 regexes = ['''^Alt\+Shift\+KeyM$''']
+
+[[rules.allowlists]]
+description = "Published example install UUID in the connector return projection test on integration/connect-return. The full-history scan includes the fixture introduced by #6837."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/environment/__tests__/connector-returns\.test\.ts$''']
+regexes = ['''^7c9e6679-7425-40de-944b-e07fc1f90ae7$''']

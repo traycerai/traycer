@@ -230,7 +230,7 @@ describe("connector return wire schemas", () => {
     const snapshot = {
       tools: null,
       install: {
-        installKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        installKey: "00000000-0000-4000-8000-000000000001",
         ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
         credentialRevision: 3,
       },
