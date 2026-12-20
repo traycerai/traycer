@@ -39,6 +39,7 @@ interface PickerProfileDropdownProps {
   readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
   readonly onCreateProfile: () => void;
+  readonly onManageProfiles: () => void;
   readonly createProfileDisabled: boolean;
   readonly createProfileDisabledReason: string | undefined;
   readonly shortcutHintForIndex: (
@@ -255,6 +256,7 @@ function PickerProfileDropdownRows({
   return (
     <ProfileDropdownWithOpenHandle
       openHandle={props.openHandle}
+      onManageProfiles={props.onManageProfiles}
       unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}

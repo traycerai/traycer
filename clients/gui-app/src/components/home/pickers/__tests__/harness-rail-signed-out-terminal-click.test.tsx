@@ -502,7 +502,9 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
       memory.recordProfileSelection("other-host", "claude", "work-uuid");
       const { store } = renderPicker(surface);
       await openPicker();
-      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      const tab = screen.getByRole("tab", { name: "Claude" });
+      expect(tab.querySelector("[style*='--swatch']")?.textContent).toBe("S");
+      fireEvent.click(tab);
 
       expect(screen.queryByRole("menu")).toBeNull();
       expect(
@@ -519,6 +521,34 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
       ).toEqual({});
     },
   );
+
+  it("keeps the staged profile on an inactive retry tab without writing it to the composer", async () => {
+    mocks.providers = [
+      claudeWithSignedOutTerminal([
+        { profileId: "work", signedIn: true },
+        { profileId: "side", signedIn: true },
+      ]),
+    ];
+    const { store } = renderPicker("routing");
+    await openPicker();
+    const claude = screen.getByRole("tab", { name: "Claude" });
+    fireEvent.click(claude);
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /Claude profile: work/ }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^side/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(store.getState().selection.harnessId).toBe("codex");
+    expect(claude.querySelector("[style*='--swatch']")?.textContent).toBe("S");
+    fireEvent.click(claude);
+    expect(store.getState().selection.profileId).toBe("side");
+    expect(
+      useComposerHarnessMemoryStore
+        .getState()
+        .resolveLastProfile(HOST_ID, "claude"),
+    ).toBeNull();
+  });
 
   it("routing falls back to the first active profile without replacing the saved one", async () => {
     mocks.providers = [

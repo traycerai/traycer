@@ -17,7 +17,7 @@ import {
   profileAccentDotInput,
   profileCommitId,
   profileDropdownShown,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type ProfileAccentDotInput,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
@@ -139,7 +139,12 @@ function resolveAccentDot(
     )
   )
     return null;
-  const pin = resolveProfilePin(profiles, removedProfiles, activeProfileId);
+  const pin = resolvePickerProfilePin(
+    profiles,
+    removedProfiles,
+    activeProfileId,
+    null,
+  );
   return pin.kind === "row" ? profileAccentDotInput(pin.profile) : null;
 }
 
@@ -184,12 +189,7 @@ export interface VisibleRailEntriesInput {
     GuiHarnessId,
     readonly RemovedProviderProfile[]
   >;
-  /**
-   * The profile whose accent color a harness's dot should reflect (the
-   * browsed harness's active profile, and the composer's currently
-   * *selected* harness's profile when browsing elsewhere); any other harness
-   * falls back to its first selectable profile (typically ambient).
-   */
+  /** A null value is a Terminal pin. A missing key has no chosen account. */
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
 }
 
