@@ -1729,7 +1729,9 @@ describe("an opening whose create answer was lost", () => {
       }
     });
 
-    it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async () => {
+    it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async ({
+      onTestFinished,
+    }) => {
       registerLostAnswerHandoff(true);
       expect(await queueFromComposer(textDoc("plain queued"))).toBe(true);
       const hash = await putAndEnd(startImageWrite(), pngBytes());
@@ -1770,17 +1772,24 @@ describe("an opening whose create answer was lost", () => {
       });
       expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
 
-      mounted.rerender({ profileUserId: USER_ID });
-      await waitFor(() =>
-        expect(
-          handle.store
-            .getState()
-            .pendingUserMessages.map((message) => [
-              message.messageId,
-              message.clientActionId,
-            ]),
-        ).toEqual(queued.map((item) => [item.messageId, item.clientActionId])),
+      // Subscribed before the rerender, so the store's own notification
+      // cannot be missed.
+      const released = Promise.withResolvers<void>();
+      onTestFinished(
+        handle.store.subscribe(({ pendingUserMessages }) => {
+          if (pendingUserMessages.length >= queued.length) released.resolve();
+        }),
       );
+      mounted.rerender({ profileUserId: USER_ID });
+      await released.promise;
+      expect(
+        handle.store
+          .getState()
+          .pendingUserMessages.map((message) => [
+            message.messageId,
+            message.clientActionId,
+          ]),
+      ).toEqual(queued.map((item) => [item.messageId, item.clientActionId]));
       const [, image, rich] = handle.store.getState().pendingUserMessages;
       expect(findImageAttrs(image.content)?.b64content).toEqual(
         expect.any(String),

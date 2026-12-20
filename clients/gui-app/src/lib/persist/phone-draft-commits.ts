@@ -106,6 +106,21 @@ export class PhoneDraftCommits {
     this.hold(item, ids);
     this.retry(item);
   }
+  // The append is already durable and we hold the grant. Retry can
+  // finish replay and refresh, but must never append the deletion again.
+  finishAppended(
+    commit: () => void,
+    ids: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const completion = this.afterRetry();
+    this.hold({ commit, report: reportFailure }, ids);
+    try {
+      this.commitGranted();
+    } catch {
+      this.refuse();
+    }
+    return completion;
+  }
   // A direct operation failed under its own grant. Retry only recovery of
   // durable work, then let the mounted caller recheck the live request.
   deferRecovery(commit: () => void, ids: ReadonlySet<string>): void {

@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
+import type { Editor } from "@tiptap/core";
 import { editorOf } from "./composer-editor-dom-support";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
@@ -50,6 +51,22 @@ function hostDocument(text: string): DraftDocument {
   };
 }
 
+// Projecting a stored draft dispatches a transaction with update events disabled.
+function shows(editor: Editor, text: string): Promise<void> {
+  if (editor.state.doc.textContent === text) return Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const onTransaction = () => {
+    if (editor.state.doc.textContent !== text) return;
+    editor.off("transaction", onTransaction);
+    resolve();
+  };
+  editor.on("transaction", onTransaction);
+  onTestFinished(() => {
+    editor.off("transaction", onTransaction);
+  });
+  return promise;
+}
+
 /** One tab: its own module graph over the shared storage, signed in as A. */
 async function openTab() {
   const tab = await loadPhoneModules();
@@ -89,6 +106,7 @@ describe("a mounted chat composer whose draft another tab replaced while a host 
     const stale = await openTab();
     const { ComposerDraftEditorHarness } =
       await import("./composer-draft-test-support");
+    const ready = Promise.withResolvers<void>();
     render(
       <ComposerDraftEditorHarness
         chatId={ADDRESS.chatId}
@@ -97,13 +115,14 @@ describe("a mounted chat composer whose draft another tab replaced while a host 
         editorRef={{ current: null }}
         selectionRef={{ current: null }}
         isActive={false}
-        onReady={null}
+        onReady={ready.resolve}
       />,
     );
-    const box = await screen.findByRole("textbox", { name: "test" });
-    await vi.waitFor(() => {
-      expect(box.textContent).toBe("clean text");
-    });
+    await ready.promise;
+    const box = screen.getByRole("textbox", { name: "test" });
+    const editor = editorOf(box);
+    await shows(editor, "clean text");
+    expect(box.textContent).toBe("clean text");
     const other = await openTab();
 
     const release = locks.holdGrants();
@@ -111,16 +130,13 @@ describe("a mounted chat composer whose draft another tab replaced while a host 
       .getState()
       .setSnapshot(ADDRESS, typed("B newer"), null);
     stale.composerMod.applyComposerHostDocument(hostDocument("H host text"));
-    await vi.waitFor(() => {
-      expect(box.textContent).toBe("H host text");
-    });
+    await shows(editor, "H host text");
+    expect(box.textContent).toBe("H host text");
     release();
     await saved();
 
-    await vi.waitFor(() => {
-      expect(box.textContent).toBe("B newer");
-    });
-    const editor = editorOf(box);
+    await shows(editor, "B newer");
+    expect(box.textContent).toBe("B newer");
     act(() => {
       const end = editor.state.doc.content.size - 1;
       editor.view.dispatch(editor.state.tr.insertText("!", end));

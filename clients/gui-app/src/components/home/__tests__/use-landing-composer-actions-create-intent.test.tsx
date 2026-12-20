@@ -1125,6 +1125,103 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   );
 
+  it.each(["after a reload", "in the same window"] as const)(
+    "a direct submit of a draft whose saved opening is unresolved refuses before any send or sandbox hand-off %s, and Retry replays the original IDs",
+    async (where) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const draftId = "draft-unresolved-owner";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const first = setupActionsHarness(draftId);
+      loseFirstAnswer();
+      pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
+      // A dispatched submit reports back once its attempt ends.
+      const dispatched = Promise.withResolvers<boolean>();
+      act(() => {
+        expect(
+          first.result.current.actions.submit({
+            draftId,
+            editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+            slashCatalog: null,
+            owner: null,
+            settled: (sent) => {
+              dispatched.resolve(sent);
+            },
+            toolbar: defaultToolbar(),
+          }),
+        ).toBeNull();
+      });
+      await act(async () => {
+        await dispatched.promise;
+      });
+      const firstCall = epicCreateCalls()[0];
+      const firstIds = sentIdsAt(0);
+      const saved = handoffOf(firstIds.epicId);
+      expect(saved?.opening).toMatchObject({
+        draftId,
+        request: firstCall[1],
+        intent: null,
+        committed: false,
+      });
+
+      let current = first;
+      if (where === "after a reload") {
+        first.unmount();
+        first.runtime.pendingTask.dismiss();
+        draftRuntimeRegistry.detachRuntime(first.runtime);
+        await act(() => useInitialChatHandoffStore.persist.rehydrate());
+        current = setupActionsHarness(draftId);
+        expect(current.runtime).not.toBe(first.runtime);
+      }
+      const held = taskReservationsSnapshot().get(draftId);
+
+      const refusal = {
+        message: "Retry the previous task before sending another message.",
+      };
+      const settled = vi.fn();
+      const hand = vi.fn(() => null);
+      act(() => {
+        expect(
+          current.result.current.actions.submit({
+            draftId,
+            editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+            slashCatalog: null,
+            owner: null,
+            settled,
+            toolbar: defaultToolbar(),
+          }),
+        ).toEqual(refusal);
+        expect(
+          current.result.current.actions.startTaskOnStagedSandbox({
+            draftId,
+            owner: null,
+            sandboxTeamId: null,
+            text: SUBMITTED_PROMPT,
+            hand,
+          }),
+        ).toEqual(refusal);
+      });
+      expect(settled).not.toHaveBeenCalled();
+      expect(hand).not.toHaveBeenCalled();
+      expect(taskReservationsSnapshot().get(draftId)).toBe(held);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(handoffOf(firstIds.epicId)).toEqual(saved);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toContain(draftId);
+
+      const row = handoffOf(firstIds.epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      await act(async () => {
+        await current.result.current.actions.retryOpening(row);
+      });
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(sentIdsAt(1)).toEqual(firstIds);
+      expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
+    },
+  );
+
   it("Retry releases the pick made before the draft existed and keeps newer typing", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 7 },

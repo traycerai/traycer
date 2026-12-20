@@ -644,21 +644,28 @@ export function deleteListedComposerDraft(
   const current = () =>
     draftOwnerLifetimeCurrent(lifetime) &&
     readComposerDraftSnapshot(address) === observed;
-  return requireAccountStorageLock(() => {
-    const cleared = persistedDraftRow(clearedSubmittedRow(observed));
-    if (
-      !current() ||
-      !storage.deleteListed(
-        key,
-        id,
-        cleared,
-        submittedReceipts(observed, target),
+  const admission = requireAccountStorageLock(() => {
+    if (!current()) return null;
+    return storage.deleteListed(
+      { address: key, id, current },
+      persistedDraftRow(clearedSubmittedRow(observed)),
+      submittedReceipts(observed, target),
+    );
+  });
+  // Waiting inside the grant would lock out Retry and Clear.
+  return admission.then(
+    async (accepted) => {
+      if (
+        !accepted ||
+        !(await accepted.completion) ||
+        !draftOwnerLifetimeCurrent(lifetime)
       )
-    )
-      return false;
-    scheduleLandingImageReconcile();
-    return draftOwnerLifetimeCurrent(lifetime);
-  }).catch(() => false);
+        return false;
+      scheduleLandingImageReconcile();
+      return true;
+    },
+    () => false,
+  );
 }
 
 function clearedSubmittedRow(current: DraftState): DraftState {

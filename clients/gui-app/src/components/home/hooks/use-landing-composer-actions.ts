@@ -3238,7 +3238,7 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+      const hostRefusal = refuseTaskStart(args, placement.hostId);
       if (hostRefusal !== null) return hostRefusal;
       const workspaceContext = readLandingWorkspaceContext(
         args.draftId,
@@ -3264,7 +3264,7 @@ export function useLandingComposerActions(
       }
       const attachTeamId = sandboxTeamToJoin(args.sandboxTeamId, args.owner);
       const taskHostRefusal = (): LandingPlacementRefusal | null => {
-        const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+        const hostRefusal = refuseTaskStart(args, placement.hostId);
         if (hostRefusal !== null) return hostRefusal;
         const attachmentHostId = attachClient?.getActiveHostId() ?? null;
         if (
@@ -3836,6 +3836,11 @@ export function useLandingComposerActions(
   const beginTask = useCallback(
     (input: LandingTaskBeginArgs): boolean => {
       const { runtime, hostId } = input;
+      const openingRefusal = unresolvedOpeningRefusal(runtime.draftId);
+      if (openingRefusal !== null) {
+        toast.error(openingRefusal.message);
+        return false;
+      }
       const content = normalizeComposerContentWithSelection(
         input.content,
         null,
@@ -3867,16 +3872,6 @@ export function useLandingComposerActions(
         hostId,
       );
       const createdAt = Date.now();
-      if (
-        selectDraftOpening(
-          useInitialChatHandoffStore.getState(),
-          runtime.draftId,
-          userId,
-        ) !== null
-      ) {
-        toast.error("Retry the previous task before sending another message.");
-        return false;
-      }
       const begun = runtime.pendingTask.begin({
         content,
         detailedView: readNewBotsDetailedView(),
@@ -4706,10 +4701,29 @@ function byHashCreateWorthwhile(
   );
 }
 
-function refuseTaskHost(
-  owner: LandingOwnerTeam | null,
+// A staged send can bypass beginTask, and a reloaded runtime has no
+// issued request to reconcile. Only Retry may replay the saved opening.
+function unresolvedOpeningRefusal(
+  draftId: string | null,
+): LandingPlacementRefusal | null {
+  if (draftId === null) return null;
+  const userId = useAuthStore.getState().profile?.userId ?? null;
+  const opening = selectDraftOpening(
+    useInitialChatHandoffStore.getState(),
+    draftId,
+    userId,
+  );
+  return opening === null
+    ? null
+    : { message: "Retry the previous task before sending another message." };
+}
+
+function refuseTaskStart(
+  { draftId, owner }: Pick<LandingComposerSubmitArgs, "draftId" | "owner">,
   hostId: string,
 ): LandingPlacementRefusal | null {
+  const openingRefusal = unresolvedOpeningRefusal(draftId);
+  if (openingRefusal !== null) return openingRefusal;
   const olderMessage = olderComputerCreateRefusal(null, hostId);
   if (olderMessage !== null) return { message: olderMessage };
   return refuseTeamOwner(owner, hostId);

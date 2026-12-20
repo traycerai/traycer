@@ -67,6 +67,7 @@ import {
   applyComposerHostDeleteAtAddress,
   applyComposerHostDocumentForOwner,
   deleteListedComposerDraft,
+  EMPTY_COMPOSER_DRAFT,
   pendingSubmittedDraftDelete,
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -569,11 +570,14 @@ export function deleteComposerDraftRow(
   const finish = (accepted: boolean): DraftRowDeleteOutcome => {
     if (!accepted || !draftMirrorWriteIsCurrent(signal))
       return { deleted: false };
-    // Undo may restore only this cleared buffer, never a later edit.
+    // Another tab may have detached a newer document while Retry waited.
+    // Detach alone also leaves a null ID, but keeps the document intact.
     const cleared = readComposerDraftSnapshot(address);
     const undo =
       row.foreign ||
       cleared.draftId !== null ||
+      cleared.revision !== before.revision + 1 ||
+      !sameDraftHostContent(cleared.content, EMPTY_COMPOSER_DRAFT.content) ||
       cleared.browserAnnotations.length > 0
         ? null
         : untilCleared(signal, (press) => {

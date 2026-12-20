@@ -5713,13 +5713,9 @@ export function createChatSessionStoreWithNotificationDependencies(
     "handledMessageDeliveryIds",
     settlePrivateStringSetCharge,
   );
-  /**
-   * The acknowledgement an earlier store for this chat on this device still
-   * owed when it went away - a reload between the restore and the host's
-   * answer. The composer draft it restored into is persisted, so the prompt is
-   * already there: this store answers that message by resending the
-   * acknowledgement, never by taking the prompt again.
-   */
+  // Replay only a receipt for this account, host, task and chat. Older
+  // task/chat markers named neither owner nor host and could precede a
+  // failed draft write. Trusting one could discard the only restore copy.
   const inheritedDeliveryRestoreAck =
     readPersistedDeliveryRestoreAck(chatDraftScope);
   if (inheritedDeliveryRestoreAck !== null) {

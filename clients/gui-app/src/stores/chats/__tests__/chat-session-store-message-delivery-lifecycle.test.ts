@@ -44,7 +44,7 @@ import {
   readPersistedDeliveryRestoreAck,
   writePersistedDeliveryRestoreAck,
 } from "@/lib/chats/delivery-restore-ack-persistence";
-import { deliveryRestoreAckKey } from "@/lib/persist";
+import { deliveryRestoreAckKey, persistKey } from "@/lib/persist";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 
 const EPIC_ID = "epic-delivery-lifecycle";
@@ -748,6 +748,29 @@ describe("chat-session-store messageDelivery: take gates", () => {
 });
 
 describe("chat-session-store messageDelivery: acknowledgement marker", () => {
+  it("a marker kept under the key that named no account or host neither suppresses the withdrawal nor is read as this owner's", () => {
+    const legacyKey = `${persistKey("delivery-restore-ack-by-task")}:${EPIC_ID}:${CHAT_ID}`;
+    const legacyBytes = JSON.stringify({
+      messageId: "message-1",
+      expectedRevision: 1,
+    });
+    window.localStorage.setItem(legacyKey, legacyBytes);
+    harness = createHarness();
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, {
+        restore: CONTENT,
+        restoreClaimed: false,
+      }),
+    });
+
+    expect(harness.sent).toHaveLength(0);
+    expect(
+      harness.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).toEqual({ messageId: "message-1", revision: 1, content: CONTENT });
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
+    expect(window.localStorage.getItem(legacyKey)).toBe(legacyBytes);
+  });
+
   it.each([
     { label: "account", other: { ...ACK_SCOPE, accountId: "another-account" } },
     { label: "host", other: { ...ACK_SCOPE, hostId: "another-host" } },

@@ -202,6 +202,13 @@ export interface DraftMirrorSessionOptions {
   readonly sessionOwner?: string | null;
 }
 
+// The highest observed revision orders frames even when its install fails.
+// A pending install belongs to the write lifetime that admitted it.
+type HeldDraft = DraftHeldRevisionState & {
+  readonly storeSeq?: number;
+  uninstalled?: AbortSignal | "refused";
+};
+
 type PendingFlush = {
   readonly draftId: string;
   timer: TimerHandle | null;
@@ -276,7 +283,7 @@ export class DraftMirrorSession {
 
   private snapshotSeq = 0;
   private listedScopeId: string | null = null;
-  private readonly held = new Map<string, DraftHeldRevisionState>();
+  private readonly held = new Map<string, HeldDraft>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
@@ -374,8 +381,7 @@ export class DraftMirrorSession {
     this.bootGeneration += 1;
     this.clearAllTimers();
     this.sendChain.clear();
-    this.streamSession?.close();
-    this.streamSession = null;
+    this.closeSubscribe();
   }
 
   /**
@@ -664,17 +670,13 @@ export class DraftMirrorSession {
     this.bootPromise = this.runBootstrap(generation, signal).finally(() => {
       if (this.bootGeneration !== generation) return;
       this.bootPromise = null;
-      if (
-        this.streamSession === null &&
-        !this.stopped &&
-        !draftMirrorWriteIsCurrent(signal)
-      )
+      if (!this.stopped && !draftMirrorWriteIsCurrent(signal))
         this.resumeInterruptedBootstrap();
     });
     return this.bootPromise;
   }
 
-  // Clear can interrupt the first list before there is a stream to reconnect.
+  // Clear can interrupt either the initial list or a reconnect listing.
   // During the storage sweep, wait for the owner view instead of polling.
   private resumeInterruptedBootstrap(): void {
     if (this.isAbandoned() || this.sessionOwnerChanged()) return;
@@ -685,6 +687,16 @@ export class DraftMirrorSession {
       return;
     }
     if (currentDraftOwner() === this.sessionOwner) void this.bootstrap();
+  }
+
+  private beginSnapshot(listed: DraftsListResponse): void {
+    this.snapshotSeq = listed.snapshotSeq;
+    this.listedScopeId = listed.scopeId ?? null;
+    // A reconnect keeps the stream live while the snapshot travels.
+    for (const [id, held] of this.held) {
+      if (held.storeSeq === undefined || held.storeSeq <= listed.snapshotSeq)
+        this.held.delete(id);
+    }
   }
 
   private async runBootstrap(
@@ -714,9 +726,7 @@ export class DraftMirrorSession {
         heldAtStart.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : heldAtStart;
       const listed = await this.rpc.list(named);
       if (!stillCurrent()) return;
-      this.snapshotSeq = listed.snapshotSeq;
-      this.listedScopeId = listed.scopeId ?? null;
-      this.held.clear();
+      this.beginSnapshot(listed);
       const listedIds = new Set<string>();
       if (
         !(await this.applyListedRows(
@@ -777,9 +787,16 @@ export class DraftMirrorSession {
     }
   }
 
+  private closeSubscribe(): void {
+    // Some transports report "closed" synchronously from close().
+    const previous = this.streamSession;
+    this.streamSession = null;
+    previous?.close();
+  }
+
   private openSubscribe(): void {
     if (this.closed || this.capabilityMissing) return;
-    this.streamSession?.close();
+    this.closeSubscribe();
     // Major 1 keeps the released decoder. The transport can negotiate either
     // its 1.1 scope frame or the 1.0 floor with the serving peer.
     const session = this.streamClient.subscribeAtVersion?.(
@@ -790,10 +807,10 @@ export class DraftMirrorSession {
     if (session === undefined) return;
     this.streamSession = session;
     session.onServerFrame((envelope) => {
-      void this.handleServerFrame(envelope);
+      if (this.streamSession === session) void this.handleServerFrame(envelope);
     });
     session.onStatusChange((status) => {
-      if (this.closed) return;
+      if (this.closed || this.streamSession !== session) return;
       if (status === "closed") this.markStopped();
       if (status !== "open") return;
       // The session re-declares on reconnect; we only re-list, never
@@ -836,6 +853,48 @@ export class DraftMirrorSession {
     await this.applySubscribeFrame(frame);
   }
 
+  private holdRow(document: DraftDocument, storeSeq: number): HeldDraft {
+    const row: HeldDraft = {
+      kind: "row",
+      revision: document.revision,
+      storeSeq,
+    };
+    this.held.set(document.draftId, row);
+    return row;
+  }
+
+  private async applyStreamUpsert(
+    document: DraftDocument,
+    storeSeq: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const row = this.holdRow(document, storeSeq);
+    row.uninstalled = signal;
+    const stillCurrent = () =>
+      this.isCurrentWrite(signal) && this.held.get(document.draftId) === row;
+    let installed: boolean | void;
+    try {
+      installed = await this.sink.applyUpsert(
+        document,
+        stillCurrent,
+        this.sessionOwner,
+      );
+    } catch (error: unknown) {
+      appLogger.warn("[draft-mirror] subscribe install failed", {
+        error: describeLogError(error),
+      });
+      installed = false;
+    }
+    // A later frame owns its own row. Never restore an earlier frontier.
+    if (!stillCurrent()) return;
+    if (installed === false) {
+      row.uninstalled = "refused";
+      return;
+    }
+    delete row.uninstalled;
+    this.rememberIncomingSynced(document);
+  }
+
   private async applySubscribeFrame(
     frame: DraftsSubscribeServerFrameV11,
   ): Promise<void> {
@@ -843,7 +902,8 @@ export class DraftMirrorSession {
     // Before anything is read OR written: this frame belongs to whoever this
     // stream was opened for, and if that account is gone the frame is not this
     // window's to apply. `closed` cannot answer it - the close is on its way.
-    if (this.sessionOwnerChanged()) return;
+    const signal = draftMirrorWriteSignal();
+    if (!this.isCurrentWrite(signal)) return;
     const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
@@ -852,23 +912,16 @@ export class DraftMirrorSession {
       snapshotSeq: this.snapshotSeq,
       localDirty,
     });
-    if (!applies) return;
+    const replay =
+      frame.kind === "upsert" &&
+      held.kind === "row" &&
+      held.revision === frame.revision &&
+      held.uninstalled !== undefined &&
+      held.uninstalled !== signal &&
+      !localDirty;
+    if (!applies && !replay) return;
     if (frame.kind === "upsert") {
-      this.held.set(frame.draftId, {
-        kind: "row",
-        revision: frame.revision,
-      });
-      const signal = draftMirrorWriteSignal();
-      const stillCurrent = () => this.isCurrentWrite(signal);
-      const installed = await this.sink.applyUpsert(
-        frame.draft,
-        stillCurrent,
-        this.sessionOwner,
-      );
-      // Re-checked on the far side of the apply's own awaits, like the
-      // bootstrap's row loop: the switch can land inside the blob read.
-      if (!stillCurrent() || installed === false) return;
-      this.rememberIncomingSynced(frame.draft);
+      await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
       return;
     }
     this.held.set(frame.draftId, {
@@ -1280,8 +1333,7 @@ export class DraftMirrorSession {
     this.capabilityMissing = true;
     this.markStopped();
     this.clearAllTimers();
-    this.streamSession?.close();
-    this.streamSession = null;
+    this.closeSubscribe();
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
       this.sink.settleDelete(this.hostId, pending.draftId, "unsupported");
     }
@@ -1340,22 +1392,25 @@ export class DraftMirrorSession {
     try {
       for (const document of drafts) {
         listedIds.add(document.draftId);
-        this.held.set(document.draftId, {
-          kind: "row",
-          revision: document.revision,
-        });
+        // A live frame may also have arrived during an earlier row's reads.
+        if (this.revisionOfHeld(document.draftId) > document.revision) continue;
+        const row = this.holdRow(document, this.snapshotSeq);
         if (this.sink.isDirty(document.draftId)) continue;
         if (failure.first !== null) break;
         const { installed } = await listing.queueUpsert(
           document,
-          stillCurrent,
+          () => stillCurrent() && this.held.get(document.draftId) === row,
           bootOwner,
         );
         queued.push({
           document,
           landed: installed.then(
-            (taken) => taken !== false,
+            (taken) => {
+              if (taken === false) row.uninstalled = "refused";
+              return taken !== false;
+            },
             () => {
+              row.uninstalled = "refused";
               failure.first ??= installed;
               return false;
             },

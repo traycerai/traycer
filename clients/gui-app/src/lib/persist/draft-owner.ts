@@ -523,11 +523,10 @@ interface ComposerRecovery {
 export interface PhoneDraftStorage extends StateStorage {
   readonly restore: PhoneDraftJournal["restore"];
   readonly deleteListed: (
-    address: string,
-    id: string,
+    row: { address: string; id: string; current: () => boolean },
     cleared: object,
     receipts: Record<string, object>,
-  ) => boolean;
+  ) => false | { completion: Promise<boolean> };
   readonly keepUnsaved: () => boolean;
   readonly projectionOwner: () => string | null;
   readonly hydrated: (
@@ -701,7 +700,7 @@ export function phoneDraftStorage(
   }
 
   return {
-    deleteListed: (address, id, cleared, receipts) => {
+    deleteListed: ({ address, id, current }, cleared, receipts) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (!lifetime || lifetime !== active || !journal) return false;
       const key = stampDraftKey(lifetime.owner, address);
@@ -709,7 +708,8 @@ export function phoneDraftStorage(
         phoneDraftRowKey(recordKey, lifetime.owner, "drafts", key),
       );
       return (
-        !!prior && journal.deleteListed({ key, id, prior }, cleared, receipts)
+        !!prior &&
+        journal.deleteListed({ key, id, prior }, cleared, receipts, current)
       );
     },
     restore: (address, scope, build, guards) => {

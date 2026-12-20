@@ -919,7 +919,8 @@ export class PhoneDraftJournal {
     { key, id, prior }: { key: string; id: string; prior: string },
     cleared: object,
     receipts: Record<string, object>,
-  ): boolean {
+    current: () => boolean,
+  ): false | { completion: Promise<boolean> } {
     const { owner } = this.options;
     if (
       !this.current() ||
@@ -928,12 +929,7 @@ export class PhoneDraftJournal {
     )
       return false;
     this.drain();
-    if (
-      this.raw(DRAFTS, key) !== prior ||
-      checkedId(prior, key) !== id ||
-      this.blocked(id)
-    )
-      return false;
+    if (checkedId(prior, key) !== id || this.blocked(id)) return false;
     const changes: Change[] = [];
     for (const [draftId, receipt] of Object.entries(receipts)) {
       const fence = stampDraftKey(owner, draftId);
@@ -953,10 +949,16 @@ export class PhoneDraftJournal {
         null,
       ),
     );
+    if (!this.canInstall(key, prior, current)) return false;
     this.append(changes);
-    this.drain();
-    this.options.refresh();
-    return this.current();
+    const completion = this.commits.finishAppended(
+      () => {
+        this.drain();
+        this.refreshDue = true;
+      },
+      new Set([id, ...Object.keys(receipts)]),
+    );
+    return { completion };
   }
 
   // The account grant is already held. Finish earlier work (including

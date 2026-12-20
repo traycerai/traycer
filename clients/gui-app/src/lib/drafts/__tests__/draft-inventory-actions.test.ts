@@ -2,7 +2,15 @@ import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storag
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { siblingComposerEdit } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   NavigateOptions,
   UseNavigateResult,
@@ -33,8 +41,15 @@ import {
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   composerSubmittedDraftDeleteIsPending,
+  EMPTY_COMPOSER_DRAFT,
+  readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  COMPOSER_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -557,6 +572,186 @@ async function changeBeforeRetry(mode: string): Promise<void> {
     .request("traycer-account-retirement", () => undefined)
     .catch(() => undefined);
 }
+
+describe("deleteComposerDraftRow when draft storage refuses the delete", () => {
+  const owner = "user-1";
+  const activeKey = phoneDraftRowKey(
+    COMPOSER_DRAFTS_KEY,
+    owner,
+    "pending",
+    "active",
+  );
+  const rowKey = phoneDraftRowKey(
+    COMPOSER_DRAFTS_KEY,
+    owner,
+    "drafts",
+    stampDraftKey(owner, chatDraftKey(ADDRESS)),
+  );
+  const row = () => readComposerDraftSnapshot(ADDRESS);
+  const grantEnded = () =>
+    navigator.locks.request("traycer-account-retirement", () => undefined);
+
+  /** The hosted draft's delete, started while storage refuses writes to `refused`. */
+  async function refusedDelete(refused: string) {
+    const log = emptyLog();
+    const draftId = await publishChatDraft(log);
+    releaseDraftMirrorSession(HOST_ID);
+    const report = vi.spyOn(
+      await import("@/lib/reportable-error-toast"),
+      "reportableErrorToast",
+    );
+    onTestFinished(() => {
+      report.mockRestore();
+    });
+    let denied = true;
+    const write = localStorage.setItem.bind(localStorage);
+    const writeSession = sessionStorage.setItem.bind(sessionStorage);
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (this === sessionStorage) return writeSession(key, value);
+        if (denied && key === refused)
+          throw new DOMException("quota", "QuotaExceededError");
+        write(key, value);
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const settlement = Promise.withResolvers<void>();
+    const unsubscribe = useComposerDraftStore.subscribe((state, previous) => {
+      if (
+        previous.pendingSubmittedDraftDeletes[draftId] !== undefined &&
+        state.pendingSubmittedDraftDeletes[draftId] === undefined
+      )
+        settlement.resolve();
+    });
+    onTestFinished(unsubscribe);
+    const request = {
+      ...ADDRESS,
+      draftId,
+      ownerHostId: HOST_ID,
+      foreign: false,
+    };
+    const client = fakeClient(log);
+    const act = () =>
+      Promise.resolve(deleteComposerDraftRow(request, client as never));
+    let settled = 0;
+    const deleting = act().then((outcome) => {
+      settled += 1;
+      return outcome;
+    });
+    return {
+      log,
+      draftId,
+      deleting,
+      hostSettled: settlement.promise,
+      act,
+      allow: () => {
+        denied = false;
+      },
+      settled: () => settled,
+      retry: () => {
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        saveRetry(action)();
+      },
+      reported: () => report.mock.calls.length,
+    };
+  }
+
+  it("fails a delete whose journal append is rejected: nothing is retried or sent", async () => {
+    const attempt = await refusedDelete(activeKey);
+
+    expect(await attempt.deleting).toEqual({ deleted: false });
+    attempt.allow();
+    expect(localStorage.getItem(activeKey)).toBeNull();
+    expect(row().draftId).toBe(attempt.draftId);
+    expect(row().content).toEqual(typed("unsent"));
+    expect(composerSubmittedDraftDeleteIsPending(attempt.draftId)).toBe(false);
+    expect(attempt.reported()).toBe(0);
+    expect(attempt.log.deletes).toEqual([]);
+  });
+
+  it("keeps a delete pending when only its drain is refused, refuses a second delete, then settles once and offers an effective Undo", async () => {
+    const attempt = await refusedDelete(rowKey);
+    await grantEnded();
+    const active = localStorage.getItem(activeKey);
+    expect(active).not.toBeNull();
+    expect(attempt.settled()).toBe(0);
+    expect(attempt.log.deletes).toEqual([]);
+
+    expect(await attempt.act()).toEqual({ deleted: false });
+    expect(localStorage.getItem(activeKey)).toBe(active);
+    expect(attempt.settled()).toBe(0);
+
+    attempt.allow();
+    attempt.retry();
+    const outcome = await attempt.deleting;
+
+    expect(attempt.settled()).toBe(1);
+    expect(localStorage.getItem(activeKey)).toBeNull();
+    if (!outcome.deleted || outcome.undo === null) {
+      throw new Error("expected an undoable delete");
+    }
+    expect(row().draftId).toBeNull();
+    expect(row().content).toEqual(EMPTY_COMPOSER_DRAFT.content);
+    await attempt.hostSettled;
+    expect(outcome.undo(currentWritePress())).toBe(true);
+    expect(row().draftId).not.toBeNull();
+    expect(row().draftId).not.toBe(attempt.draftId);
+    expect(row().content).toEqual(typed("unsent"));
+    expect(attempt.log.deletes).toEqual([attempt.draftId]);
+  });
+
+  it("offers no Undo when newer detached text is in the editor at settlement, and tells the host once", async () => {
+    const attempt = await refusedDelete(rowKey);
+    await grantEnded();
+    attempt.allow();
+    // The inline grant completes before the action resumes to offer Undo.
+    attempt.retry();
+    expect(row().draftId).toBeNull();
+    expect(row().content).toEqual(EMPTY_COMPOSER_DRAFT.content);
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(ADDRESS, typed("newer text"), null);
+    const newerId = row().draftId;
+    if (!newerId) throw new Error("the newer edit minted no draft id");
+    store.fenceAndDetachSubmittedDraft(ADDRESS, newerId, null);
+
+    expect(await attempt.deleting).toEqual({ deleted: true, undo: null });
+
+    expect(row().draftId).toBeNull();
+    expect(row().content).toEqual(typed("newer text"));
+    await attempt.hostSettled;
+    expect(attempt.log.deletes).toEqual([attempt.draftId]);
+  });
+
+  it.each(["owner switch", "Clear"])(
+    "cancels a refused delete on %s: its result is a refusal and the host is never told",
+    async (mode) => {
+      const attempt = await refusedDelete(rowKey);
+      await grantEnded();
+      if (mode === "Clear") {
+        await changeBeforeRetry(mode);
+      } else {
+        // The first account's pending bytes may recover for it later.
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: "user-2", username: "user-2" },
+        });
+      }
+      attempt.allow();
+      attempt.retry();
+
+      expect(await attempt.deleting).toEqual({ deleted: false });
+      expect(attempt.settled()).toBe(1);
+      expect(attempt.log.deletes).toEqual([]);
+      expect(composerSubmittedDraftDeleteIsPending(attempt.draftId)).toBe(
+        false,
+      );
+    },
+  );
+});
 
 describe("deleteNewChatDraftRow reaches the host with the modal unmounted (critique C2)", () => {
   it.each(["mounted", "unmounted", "unmounted with immediate Undo"])(

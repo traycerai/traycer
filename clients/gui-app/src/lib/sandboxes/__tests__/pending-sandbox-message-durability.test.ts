@@ -385,12 +385,15 @@ describe("returnPendingSandboxMessage into an existing chat's composer, when the
       expect(pending.getState().beginReturn(SEND_ID, false, null)).toBe(true);
       // The composer commit lands, then the process ends before the removal.
       const remove = pending.getState().remove;
-      pending.setState({ remove: () => undefined });
-      await expect(resumePendingSandboxMessageReturn(SEND_ID)).resolves.toEqual(
-        { kind: "none" },
-      );
-      await settled();
-      pending.setState({ remove });
+      try {
+        pending.setState({ remove: () => undefined });
+        await expect(
+          resumePendingSandboxMessageReturn(SEND_ID),
+        ).resolves.toEqual({ kind: "none" });
+        await settled();
+      } finally {
+        pending.setState({ remove });
+      }
       expect(draft()?.content).toEqual(MESSAGE_CONTENT);
       expect(pending.getState().sends[SEND_ID]).toBeDefined();
 
@@ -456,26 +459,28 @@ describe("returnPendingSandboxMessage into an existing chat's composer, when the
     denied.mockRestore();
     const pending = usePendingSandboxSendStore;
     const remove = pending.getState().remove;
-    pending.setState({ remove: () => undefined });
     const cardIds = () =>
       draft()?.browserAnnotations.map((r) => r.annotationId);
     const privateBytes = () => JSON.stringify({ ...window.sessionStorage });
-    await returnPendingSandboxMessage(SEND_ID, false, true);
-    await settled();
-    const afterFirst = privateBytes();
-    expect(afterFirst).toContain(CANVAS.annotationId);
-    expect(pending.getState().sends[SEND_ID]).toBeDefined();
-    await useComposerDraftStore.persist.rehydrate();
-    expect(cardIds()).toEqual([CANVAS.annotationId]);
-    await expect(
-      returnPendingSandboxMessage(SEND_ID, false, true),
-    ).resolves.toEqual({ kind: "none" });
-    await settled();
-    expect(privateBytes()).toBe(afterFirst);
-    expect(cardIds()).toEqual([CANVAS.annotationId]);
-    expect(pending.getState().sends[SEND_ID]).toBeDefined();
-
-    pending.setState({ remove });
+    try {
+      pending.setState({ remove: () => undefined });
+      await returnPendingSandboxMessage(SEND_ID, false, true);
+      await settled();
+      const afterFirst = privateBytes();
+      expect(afterFirst).toContain(CANVAS.annotationId);
+      expect(pending.getState().sends[SEND_ID]).toBeDefined();
+      await useComposerDraftStore.persist.rehydrate();
+      expect(cardIds()).toEqual([CANVAS.annotationId]);
+      await expect(
+        returnPendingSandboxMessage(SEND_ID, false, true),
+      ).resolves.toEqual({ kind: "none" });
+      await settled();
+      expect(privateBytes()).toBe(afterFirst);
+      expect(cardIds()).toEqual([CANVAS.annotationId]);
+      expect(pending.getState().sends[SEND_ID]).toBeDefined();
+    } finally {
+      pending.setState({ remove });
+    }
     await expect(
       returnPendingSandboxMessage(SEND_ID, false, true),
     ).resolves.toMatchObject({ kind: "chat", chatId: ADDRESS.chatId });
