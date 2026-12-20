@@ -135,6 +135,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import {
   useSandboxList,
   sandboxListReadSentAt,
+  sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   decodePendingSandboxObservation,
@@ -349,6 +350,7 @@ import {
   type PendingSandboxSendRequest,
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
+  pendingSandboxIssueCurrent,
   pendingSandboxSendRecordText,
   markedPendingSendFacts,
   readPendingSandboxSend,
@@ -1271,6 +1273,7 @@ function executePendingStageDecision(
 }
 
 interface ConfirmedClaim {
+  readonly readSequence: number | null;
   readonly start: ConfirmedSandboxStart;
   readonly episode: string;
 }
@@ -1493,7 +1496,9 @@ function useRequestedAgentOnHost(
  * on the line; `failed` is whether it did.
  */
 interface PendingSandboxRowFacts {
+  readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
+  readonly issuingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
@@ -1601,8 +1606,27 @@ function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    readSequence: sandboxList.data
+      ? sandboxListReadSequence(sandboxList.data)
+      : null,
     refetch,
   };
+}
+
+// A create advances the observation boundary before its frame can leave.
+// Keep watching its admitted start without using that row to settle it.
+function issuingCreateRow(
+  send: PendingSandboxSend | null,
+  row: SandboxSummary | null,
+): SandboxSummary | null {
+  return row !== null &&
+    setup.needsSetup(row) &&
+    send?.dispatch?.status === "sending" &&
+    send.request.kind !== "message" &&
+    !Object.hasOwn(send, "landingSource") &&
+    pendingDispatchInFlight(send.id)
+    ? row
+    : null;
 }
 
 /** A row's identity and decoded provenance must both admit its visible projection. */
@@ -1611,7 +1635,7 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch"> {
+): Omit<PendingSandboxRowFacts, "refetch" | "readSequence"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -1627,6 +1651,7 @@ function pendingSandboxRowProjection(
     matching && (row === null || TERMINAL_SANDBOX_STATES.has(row.state));
   return {
     row: matching ? row : null,
+    issuingRow: identityMatches ? issuingCreateRow(send, row) : null,
     observation,
     known: matching,
     ready: verdict?.kind === "awake",
@@ -1904,6 +1929,7 @@ function useWatchedSandboxRow(
               page: performance.timeOrigin,
             },
             episode: settings.episode,
+            readSequence: row.readSequence,
           }
         : null,
     rowState,
@@ -2614,7 +2640,7 @@ function PendingDispatchDriver(props: {
 }): ReactNode {
   const { send, dispatch } = props;
   const client = useHostClientForHostId(dispatch.input.hostId);
-  const policy = usePendingDispatchLifecycle(send, dispatch, client === null);
+  const policy = usePendingDispatchLifecycle(send, dispatch, client);
   if (Object.hasOwn(send, "landingSource"))
     return send.request.kind === "chat" ? (
       <MarkedPendingDispatchDriver
@@ -2662,16 +2688,23 @@ function PendingCreateDispatchDriver(props: {
         if (!disposed && granted && settingsReadyNow()) {
           return runPendingDispatch(send, dispatch, {
             environment: policy.environment,
-            create: () =>
-              createSandboxChat(send, dispatch.input, createChatAsync, () =>
-                settingsReadyNow(),
+            create: (current) =>
+              createSandboxChat(
+                send,
+                dispatch.input,
+                createChatAsync,
+                (executing) =>
+                  executing === client &&
+                  sendsAsQueueOwner(executing, send.userId) &&
+                  current() &&
+                  settingsReadyNow(),
               ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-            fail: (error) =>
-              handlePendingDispatchFailure(send, dispatch, error),
+            fail: (error, boundary) =>
+              handlePendingDispatchFailure(send, dispatch, error, boundary),
           });
         }
       })
@@ -2685,6 +2718,7 @@ function PendingCreateDispatchDriver(props: {
       ownership.release();
     };
   }, [
+    client,
     createChatAsync,
     dispatch,
     navigateNestedFocus,
@@ -3411,7 +3445,7 @@ interface PendingDispatchPolicy {
 function usePendingDispatchLifecycle(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  clientMissing: boolean,
+  client: HostClient<HostRpcRegistry> | null,
 ): PendingDispatchPolicy {
   const row = usePendingSandboxRowFacts(
     dispatch.delivery.sandboxId,
@@ -3423,20 +3457,34 @@ function usePendingDispatchLifecycle(
   const queryClient = useQueryClient();
   const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
-  const settings = useSandboxSettingsStatus(row.row);
-  // Re-checked at the issue boundary so a receipt turning negative after
-  // observe/ownership still stops the outgoing frame before React re-renders.
-  const liveSettingsReady = useRef<(() => boolean) | null>(null);
+  const settingsRow = row.row ?? row.issuingRow;
+  const settings = useSandboxSettingsStatus(settingsRow);
+  // A queued frame belongs to the episode which admitted it. A new ready
+  // answer on a different registration or start cannot authorize that frame.
+  const liveSettingsReady = useRef<
+    | ((
+        episode: string,
+        captured: HostClient<HostRpcRegistry> | null,
+      ) => boolean)
+    | null
+  >(null);
   useLayoutEffect(() => {
-    liveSettingsReady.current = () =>
-      liveClaimSettingsReady(send.id, settings, dispatch, row.row);
+    liveSettingsReady.current = (episode, captured) =>
+      client !== null &&
+      captured === client &&
+      settingsRow !== null &&
+      (row.row !== null || pendingDispatchInFlight(send.id)) &&
+      setup.needsSetup(settingsRow) &&
+      setup.admitted(settingsRow) &&
+      settings.episode === episode &&
+      liveClaimSettingsReady(send.id, settings, dispatch, settingsRow);
     return () => {
       liveSettingsReady.current = null;
     };
-  }, [dispatch, row.row, send.id, settings]);
+  }, [client, dispatch, row.row, send.id, settings, settingsRow]);
   const settingsReadyNow = useCallback(
-    () => liveSettingsReady.current?.() === true,
-    [],
+    () => liveSettingsReady.current?.(settings.episode, client) === true,
+    [settings.episode, client],
   );
   useEffect(() => {
     let disposed = false;
@@ -3451,7 +3499,7 @@ function usePendingDispatchLifecycle(
   }, [send.id]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: !clientMissing,
+    clientReady: client !== null,
     settingsReady: claimSettingsReady(send.id, settings, dispatch, row.row),
     agentReady: true,
     modelReady: true,
@@ -3634,11 +3682,14 @@ function handlePendingDispatchFailure(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
   error: unknown,
+  boundary: number,
 ): void {
   if (pendingDispatchRefusal(error)) {
     refusePendingDispatch(send, dispatch);
     sayPendingDispatchRefusal(send, error);
-  } else {
+  } else if (pendingSandboxIssueCurrent(send, dispatch, boundary)) {
+    // A lost reply belongs to one attempt, even if another window has
+    // already started the same request again.
     usePendingSandboxSendStore
       .getState()
       .markDispatchUncertain(send.id, dispatch);
@@ -5060,7 +5111,7 @@ function PendingStagedSendItem(props: {
     terminal,
     run,
   );
-  useOpenTerminalWhenUp(send, stage, newHost.onOpenTerminal);
+  useOpenTerminalWhenUp(send, stage, props.tabId, newHost.onOpenTerminal);
   if (stage === null || facts === null) {
     return <PendingSendMessage send={send} />;
   }
@@ -5182,7 +5233,11 @@ function PendingStagedSendItem(props: {
             applyingPending: newHost.applyingPending,
             applyingError: newHost.applyingError,
             onStop: stop,
-            onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
+            onOpenTerminal: pendingTerminalButtonAction(
+              send,
+              stage,
+              newHost.onOpenTerminal,
+            ),
             onChooseModel: lineRemedies.onChooseModel,
           }}
         />
@@ -5229,6 +5284,27 @@ function PendingSendSetupLine(props: {
       notSentMessage={captureNeedsUpdate ? CAPTURE_HOST_UPDATE_LINE : undefined}
     />
   );
+}
+
+function pendingTerminalButtonAction(
+  send: PendingSandboxSend,
+  stage: StagedSandbox,
+  open: ((provenance: NestedFocusProvenance) => boolean) | null,
+): (() => void) | null {
+  if (open === null || send.request.kind !== "terminal")
+    return terminalOpenButtonAction(open);
+  const surfaceKey = pendingSendSurfaceKey(send.id);
+  return () => {
+    if (!open("user")) return;
+    // Opening marks the stage in use, so compare its target after placement.
+    const live = readStagedSandbox(surfaceKey);
+    if (
+      live !== null &&
+      sameHandoffTarget(live, stage) &&
+      readPendingSandboxSend(send.id) === send
+    )
+      completePendingSandboxTerminal(send.id);
+  };
 }
 
 /** A visible terminal ask holds its original-account ownership and repairs legacy intent. */
@@ -5324,6 +5400,7 @@ function isCurrentHandoff(
 function useOpenTerminalWhenUp(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
+  tabId: string,
   openTerminal: ((provenance: NestedFocusProvenance) => boolean) | null,
 ): void {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
@@ -5335,9 +5412,12 @@ function useOpenTerminalWhenUp(
     stage,
     owned,
   );
+  const rejected = useRef<string | null>(null);
   const terminalReady = ready && openTerminal !== null;
   useEffect(() => {
-    if (!terminalReady || sendId === null || confirmedStart() === null) return;
+    if (!terminalReady || sendId === null || stage === null) return;
+    const confirmed = confirmedStart();
+    if (confirmed === null) return;
     const { sends } = usePendingSandboxSendStore.getState();
     if (!Object.hasOwn(sends, sendId)) return;
     const current = sends[sendId];
@@ -5353,11 +5433,31 @@ function useOpenTerminalWhenUp(
       }),
     );
     if (!decision.effects.includes("open-terminal")) return;
-    // Readiness may resume a persisted ask; it is not a new button click.
-    if (openTerminal("automatic") && isCurrentHandoff(surfaceKey, stage))
+    // A rejected placement waits for another read or admission. Publishing
+    // the registration already used by this render is neither.
+    const attempt = JSON.stringify([
+      current.userId,
+      sendId,
+      tabId,
+      stage.clientRequestId,
+      stage.createdSandboxId,
+      stage.createdHostId,
+      confirmed.episode,
+      confirmed.readSequence,
+      environment.observation.kind === "list"
+        ? environment.observation.sentAt
+        : null,
+    ]);
+    if (rejected.current === attempt) return;
+    if (!openTerminal("automatic")) {
+      rejected.current = attempt;
+      return;
+    }
+    if (isCurrentHandoff(surfaceKey, stage))
       completePendingSandboxTerminal(sendId);
   }, [
     stage,
+    tabId,
     openTerminal,
     environment,
     confirmedStart,
