@@ -6648,7 +6648,13 @@ export function createOpenEpicStore(
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
-              payload: { mutation },
+              payload: {
+                mutation:
+                  mutation.kind === "remote-archive" &&
+                  get().chatRecordListFailed
+                    ? { ...mutation, viewerListFailed: true }
+                    : mutation,
+              },
             });
           },
           applyChatRecordRefDelta: (delta, answeredForViewer) => {

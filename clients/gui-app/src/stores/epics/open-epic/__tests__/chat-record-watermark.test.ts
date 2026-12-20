@@ -379,6 +379,107 @@ describe("rows carried across a session replacement", () => {
     expect(later.current().byId[CHAT]?.title).toBe("Live A");
     expect(later.standIns().provisionalChatSourceHosts[CHAT]).toBeUndefined();
   });
+
+  it("retires an owner-point seed when the first list fails", () => {
+    const table = freshTable(OWNER);
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.current().allIds).toEqual([CHAT]);
+
+    table.retireProvisionalRows();
+
+    expect(table.current().allIds).toEqual([]);
+  });
+
+  it("hides an owner-point seed after the viewer changes", () => {
+    let viewer: string | null = OWNER;
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    });
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.current().allIds).toEqual([CHAT]);
+
+    viewer = null;
+    table.republishForCurrentUser();
+
+    expect(table.current().allIds).toEqual([]);
+  });
+
+  it("replaces an epoch-0 owner-point seed with the returned owner's epoch-2 point", () => {
+    const table = freshTable(OWNER);
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+        title: "Old A archive",
+      }),
+    });
+    expect(table.current().byId[CHAT]).toMatchObject({
+      title: "Old A archive",
+      archivedAt: 2,
+      docResident: null,
+    });
+
+    const returned = table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 2,
+        revision: 1,
+        archived: false,
+        archivedAt: null,
+        title: "Returned A copy",
+      }),
+    });
+
+    expect(returned?.chatRecords.byId[CHAT]).toMatchObject({
+      title: "Returned A copy",
+      archivedAt: null,
+      docResident: null,
+    });
+    expect(
+      table.applyConfirmedMutation({
+        kind: "remote-archive",
+        record: row({
+          ownerUserId: OWNER,
+          originHostId: "host-A",
+          ownerEpoch: 1,
+          revision: 50,
+          archived: true,
+          archivedAt: 50,
+          title: "Stale A copy",
+        }),
+      }),
+    ).toBeNull();
+    expect(table.current().byId[CHAT].title).toBe("Returned A copy");
+  });
 });
 
 describe("a higher-epoch upsert does not inherit the prior copy's home or external link", () => {
@@ -504,6 +605,86 @@ describe("a recency patch while a chat is held under two hosts", () => {
     expect(touched).toBeNull();
     expect(table.current().byId[CHAT].updatedAt).toBe(2);
     expect(table.snapshotIncompleteSeq()).toBe(incompleteBefore + 1);
+  });
+});
+
+describe("an unknown-home environment chat with a remote archive point", () => {
+  it("admits its same-revision creator home and then clears the archive on a newer active row", () => {
+    const table = freshTable(OWNER);
+    const held = {
+      chatId: CHAT,
+      ownerUserId: "env_team",
+      originHostId: "host-team",
+      ownerEpoch: 3,
+      revision: 7,
+      title: "Held title",
+      updatedAt: 2,
+      origin: "foreign" as const,
+      visibility: "task" as const,
+    };
+    table.applyDelta(upsert(held));
+
+    expect(table.current().allIds).toEqual([]);
+    const beforePoint = table.ingestSeq();
+
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ...held,
+        origin: "own",
+        docResident: false,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.ingestSeq()).toBeGreaterThan(beforePoint);
+    expect(table.current().allIds).toEqual([]);
+
+    table.applyRecords(
+      [
+        row({
+          ...held,
+          origin: "own",
+          title: "Registry title",
+          updatedAt: 99,
+          docResident: false,
+          archived: true,
+          archivedAt: 19,
+        }),
+      ],
+      table.ingestSeq(),
+    );
+    expect(table.current().byId[CHAT]).toMatchObject({
+      archivedAt: 19,
+      title: "Held title",
+      updatedAt: 2,
+      hostId: "host-team",
+      userId: "env_team",
+      ownedByViewer: true,
+      docResident: false,
+    });
+
+    table.applyRecords(
+      [
+        row({
+          ...held,
+          origin: "own",
+          revision: 8,
+          title: "Active title",
+          updatedAt: 20,
+          docResident: false,
+          archived: false,
+          archivedAt: null,
+        }),
+      ],
+      table.ingestSeq(),
+    );
+    expect(table.current().byId[CHAT]).toMatchObject({
+      archivedAt: null,
+      title: "Active title",
+      updatedAt: 20,
+      docResident: false,
+    });
   });
 });
 

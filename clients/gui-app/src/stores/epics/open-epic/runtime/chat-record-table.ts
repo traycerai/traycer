@@ -214,6 +214,9 @@ function watermarkRank(watermark: ChatRecordWatermark): number {
   return watermark === "unstated" ? -1 : watermark;
 }
 
+// A remote archive can seed a display row before any viewer content arrives.
+const NO_CHAT_CONTENT_REVISION = -1;
+
 /** A list row that states its watermark: the only kind this table records. */
 type StatedChatRecord = CompatibleChatRecordSummary & {
   readonly ownerEpoch: ChatRecordWatermark;
@@ -377,6 +380,28 @@ function targetAcceptsThreadCarry(
   );
 }
 
+function matchesPendingRemoteArchive(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.ownerEpoch === held.ownerEpoch &&
+    held.remoteArchive?.pending === true &&
+    candidate.archived === held.remoteArchive.archived
+  );
+}
+
+function refinesRemoteArchive(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.archived !== held.archived &&
+    matchesPendingRemoteArchive(candidate, held)
+  );
+}
+
 function preserveEqualRevisionCreatorOwnership(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow | null,
@@ -396,6 +421,9 @@ function preserveEqualRevisionCreatorOwnership(
   return {
     ...held,
     origin: "own",
+    ...(matchesPendingRemoteArchive(candidate, held)
+      ? { archived: candidate.archived, archivedAt: candidate.archivedAt }
+      : {}),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
     docResident: held.docResident ?? candidate.docResident,
     chatKind:
@@ -776,6 +804,7 @@ export function createChatRecordTable(
   ): boolean =>
     refinesHomeOrOrigin(candidate, held) ||
     refinesThreadOrigin(candidate, held) ||
+    refinesRemoteArchive(candidate, held) ||
     (candidate.revision === held.revision &&
       mergeFirstMessageAt(candidate, held) !== held.firstMessageAt);
   const stampIfUnanswered = (): void => {
@@ -903,7 +932,11 @@ export function createChatRecordTable(
       landedRow: (candidate, held, rule) => {
         // A later copy of the chat carries nothing of the one it replaces.
         let landed = candidate;
-        if (held !== undefined && rule !== "watermark") {
+        if (
+          held !== undefined &&
+          rule !== "watermark" &&
+          held.revision !== NO_CHAT_CONTENT_REVISION
+        ) {
           landed =
             rule === "refinement"
               ? fillLandedChatFacts(
@@ -913,6 +946,27 @@ export function createChatRecordTable(
                   refinesThreadOrigin(candidate, held),
                 )
               : landedChatRow(candidate, held);
+        }
+        const remoteArchive = held?.remoteArchive;
+        if (
+          held !== undefined &&
+          remoteArchive !== undefined &&
+          rule !== "watermark"
+        ) {
+          // A matching newer cloud row can acknowledge even when an
+          // intervening opposite write never reached this viewer.
+          const agrees =
+            refinesRemoteArchive(candidate, held) ||
+            (candidate.revision > held.revision &&
+              matchesPendingRemoteArchive(candidate, held));
+          landed = agrees
+            ? {
+                ...landed,
+                archived: candidate.archived,
+                archivedAt: candidate.archivedAt,
+                remoteArchive: { ...remoteArchive, pending: false },
+              }
+            : { ...landed, remoteArchive };
         }
         const key = chatRefKey(candidate);
         if (
@@ -1006,14 +1060,19 @@ export function createChatRecordTable(
     const viewer = getCurrentUserId();
     if (viewer === publishedForViewer) return;
     pendingExternalConfirmation.clear();
-    table.mapRetainedRows((row) => ({
-      ...row,
-      external: undefined,
-      origin:
-        row.origin === "own" && row.ownerUserId !== viewer
-          ? "foreign"
-          : row.origin,
-    }));
+    table.mapRetainedRows((row) =>
+      row.revision === NO_CHAT_CONTENT_REVISION
+        ? null
+        : {
+            ...row,
+            external: undefined,
+            remoteArchive: undefined,
+            origin:
+              row.origin === "own" && row.ownerUserId !== viewer
+                ? "foreign"
+                : row.origin,
+          },
+    );
     // Rows carried for this very viewer stay: a table that had recorded no
     // viewer yet observes the one they were carried for.
     provisional.dropUnlessFor(viewer);
@@ -1321,6 +1380,57 @@ export function createChatRecordTable(
           ),
         );
       }
+      if (mutation.kind === "remote-archive") {
+        const record = mutation.record;
+        if (!statesWatermark(record)) return null;
+        const key = chatRefKey(record);
+        if (confirmedDeletions.has(key)) return null;
+        stampIfUnanswered();
+        const owner = holdChatRecord({ ...record, origin: "foreign" });
+        return published(
+          table.applyPointReadOverlay(owner, (held) => {
+            const sameCopy = held?.ownerEpoch === owner.ownerEpoch;
+            if (
+              held !== undefined &&
+              !sameCopy &&
+              (held.revision !== NO_CHAT_CONTENT_REVISION ||
+                watermarkRank(owner.ownerEpoch) <=
+                  watermarkRank(held.ownerEpoch))
+            ) {
+              return null;
+            }
+            const current = sameCopy ? held : undefined;
+            // A failed replacement list already retired its provisional rows.
+            if (current === undefined && mutation.viewerListFailed === true) {
+              return null;
+            }
+            const previous = current?.remoteArchive;
+            if (previous !== undefined && owner.revision <= previous.revision) {
+              return null;
+            }
+            const content = current ?? {
+              ...owner,
+              revision: NO_CHAT_CONTENT_REVISION,
+              firstMessageAt: undefined,
+              external: undefined,
+              docResident: null,
+              archived: false,
+              archivedAt: null,
+              pendingMove: false,
+            };
+            return {
+              ...content,
+              remoteArchive: {
+                revision: owner.revision,
+                archived: owner.archived,
+                pending:
+                  previous?.pending === true ||
+                  current?.archived !== owner.archived,
+              },
+            };
+          }),
+        );
+      }
       const key = chatRefKey(mutation);
       confirmedDeletions.add(key);
       confirmedDeletionsOnHost.add(
@@ -1398,7 +1508,9 @@ export function createChatRecordTable(
       const key = chatRefKey(delta.record);
       const held = table.retainedRow(key);
       const sameCopy =
-        held !== null && held.ownerEpoch === delta.record.ownerEpoch;
+        held !== null &&
+        held.revision !== NO_CHAT_CONTENT_REVISION &&
+        held.ownerEpoch === delta.record.ownerEpoch;
       const heldHome = sameCopy ? held.docResident : null;
       return published(
         table.applyUpsert(
@@ -1511,8 +1623,13 @@ export function createChatRecordTable(
     standIns: () => shownStandIns,
 
     retireProvisionalRows() {
-      if (!provisional.retire()) return null;
-      return published(table.republish());
+      let retired = provisional.retire();
+      table.mapRetainedRows((row) => {
+        if (row.revision !== NO_CHAT_CONTENT_REVISION) return row;
+        retired = true;
+        return null;
+      });
+      return retired ? published(table.republish()) : null;
     },
 
     expirePendingCreationForCloudRow(row) {
