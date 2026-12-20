@@ -108,7 +108,10 @@ function threadSummary(
   hostId: string | null,
   ownerUserId: string | null,
   overrides: Partial<
-    Pick<TaskThreadSummary, "activity" | "needsYou" | "failed">
+    Pick<
+      TaskThreadSummary,
+      "activity" | "workerActivity" | "needsYou" | "failed"
+    >
   >,
 ): TaskThreadSummary {
   return {
@@ -130,6 +133,7 @@ function threadSummary(
     },
     botId: "bot",
     activity: "idle",
+    workerActivity: "idle",
     needsYou: null,
     failed: false,
     failedHostIds: [],
@@ -138,13 +142,23 @@ function threadSummary(
 }
 
 describe("threadTabStates", () => {
-  it("keys active, waiting, prompt-holding and failed threads, omitting idle ones", () => {
+  it("keys threads with child-worker activity, prompts or failures, omitting threads whose own activity alone is running", () => {
     const bot: TaskBotSummary = {
       ...summary("bot", "host-a", state({}), "owner-a"),
       threads: [
         threadSummary("idle", "host-a", "owner-a", {}),
-        threadSummary("working", "host-a", "owner-a", { activity: "working" }),
-        threadSummary("waiting", "host-a", "owner-a", { activity: "waiting" }),
+        threadSummary("own-working-only", "host-a", "owner-a", {
+          activity: "working",
+          workerActivity: "idle",
+        }),
+        threadSummary("working", "host-a", "owner-a", {
+          activity: "working",
+          workerActivity: "working",
+        }),
+        threadSummary("waiting", "host-a", "owner-a", {
+          activity: "waiting",
+          workerActivity: "waiting",
+        }),
         threadSummary("failed", "host-b", "owner-b", {
           failed: true,
           needsYou: "approval",

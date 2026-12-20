@@ -28,6 +28,7 @@ function thread(
     ),
     botId: "bot",
     activity: "idle",
+    workerActivity: "idle",
     needsYou: null,
     failed: false,
     failedHostIds: [],

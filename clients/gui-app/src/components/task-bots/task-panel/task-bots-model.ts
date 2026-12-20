@@ -135,6 +135,8 @@ export interface TaskThreadSummary {
   readonly chat: TaskChatRow;
   readonly botId: string;
   readonly activity: TaskBotActivity;
+  /** Activity across child workers under this thread alone (excluding the thread itself). */
+  readonly workerActivity: TaskBotActivity;
   readonly needsYou: NeedsYouReason | null;
   /** The thread or a non-archived worker under it has an unread failure. */
   readonly failed: boolean;
@@ -321,6 +323,7 @@ export function summarizeTaskBots(input: {
           chat: thread,
           botId: chat.id,
           activity: runActivity(ids, input.activity),
+          workerActivity: runActivity(agentIds, input.activity),
           needsYou: firstNeedsYou(ids, input.needsYou),
           failed: threadFailedChats.length > 0,
           failedHostIds: uniqueHostIds(threadFailedChats),

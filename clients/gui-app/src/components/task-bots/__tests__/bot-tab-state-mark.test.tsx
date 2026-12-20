@@ -1106,4 +1106,56 @@ describe("thread tab child worker rollup", () => {
     ).toBeNull();
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
   });
+
+  it("keeps a session-backed thread on background even when awareness still reports a turn, and promotes to turn when a child worker runs", () => {
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "thread",
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+    const session = __getChatSessionRegistryForTests().peek(
+      EPIC,
+      "thread",
+      "host-a",
+    );
+    if (session === null) throw new Error("chat session was not registered");
+    session.store.setState({
+      runStatus: "running",
+      turnInProgress: false,
+      activeTurn: null,
+      backgroundItems: [],
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId(
+        "chat-tab-spinner-background-activity-thread",
+      ),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+
+    act(() =>
+      __setAgentActivityStateForTests(
+        {
+          [EPIC]: {
+            working: ["thread", "worker"],
+            turn: ["thread", "worker"],
+          },
+        },
+        "local",
+        "connected",
+      ),
+    );
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+  });
 });

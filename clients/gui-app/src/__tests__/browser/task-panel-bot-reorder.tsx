@@ -155,6 +155,7 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
         chat: taskChat(THREAD_ID, "Alpha thread", NOW - 50_000, BOT_A),
         botId: BOT_A,
         activity: "idle",
+        workerActivity: "idle",
         needsYou: null,
         failed: false,
         failedHostIds: [],

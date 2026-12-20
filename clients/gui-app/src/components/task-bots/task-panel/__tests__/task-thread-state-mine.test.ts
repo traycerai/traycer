@@ -58,6 +58,7 @@ describe("inMyThreads", () => {
       }),
       botId: "bot-1",
       activity: "idle",
+      workerActivity: "idle",
       needsYou: null,
       failed: false,
       failedHostIds: [],

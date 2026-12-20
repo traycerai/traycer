@@ -149,6 +149,7 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
               chat: THREAD,
               botId: BOT_ID,
               activity: "idle",
+              workerActivity: "idle",
               needsYou: null,
               failed: false,
               failedHostIds: [],

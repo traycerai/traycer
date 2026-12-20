@@ -94,8 +94,9 @@ export const BotTabStatesContext = createContext<StoreApi<BotTabStates> | null>(
 );
 
 /**
- * A thread's rolled-up status across the thread and its child workers, with
- * the host and owner its row reads under.
+ * A thread's rolled-up status for its desktop canvas tab, with the host and
+ * owner its row reads under. `activity` comes from child workers alone so the
+ * thread's own awareness entry cannot override its live session's running tier.
  */
 export interface ThreadTabState {
   readonly activity: TaskBotActivity;
@@ -105,13 +106,15 @@ export interface ThreadTabState {
   readonly ownerUserId: string | null;
 }
 
-/** Each active, waiting, prompt-holding or failed thread by its chat id. */
+/** Each thread with child-worker activity, a prompt, or a failure by chat id. */
 export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
 
 /**
  * The rolled-up states of a task's threads, from the summaries its Bots panel
  * rows read, so a thread's desktop canvas tab reflects child workers just as
- * its side-panel row does. Idle threads with no prompt or failure are omitted.
+ * its side-panel row does. `activity` is read from `workerActivity` alone so a
+ * thread's own awareness cannot override its session's authoritative running
+ * state; threads with idle workers, no prompt, and no failure are omitted.
  */
 export function threadTabStates(
   bots: ReadonlyArray<TaskBotSummary>,
@@ -120,14 +123,14 @@ export function threadTabStates(
   for (const bot of bots) {
     for (const thread of bot.threads) {
       if (
-        thread.activity === "idle" &&
+        thread.workerActivity === "idle" &&
         thread.needsYou === null &&
         !thread.failed
       ) {
         continue;
       }
       states.set(thread.chat.id, {
-        activity: thread.activity,
+        activity: thread.workerActivity,
         needsYou: thread.needsYou,
         failed: thread.failed,
         hostId: thread.chat.hostId,
