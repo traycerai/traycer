@@ -84,4 +84,16 @@ describe("the scoped chat call responses", () => {
       expect(parse(value)).toBeNull();
     });
   });
+
+  describe("chat-records/apply-archive-page", () => {
+    const parse = CALL_RESPONSE_PARSERS["chat-records/apply-archive-page"];
+
+    it("copies accepted indexes and distinguishes an empty page from a refusal", () => {
+      expect(parse({ observed: [0, 2] })).toEqual({ observed: [0, 2] });
+      expect(parse({ observed: [] })).toEqual({ observed: [] });
+      expect(parse({ observed: null })).toEqual({ observed: null });
+      expect(parse({ observed: [0, -1] })).toBeNull();
+      expect(parse({ accepted: [] })).toBeNull();
+    });
+  });
 });

@@ -683,6 +683,15 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "chat-records/apply-archive-page": {
+        const reply = await handlers["chat-records/apply-archive-page"](
+          call.request,
+        );
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "root/encode": {
         const reply = await handlers["root/encode"](call.request);
         return {

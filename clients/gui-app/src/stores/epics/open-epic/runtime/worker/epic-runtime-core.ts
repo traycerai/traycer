@@ -42,6 +42,7 @@ import {
   type EpicMutationResult,
   type RuntimeCommand,
   type RuntimeWriteAdoptionRequest,
+  type ArchiveChatPageRequest,
   type ScopedChatRefreshRequest,
   type ScopedChatSnapshotReceipt,
   type ScopedChatSnapshotRequest,
@@ -228,6 +229,7 @@ export interface EpicRuntimeCorePorts {
       request: ScopedChatSnapshotRequest,
     ): ScopedChatSnapshotReceipt | null;
     settleRefresh(request: ScopedChatRefreshRequest): readonly string[];
+    applyArchivePage(request: ArchiveChatPageRequest): readonly number[] | null;
   };
   /** The root replica's state, in and out, for session-to-session transfers. */
   readonly root: {
@@ -449,6 +451,9 @@ export function createEpicRuntimeWorkerCore(
     },
     applyScopedChatRecords(request) {
       return serving ? ports.scopedChats.applySnapshot(request) : null;
+    },
+    applyArchivePage(request) {
+      return serving ? ports.scopedChats.applyArchivePage(request) : null;
     },
     settleScopedChatRefresh(request) {
       return serving ? ports.scopedChats.settleRefresh(request) : [];

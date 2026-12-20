@@ -14,6 +14,9 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
+import { useArchivePageLoad } from "@/hooks/chats/use-archive-page-load";
+import type { ArchiveLoadStatus } from "@/lib/chats/archive-loader";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
@@ -108,6 +111,8 @@ import {
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
+  PanelLoadingRows,
+  PanelMessage,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -268,6 +273,7 @@ function TaskBotsList(
   const loaded = useEpicSnapshotLoaded();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
+  const archiveLoad = useArchivePageLoad(showArchived, sessionHostId);
   const live = liveBotSection({
     epicId,
     tabId,
@@ -283,6 +289,8 @@ function TaskBotsList(
         tabId,
         sessionHostId: props.sessionHostId,
         archived,
+        loadStatus: archiveLoad.partial ? archiveLoad.status : null,
+        retry: archiveLoad.retry,
       })
     : NO_SECTION;
   const restoreHostIds = canEdit
@@ -353,12 +361,13 @@ function TaskBotsList(
       canFocusBotRow(key, {
         sections: [live, removed],
         pendingRestores,
-        canEdit,
+        canEdit: canEdit && !archiveLoad.partial,
         restoreSupport: restoreSupportByHost,
         reportAvailable,
         isSetAside,
       }),
     [
+      archiveLoad.partial,
       canEdit,
       isSetAside,
       live,
@@ -610,13 +619,23 @@ function liveBotSection(
 
 /** The Archived group: its heading, and each removed bot with its threads. */
 function archivedBotSection(
-  input: RowPlace & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
+  input: RowPlace & {
+    readonly archived: ReadonlyArray<ArchivedTaskBot>;
+    readonly loadStatus: ArchiveLoadStatus | null;
+    readonly retry: () => void;
+  },
 ): RowSection {
   const { archived } = input;
   return sharedSection(
     archivedSections,
     archived,
-    [input.epicId, input.tabId, input.sessionHostId],
+    [
+      input.epicId,
+      input.tabId,
+      input.sessionHostId,
+      input.loadStatus,
+      input.retry,
+    ],
     () => {
       const section = {
         rows: [] as PanelVirtualRow[],
@@ -630,13 +649,17 @@ function archivedBotSection(
         content: (
           <PanelGroupHeading
             label="Archived"
-            count={archived.length}
+            count={
+              input.loadStatus !== null && archived.length === 0
+                ? null
+                : archived.length
+            }
             add={null}
             end={null}
           />
         ),
       });
-      if (archived.length === 0)
+      if (archived.length === 0 && input.loadStatus === null)
         section.rows.push({
           key: "empty:archived",
           nodeId: null,
@@ -666,6 +689,30 @@ function archivedBotSection(
           bot: bot.chat,
           threads: bot.threads,
           afterLiveBot: false,
+        });
+      }
+      if (input.loadStatus === "loading") {
+        section.rows.push({
+          key: "empty:archive-loading",
+          nodeId: null,
+          estimate: 78,
+          content: <PanelLoadingRows />,
+        });
+      } else if (input.loadStatus === "unverified") {
+        section.rows.push({
+          key: "archive:retry",
+          nodeId: null,
+          estimate: 56,
+          content: (
+            <PanelMessage
+              text="Couldn’t verify the full archive."
+              action={
+                <Button size="xs" variant="outline" onClick={input.retry}>
+                  Retry
+                </Button>
+              }
+            />
+          ),
         });
       }
       return section;
@@ -822,7 +869,9 @@ function ArchivedBotRow(props: {
 }): ReactNode {
   const { epicId, sessionHostId, bot } = props;
   const hostId = bot.chat.hostId ?? sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
   const restore = useMutation<void>({
     mutationKey: epicMutationKeys.restoreBot(),
@@ -831,6 +880,7 @@ function ArchivedBotRow(props: {
       taskPanelRestoreKey: `archived:${bot.chat.id}`,
     },
     mutationFn: async () => {
+      if (store.getState().chatListCoverage !== "whole") return;
       const target = (chatId: string) => restoreTarget(hostId, chatId);
       const [restored] = await archiveChats.mutateAsync({
         epicId,
@@ -1174,7 +1224,9 @@ function ArchivedThreadsRow(props: {
 }): ReactNode {
   const { epicId, bot } = props;
   const hostId = bot.chat.hostId ?? props.sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
   const restore = useMutation<void>({
     mutationKey: epicMutationKeys.restoreBotThreads(),
@@ -1183,6 +1235,7 @@ function ArchivedThreadsRow(props: {
       taskPanelRestoreKey: `archived-threads:${bot.chat.id}`,
     },
     mutationFn: async () => {
+      if (store.getState().chatListCoverage !== "whole") return;
       await archiveChats.mutateAsync({
         epicId,
         archived: false,

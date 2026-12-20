@@ -3,6 +3,7 @@ import type {
   UnarchivedRecordListStamp,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
+  ArchiveChatPageRequest,
   ScopedChatRefreshOutcome,
   ScopedChatRefreshRequest,
   ScopedChatRefreshTarget,
@@ -55,6 +56,9 @@ interface ScopedChatWorker {
     request: ScopedChatSnapshotRequest,
   ): Promise<ScopedChatSnapshotReceipt | null>;
   settleRefresh(request: ScopedChatRefreshRequest): Promise<readonly string[]>;
+  applyArchivePage(
+    request: ArchiveChatPageRequest,
+  ): Promise<readonly number[] | null>;
 }
 
 export interface ScopedChatRecordApplication {
@@ -63,6 +67,11 @@ export interface ScopedChatRecordApplication {
     request: ScopedChatRefreshRequest,
     onSettled: (outcomes: readonly ScopedChatRefreshOutcome[]) => void,
   ): Promise<void>;
+  applyArchiveChatPage(
+    request: ArchiveChatPageRequest,
+    refsFence: number,
+    stillTakingPage: () => boolean,
+  ): Promise<boolean>;
 }
 
 /** Fence snapshots already dispatched as well as the reusable stamp. */
@@ -309,7 +318,70 @@ export function createScopedChatRecordApplication(
     onSettled(settled);
   }
 
-  return { applyScopedChatListSnapshot, settleScopedChatRefresh };
+  async function applyArchiveChatPage(
+    request: ArchiveChatPageRequest,
+    refsFence: number,
+    stillTakingPage: () => boolean,
+  ): Promise<boolean> {
+    if (!isCurrent(request.answeredForViewer) || !stillTakingPage())
+      return false;
+    const observed = await worker.applyArchivePage(request);
+    if (
+      observed === null ||
+      !isCurrent(request.answeredForViewer) ||
+      !stillTakingPage()
+    ) {
+      return false;
+    }
+    const indexes = new Set(observed);
+    if (
+      indexes.size !== observed.length ||
+      observed.some((index) => index >= request.records.length)
+    ) {
+      return false;
+    }
+    const state = store.getState();
+    const records = request.records.filter(
+      (row, index) =>
+        indexes.has(index) &&
+        scopedSnapshotMayObserveRef(state.chatRecordRefs, row, refsFence),
+    );
+    if (records.length === 0) return true;
+    store.setState({
+      chatRecordRefs: applyChatRecordRefPointReads(
+        state.chatRecordRefs,
+        records.map((row) => ({
+          row,
+          readById: isChatVisibleToUser(
+            row.origin,
+            row.ownerUserId,
+            request.answeredForViewer,
+            request.answeredForViewer,
+          )
+            ? "projected"
+            : "unprojected",
+        })),
+      ),
+      chatRecordHeads: applyChatRecordHeadRows(state.chatRecordHeads, records),
+      chatRecordStarters: applyChatRecordStarterRows(
+        state.chatRecordStarters,
+        records,
+      ),
+      chatRecordInitialPermissionModes:
+        applyChatRecordInitialPermissionModeRows(
+          state.chatRecordInitialPermissionModes,
+          records,
+        ),
+      absentIds: absentIdsAfterRows(state.absentIds, records),
+    });
+    return true;
+  }
+
+  return {
+    applyScopedChatListSnapshot,
+    settleScopedChatRefresh,
+    applyArchiveChatPage,
+  };
 }
 
 /** The refs a snapshot could have observed must still identify the omission. */

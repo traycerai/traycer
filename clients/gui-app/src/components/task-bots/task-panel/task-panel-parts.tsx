@@ -219,7 +219,15 @@ export function PanelEmpty(props: {
 }): ReactNode {
   const loaded = useEpicSnapshotLoaded();
   if (!loaded) return <PanelLoadingRows />;
-  if (props.text === null) return null;
+  return props.text === null ? null : (
+    <PanelMessage text={props.text} action={props.action} />
+  );
+}
+
+export function PanelMessage(props: {
+  readonly text: string;
+  readonly action: ReactNode;
+}): ReactNode {
   return (
     <div className="flex flex-col items-start gap-2 px-2 py-3">
       <p className="text-ui-xs text-muted-foreground">{props.text}</p>
@@ -230,7 +238,7 @@ export function PanelEmpty(props: {
 
 const LOADING_ROWS = ["first", "second", "third"] as const;
 
-function PanelLoadingRows(): ReactNode {
+export function PanelLoadingRows(): ReactNode {
   return (
     <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>

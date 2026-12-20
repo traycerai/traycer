@@ -200,8 +200,10 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 32 adds the scoped chat snapshot and refresh calls. Versions 30
  * and 31 were used on the index lane.
+ *
+ * Version 33 adds the archive page publication call.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 33;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1070,6 +1072,12 @@ export interface ScopedChatRefreshRequest {
   readonly answeredForViewer: string;
 }
 
+export interface ArchiveChatPageRequest {
+  readonly records: readonly CompatibleChatRecordSummary[];
+  readonly issuedAtSeq: number;
+  readonly answeredForViewer: string;
+}
+
 export interface RuntimeWorkerCallMap {
   /**
    * Attachment bytes, WAITING for a hash that has not replicated yet.
@@ -1129,6 +1137,11 @@ export interface RuntimeWorkerCallMap {
     request: ScopedChatRefreshRequest;
     /** Only the outcomes the worker accepted after checking the retained row. */
     response: { readonly accepted: readonly string[] };
+  };
+  "chat-records/apply-archive-page": {
+    request: ArchiveChatPageRequest;
+    /** Indexes accepted by the worker, returned after publication. */
+    response: { readonly observed: readonly number[] | null };
   };
   /**
    * The root replica's encoded state, for a transfer into another session.
@@ -1958,6 +1971,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "chat-creations/read": true,
   "chat-records/apply-scoped-snapshot": true,
   "chat-records/settle-scoped-refresh": true,
+  "chat-records/apply-archive-page": true,
   "root/encode": true,
   "root/apply": true,
   "attachment/await": true,
@@ -2046,6 +2060,10 @@ const CALL_BUILDERS: {
   }),
   "chat-records/settle-scoped-refresh": (request) => ({
     kind: "chat-records/settle-scoped-refresh",
+    request,
+  }),
+  "chat-records/apply-archive-page": (request) => ({
+    kind: "chat-records/apply-archive-page",
     request,
   }),
   "root/encode": (request) => ({ kind: "root/encode", request }),
@@ -2240,6 +2258,16 @@ function isScopedChatRefreshTarget(
  * fails somewhere with no trace back to the boundary. `null` means "not this
  * call's answer", which the endpoint reports as a rejection naming the kind.
  */
+function isArrayOfRowIndexes(value: unknown): value is readonly number[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (index): index is number =>
+        typeof index === "number" && Number.isSafeInteger(index) && index >= 0,
+    )
+  );
+}
+
 export const CALL_RESPONSE_PARSERS: {
   readonly [K in RuntimeWorkerCallKind]: (
     value: unknown,
@@ -2271,17 +2299,17 @@ export const CALL_RESPONSE_PARSERS: {
     if (
       !Array.isArray(omitted) ||
       !omitted.every(isScopedChatRefreshTarget) ||
-      !Array.isArray(observed) ||
-      !observed.every(
-        (index): index is number =>
-          typeof index === "number" &&
-          Number.isSafeInteger(index) &&
-          index >= 0,
-      )
+      !isArrayOfRowIndexes(observed)
     ) {
       return null;
     }
     return { applied: { omitted, observed } };
+  },
+  "chat-records/apply-archive-page": (value) => {
+    if (!isRecord(value)) return null;
+    const observed: unknown = value.observed;
+    if (observed !== null && !isArrayOfRowIndexes(observed)) return null;
+    return { observed };
   },
   "chat-records/settle-scoped-refresh": (value) => {
     if (!isRecord(value)) return null;

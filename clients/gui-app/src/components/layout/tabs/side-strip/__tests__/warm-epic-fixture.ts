@@ -40,7 +40,7 @@ const handles: OpenedStoreForTest[] = [];
 export function warmEpic(
   epicId: string,
   chats: ReadonlyArray<ChatProjection>,
-): void {
+): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
     userId: null,
@@ -57,6 +57,7 @@ export function warmEpic(
   act(() => {
     __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
   });
+  return handle;
 }
 
 /** Gives a task `warmEpic` registered its live title, as its session holds it. */

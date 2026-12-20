@@ -1,5 +1,6 @@
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import type {
+  ArchiveChatPageRequest,
   ConfirmedChatMutation,
   ScopedChatRefreshOutcome,
   ScopedChatRefreshTarget,
@@ -122,6 +123,10 @@ export interface ChatRecordTable {
     readonly publication: ChatRecordPublication | null;
     readonly accepted: readonly string[];
   };
+  applyArchivePage(request: ArchiveChatPageRequest): {
+    readonly publication: ChatRecordPublication | null;
+    readonly observed: readonly number[];
+  } | null;
   /**
    * The recency patches an `unchanged` list answer carried, for the rows a
    * QUIET write touched since the client's `touchRevision`.
@@ -1411,6 +1416,57 @@ export function createChatRecordTable(
         return published(table.removeRow(key));
       }
       return published(table.republish());
+    },
+
+    applyArchivePage: ({ records, answeredForViewer, issuedAtSeq }) => {
+      observeViewer();
+      if (
+        getCurrentUserId() !== answeredForViewer ||
+        issuedAtSeq < scopedAuthoritySeq
+      ) {
+        return null;
+      }
+      const identities = new Map<string, string | null>();
+      for (const record of records) {
+        identities.set(record.chatId, identityKey(record));
+      }
+      table.forEachRetainedRow((row) => {
+        const incoming = identities.get(row.chatId);
+        if (incoming !== undefined && incoming !== identityKey(row)) {
+          identities.set(row.chatId, null);
+        }
+      });
+      const observed: number[] = [];
+      const admitted: HeldChatRecordRow[] = [];
+      records.forEach((record, index) => {
+        const identity = identityKey(record);
+        const key = recordKey(record.ownerUserId, record.chatId);
+        if (
+          !record.archived ||
+          identities.get(record.chatId) !== identity ||
+          confirmedDeletions.has(identity) ||
+          table.isRetracted(record.chatId) ||
+          !table.snapshotMayObserve(key, issuedAtSeq)
+        ) {
+          return;
+        }
+        const held = table.retainedRow(key);
+        if (
+          held !== null &&
+          (record.revision < held.revision ||
+            (record.revision === held.revision && !held.archived))
+        ) {
+          return;
+        }
+        admitted.push(preserveEqualRevisionCreatorPointRead(record, held));
+        observed.push(index);
+      });
+      if (admitted.length === 0) return { publication: null, observed };
+      stampIfUnanswered();
+      return {
+        publication: published(table.applyScopedRefresh(admitted, [])),
+        observed,
+      };
     },
 
     applyLookedUpRows: (records, answeredForViewer, issuedAtSeq) => {

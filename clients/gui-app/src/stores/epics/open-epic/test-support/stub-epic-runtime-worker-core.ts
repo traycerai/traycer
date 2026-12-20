@@ -40,6 +40,7 @@ export function stubCore(
     readPendingChatCreations: () => [],
     applyScopedChatRecords: () => null,
     settleScopedChatRefresh: () => [],
+    applyArchivePage: () => null,
     encodeRootState: () => Promise.resolve(new Uint8Array()),
     applyRootUpdate: () => Promise.resolve(false),
     dispose: () => {},

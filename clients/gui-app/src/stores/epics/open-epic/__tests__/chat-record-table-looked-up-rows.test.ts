@@ -37,6 +37,38 @@ function tableFor(viewer: { current: string | null }) {
   });
 }
 
+describe("a table applying an archived page", () => {
+  it("publishes admitted identities without replacing an owner or changing an active row on equal revision", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyRecords(
+      [
+        record({ chatId: "collision", title: "Held identity" }),
+        record({ chatId: "live", title: "Restored" }),
+      ],
+      null,
+    );
+    const page = table.applyArchivePage({
+      records: [
+        record({
+          chatId: "collision",
+          ownerUserId: "env_other",
+          revision: 3,
+          archived: true,
+          archivedAt: 4,
+        }),
+        record({ chatId: "live", archived: true, archivedAt: 4 }),
+        record({ chatId: "eligible", archived: true, archivedAt: 4 }),
+      ],
+      answeredForViewer: VIEWER,
+      issuedAtSeq: table.ingestSeq(),
+    });
+    expect(page?.observed).toEqual([2]);
+    expect(table.current().byId.collision.title).toBe("Held identity");
+    expect(table.current().byId.live.archivedAt).toBeNull();
+    expect(table.current().byId.eligible.archivedAt).toBe(4);
+  });
+});
+
 describe("a table applying the rows a read by id answered", () => {
   it("holds an archived row for the viewer the read was answered for", () => {
     const table = tableFor({ current: VIEWER });

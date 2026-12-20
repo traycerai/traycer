@@ -639,6 +639,8 @@ export interface OpenEpicState extends ScopedChatRecordApplication {
   readonly scopedChatListStamp: UnarchivedRecordListStamp | null;
   /** Changes on a records subscription boundary or a delta for this task. */
   readonly chatRecordsStreamInvalidationSeq: number;
+  /** Confirmed record writes and quiet list patches can change archive order. */
+  readonly archivePageMutationSeq: number;
   /** Scoped snapshots stamp the refs they name individually. */
   readonly chatRecordRefsAreScoped: boolean;
   /** A new scoped list authority has invalidated the old one and is landing. */
@@ -6119,6 +6121,17 @@ export function createOpenEpicStore(
               );
               return answer?.accepted ?? [];
             },
+            applyArchivePage: async (request) => {
+              chatCreationInputSeq += 1;
+              const answer = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "chat-records/apply-archive-page",
+                  request,
+                  NO_TRANSFER,
+                ),
+              );
+              return answer?.observed ?? null;
+            },
           },
           () => useAuthStore.getState().contextMetadata?.userId ?? "",
           (targets, generation) =>
@@ -6260,6 +6273,7 @@ export function createOpenEpicStore(
           chatRecordSnapshotSequence: 0,
           scopedChatListStamp: null,
           chatRecordsStreamInvalidationSeq: 0,
+          archivePageMutationSeq: 0,
           chatRecordRefsAreScoped: false,
           scopedChatSnapshotReplacing: false,
           ingestFenceIdentity: mintedIngestFenceIdentity,
@@ -6615,6 +6629,15 @@ export function createOpenEpicStore(
             // No head plane to fold in, unlike the rows path above: a recency
             // patch carries the recency pair and nothing else, so it says
             // nothing about a publication head either way.
+            const current = get();
+            if (
+              current.chatListCoverage === "unarchived" &&
+              patches.length > 0
+            ) {
+              set({
+                archivePageMutationSeq: current.archivePageMutationSeq + 1,
+              });
+            }
             runtime.command({
               kind: "apply-chat-record-touches",
               payload: { touched: patches },
@@ -6693,6 +6716,12 @@ export function createOpenEpicStore(
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;
+            const current = get();
+            if (current.chatListCoverage === "unarchived") {
+              set({
+                archivePageMutationSeq: current.archivePageMutationSeq + 1,
+              });
+            }
             if (mutation.kind === "remove") {
               const { ownerUserId, originHostId, chatId } = mutation;
               const held = get().confirmedChatDeletions;
