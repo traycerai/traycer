@@ -62,6 +62,7 @@ import {
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import {
   EnvironmentCloudError,
+  SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
@@ -236,6 +237,8 @@ function connectRefusalLine(code: string): string {
 
 function directConnectFailureLine(error: unknown): string {
   if (!(error instanceof EnvironmentCloudError)) return CONNECT_FAILED;
+  if (error.kind === "refused" && error.message === SETTINGS_REFUSED_MESSAGE)
+    return SETTINGS_REFUSED_MESSAGE;
   if (error.kind === "unauthorized") return CONNECT_SIGN_IN_REQUIRED;
   if (error instanceof ConnectorRevisionConflictError)
     return connectRefusalLine("revision_conflict");

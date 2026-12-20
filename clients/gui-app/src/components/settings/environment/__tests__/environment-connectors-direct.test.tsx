@@ -1482,6 +1482,12 @@ describe("mapped direct connector starts from an environment row", () => {
     ],
     [
       "linear",
+      "github_connect_required",
+      409,
+      "The settings request was refused.",
+    ],
+    [
+      "linear",
       "broker_unavailable",
       503,
       "Connecting is temporarily unavailable. Try again in a few minutes.",
