@@ -45,7 +45,7 @@ export function decodedVideoGeometry(options: {
   // Only an unpresented sample may cross the next epoch boundary. A
   // previously shown frame cannot prove a later document, even at the same size.
   let sample: "none" | "pending" | "accepted" = "none";
-  let awaitingEpoch = false;
+  let pendingLayout: Size | null = null;
   let rejected = false;
   let lastFrame: VideoFrameCallbackMetadata | null = null;
 
@@ -83,10 +83,29 @@ export function decodedVideoGeometry(options: {
     }
     if (sample !== "pending" || !plane.noteVideoFrame(media, lastFrame)) return;
     sample = "accepted";
-    awaitingEpoch = false;
+    pendingLayout = null;
     if (rejected) video.style.removeProperty("opacity");
     rejected = false;
     options.onUsable();
+  };
+
+  const noteSample = (metadata: VideoFrameCallbackMetadata | null): void => {
+    lastFrame = metadata;
+    sample = "pending";
+    pendingLayout = null;
+    recheck();
+    if (!rejected) return;
+    // A callback waiting only on intrinsic resize already fits this
+    // document. Only a different aspect can be evidence of a rotation.
+    const viewport = options.viewport();
+    const width = metadata?.width ?? video.videoWidth;
+    const height = metadata?.height ?? video.videoHeight;
+    if (
+      viewport !== undefined &&
+      viewport !== null &&
+      !fitsViewport(width, height, viewport)
+    )
+      pendingLayout = { width, height };
   };
 
   // One decoded picture may fire resize, loadeddata, playing and timeupdate
@@ -95,7 +114,27 @@ export function decodedVideoGeometry(options: {
     readonly count: number | null;
     readonly time: number;
   } | null = null;
-  let retiredAt = 0;
+  let hasEpoch = options.viewport() !== undefined;
+  let boundary: { readonly at: number; readonly count: number } | null = null;
+
+  const recordBoundary = (): void => {
+    // Events can still be queued for pixels already on screen. Sample the
+    // element itself even when the previous epoch never became usable.
+    const at = performance.now();
+    const count = presentedCount(video);
+    const floor = Math.max(
+      count ?? 0,
+      intrinsicFrame?.count ?? 0,
+      lastFrame?.presentedFrames ?? 0,
+      boundary?.count ?? 0,
+    );
+    boundary = { at, count: floor };
+    intrinsicFrame = {
+      count: floor > 0 ? floor : null,
+      time: Math.max(video.currentTime, intrinsicFrame?.time ?? 0),
+    };
+  };
+
   const intrinsic = (event: Event): void => {
     if (video.srcObject !== media) return;
     if (lastFrame !== null) {
@@ -116,32 +155,27 @@ export function decodedVideoGeometry(options: {
       }
     }
     intrinsicFrame = { count, time };
-    sample = "pending";
-    awaitingEpoch = true;
-    recheck();
+    noteSample(null);
   };
 
   return {
     frame: (metadata) => {
       if (video.srcObject !== media) return;
-      // A delayed first callback can describe the very picture accepted
-      // through loadeddata before the epoch changed.
+      // A higher counter can still describe an earlier presentation.
+      // Callback delivery time says nothing about when the frame was shown.
+      if (
+        boundary !== null &&
+        (metadata.presentationTime <= boundary.at ||
+          metadata.presentedFrames <= boundary.count)
+      )
+        return;
       if (
         sample === "none" &&
-        (lastFrame !== null || intrinsicFrame !== null)
-      ) {
-        const retired = lastFrame?.presentedFrames ?? intrinsicFrame?.count;
-        if (
-          retired === null || retired === undefined
-            ? metadata.presentationTime <= retiredAt
-            : metadata.presentedFrames <= retired
-        )
-          return;
-      }
-      lastFrame = metadata;
-      sample = "pending";
-      awaitingEpoch = true;
-      recheck();
+        metadata.presentedFrames <=
+          (lastFrame?.presentedFrames ?? intrinsicFrame?.count ?? 0)
+      )
+        return;
+      noteSample(metadata);
     },
     intrinsic,
     resize: (event) => {
@@ -150,14 +184,29 @@ export function decodedVideoGeometry(options: {
       else recheck();
     },
     changeEpoch: () => {
-      if (video.srcObject !== media || sample === "none") return;
-      if (sample === "pending" && awaitingEpoch) {
-        awaitingEpoch = false;
+      if (video.srcObject !== media) return;
+      // The initial layout can arrive after an idle decode. Later layouts
+      // may inherit only a pending sample that raced its matching viewport.
+      if (!hasEpoch) {
+        hasEpoch = true;
+        recheck();
+        return;
+      }
+      recordBoundary();
+      if (sample === "none") return;
+      const viewport = options.viewport();
+      if (
+        sample === "pending" &&
+        pendingLayout !== null &&
+        viewport !== null &&
+        viewport !== undefined &&
+        fitsViewport(pendingLayout.width, pendingLayout.height, viewport)
+      ) {
+        pendingLayout = null;
         recheck();
         return;
       }
       sample = "none";
-      retiredAt = performance.now();
       // Legacy epochs carry no size. The subscription already holds new
       // presses, so leave ordered releases stamped with their press epoch.
       reject(options.viewport() !== null);

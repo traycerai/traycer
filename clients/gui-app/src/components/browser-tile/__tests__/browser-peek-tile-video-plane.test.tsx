@@ -768,9 +768,33 @@ describe("BrowserPeekTile video plane", () => {
     });
   });
 
+  function presentAt(
+    video: HTMLVideoElement,
+    callbacks: readonly QueuedVideoFrame[],
+    presentedFrames: number,
+    presentationTime: number,
+  ): void {
+    const frame = callbacks.findLast(
+      (entry) => entry.source === video.srcObject,
+    );
+    if (frame === undefined) throw new Error("expected a frame callback");
+    act(() => {
+      frame.callback(performance.now(), {
+        ...TEST_VIDEO_FRAME_METADATA,
+        expectedDisplayTime: presentationTime + 16,
+        mediaTime: presentationTime / 1_000,
+        presentationTime,
+        presentedFrames,
+        width: video.videoWidth,
+        height: video.videoHeight,
+      });
+    });
+  }
+
   it.each(["resize", "loadeddata", "callback"] as const)(
     "requires frame progress across identical layouts after intrinsic startup (%s)",
     async (delayed) => {
+      vi.useFakeTimers();
       const callbacks = installQueuedVideoFrameCallbacks();
       renderTile();
       await offer(1, "video");
@@ -791,35 +815,109 @@ describe("BrowserPeekTile video plane", () => {
       clickTile(button);
       expect(pointerFrames()).toHaveLength(2);
 
-      const present = (presentedFrames: number): void => {
-        const next = callbacks.findLast(
-          (frame) => frame.source === video.srcObject,
-        );
-        if (!next) throw new Error("expected a frame callback");
-        act(() =>
-          next.callback(90, {
-            ...TEST_VIDEO_FRAME_METADATA,
-            width: 720,
-            height: 1280,
-            presentedFrames,
-          }),
-        );
-      };
       emitLogicalViewport(10, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
       if (delayed === "resize") fireEvent(video, new Event("resize"));
       else if (delayed === "loadeddata") fireEvent.loadedData(video);
-      else present(7);
+      else presentAt(video, callbacks, 7, performance.now());
       clickTile(button);
       expect(pointerFrames()).toHaveLength(2);
       expect(video.className).toContain("opacity-0");
       expect(loaderShown()).toBe(true);
       setVideoProgress(video, 8);
-      present(8);
+      presentAt(video, callbacks, 8, performance.now());
       expect(loaderShown()).toBe(false);
       clickTile(button);
       expect(pointerFrames().slice(2)).toMatchObject([
         { type: "down", viewportEpoch: 10 },
         { type: "up", viewportEpoch: 10 },
+      ]);
+    },
+  );
+
+  it.each(["counter", "consecutive epochs"] as const)(
+    "rejects a delayed callback presented before the latest epoch (%s)",
+    async (scenario) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      if (scenario === "counter")
+        presentAt(video, callbacks, 7, performance.now());
+      else fireEvent.loadedData(video);
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      if (scenario === "consecutive epochs")
+        emitLogicalViewport(10, 640, 360, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const beforeBoundary = performance.now();
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const epoch = scenario === "counter" ? 10 : 11;
+      emitLogicalViewport(epoch, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentAt(video, callbacks, 8, beforeBoundary);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      expect(video.className).toContain("opacity-0");
+      presentAt(video, callbacks, 9, performance.now());
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: epoch },
+        { type: "up", viewportEpoch: epoch },
+      ]);
+    },
+  );
+
+  it.each(["counter", "clock"] as const)(
+    "samples the live %s at every epoch before accepting delayed media progress",
+    async (evidence) => {
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      const advance = (step: number): void => {
+        if (evidence === "counter") setVideoProgress(video, 6 + step);
+        else
+          Object.defineProperty(video, "currentTime", {
+            configurable: true,
+            value: step,
+          });
+      };
+      advance(1);
+      fireEvent.loadedData(video);
+      expect(video.className).not.toContain("opacity-0");
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      for (const step of [2, 3]) {
+        // The next presentation happened before the epoch, but its event did not.
+        advance(step);
+        emitLogicalViewport(8 + step, 360, 640, 2);
+        fireEvent.timeUpdate(video);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        expect(video.className).toContain("opacity-0");
+      }
+      advance(4);
+      fireEvent.timeUpdate(video);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: 11 },
+        { type: "up", viewportEpoch: 11 },
       ]);
     },
   );
@@ -873,6 +971,55 @@ describe("BrowserPeekTile video plane", () => {
     decodeFrame(video);
     expect(planeStates(stream)).toMatchObject([{ state: "live" }]);
   });
+
+  it.each(["unchanged", "rotated"] as const)(
+    "scopes a pending callback to its matching layout (%s)",
+    async (layout) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      presentAt(video, callbacks, 7, performance.now());
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      // The callback and the element disagree until resize.
+      const next = callbacks.at(-1);
+      if (!next) throw new Error("expected another frame callback");
+      const rotated = layout === "rotated";
+      const width = rotated ? 1280 : 720;
+      const height = rotated ? 720 : 1280;
+      markDecodedSize(video, 428, 550);
+      act(() =>
+        next.callback(performance.now(), {
+          ...TEST_VIDEO_FRAME_METADATA,
+          width,
+          height,
+          presentedFrames: 8,
+          presentationTime: performance.now(),
+          expectedDisplayTime: performance.now() + 16,
+        }),
+      );
+      expect(video.className).toContain("opacity-0");
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      emitLogicalViewport(10, width / 2, height / 2, 2);
+      markDecodedSize(video, width, height);
+      fireEvent(video, new Event("resize"));
+      if (!rotated) {
+        expect(video.className).toContain("opacity-0");
+        act(() => {
+          vi.advanceTimersByTime(16);
+        });
+        presentAt(video, callbacks, 9, performance.now());
+      }
+      expect(video.className).not.toContain("opacity-0");
+    },
+  );
 
   it("admits one new landscape decode which arrived before its viewport", async () => {
     renderTile();
