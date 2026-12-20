@@ -24,6 +24,32 @@ interface AgentDeleteConfirmDialogProps extends ConfirmDestructiveDialogProps {
   readonly nodeId: string;
 }
 
+type AgentDeleteChoice = "single" | "group" | "group-interrupted";
+
+function currentDeleteChoice({
+  choice,
+  partial,
+  pending,
+  blockedReason,
+  groupSize,
+}: {
+  readonly choice: AgentDeleteChoice;
+  readonly partial: boolean;
+  readonly pending: boolean;
+  readonly blockedReason: string | null;
+  readonly groupSize: number;
+}): AgentDeleteChoice {
+  // Losing coverage must not turn a group confirmation into a single delete.
+  if (partial && choice === "group") return "group-interrupted";
+  if (
+    !pending &&
+    choice === "group" &&
+    (blockedReason !== null || groupSize < 2)
+  )
+    return "single";
+  return choice;
+}
+
 /** Keep mutation hooks and subtree reads off rows whose dialog never opens. */
 export function AgentDeleteConfirmDialog(props: AgentDeleteConfirmDialogProps) {
   return (
@@ -35,7 +61,8 @@ export function AgentDeleteConfirmDialog(props: AgentDeleteConfirmDialogProps) {
 
 function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const checkboxId = useId();
-  const [includeNestedAgents, setIncludeNestedAgents] = useState(false);
+  const [choice, setChoice] = useState<AgentDeleteChoice>("single");
+  const includeNestedAgents = choice !== "single";
   const [wasOpen, setWasOpen] = useState(props.open);
   const deletion = useEpicDeleteAgentSubtree();
   const handle = useOpenEpicHandle();
@@ -45,10 +72,11 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     ),
   );
   const blockedReason = useAgentSubtreeDeleteBlocker(ids);
-  const { known, description } = useEpicStore(
+  const { partial, known, description } = useEpicStore(
     useShallow((state) => {
       const known = selectNestedAgentsKnown(state);
       return {
+        partial: state.chatListCoverage !== "whole",
         known,
         description:
           props.open && includeNestedAgents
@@ -66,16 +94,23 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const pending = props.isPending || deletion.mutation.isPending;
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
-    setIncludeNestedAgents(false);
-  }
-  if (
-    !pending &&
-    includeNestedAgents &&
-    (blockedReason !== null || ids.length < 2)
-  ) {
-    setIncludeNestedAgents(false);
+    setChoice("single");
+  } else {
+    const currentChoice = currentDeleteChoice({
+      choice,
+      partial,
+      pending,
+      blockedReason,
+      groupSize: ids.length,
+    });
+    if (currentChoice !== choice) setChoice(currentChoice);
   }
   const nestedCount = ids.length === 0 ? 0 : ids.length - 1;
+  const groupBlock =
+    blockedReason ??
+    (choice === "group-interrupted" && nestedCount === 0
+      ? "The nested agents changed. Review the updated count and try again."
+      : null);
   return (
     <ConfirmDestructiveDialog
       {...props}
@@ -90,12 +125,18 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       isPending={pending}
       blockedReason={
         includeNestedAgents
-          ? (blockedReason ?? props.blockedReason)
+          ? (groupBlock ?? props.blockedReason)
           : props.blockedReason
       }
       onConfirm={() => {
         if (!includeNestedAgents) {
           props.onConfirm();
+          return;
+        }
+        if (
+          !selectNestedAgentsKnown(handle.store.getState()) ||
+          ids.length < 2
+        ) {
           return;
         }
         // A bot this deletes is leaving from here on, so no other delete or
@@ -132,10 +173,11 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       <AgentSubtreeDeleteOption
         checkboxId={checkboxId}
         checked={includeNestedAgents}
+        canDeselect={choice === "group-interrupted"}
         known={known}
         nestedCount={nestedCount}
         pending={pending}
-        blockedReason={blockedReason}
+        blockedReason={groupBlock}
         error={
           deletion.mutation.error === null
             ? null
@@ -145,7 +187,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
               )?.message ?? null)
         }
         onCheckedChange={(checked) => {
-          setIncludeNestedAgents(checked);
+          setChoice(checked ? "group" : "single");
           deletion.mutation.reset();
         }}
       />
@@ -154,50 +196,70 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   );
 }
 
-function AgentSubtreeDeleteOption(props: {
+interface AgentSubtreeDeleteOptionProps {
   readonly checkboxId: string;
   readonly checked: boolean;
+  readonly canDeselect: boolean;
   readonly known: boolean;
   readonly nestedCount: number;
   readonly pending: boolean;
   readonly blockedReason: string | null;
   readonly error: string | null;
   readonly onCheckedChange: (checked: boolean) => void;
-}) {
-  if (props.known && props.nestedCount === 0 && props.error === null)
-    return null;
+}
+
+function AgentSubtreeDeleteOption({
+  error,
+  ...checkbox
+}: AgentSubtreeDeleteOptionProps) {
+  const showCheckbox =
+    !checkbox.known || checkbox.nestedCount > 0 || checkbox.canDeselect;
+  if (!showCheckbox && error === null) return null;
   return (
     <div className="space-y-2 px-5 pb-5">
-      {!props.known || props.nestedCount > 0 ? (
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id={props.checkboxId}
-            checked={props.checked}
-            disabled={
-              !props.known || props.blockedReason !== null || props.pending
-            }
-            onCheckedChange={(value) => props.onCheckedChange(value === true)}
-          />
-          <Label htmlFor={props.checkboxId}>
-            {props.known
-              ? `Also delete all ${props.nestedCount} nested ${props.nestedCount === 1 ? "agent" : "agents"}`
-              : "Also delete all nested agents"}
-          </Label>
-        </div>
-      ) : null}
-      {props.blockedReason !== null ? (
+      {showCheckbox ? <AgentSubtreeDeleteCheckbox {...checkbox} /> : null}
+      {checkbox.blockedReason !== null ? (
         <p
           className="text-ui-sm text-muted-foreground wrap-anywhere"
           data-testid="agent-subtree-blocked-reason"
         >
-          {props.blockedReason}
+          {checkbox.blockedReason}
         </p>
       ) : null}
-      {props.error !== null ? (
+      {error !== null ? (
         <p role="alert" className="text-ui-sm text-destructive wrap-anywhere">
-          {props.error}
+          {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+function AgentSubtreeDeleteCheckbox({
+  checkboxId,
+  checked,
+  canDeselect,
+  known,
+  nestedCount,
+  pending,
+  blockedReason,
+  onCheckedChange,
+}: Omit<AgentSubtreeDeleteOptionProps, "error">) {
+  return (
+    <div className="flex items-center gap-2">
+      <Checkbox
+        id={checkboxId}
+        checked={checked}
+        disabled={
+          pending || (!canDeselect && (!known || blockedReason !== null))
+        }
+        onCheckedChange={(value) => onCheckedChange(value === true)}
+      />
+      <Label htmlFor={checkboxId}>
+        {known && nestedCount > 0
+          ? `Also delete all ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}`
+          : "Also delete all nested agents"}
+      </Label>
     </div>
   );
 }

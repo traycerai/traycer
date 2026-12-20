@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
@@ -70,7 +71,9 @@ import {
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -88,7 +91,7 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
   ArchivedTaskBot,
@@ -266,7 +269,11 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
-  const canEdit = isEditableRole(useEpicPermissionRole());
+  const whole = useMaybeEpicStore(
+    (state) => state.chatListCoverage === "whole",
+    false,
+  );
+  const canEdit = isEditableRole(useEpicPermissionRole()) && whole;
   const sessionHostId = useEpicSessionHostId();
   const live = liveBotSection({
     epicId,
@@ -808,6 +815,17 @@ function restoreTarget(hostId: string, chatId: string) {
   return { chatId, hostId, selectedRows: 1, coveredRows: () => 1 };
 }
 
+function canContinueGroupedRestore(
+  state: Pick<OpenEpicState, "chatListCoverage" | "writeSessionEnded">,
+  viewerGeneration: number,
+): boolean {
+  return (
+    state.chatListCoverage === "whole" &&
+    !state.writeSessionEnded &&
+    currentViewerGeneration() === viewerGeneration
+  );
+}
+
 /**
  * An archived bot, with Restore: the bot first, then its archived threads,
  * then its archived agents, the reverse of Archive bot's order, so nothing
@@ -822,22 +840,27 @@ function ArchivedBotRow(props: {
 }): ReactNode {
   const { epicId, sessionHostId, bot } = props;
   const hostId = bot.chat.hostId ?? sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBot(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived:${bot.chat.id}`,
     },
-    mutationFn: async () => {
+    mutationFn: async (viewerGeneration) => {
+      const canContinue = () =>
+        canContinueGroupedRestore(store.getState(), viewerGeneration);
+      if (!canContinue()) return;
       const target = (chatId: string) => restoreTarget(hostId, chatId);
       const [restored] = await archiveChats.mutateAsync({
         epicId,
         archived: false,
         chats: [target(bot.chat.id)],
       });
-      if (restored.status !== "fulfilled") return;
+      if (restored.status !== "fulfilled" || !canContinue()) return;
       if (bot.threadIds.length > 0) {
         await archiveChats.mutateAsync({
           epicId,
@@ -845,7 +868,7 @@ function ArchivedBotRow(props: {
           chats: bot.threadIds.map(target),
         });
       }
-      if (bot.agents.length > 0) {
+      if (bot.agents.length > 0 && canContinue()) {
         await archiveChats.mutateAsync({
           epicId,
           archived: false,
@@ -887,7 +910,7 @@ function ArchivedBotRow(props: {
           size="xs"
           disabled={pending}
           onClick={() => {
-            restore.mutate();
+            restore.mutate(currentViewerGeneration());
           }}
         >
           Restore
@@ -1174,15 +1197,19 @@ function ArchivedThreadsRow(props: {
 }): ReactNode {
   const { epicId, bot } = props;
   const hostId = bot.chat.hostId ?? props.sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBotThreads(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived-threads:${bot.chat.id}`,
     },
-    mutationFn: async () => {
+    mutationFn: async (viewerGeneration) => {
+      if (!canContinueGroupedRestore(store.getState(), viewerGeneration))
+        return;
       await archiveChats.mutateAsync({
         epicId,
         archived: false,
@@ -1213,7 +1240,7 @@ function ArchivedThreadsRow(props: {
           size="xs"
           disabled={pending}
           onClick={() => {
-            restore.mutate();
+            restore.mutate(currentViewerGeneration());
           }}
         >
           Restore

@@ -165,6 +165,8 @@ function Scroller(props: { readonly children: ReactNode }): ReactNode {
 type PanelState = "visible" | "suspended" | "unmounted";
 
 export interface MountedPanel {
+  /** The client the panel's mutations run in, for a test that waits on one. */
+  readonly queryClient: QueryClient;
   readonly view: RenderResult;
   readonly panelTree: (state: PanelState) => ReactElement;
 }
@@ -228,7 +230,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     </QueryClientProvider>
   );
   const view = render(panelTree("visible"));
-  return { view, panelTree };
+  return { queryClient, view, panelTree };
 }
 
 /** The chat ids of the bots the list draws, in order. */
