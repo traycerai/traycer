@@ -106,12 +106,26 @@ import {
   finishRecordedPendingLandingReturn,
 } from "@/lib/sandboxes/pending-landing-return-client";
 import { pendingLandingIssueRecord } from "@/lib/sandboxes/pending-landing-issue-record";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import {
+  installPhoneTaskReturn,
+  phoneTaskReturnStatus,
+} from "@/lib/persist/phone-draft-journal";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   isNewConversationDraftOccupied,
   newChatDraftTakeSource,
   readNewConversationAnnotations,
+  restorePhoneNewChat,
   recordNewChatAuthoredEdit,
   setNewConversationAnnotations,
   useNewConversationModalStore,
@@ -2529,6 +2543,14 @@ function returnPendingMessage(
   const send = sends[id];
   // A guarded source is held until main proves its authoritative absence.
   if (Object.hasOwn(send, "landingSource")) return { kind: "none" };
+  // Another observer can see the same rest before the first return saves.
+  // Only the recorded intent may finish it, even if its own draft now occupies the slot.
+  if (
+    !desktopLandingSends() &&
+    send.request.kind === "chat" &&
+    send.returnRequested !== undefined
+  )
+    return { kind: "dispatching" };
   const plan = transitionPendingSend(
     pendingSendState(send, "none"),
     "return",
@@ -2577,6 +2599,7 @@ function returnPendingChat(
     destination,
   );
   if (returned === null) return { kind: "none" };
+  if (returned.kind === "task" && !desktopLandingSends()) return returned;
   if (returned.kind === "task" && desktopCapture) {
     queueCaptureReturn(send, false, destination);
     return returned;
@@ -3235,11 +3258,24 @@ async function returnCapturedChat(
   const { request } = send;
   const records = request.browserAnnotations ?? [];
   const recovery = send.returnRequested;
-  if (records.length === 0 || recovery === undefined) return { kind: "none" };
+  if (recovery === undefined) return { kind: "none" };
   const destination = recordedReturnDestination(id);
+  if (!desktopLandingSends() && !recovery.saveInDrafts)
+    return resumePhoneTaskReturn(send, request, destination);
+  if (records.length === 0) return { kind: "none" };
   if (recovery.saveInDrafts)
     return saveCapturedLandingDraft(send, records, destination);
 
+  return resumeDesktopCapture(send, request, records, destination);
+}
+
+function resumeDesktopCapture(
+  send: PendingSandboxSend,
+  request: ChatReturnRequest,
+  records: readonly BrowserAnnotationRecord[],
+  destination: ReturnedSandbox | null,
+): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend {
+  const { id } = send;
   const current = readNewConversationAnnotations(send.epicId);
   const alreadyRestored = records.every((record) =>
     current.some((held) => held.annotationId === record.annotationId),
@@ -3254,6 +3290,115 @@ async function returnCapturedChat(
   )
     return saveCapturedLandingDraft(send, records, destination);
   return { kind: "none" };
+}
+
+type ChatReturnRequest = Extract<PendingSandboxSendRequest, { kind: "chat" }>;
+
+/** A stable ID on the task row is the receipt for this send, including
+ * after a crash or an edit made while waiting for the account grant.
+ * Its closed landing fallback has a distinct identity. */
+async function resumePhoneTaskReturn(
+  send: PendingSandboxSend,
+  request: ChatReturnRequest,
+  destination: ReturnedSandbox | null,
+): Promise<ReturnedPendingSandboxSend> {
+  const { id, userId, epicId } = send;
+  const lifetime = captureDraftOwnerLifetime();
+  if (userId === null || lifetime?.owner !== userId) return { kind: "none" };
+  const draftId = pendingSandboxRecoveryDraftId(`new-chat:${id}`);
+  const receipt = () => phoneTaskReturnStatus(userId, epicId, draftId);
+  const occupied = await installPhoneReturn(send, request, {
+    userId,
+    draftId,
+    destination,
+  });
+  const active = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    readPendingSandboxSend(id) === send &&
+    boundReturnCurrent(send);
+  const finish = () => {
+    if (active() && receipt() === "saved") endPendingSandboxSend(id);
+  };
+  const saving = pendingPhoneDraftWrite(draftId);
+  if (saving !== null && !(await saving)) {
+    if (draftOwnerLifetimeCurrent(lifetime))
+      afterPhoneDraftSave(draftId, finish);
+    return { kind: "none" };
+  }
+  // Recovery of an earlier grant can itself install the conflict. Do
+  // not start a separate landing return until that receipt is ruled out.
+  if (
+    occupied &&
+    (await requireAccountStorageLock(receipt)) === "absent" &&
+    active()
+  )
+    return preserveOccupiedTask(send, request, destination);
+  finish();
+  return readPendingSandboxSend(id) === null
+    ? {
+        kind: "task",
+        epicId,
+        parentId: request.parentId,
+        placement: request.placement,
+      }
+    : { kind: "none" };
+}
+
+async function installPhoneReturn(
+  send: PendingSandboxSend,
+  request: ChatReturnRequest,
+  {
+    userId,
+    draftId,
+    destination,
+  }: { userId: string; draftId: string; destination: ReturnedSandbox | null },
+): Promise<boolean> {
+  const { epicId } = send;
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+
+  const occupied =
+    current?.draftId !== draftId &&
+    isNewConversationDraftOccupied(current, userId);
+  if (
+    occupied ||
+    (current?.draftId !== draftId &&
+      phoneTaskReturnStatus(userId, epicId, draftId) === "saved")
+  ) {
+    await useNewConversationModalStore.persist.rehydrate();
+  } else if (current?.draftId !== draftId) {
+    const records = request.browserAnnotations ?? [];
+    installPhoneTaskReturn(draftId, () =>
+      restorePhoneNewChat(epicId, {
+        draftId,
+        content: send.restoreContent ?? send.content,
+        settings: send.settings,
+        destination,
+        captures: records.length ? { userId, records } : undefined,
+      }),
+    );
+  }
+  return occupied;
+}
+
+async function preserveOccupiedTask(
+  send: PendingSandboxSend,
+  request: ChatReturnRequest,
+  destination: ReturnedSandbox | null,
+): Promise<ReturnedPendingSandboxSend> {
+  const records = request.browserAnnotations ?? [];
+  if (records.length) {
+    if (
+      !usePendingSandboxSendStore
+        .getState()
+        .beginReturn(send.id, true, destination)
+    )
+      return { kind: "none" };
+    return saveCapturedLandingDraft(send, records, destination);
+  }
+  const returned = restoreSavedPendingMessage(send, destination);
+  if (returned !== null) endPendingSandboxSend(send.id);
+  return returned ?? { kind: "none" };
 }
 
 async function saveCapturedTaskDraft(
@@ -3433,9 +3578,17 @@ function restorePendingMessage(
     installReturnedLandingDraft(draftId, send, destination, send.content);
     return { kind: "landing-draft", draftId };
   }
-  // Main already restored its taken slot. Browser-only sends still own
-  // their prompt through the pending sandbox record.
-  restorePendingModal(send, request, destination, prepared === "ordinary");
+  if (!desktopLandingSends()) {
+    if (
+      !usePendingSandboxSendStore
+        .getState()
+        .beginReturn(send.id, false, destination)
+    )
+      return null;
+    void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
+  } else {
+    restorePendingModal(send, request, destination, prepared === "ordinary");
+  }
   return {
     kind: "task",
     epicId: send.epicId,

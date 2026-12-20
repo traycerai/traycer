@@ -475,6 +475,23 @@ function giveBackStopped(
 }
 
 /** Attention is local to the requesting mounted strip and never persisted. */
+function afterSandboxReturn(
+  id: string,
+  returned: ReturnedPendingSandboxSend,
+  record: () => void,
+): void {
+  if (!readPendingSandboxSend(id)) {
+    record();
+    return;
+  }
+  if (returned.kind !== "task" || desktopUndeliveredSends()) return;
+  void resumePendingSandboxMessageReturn(id)
+    .then((result) => {
+      if (result.kind === "task" && !readPendingSandboxSend(id)) record();
+    })
+    .catch(() => undefined);
+}
+
 function returnStoppedPendingSend(
   id: string,
   rowState: HostSandboxState | null,
@@ -506,13 +523,13 @@ function returnStoppedPendingSend(
     return;
   }
   const returned = giveBackStopped(send, stage, attention, rowState);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, id)) {
+  afterSandboxReturn(id, returned, () => {
     const attempt = stopsInFlight.get(id);
     if (attempt !== undefined) attempt.returned = true;
     if (stage !== undefined) {
       recordStopReceipt(send, stage, returned, rowState);
     }
-  }
+  });
   stopAttention.delete(id);
 }
 
@@ -1780,8 +1797,9 @@ function returnWatchedSend(
         returnedSandboxPick(send, stage, rowState),
       )
     : returnPendingSandboxSend(send.id);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-    recordSandboxStateSend(send, stage, returned, resting ? "rested" : "ended");
+  afterSandboxReturn(send.id, returned, () =>
+    recordSandboxStateSend(send, stage, returned, resting ? "rested" : "ended"),
+  );
 }
 
 /**
@@ -4911,13 +4929,9 @@ function PendingStagedSendItem(props: {
                 false,
                 returnedSandboxPick(send, stage, rowState),
               );
-              if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
-              )
-                recordCancelledSandboxSend(send, returned);
+              afterSandboxReturn(send.id, returned, () =>
+                recordCancelledSandboxSend(send, returned),
+              );
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,

@@ -1,3 +1,4 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -1127,17 +1128,7 @@ describe("returnPendingSandboxSend", () => {
   });
 
   it("returns a send to the task composer when its only modal patch is a caret", async () => {
-    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
+    const locks = installFakeWebLocks();
     useNewConversationModalStore.getState().resetForTests();
     try {
       signInAsPendingSendOwner();
@@ -1162,6 +1153,7 @@ describe("returnPendingSandboxSend", () => {
           settings: PICKED_SETTINGS,
         });
         expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        await resumePendingSandboxMessageReturn("send-1");
         expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       } finally {
         owner.release();
@@ -1170,11 +1162,7 @@ describe("returnPendingSandboxSend", () => {
       useNewConversationModalStore.getState().resetForTests();
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
-      if (originalLocks === undefined) {
-        Reflect.deleteProperty(navigator, "locks");
-      } else {
-        Object.defineProperty(navigator, "locks", originalLocks);
-      }
+      locks.restore();
     }
   });
 

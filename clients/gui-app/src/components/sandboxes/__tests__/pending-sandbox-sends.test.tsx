@@ -142,6 +142,7 @@ import {
   handPendingSandboxSend,
   returnPendingSandboxMessage,
   returnPendingSandboxSend,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxSendToDraft,
   pendingSandboxRecoveryDraftId,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -169,6 +170,7 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import {
   NEW_CONVERSATION_DRAFTS_KEY,
   readNewConversationAnnotations,
+  setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -193,6 +195,11 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 
 import {
@@ -2123,6 +2130,9 @@ describe("a send whose sandbox cannot take it", () => {
         }),
       );
 
+      await act(async () => {
+        await resumePendingSandboxMessageReturn(SEND_ID);
+      });
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       expect(readStagedSandbox(SURFACE)).toBeNull();
       expect(
@@ -4392,7 +4402,29 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     });
   });
 
-  it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
+  const returnedOwnerKey = recordMapStorageKey(
+    recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+    JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+  );
+  const pendingKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    SEND_ID,
+  );
+
+  function switchAwayFromCaptureOwner() {
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "other@example.test" },
+          { userId: "other", username: "Other" },
+          [],
+        );
+    });
+  }
+
+  async function failedCapture() {
     const restoreLocks = installImmediateExclusiveLocks();
     onTestFinished(restoreLocks);
     const capture = await capturedMessage("png");
@@ -4408,36 +4440,352 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     ).toMatchObject({
       browserAnnotations: [capture],
     });
+    return { capture, useTask };
+  }
+
+  it.each(["held", "denied"] as const)(
+    "retains a failed sandbox create's capture across sign-out and reload while the draft save is %s",
+    async (mode) => {
+      const { capture, useTask } = await failedCapture();
+      const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const unblock =
+        mode === "held" ? locks.holdGrants() : locks.refuseRequests();
+      onTestFinished(unblock);
+      fireEvent.click(useTask);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      const id =
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.draftId;
+      if (!id) throw new Error("The task did not accept the capture");
+      const saving = pendingPhoneDraftWrite(id);
+      expect(saving).not.toBeNull();
+      if (mode === "denied") expect(await saving).toBe(false);
+      expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+      const held = localStorage.getItem(pendingKey);
+      switchAwayFromCaptureOwner();
+      unblock();
+      expect(await saving).toBe(false);
+      await requireAccountStorageLock(() => undefined);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+      expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+      expect(JSON.parse(held ?? "null")).toMatchObject({
+        returnRequested: { saveInDrafts: false },
+        userId: "user-1",
+        delivery: null,
+        request: { browserAnnotations: [capture] },
+      });
+      expect(localStorage.getItem(pendingKey)).toBe(held);
+      expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
+      await reloadPendingSandboxStores();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+      ).toMatchObject({ saveInDrafts: false });
+      act(() => userSignedIn());
+      mount();
+      await waitFor(() =>
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeUndefined(),
+      );
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(localStorage.getItem(returnedOwnerKey)).toContain(
+        capture.imageHash,
+      );
+      switchAwayFromCaptureOwner();
+      act(() => userSignedIn());
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.content,
+      ).toEqual(original.restoreContent ?? original.content);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("retires the failed create once after typing into a held return", async () => {
+    const { capture, useTask } = await failedCapture();
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
     fireEvent.click(useTask);
+    const resumed = resumePendingSandboxMessageReturn(SEND_ID);
+    act(() =>
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT),
+    );
+    expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+    await act(async () => {
+      release();
+      expect(await resumed).toMatchObject({ kind: "task", epicId: "epic-1" });
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    await reloadPendingSandboxStores();
+    switchAwayFromCaptureOwner();
+    act(() => userSignedIn());
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
     expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID],
     ).toBeUndefined();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
 
-    const ownerKey = recordMapStorageKey(
-      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
-      JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+  it("keeps an unrelated identical capture with different settings separate on return replay", async () => {
+    const { capture, useTask } = await failedCapture();
+    const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
+    fireEvent.click(useTask);
+    switchAwayFromCaptureOwner();
+    release();
+    await requireAccountStorageLock(() => undefined);
+    await reloadPendingSandboxStores();
+    act(() => userSignedIn());
+    const modal = useNewConversationModalStore.getState();
+    const settings = { ...PICKED_SETTINGS, model: "different" };
+    modal.setContent("epic-1", original.restoreContent ?? original.content);
+    modal.setSettings("epic-1", settings);
+    setNewConversationAnnotations("epic-1", "user-1", [capture]);
+    const before = await requireAccountStorageLock(() =>
+      localStorage.getItem(returnedOwnerKey),
     );
+    expect(before).toContain("different");
+    mount();
+    await waitFor(() =>
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined(),
+    );
+    expect(localStorage.getItem(returnedOwnerKey)).toBe(before);
+    const separate = useLandingDraftStore
+      .getState()
+      .drafts.find(
+        (item) => item.id === pendingSandboxRecoveryDraftId(SEND_ID),
+      );
+    if (!separate)
+      throw new Error("The original capture needs its own recovery draft");
+    expect(
+      imageNodes(separate.content).map((node) => node.attrs?.hash),
+    ).toEqual([capture.imageHash]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("keeps a failed create through save denial until the owner retries in place", async () => {
+    const { capture, useTask } = await failedCapture();
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const warning = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      warning.mockRestore();
+    });
+    const allow = locks.refuseRequests();
+    fireEvent.click(useTask);
+    const id =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.draftId;
+    if (!id) throw new Error("Missing task draft");
+    expect(await pendingPhoneDraftWrite(id)).toBe(false);
+    const notice = warning.mock.calls.find(
+      ([, options]) => options?.id === "phone-draft-save-failed",
+    );
+    const action = notice?.[1]?.action;
+    if (
+      !action ||
+      typeof action !== "object" ||
+      !("onClick" in action) ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Missing Retry action");
+    expect(localStorage.getItem(pendingKey)).toContain(capture.imageHash);
+    expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+    const committed = Promise.withResolvers<void>();
+    afterPhoneDraftSave(id, committed.resolve);
+    allow();
+    await act(async () => {
+      Reflect.apply(action.onClick, action, [
+        new MouseEvent("click", { cancelable: true }),
+      ]);
+      await committed.promise;
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(localStorage.getItem(returnedOwnerKey)).toContain(capture.imageHash);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it.each(["saved edit", "journaled edit", "other draft"] as const)(
+    "honors a sibling's %s during delayed task recovery",
+    async (mode) => {
+      const { capture, useTask } = await failedCapture();
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const release = locks.holdGrants();
+      onTestFinished(release);
+      fireEvent.click(useTask);
+      const modal = useNewConversationModalStore;
+      const held = modal.getState().draftPatchesByEpicId["epic-1"];
+      if (!held?.draftId) throw new Error("No held draft");
+      const key = "@user-1/epic-1";
+      const field = "draftPatchesByEpicId";
+      const sibling = {
+        ...held,
+        draftId: mode === "other draft" ? "sibling" : held.draftId,
+        content: OCCUPIED_NEW_CHAT_CONTENT,
+        generation: held.generation + 1,
+        revision: held.revision + 1,
+        captures: mode === "other draft" ? undefined : held.captures,
+      };
+      const value = JSON.stringify({ state: { [field]: { [key]: sibling } } });
+      if (mode === "journaled edit") {
+        const active = recordMapStorageKey(
+          recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+          JSON.stringify(["pending", "active"]),
+        );
+        localStorage.setItem(
+          active,
+          JSON.stringify({
+            lifetime: "initial",
+            changes: [
+              {
+                key,
+                field,
+                value,
+                before: null,
+                authored: true,
+                fresh: "unused",
+              },
+            ],
+          }),
+        );
+      } else localStorage.setItem(returnedOwnerKey, value);
+      const returned = resumePendingSandboxMessageReturn(SEND_ID);
+      await act(async () => {
+        release();
+        await returned;
+      });
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(localStorage.getItem(returnedOwnerKey)).toBe(value);
+      switchAwayFromCaptureOwner();
+      act(() => userSignedIn());
+      expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+        draftId: sibling.draftId,
+        content: OCCUPIED_NEW_CHAT_CONTENT,
+      });
+      if (mode === "other draft") {
+        expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+        await act(async () => {
+          modal.getState().clearDraft("epic-1", null);
+          await requireAccountStorageLock(() => undefined);
+        });
+        expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+          draftId: held.draftId,
+          content: held.content,
+        });
+      }
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("drains a journaled return behind an occupied task before choosing another recovery", async () => {
+    const { capture } = await failedCapture();
+    const owner = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(owner.release);
+    expect(await owner.ready).toBe(true);
+    cleanup();
+    const modal = useNewConversationModalStore;
+    modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+    await requireAccountStorageLock(() => undefined);
+    const sibling = modal.getState().draftPatchesByEpicId["epic-1"];
+    if (!sibling?.draftId) throw new Error("Missing occupied draft");
+    expect(
+      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, false, null),
+    ).toBe(true);
+    const key = "@user-1/epic-1";
+    const field = "draftPatchesByEpicId";
+    const draftId = pendingSandboxRecoveryDraftId("new-chat:" + SEND_ID);
+    const value = JSON.stringify({
+      state: {
+        [field]: {
+          [key]: {
+            ...sibling,
+            draftId,
+            content: MESSAGE_CONTENT,
+            captures: { userId: "user-1", records: [capture] },
+          },
+        },
+      },
+    });
+    const active = recordMapStorageKey(
+      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+      JSON.stringify(["pending", "active"]),
+    );
+    localStorage.setItem(
+      active,
+      JSON.stringify({
+        lifetime: "initial",
+        changes: [
+          { key, field, value, before: null, authored: true, fresh: draftId },
+        ],
+      }),
+    );
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
+    await modal.persist.rehydrate();
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      sibling.draftId,
+    );
+    const returned = resumePendingSandboxMessageReturn(SEND_ID);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+        ?.saveInDrafts,
+    ).toBe(false);
+    release();
+    await returned;
+    expect(localStorage.getItem(active)).toBeNull();
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    modal.getState().clearDraft("epic-1", null);
+    await requireAccountStorageLock(() => undefined);
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      draftId,
+    );
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
+    const { capture, useTask } = await failedCapture();
+    fireEvent.click(useTask);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
     const saved = await requireAccountStorageLock(() =>
-      localStorage.getItem(ownerKey),
+      localStorage.getItem(returnedOwnerKey),
     );
     if (saved === null) throw new Error("No durable new-chat draft");
-
-    act(() => {
-      useAuthStore.getState().setSignedOut();
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          { userId: "other", userName: "Other", email: "other@example.test" },
-          { userId: "other", username: "Other" },
-          [],
-        );
-    });
+    await waitFor(() =>
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined(),
+    );
+    switchAwayFromCaptureOwner();
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
-    expect(localStorage.getItem(ownerKey)).toBe(saved);
+    expect(localStorage.getItem(returnedOwnerKey)).toBe(saved);
     await act(async () => {
       useNewConversationModalStore.getState().resetForTests();
-      localStorage.setItem(ownerKey, saved);
+      localStorage.setItem(returnedOwnerKey, saved);
       await useNewConversationModalStore.persist.rehydrate();
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);

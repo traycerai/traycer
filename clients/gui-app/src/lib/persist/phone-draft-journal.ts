@@ -7,6 +7,7 @@ import {
 } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   COMPOSER_DRAFTS_KEY,
+  NEW_CONVERSATION_DRAFTS_KEY,
   parseStampedDraftKey,
   stampDraftKey,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -68,6 +69,54 @@ export function phoneDraftRowKey(
     recordMapStorageKey(name, owner),
     JSON.stringify([field, key]),
   );
+}
+
+/** The modal persists synchronously into the queue. Only its initial
+ * restoration is conditional. Following edits are ordinary user changes. */
+let installingReturn: string | null = null;
+const returnedChanges = new WeakSet<Change>();
+
+export function installPhoneTaskReturn(
+  draftId: string,
+  install: () => void,
+): void {
+  const previous = installingReturn;
+  installingReturn = draftId;
+  try {
+    install();
+  } finally {
+    installingReturn = previous;
+  }
+}
+
+function holdsReturn(
+  raw: string | null,
+  conflicts: string | null,
+  key: string,
+  draftId: string,
+): boolean {
+  if (entry(raw, MODAL, key)?.draftId === draftId) return true;
+  const held = record(conflicts)?.[draftId];
+  return isFieldRecord(held) && held.draftId === draftId;
+}
+
+export function phoneTaskReturnStatus(
+  owner: string,
+  epicId: string,
+  draftId: string,
+): "saved" | "absent" | "pending" {
+  const key = stampDraftKey(owner, epicId);
+  const read = (field: string, location: string) =>
+    window.localStorage.getItem(
+      phoneDraftRowKey(NEW_CONVERSATION_DRAFTS_KEY, owner, field, location),
+    );
+  try {
+    if (holdsReturn(read(MODAL, key), read("conflict", key), key, draftId))
+      return "saved";
+    return read("pending", "active") === null ? "absent" : "pending";
+  } catch {
+    return "pending";
+  }
 }
 
 function retiredKey(owner: string, id: string): string {
@@ -595,11 +644,13 @@ export class PhoneDraftJournal {
     const { field, key, before, value } = change;
     if ((field !== DRAFTS && field !== MODAL) || value === null) return change;
     const current = this.raw(field, key);
-    if (current === before || current === value) return change;
     const edit = entry(value, field, key);
+    if (!edit || typeof edit.draftId !== "string") return change;
+    if (returnedChanges.has(change))
+      return this.resolveReturn(change, edit.draftId, current);
+    if (current === before || current === value) return change;
     const latest = entry(current, field, key);
     const base = entry(before, field, key);
-    if (!edit || typeof edit.draftId !== "string") return change;
     if (field === MODAL && latest?.draftId !== edit.draftId)
       return this.displacedModal(change, edit, base, current);
     if (
@@ -609,6 +660,31 @@ export class PhoneDraftJournal {
     )
       return change;
     return this.resolveEdit(change, { base, edit, latest }, current);
+  }
+
+  // The predecessor may have finished the return and recorded more
+  // typing, or a sibling may have filled this slot while the grant waited.
+  private resolveReturn(
+    change: Change,
+    draftId: string,
+    current: string | null,
+  ): Change {
+    const { key } = change;
+    if (
+      holdsReturn(
+        current,
+        this.options.local.getItem(this.key("conflict", key)),
+        key,
+        draftId,
+      )
+    ) {
+      this.refreshDue = true;
+      return { ...change, before: current, value: current };
+    }
+    if (current === null || current === change.before) return change;
+    this.refreshDue = true;
+    this.divergent.set(key, draftId);
+    return { ...change, before: current, fresh: draftId };
   }
 
   private displacedModal(
@@ -773,5 +849,12 @@ export function phoneDraftChange(
       (field === MODAL &&
         (row.draftId !== previous?.draftId ||
           row.generation !== previous.generation)));
-  return { field, key, value, before, authored, fresh: uuid() };
+  const change = { field, key, value, before, authored, fresh: uuid() };
+  if (
+    field === MODAL &&
+    installingReturn !== null &&
+    row?.draftId === installingReturn
+  )
+    returnedChanges.add(change);
+  return change;
 }

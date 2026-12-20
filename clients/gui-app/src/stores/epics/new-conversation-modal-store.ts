@@ -303,8 +303,18 @@ const mergePatch = (
   readonly next: Record<string, NewConversationModalDraftPatch | undefined>;
   readonly draftId: string;
 } => {
-  const current = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-  const draftId = current.draftId ?? mintSendableComposerDraftId();
+  const prior = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+  // A recovery starts its own document. Carry the caret slot's revision,
+  // but never a prior route, host frontier or sandbox.
+  const current = partial.draftId
+    ? {
+        ...EMPTY_DRAFT_PATCH,
+        revision: prior.revision,
+        epicTitle: prior.epicTitle,
+      }
+    : prior;
+  const draftId =
+    partial.draftId ?? current.draftId ?? mintSendableComposerDraftId();
   return {
     draftId,
     next: {
@@ -663,6 +673,36 @@ export function useNewConversationAnnotations(epicId: string) {
   return useNewConversationModalStore((state) =>
     annotationsFor(state.draftPatchesByEpicId[epicId], userId),
   );
+}
+
+/** Keep the prompt, captures and settings in one journal operation. A
+ * restart must never mistake a partially restored message for a new draft. */
+export function restorePhoneNewChat(
+  epicId: string,
+  message: {
+    readonly draftId: string;
+    readonly content: JsonContent;
+    readonly settings: ChatRunSettings;
+    readonly captures: NewConversationModalDraftPatch["captures"];
+    readonly destination: ReturnedSandbox | null;
+  },
+): void {
+  const { content, settings, captures, destination } = message;
+  const draftId = applyNewChatLocalPatch(
+    epicId,
+    {
+      draftId: message.draftId,
+      content,
+      settings,
+      captures,
+      selection: null,
+      ...(destination === null
+        ? {}
+        : { returnedSandbox: storeReturnedSandbox(destination) }),
+    },
+    true,
+  );
+  notifyDraftLocalEdit(draftId);
 }
 
 export function setNewConversationAnnotations(
