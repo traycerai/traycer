@@ -1210,6 +1210,44 @@ describe("an own row the task never comes to hold, where the task lists every ch
       expect(names()).toEqual([]);
     });
 
+    it("waits afresh when the search text is edited to text whose message hit, in the same carried chat, is already cached", async () => {
+      readWaitLasts(1000);
+      handleOfTask().store.setState({ chatListCoverage: "whole" });
+      holdChat(
+        chatProjection("x-bot", {
+          title: "Old A title",
+          userId: OWNER_ID,
+          hostId: null,
+          chatKind: "bot",
+        }),
+      );
+      carry(["x-bot"]);
+      serveTitles([], 25);
+      serveMessagePages([[ownHit("x-bot", "words")]]);
+      const user = await search("needle");
+      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+      await user.type(searchInput(), "s");
+      await messagesAsked(2);
+      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+      // The earlier text's title answer is dropped so that going back to it
+      // asks again, and the answer to that ask can be waited for.
+      queryClient.removeQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("epic.listChatRecords"),
+      });
+      const asked = titleRequests.length;
+
+      await user.keyboard("{Backspace}");
+      await titlesAsked(asked + 1);
+      await waitFor(() => {
+        expect(queryClient.isFetching()).toBe(0);
+      });
+
+      expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
+      expect(screen.getByTestId(LOADING)).toBeTruthy();
+      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+    });
+
     it("still shows a teammate's published row of that id", async () => {
       holdChat(
         chatProjection("dana-bot", {
@@ -1439,6 +1477,27 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
   });
 
+  it("withholds the verdict while a hit's chat has an unknown verdict, before the list is authoritative", async () => {
+    handleOfTask().store.setState({
+      chatListCoverage: "whole",
+      chatRecordListAuthoritative: false,
+    });
+    serveTitles([], 25);
+    serveMessagePages([[ownHit("ghost-thread", "words")]]);
+    await search("needle");
+    await titlesAsked(1);
+    await messagesAsked(1);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    // Where the task lists every chat nothing is read by id, so nothing can
+    // settle the hit's chat: its verdict stays unknown.
+    expect(lookups.requests).toEqual([]);
+
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+    expect(screen.getByTestId(LOADING)).toBeTruthy();
+  });
+
   it("shows the real result alone, with neither the verdict nor the notice, once the wait is over", async () => {
     readWaitLasts(50);
     holdChat(
@@ -1570,16 +1629,18 @@ describe("a result opened after the chat it was drawn from left the task", () =>
     expect(openedTiles()).toEqual([]);
   });
 
-  it("opens nothing when the viewer changed between the draw and the press", async () => {
-    serveTitles(
-      [
-        ownRow("far-bot", "Needle far", { originHostId: ORIGIN_HOST }),
-        ownRow("near-bot", "Needle near", { originHostId: ORIGIN_HOST }),
-      ],
-      25,
+  it("opens nothing when the viewer changed before a held bot's stale button was pressed, and sends no read", async () => {
+    holdChat(
+      chatProjection("held-bot", {
+        title: "Needle held",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
     );
+    serveTitles([ownRow("held-bot", "Needle held", {})], 25);
     await search("needle");
-    const button = await screen.findByRole("button", { name: /Needle far/ });
+    const button = await screen.findByRole("button", { name: /Needle held/ });
     const meta = useAuthStore.getState().contextMetadata;
     if (meta === null) throw new Error("not signed in");
 
@@ -1587,17 +1648,9 @@ describe("a result opened after the chat it was drawn from left the task", () =>
       contextMetadata: { ...meta, userId: "someone-else" },
     });
     button.click();
-    // A wrongly opened result's read would go out no later than this second
-    // result's, so once the second has opened, the first press sent nothing.
-    act(() => {
-      useAuthStore.setState({ contextMetadata: meta });
-    });
-    (await screen.findByRole("button", { name: /Needle near/ })).click();
 
-    await waitFor(() => {
-      expect(openedTiles()).toEqual([{ id: "near-bot", hostId: ORIGIN_HOST }]);
-    });
-    expect(lookups.requests).toEqual([["near-bot"]]);
+    expect(openedTiles()).toEqual([]);
+    expect(lookups.requests).toEqual([]);
   });
 });
 
