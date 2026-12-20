@@ -1,8 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { WindowRegistry, type RegistryManagedWindow } from "../window-registry";
 
+class FakeWebContents {
+  private readonly listeners = new Set<() => void>();
+  private crashed = false;
+
+  constructor(readonly id: number) {}
+
+  isCrashed(): boolean {
+    return this.crashed;
+  }
+
+  on(_event: "render-process-gone", listener: () => void): void {
+    this.listeners.add(listener);
+  }
+
+  off(_event: "render-process-gone", listener: () => void): void {
+    this.listeners.delete(listener);
+  }
+
+  crash(): void {
+    this.crashed = true;
+    for (const listener of this.listeners) listener();
+  }
+}
+
 class FakeWindow implements RegistryManagedWindow {
-  readonly webContents: { readonly id: number };
+  readonly webContents: FakeWebContents;
   private readonly listeners = new Map<string, Set<() => void>>();
   private destroyed = false;
   private visible = false;
@@ -20,7 +44,7 @@ class FakeWindow implements RegistryManagedWindow {
   unmaximizeCalls = 0;
 
   constructor(webContentsId: number) {
-    this.webContents = { id: webContentsId };
+    this.webContents = new FakeWebContents(webContentsId);
   }
 
   close(): void {
@@ -170,6 +194,39 @@ describe("WindowRegistry", () => {
     expect(registry.getRecordById(windowA)).toBeNull();
     expect(registry.mostRecentlyFocusedId()).toBe(windowB);
     expect(changes.length).toBeGreaterThan(0);
+  });
+
+  it("drops a crashed renderer from the MRU candidates and signals the sibling", async () => {
+    let nextWebContentsId = 50;
+    const created: FakeWindow[] = [];
+    const registry = new WindowRegistry<FakeWindow>({
+      createWindow: () => {
+        const window = new FakeWindow(nextWebContentsId);
+        nextWebContentsId += 1;
+        created.push(window);
+        return window;
+      },
+      loadWindow: async () => undefined,
+    });
+    let changes = 0;
+    registry.on("change", () => {
+      changes += 1;
+    });
+    const siblingId = await registry.create({
+      initialRoute: "/",
+      beforeLoad: null,
+    });
+    await registry.create({ initialRoute: "/", beforeLoad: null });
+    const crashedWindow = created[1];
+    if (crashedWindow === undefined)
+      throw new Error("missing crashed window fixture");
+    const beforeCrash = changes;
+
+    expect(registry.windowIdsByRecency()).toHaveLength(2);
+    crashedWindow.webContents.crash();
+
+    expect(changes).toBeGreaterThan(beforeCrash);
+    expect(registry.windowIdsByRecency()).toEqual([siblingId]);
   });
 
   it("brings a minimised window back when it is focused", async () => {

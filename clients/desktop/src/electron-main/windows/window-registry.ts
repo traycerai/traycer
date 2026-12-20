@@ -24,6 +24,9 @@ export interface WindowRegistryCreateWithIdOptions {
 export interface RegistryManagedWindow {
   readonly webContents: {
     readonly id: number;
+    isCrashed?(): boolean;
+    on?(event: "render-process-gone", listener: () => void): unknown;
+    off?(event: "render-process-gone", listener: () => void): unknown;
   };
   close(): void;
   destroy(): void;
@@ -161,6 +164,8 @@ export class WindowRegistry<
     const onGeometry = (): void => {
       this.events.emit("geometry");
     };
+    const contents = window.webContents;
+    contents.on?.("render-process-gone", onChange);
     window.on("closed", onClosed);
     window.on("focus", onFocus);
     window.on("show", onChange);
@@ -171,6 +176,7 @@ export class WindowRegistry<
     window.on("unmaximize", onGeometry);
     window.on("page-title-updated", onChange);
     this.disposersByWindowId.set(windowId, () => {
+      contents.off?.("render-process-gone", onChange);
       window.off("closed", onClosed);
       window.off("focus", onFocus);
       window.off("show", onChange);
@@ -293,6 +299,19 @@ export class WindowRegistry<
 
   getWebContentsById(windowId: string): TWindow["webContents"] | null {
     return this.recordsByWindowId.get(windowId)?.window.webContents ?? null;
+  }
+
+  windowIdsByRecency(): readonly string[] {
+    // A crash-looping renderer can remain registered indefinitely without
+    // ever publishing its restored attempts.
+    return this.mru.list().filter((id) => {
+      const window = this.getWindowById(id);
+      return (
+        window !== null &&
+        !window.isDestroyed() &&
+        !window.webContents.isCrashed?.()
+      );
+    });
   }
 
   mostRecentlyFocusedId(): string | null {
