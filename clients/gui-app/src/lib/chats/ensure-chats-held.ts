@@ -431,24 +431,36 @@ function settlementHolds(
 }
 
 /**
- * Whether a read of `id` could tell this task anything: the id is not held,
- * has no removal fact a read would only restate (an `absent` answer or a
- * retraction), is not on its way and is not settled under the facts as they
- * stand. A delete this app made names one owner and host, so it does not
- * stop a read: the id's visible winner may be another host's chat.
+ * Whether a read could add evidence. An omission can refresh a held row,
+ * and every demand for its id shares that refresh and its refusal.
  */
 function needsLookup(
   reader: ChatLookupReader,
   state: OpenEpicState,
   id: string,
 ): boolean {
-  if (id.length === 0) return false;
-  if (Object.hasOwn(state.chats.byId, id)) return false;
-  if (state.absentIds.has(id)) return false;
-  if (Object.hasOwn(state.chatRetractions, id)) return false;
-  if (reader.queued.has(id)) return false;
-  if (reader.inFlight?.sent.ids.includes(id) === true) return false;
+  if (
+    id.length === 0 ||
+    state.absentIds.has(id) ||
+    Object.hasOwn(state.chatRetractions, id) ||
+    reader.queued.has(id) ||
+    reader.inFlight?.sent.ids.includes(id) === true
+  )
+    return false;
   const settlement = reader.settled.get(id);
+  if (
+    settlement?.kind === "refused" &&
+    settlementHolds(reader, settlement, state, id)
+  )
+    return false;
+  const refresh = currentRefresh(reader, state, id);
+  if (refresh !== undefined) {
+    return (
+      refresh.failure === null ||
+      !settlementHolds(reader, refresh.failure, state, id)
+    );
+  }
+  if (Object.hasOwn(state.chats.byId, id)) return false;
   if (settlement === undefined) return true;
   if (settlementHolds(reader, settlement, state, id)) return false;
   reader.settled.delete(id);
@@ -519,12 +531,13 @@ export function refreshOmittedChats(
     if (!holdsRefreshTarget(state, target)) continue;
     const refsStamp = refsStampOf(reader, state, chatId);
     const prior = reader.refreshes.get(chatId);
-    if (
-      prior?.target.token === target.token &&
-      prior.refsStamp === refsStamp &&
-      (prior.failure === null ||
-        settlementHolds(reader, prior.failure, state, chatId))
-    ) {
+    if (prior?.target.token === target.token && prior.refsStamp === refsStamp) {
+      if (
+        prior.failure !== null &&
+        !settlementHolds(reader, prior.failure, state, chatId)
+      ) {
+        reader.queued.add(chatId);
+      }
       continue;
     }
     reader.refreshes.set(chatId, { target, refsStamp, failure: null });
@@ -995,7 +1008,10 @@ function pump(reader: ChatLookupReader): void {
     const waiting = [...reader.queued];
     reader.queued.clear();
     for (const id of waiting) {
-      if (needsLookup(reader, state, id)) reader.settled.set(id, refused);
+      if (!needsLookup(reader, state, id)) continue;
+      const refresh = currentRefresh(reader, state, id);
+      if (refresh === undefined) reader.settled.set(id, refused);
+      else refresh.failure = refused;
     }
     tellVerdicts(reader);
     return;
@@ -1014,12 +1030,7 @@ function takeReadBatch(
   reader.queued.clear();
   const ids: string[] = [];
   for (const id of waiting) {
-    if (
-      currentRefresh(reader, state, id) === undefined &&
-      !needsLookup(reader, state, id)
-    ) {
-      continue;
-    }
+    if (!needsLookup(reader, state, id)) continue;
     if (ids.length < LIST_CHAT_RECORDS_MAX_IDS) ids.push(id);
     else reader.queued.add(id);
   }
@@ -1036,7 +1047,10 @@ function send(
   const refreshes = new Map<string, ScopedRefreshDemand>();
   for (const id of ids) {
     const refresh = currentRefresh(reader, state, id);
-    if (refresh !== undefined) refreshes.set(id, refresh);
+    if (refresh !== undefined) {
+      refresh.failure = null;
+      refreshes.set(id, refresh);
+    }
   }
   const sent: SentBatch = {
     ids,
@@ -1336,6 +1350,17 @@ function acceptScopedVerdicts(
   const absent: string[] = [];
   for (const outcome of settled) {
     const { chatId } = outcome.target;
+    if (reader.refreshes.get(chatId) === sent.refreshes.get(chatId)) {
+      reader.refreshes.delete(chatId);
+    }
+    if (outcome.kind === "row") {
+      reader.settled.set(chatId, {
+        kind: "row",
+        authority: sent.authority,
+        snapshotSequence: answered.chatRecordSnapshotSequence,
+      });
+      continue;
+    }
     if (
       Object.hasOwn(answered.chats.byId, chatId) ||
       refsIndexOf(reader, answered.chatRecordRefs.byKey).has(chatId)
@@ -1435,10 +1460,14 @@ function markUnanswered(
   // while out. A change to its record facts alone is no such sign, so the
   // attempts a failed batch has are not renewed by one.
   const unknown: string[] = [];
+  let retryNeedsSnapshot = false;
   for (const id of sent.ids) {
     const refresh = sent.refreshes.get(id);
     if (refresh !== undefined) {
-      if (reader.refreshes.get(id) === refresh) refresh.failure = settlement;
+      if (currentRefresh(reader, state, id) === refresh) {
+        refresh.failure = settlement;
+        retryNeedsSnapshot ||= !lasting;
+      }
       continue;
     }
     if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
@@ -1451,6 +1480,10 @@ function markUnanswered(
     reader,
     unknown.filter((id) => sent.askedAgain.has(id)),
   );
+  // An unchanged reply carries no omissions to renew this failed refresh.
+  if (retryNeedsSnapshot && state.scopedChatListStamp !== null) {
+    reader.store.setState({ scopedChatListStamp: null });
+  }
   tellVerdicts(reader);
 }
 

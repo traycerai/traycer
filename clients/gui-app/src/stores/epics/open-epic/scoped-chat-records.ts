@@ -46,6 +46,7 @@ type ScopedChatPlanes = Pick<
   | "chatRecordStarters"
   | "chatRecordInitialPermissionModes"
   | "evictedChatIds"
+  | "absentIds"
 >;
 
 interface ScopedChatWorker {
@@ -80,6 +81,7 @@ export function createScopedChatRecordApplication(
   let epoch: string | null = null;
   let appliedViewer: number | null = null;
   let lastAppliedSequence = 0;
+  let lastAppliedRefsFence = 0;
   let claim: {
     readonly sequence: number;
     readonly applied: Promise<boolean>;
@@ -169,11 +171,10 @@ export function createScopedChatRecordApplication(
     epoch = replacing ? nextEpoch : (nextEpoch ?? epoch);
     appliedViewer = answer.refsViewerGeneration;
     lastAppliedSequence = answer.answerSequence;
+    lastAppliedRefsFence = refsFence;
     const records = answer.records.filter((_, index) => observed.has(index));
     store.setState({
-      ...(replacing
-        ? { absentIds: new Set<string>(), absentIdsGeneration: generation + 1 }
-        : {}),
+      ...(replacing ? { absentIdsGeneration: generation + 1 } : {}),
       ...scopedChatSnapshotPlanes(
         current,
         { ...answer, records },
@@ -230,7 +231,8 @@ export function createScopedChatRecordApplication(
         !isCurrent(answer.answeredForViewer) ||
         store.getState().chatRecordRefs.viewerGeneration !==
           answer.refsViewerGeneration ||
-        answer.answerSequence <= lastAppliedSequence
+        answer.answerSequence <= lastAppliedSequence ||
+        answer.refsIssuedAtSeq < lastAppliedRefsFence
       ) {
         return Promise.resolve(false);
       }
@@ -325,6 +327,20 @@ function sameScopedRefWithdrawal(
     before.removedAt[target.chatId] === after.removedAt[target.chatId] &&
     before.withdrawnAt[key] === after.withdrawnAt[key]
   );
+}
+
+function absentIdsAfterRows(
+  held: ReadonlySet<string>,
+  rows: readonly CompatibleChatRecordSummary[],
+): ReadonlySet<string> {
+  if (held.size === 0) return held;
+  let next: Set<string> | null = null;
+  for (const { chatId } of rows) {
+    if (!held.has(chatId)) continue;
+    next ??= new Set(held);
+    next.delete(chatId);
+  }
+  return next ?? held;
 }
 
 function scopedStampAfterApply(
@@ -432,6 +448,9 @@ export function scopedChatSnapshotPlanes(
       rows,
     ),
     evictedChatIds: applyEvictionRows(keptEvictions, rows),
+    absentIds: replacing
+      ? new Set<string>()
+      : absentIdsAfterRows(state.absentIds, rows),
   };
 }
 
@@ -527,6 +546,7 @@ export function scopedChatRefreshPlanes(
       rows,
     ),
     evictedChatIds: applyEvictionRows(evicted, rows),
+    absentIds: absentIdsAfterRows(state.absentIds, rows),
     chatPublicationTargetCoverage:
       droppedIds.size === 0
         ? state.chatPublicationTargetCoverage

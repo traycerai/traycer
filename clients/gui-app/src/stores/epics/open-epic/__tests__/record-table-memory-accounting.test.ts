@@ -193,4 +193,62 @@ describe("a scoped refresh settled in one call", () => {
     expect(table.current().byId["chat-1"].title).toBe("Refreshed");
     expect(table.current().byId["chat-2"]).toBeUndefined();
   });
+
+  it("releases a withdrawn row's retained key on a later omitting cut, and an older cut cannot restore the row", () => {
+    const viewer = "owner-accounting";
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    });
+    const first = chatRecord({ chatId: "chat-1" });
+    const second = chatRecord({ chatId: "chat-2" });
+    const request = (
+      records: readonly ChatRecordSummaryV17[],
+      answerSequence: number,
+      issuedAtSeq: number,
+    ) => ({
+      records,
+      answerSequence,
+      issuedAtSeq,
+      answeredForViewer: viewer,
+      replaceAuthority: false,
+    });
+    table.applyScopedRecords(request([first, second], 1, table.ingestSeq()));
+    const omitted = table.applyScopedRecords(
+      request([first], 2, table.ingestSeq()),
+    );
+    const target = omitted?.receipt.omitted.find(
+      (candidate) => candidate.chatId === "chat-2",
+    );
+    expect(target).toBeDefined();
+    if (target === undefined) return;
+    const older = table.ingestSeq();
+    table.settleScopedRefresh(
+      [{ kind: "absent", target }],
+      viewer,
+      table.ingestSeq(),
+    );
+    expect(table.current().byId["chat-2"]).toBeUndefined();
+    const withdrawn = table.retainedRowSize();
+
+    table.applyScopedRecords(request([first], 3, table.ingestSeq()));
+    const retired = table.retainedRowSize();
+    expect(retired.rawBytes).toBeLessThan(withdrawn.rawBytes);
+    expect(retired.estimatedHeapBytes).toBeLessThan(
+      withdrawn.estimatedHeapBytes,
+    );
+
+    table.applyScopedRecords(request([first, second], 4, older));
+    expect(table.current().byId["chat-2"]).toBeUndefined();
+
+    table.applyScopedRecords(
+      request(
+        [first, { ...second, revision: 3, title: "Back" }],
+        5,
+        table.ingestSeq(),
+      ),
+    );
+    expect(table.current().byId["chat-2"].title).toBe("Back");
+  });
 });

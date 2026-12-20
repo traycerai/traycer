@@ -657,6 +657,7 @@ export function createChatRecordTable(
   const refreshTargets = new Map<string, ScopedChatRefreshTarget>();
   let nextRefreshToken = 0;
   let scopedAuthoritySeq = 0;
+  let scopedDispatchFloor = 0;
   let lastScopedAnswerSequence = 0;
   let scopedReplay: {
     readonly receipt: ScopedChatSnapshotReceipt;
@@ -1170,6 +1171,7 @@ export function createChatRecordTable(
     if (
       request.answerSequence < lastScopedAnswerSequence ||
       request.issuedAtSeq < scopedAuthoritySeq ||
+      request.issuedAtSeq < scopedDispatchFloor ||
       (request.replaceAuthority && request.issuedAtSeq < table.ingestSeq())
     ) {
       return null;
@@ -1180,6 +1182,7 @@ export function createChatRecordTable(
       request.replaceAuthority,
     );
     lastScopedAnswerSequence = request.answerSequence;
+    scopedDispatchFloor = request.issuedAtSeq;
     scopedReplay = { receipt: applied.receipt, ingestSeq: table.ingestSeq() };
     return applied;
   }

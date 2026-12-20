@@ -83,6 +83,24 @@ async function afterRefreshReplied(): Promise<void> {
   await expect.poll(() => chatLookupVerdict(rig.store, "barrier")).toBe("held");
 }
 
+const FOREIGN_KEY = chatRecordKey("user-b", "b");
+
+/** Another person's chat `b`, which the task's projection never holds. */
+function foreignB(
+  overrides: Partial<ChatRecordSummaryV112>,
+): ChatRecordSummaryV112 {
+  return lookupRow("b", {
+    origin: "foreign",
+    ownerUserId: "user-b",
+    originHostId: "host-2",
+    ...overrides,
+  });
+}
+
+function readsOfB(): string[][] {
+  return rig.host.requests.filter((ids) => ids.includes("b"));
+}
+
 describe("an omitted held row", () => {
   it("stays while its read is out, is read once without another discovery request, and then takes the row the host returns", async () => {
     const release = gated();
@@ -434,31 +452,221 @@ describe("the lists and senders around a refresh", () => {
     await expect
       .poll(() => rig.store.getState().chatRecordRefs.byKey[foreignKey])
       .toBeUndefined();
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [
+          lookupRow("a", {}),
+          lookupRow("b", {
+            origin: "foreign",
+            ownerUserId: "user-b",
+            originHostId: "host-2",
+            revision: 5,
+            title: "relisted",
+          }),
+        ],
+        null,
+      ),
+    );
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(rig.store.getState().chatRecordRefs.byKey[foreignKey]).toBeDefined();
+    expect(chatLookupVerdict(rig.store, "b")).toBe("held");
+    expect(rig.store.getState().absentIds.has("b")).toBe(false);
   });
 
-  it("reads again on the next valid omission list after a transient failure ends, with a bounded number of attempts", async () => {
+  it("releases the cut after a terminal transient failure, and a fresh full omission cut reads again", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     rig.host.answer = () => {
       throw lookupFailure("RPC_ERROR");
     };
-    await omitB();
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-1", 1),
+      ),
+    );
+    const omission = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 2),
+    );
+    await applyScoped(rig.store, omission);
+    expect(rig.store.getState().scopedChatListStamp).toEqual(omission.stamp);
     await vi.advanceTimersByTimeAsync(60_000);
     const attempts = rig.host.requests.length;
-    expect(attempts).toBeGreaterThan(0);
+    expect(attempts).toBe(3);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(rig.host.requests.length).toBe(attempts);
     expect(rig.store.getState().chats.byId.b).toBeDefined();
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
 
     rig.host.answer = allAbsent;
     await applyScoped(
       rig.store,
-      listUnarchived(rig.store, [lookupRow("a", {})], null),
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 3),
+      ),
     );
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(rig.host.requests.length).toBe(attempts + 1);
     expect(chatLookupVerdict(rig.store, "b")).toBe("gone");
     expect(rig.store.getState().chats.byId.b).toBeUndefined();
+  });
+
+  it("does not read a foreign-only row again after a lasting refusal, for a fresh omission or the tile's own demand", async () => {
+    rig.host.answer = () => {
+      throw lookupFailure("FORBIDDEN");
+    };
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {}), foreignB({})], null),
+    );
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    await afterRefreshReplied();
+    expect(readsOfB()).toEqual([["b"]]);
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(rig.store, [lookupRow("a", {})], null),
+    );
+    rig.host.answer = (ids) =>
+      rowsReply(
+        ...ids.map((id) => (id === "b" ? foreignB({}) : lookupRow(id, {}))),
+      );
+    ensureChatsHeld(rig.store, ["b"]);
+    ensureChatsHeld(rig.store, ["barrier-2"]);
+    await expect
+      .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+      .toBe("held");
+
+    expect(readsOfB()).toEqual([["b"]]);
+    expect(
+      rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY],
+    ).toBeDefined();
+  });
+
+  it.each([
+    { name: "identical ref facts", title: "b" },
+    { name: "a changed title", title: "renamed in archive" },
+  ])(
+    "reuses a foreign refresh that reports the row archived with $name, and a later accepted list can ask again",
+    async ({ title }) => {
+      rig.host.answer = () =>
+        rowsReply(
+          foreignB({ archived: true, archivedAt: 9, revision: 2, title }),
+        );
+      await applyScoped(
+        rig.store,
+        listUnarchived(rig.store, [lookupRow("a", {}), foreignB({})], null),
+      );
+      await applyScoped(
+        rig.store,
+        listUnarchived(rig.store, [lookupRow("a", {})], null),
+      );
+      await afterRefreshReplied();
+      expect(readsOfB()).toEqual([["b"]]);
+      expect(rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY].title).toBe(
+        title,
+      );
+
+      const archived = foreignB({
+        archived: true,
+        archivedAt: 9,
+        revision: 2,
+        title,
+      });
+      rig.host.answer = (ids) =>
+        rowsReply(
+          ...ids.map((id) => (id === "b" ? archived : lookupRow(id, {}))),
+        );
+      ensureChatsHeld(rig.store, ["b"]);
+      ensureChatsHeld(rig.store, ["barrier-2"]);
+      await expect
+        .poll(() => chatLookupVerdict(rig.store, "barrier-2"))
+        .toBe("held");
+      expect(readsOfB()).toEqual([["b"]]);
+
+      await applyScoped(
+        rig.store,
+        listUnarchived(rig.store, [lookupRow("a", {})], null),
+      );
+      rig.host.answer = () =>
+        rowsReply(
+          foreignB({
+            archived: true,
+            archivedAt: 9,
+            revision: 3,
+            title: "renamed on later read",
+          }),
+        );
+      ensureChatsHeld(rig.store, ["b"]);
+      await expect
+        .poll(
+          () => rig.store.getState().chatRecordRefs.byKey[FOREIGN_KEY].title,
+        )
+        .toBe("renamed on later read");
+      expect(readsOfB()).toHaveLength(2);
+    },
+  );
+
+  it("retires the renderer's withdrawal fence on a newer omitting cut, and an older dispatch cannot resurrect the row", async () => {
+    const release = gated();
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-1", 1),
+      ),
+    );
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 2),
+      ),
+    );
+    await expect.poll(() => release.length).toBe(1);
+    const older = dispatchFactsOf(rig.store);
+    release[0](allAbsent(["b"]));
+    await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe("gone");
+    const key = chatRecordKey(LOOKUP_VIEWER, "b");
+    expect(rig.store.getState().chatRecordRefs.withdrawnAt[key]).toBeDefined();
+
+    await applyScoped(
+      rig.store,
+      listUnarchived(
+        rig.store,
+        [lookupRow("a", {})],
+        unarchivedStamp("epoch-1", 3),
+      ),
+    );
+    expect(
+      rig.store.getState().chatRecordRefs.withdrawnAt[key],
+    ).toBeUndefined();
+
+    await applyScoped(
+      rig.store,
+      scopedSnapshot(
+        rig.store,
+        older,
+        [lookupRow("a", {}), lookupRow("b", {})],
+        unarchivedStamp("epoch-1", 3),
+      ),
+    );
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(rig.store.getState().chatRecordRefs.byKey[key]).toBeUndefined();
   });
 
   it("settles an absent answer exactly once when the last sender detaches as the row leaves the projection", async () => {

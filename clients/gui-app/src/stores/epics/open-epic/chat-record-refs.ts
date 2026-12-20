@@ -186,11 +186,22 @@ export function chatRecordRefsFromScopedSnapshot(
       : held.removedAt,
     withdrawnAt: options.replaceAuthority
       ? EMPTY_CHAT_RECORD_REFS.withdrawnAt
-      : withoutWithdrawnRefs(held.withdrawnAt, Object.keys(byKey)),
+      : afterScopedSnapshotWithdrawals(held.withdrawnAt, issuedAtSeq),
     seq: received ? seq : held.seq,
     viewerGeneration: held.viewerGeneration,
   };
   return sameRefs(held, next) ? held : next;
+}
+
+/** Older dispatches cannot settle after this cut. Keep newer exact fences. */
+function afterScopedSnapshotWithdrawals(
+  held: ChatRecordRefs["withdrawnAt"],
+  issuedAtSeq: number,
+): ChatRecordRefs["withdrawnAt"] {
+  return withoutWithdrawnRefs(
+    held,
+    Object.keys(held).filter((key) => held[key] <= issuedAtSeq),
+  );
 }
 
 /** Whether a scoped snapshot may still update this row and its metadata. */

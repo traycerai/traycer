@@ -644,6 +644,7 @@ export function createRecordTable<TRow, TSlice>(
 
   /** Local ingest order per row, and the watermark the last answer left. */
   const rowSeq = new Map<string, number>();
+  const withdrawnRows = new Set<string>();
   let ingestSeq = 0;
   let snapshotFence = 0;
   let snapshotIncompleteSeq = 0;
@@ -671,6 +672,7 @@ export function createRecordTable<TRow, TSlice>(
   function setRow(key: string, row: TRow): void {
     accountRow(key, row);
     rows.set(key, row);
+    withdrawnRows.delete(key);
     recencyRevision.delete(key);
     ingestSeq += 1;
     rowSeq.set(key, ingestSeq);
@@ -685,6 +687,7 @@ export function createRecordTable<TRow, TSlice>(
       rowSizes.delete(key);
     }
     rows.delete(key);
+    withdrawnRows.delete(key);
     rowSeq.delete(key);
     recencyRevision.delete(key);
   }
@@ -698,6 +701,7 @@ export function createRecordTable<TRow, TSlice>(
     rowSizes.set(key, size);
     rawBytes += size.rawBytes;
     estimatedHeapBytes += size.estimatedHeapBytes + 64;
+    withdrawnRows.add(key);
     rowSeq.set(key, ++ingestSeq);
   }
 
@@ -710,6 +714,14 @@ export function createRecordTable<TRow, TSlice>(
       setRow(key, plane.landedRow(row, held, "snapshot"));
     }
     return true;
+  }
+
+  // The scoped caller rejects any later arrival issued below the last cut.
+  // Only withdrawals after dispatch still need an individual fence.
+  function expireWithdrawals(fence: number): void {
+    for (const key of withdrawnRows) {
+      if ((rowSeq.get(key) ?? 0) <= fence) dropRow(key);
+    }
   }
 
   /** The newest revision anything has told this table about `key`'s recency. */
@@ -814,6 +826,7 @@ export function createRecordTable<TRow, TSlice>(
       setRow(key, plane.landedRow(row, held, "snapshot"));
     }
     snapshotFence = ingestSeq;
+    if (scope !== null) expireWithdrawals(fence);
     if (fenceHeldBack) snapshotIncompleteSeq += 1;
     return recompute(replaced);
   }
@@ -830,6 +843,7 @@ export function createRecordTable<TRow, TSlice>(
       estimatedHeapBytes:
         estimatedHeapBytes +
         (rows.size === 0 ? 0 : 1_100) +
+        withdrawnRows.size * 24 +
         retractionEstimatedHeapBytes +
         (retractions.size === 0 ? 0 : 64),
     }),
