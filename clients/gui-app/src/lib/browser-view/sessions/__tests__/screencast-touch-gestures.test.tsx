@@ -62,6 +62,19 @@ function menuFrame(view: TouchView): ServerFrame<"touchContextMenu"> {
   };
 }
 
+function editableMenuFrame(view: TouchView): ServerFrame<"touchContextMenu"> {
+  return {
+    ...menuFrame(view),
+    menu: {
+      target: "editable",
+      href: null,
+      linkText: null,
+      src: null,
+      rect: RECT,
+    },
+  };
+}
+
 /** The host closing the menu it showed. */
 function closeMenuFrame(view: TouchView): ServerFrame<"touchContextMenu"> {
   return {
@@ -890,7 +903,7 @@ describe("clipboard", () => {
   it("sends the clipboard's text with paste and closes the menu at the press", async () => {
     const mounted = mountPhone();
     stubClipboard({ readText: () => Promise.resolve("pasted") });
-    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
+    mounted.controller.noteTouchGestureFrame(editableMenuFrame(VIEW));
 
     mounted.controller.chooseTouchMenuAction("paste");
     expect(lastState(mounted).menu).toBeNull();
@@ -899,6 +912,164 @@ describe("clipboard", () => {
         { action: "paste", text: "pasted", armEpoch: 1 },
       ]),
     );
+  });
+});
+
+describe("a delayed touch paste", () => {
+  function openEditableTarget(
+    mounted: MountedController,
+    view: TouchView,
+  ): void {
+    mounted.controller.noteTouchGestureFrame(editableMenuFrame(view));
+    mounted.controller.noteTouchGestureFrame(
+      selectionFrame(view, { ...SELECTION, editable: true }),
+    );
+  }
+
+  function startPaste(
+    mounted: MountedController,
+  ): PromiseWithResolvers<string> {
+    const read = Promise.withResolvers<string>();
+    const readText = vi.fn(() => read.promise);
+    stubClipboard({ readText });
+    mounted.controller.chooseTouchMenuAction("paste");
+    expect(readText).toHaveBeenCalledOnce();
+    return read;
+  }
+
+  it.each([
+    {
+      change: "another touch opens a fresh editable selection",
+      retarget: (mounted: MountedController) => {
+        fingerDown(mounted, 41, { clientX: 220, clientY: 260 });
+        openEditableTarget(mounted, VIEW);
+      },
+    },
+    {
+      change: "the viewer loses control and arms again",
+      retarget: (mounted: MountedController) => {
+        mounted.controller.noteArmDisplaced();
+        armViaGesture(mounted, 2);
+        openEditableTarget(mounted, VIEW);
+      },
+    },
+    {
+      change: "a selection arrives from a newer document",
+      retarget: (mounted: MountedController) =>
+        openEditableTarget(mounted, {
+          ...VIEW,
+          documentRevision: VIEW.documentRevision + 1,
+        }),
+    },
+    {
+      change: "text focus reports a newer document before the selection does",
+      retarget: ({ controller }: MountedController) => {
+        controller.noteTextFocusReady(true);
+        controller.noteTextFocus(
+          textFocusFrame({
+            armEpoch: 1,
+            documentRevision: VIEW.documentRevision + 1,
+            settledTapId: null,
+            editable: true,
+          }),
+        );
+      },
+    },
+  ])("does not paste after $change", async ({ retarget }) => {
+    const mounted = mountPhone();
+    openEditableTarget(mounted, VIEW);
+    const read = startPaste(mounted);
+    retarget(mounted);
+
+    read.resolve("stale");
+    await read.promise;
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+  });
+
+  it.each([
+    { name: "document", change: { documentToken: "document-2" } },
+    { name: "field", change: { targetToken: "field-2" } },
+  ])(
+    "does not paste when the $name changes without a touch",
+    async ({ change }) => {
+      const mounted = mirroredPhone();
+      const read = startPaste(mounted);
+      mounted.controller.noteTextField(field({ ...change, sampleSeq: 2 }));
+
+      read.resolve("stale");
+      await read.promise;
+      expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    },
+  );
+
+  it("accepts a fresh paste when the resumed field's document revisions restart", async () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.setVisible(true);
+    controller.noteTextFocusReady(true);
+    const point = { clientX: 220, clientY: 260 };
+    fingerDown(mounted, 41, point);
+    fingerUp(mounted, 41, point);
+    const tap = framesOf(mounted, "pointer").find(
+      (frame) => frame.type === "touchEnd",
+    );
+    if (tap?.focusTapId === undefined) throw new Error("no focus tap");
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 1,
+        documentRevision: 2,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      }),
+    );
+    controller.noteTextFieldReady(true);
+    const sample = field({ text: "a", selectionStart: 1, selectionEnd: 1 });
+    controller.noteTextField(sample);
+    openEditableTarget(mounted, { ...VIEW, documentRevision: 2 });
+    const oldPaste = startPaste(mounted);
+
+    loseStream(mounted);
+    const resume = reopenStream(mounted);
+    if (resume === null) throw new Error("the reconnect asked for no arm");
+    expect(resume).toMatchObject({
+      resumeField: {
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+      },
+    });
+    controller.noteArmed(resume.armEpoch);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField({ ...sample, sampleSeq: 1 });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: resume.armEpoch,
+        documentRevision: VIEW.documentRevision,
+        settledTapId: null,
+        editable: true,
+      }),
+    );
+    openEditableTarget(mounted, VIEW);
+    const newPaste = startPaste(mounted);
+
+    oldPaste.resolve("stale");
+    await oldPaste.promise;
+    newPaste.resolve("fresh");
+    await newPaste.promise;
+    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+      { action: "paste", text: "fresh", armEpoch: resume.armEpoch },
+    ]);
+  });
+
+  it("accepts a fresh sample of the same field", async () => {
+    const mounted = mirroredPhone();
+    const read = startPaste(mounted);
+    mounted.controller.noteTextField(field({ text: "edited", sampleSeq: 2 }));
+
+    read.resolve("pasted");
+    await read.promise;
+    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+      { action: "paste", text: "pasted" },
+    ]);
   });
 });
 
