@@ -229,6 +229,39 @@ describe("epic.status.subscribe@1.3", () => {
     },
   );
 
+  describe("liveUpdatesDelayed and outboundSyncBlocked", () => {
+    const FLAGS = { liveUpdatesDelayed: true, outboundSyncBlocked: true };
+    const CLOUD_SYNC_STATUS = {
+      kind: "cloudSyncStatus",
+      authorityEpoch: "epoch-1",
+      status: "connected",
+      hasBinaryPayload: false,
+      ...FLAGS,
+    } as const;
+
+    it.each([
+      ["snapshot", { ...SNAPSHOT, ...FLAGS }],
+      ["cloudSyncStatus", CLOUD_SYNC_STATUS],
+    ])("parses on a @1.3 %s frame", (_label, frame) => {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.parse(frame),
+      ).toMatchObject(FLAGS);
+    });
+
+    it.each([
+      ["snapshot", { ...SNAPSHOT, ...FLAGS }],
+      ["cloudSyncStatus", CLOUD_SYNC_STATUS],
+    ])("strips them from a %s for a @1.2 peer", (_label, frame) => {
+      const projected = epicStatusFrameForNegotiatedMinor(
+        epicStatusSubscribeServerFrameSchemaV13.parse(frame),
+        EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+      );
+      expect(projected).toMatchObject({ kind: frame.kind });
+      expect(projected).not.toHaveProperty("liveUpdatesDelayed");
+      expect(projected).not.toHaveProperty("outboundSyncBlocked");
+    });
+  });
+
   it("keeps what a @1.2 peer is entitled to on the snapshot", () => {
     const { chatMigrationGeneration: _generation, ...expected } = SNAPSHOT;
     expect(
