@@ -1,3 +1,5 @@
+import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   queryOptions,
   useMutation,
@@ -129,7 +131,9 @@ export function HostSettingsDetailPane(props: {
   const localRecoveryZone = useEmptyAccountLocalRecoveryZone(scope, management);
   const unresolved = scope.host === null || scope.status === "vanished";
 
+  const listNavigation = useHostsListNavigation();
   const body = renderOverviewBody({
+    hasList: listNavigation !== null,
     scope,
     unresolved,
     compact,
@@ -240,6 +244,7 @@ function useOverviewCapabilityProbe(scope: HostScope): void {
  * reachable, the account registry when it is not, and it says which.
  */
 function renderOverviewBody(input: {
+  readonly hasList: boolean;
   readonly scope: SettingsHostScope;
   readonly unresolved: boolean;
   readonly compact: boolean;
@@ -260,6 +265,11 @@ function renderOverviewBody(input: {
       <div className="flex w-full flex-col gap-5">
         <HostScopeGate
           scope={scope}
+          loading={
+            input.hasList || input.localRecoveryZone !== null ? null : (
+              <SettingsPageLoading>Loading hosts…</SettingsPageLoading>
+            )
+          }
           skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
           {null}

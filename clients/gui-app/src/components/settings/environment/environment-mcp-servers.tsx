@@ -1,3 +1,4 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   useGithubConnect,
@@ -396,6 +397,8 @@ function connectRefusalFeedback(
 }
 
 function connectorServicesGate(props: {
+  readonly showGithub: boolean;
+  readonly visit: ConnectorVisit | undefined;
   readonly queryPending: boolean;
   readonly queryError: boolean;
   readonly name: string;
@@ -407,13 +410,13 @@ function connectorServicesGate(props: {
   readonly accessRefused: boolean;
   readonly onRetryServices: () => void;
 }): ReactNode {
-  if (props.queryPending) {
-    return (
-      <McpPage>
-        <MutedAgentSpinner />
-      </McpPage>
+  const loading =
+    props.showGithub || props.visit !== undefined ? (
+      <MutedAgentSpinner />
+    ) : (
+      <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
     );
-  }
+  if (props.queryPending) return <McpPage>{loading}</McpPage>;
   const refusal = connectRefusalFeedback(props.refusal);
   if (props.queryError) {
     return (
@@ -439,7 +442,7 @@ function connectorServicesGate(props: {
             />
           </>
         ) : (
-          <MutedAgentSpinner />
+          loading
         )}
       </McpPage>
     );
@@ -471,7 +474,7 @@ function connectorServicesGate(props: {
         />
       }
     >
-      <MutedAgentSpinner />
+      {loading}
     </McpPage>
   );
 }
@@ -1410,7 +1413,10 @@ function EnvironmentMcpServers({
     query.isError ||
     isServiceGateClosed(environmentId, viewAllowed)
   ) {
+    const showGithub = canShowGithubDuringGate(visit, viewAllowed, github);
     const gate = connectorServicesGate({
+      showGithub,
+      visit,
       queryPending: query.isPending,
       queryError: query.isError,
       name,
@@ -1428,7 +1434,7 @@ function EnvironmentMcpServers({
       accessRefused: services.accessRefused,
       onRetryServices: () => void refetchConnectorServices(),
     });
-    return canShowGithubDuringGate(visit, viewAllowed, github) ? (
+    return showGithub ? (
       <>
         {gate}
         {githubRow}

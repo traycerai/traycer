@@ -30,7 +30,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -479,6 +479,7 @@ function ProvidersSettingsPanelInner({
       ) : (
         <HostScopeGate
           scope={scope}
+          loading={<SettingsPageLoading />}
           skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
           <ProvidersScopedContent
@@ -557,11 +558,7 @@ function ProvidersPanelBody({
   const signInHolds = useProvidersPageSignInHolds();
   const localSignIn = useContext(ScopedLocalSignInContext);
   if (query.isPending) {
-    return (
-      <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-        <MutedAgentSpinner /> Loading providers
-      </div>
-    );
+    return <SettingsPageLoading />;
   }
   let list: ProvidersListResponse;
   if (query.isError) {
@@ -620,10 +617,9 @@ function ProvidersPanelBody({
         !isSelectedHostLocal
       ) {
         return (
-          <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-            <MutedAgentSpinner />
+          <SettingsPageLoading>
             Connecting to the remote host…
-          </div>
+          </SettingsPageLoading>
         );
       }
       // The host read its provider-settings file and failed - which it now

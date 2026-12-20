@@ -7,6 +7,7 @@ import {
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   STATUS_ANIMATION_PULSE_CADENCE_MS,
+  STATUS_ANIMATION_SMOOTH_CADENCE_MS,
   statusAnimationElapsedMs,
   subscribeStatusAnimation,
   useStatusAnimation,
@@ -22,7 +23,7 @@ interface AgentSpinnerPreset {
 
 type AgentSpinnerPresets = {
   readonly [
-    Variant in Exclude<AgentSpinnerVariant, "typing">
+    Variant in Exclude<AgentSpinnerVariant, "typing" | "ring">
   ]: AgentSpinnerPreset;
 };
 
@@ -724,10 +725,54 @@ function WorkingDots(props: {
   );
 }
 
+function rotateRing(node: SVGSVGElement, elapsedMs: number): void {
+  node.style.transform = `rotate(${(elapsedMs % 1000) * 0.36}deg)`;
+}
+
+function resetRing(node: SVGSVGElement): void {
+  node.style.transform = "";
+}
+
+function LoadingRing(props: AgentSpinningDotsProps) {
+  const ref = useStatusAnimation(
+    rotateRing,
+    resetRing,
+    STATUS_ANIMATION_SMOOTH_CADENCE_MS,
+  );
+  return (
+    <svg
+      ref={ref}
+      aria-hidden="true"
+      data-testid={props.testId}
+      className={cn(
+        "size-6.5 shrink-0",
+        SPINNER_TONE[props.tone ?? "inherit"],
+        props.className,
+      )}
+      viewBox="0 0 28 28"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+    >
+      <circle cx="14" cy="14" r="12" className="opacity-20" />
+      <circle
+        cx="14"
+        cy="14"
+        r="12"
+        strokeDasharray="23 54"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function AgentSpinningDots(props: AgentSpinningDotsProps) {
   const frameRef = useRef<HTMLSpanElement | null>(null);
   const variant = props.variant ?? "dots";
-  const preset = variant === "typing" ? null : AGENT_SPINNER_PRESETS[variant];
+  const preset =
+    variant === "typing" || variant === "ring"
+      ? null
+      : AGENT_SPINNER_PRESETS[variant];
   const presetFrames = preset?.frames ?? null;
   const presetIntervalMs = preset?.intervalMs ?? null;
 
@@ -776,7 +821,7 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
   // scrolled out of view is skipped by the clock - see `useStatusAnimation`.
   const bodyVisible = useTileBodyVisible();
   useLayoutEffect(() => {
-    // The `typing` variant renders `WorkingDots` below, which has no frames.
+    // The ring and typing dots use the shared clock directly.
     if (presetFrames === null || presetIntervalMs === null) return;
     const node = frameRef.current;
     if (node === null) return;
@@ -817,6 +862,7 @@ export function AgentSpinningDots(props: AgentSpinningDotsProps) {
 
   const tone = props.tone ?? "inherit";
 
+  if (variant === "ring") return <LoadingRing {...props} />;
   if (preset === null) {
     return (
       <WorkingDots
