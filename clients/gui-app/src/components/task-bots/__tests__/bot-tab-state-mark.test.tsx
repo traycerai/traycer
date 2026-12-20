@@ -873,6 +873,7 @@ describe("thread tab child worker rollup", () => {
   function renderThreadTabWithWorker(options: {
     readonly threadOwner?: string | null;
     readonly tileOwner?: string | null;
+    readonly workerHostId?: string;
     readonly threadIndicator?: HostNotificationsIndicatorState;
   }) {
     const botChat = chatProjection("bot", {
@@ -889,6 +890,7 @@ describe("thread tab child worker rollup", () => {
       chatKind: "agent",
       parentId: "thread",
       userId: "viewer-a",
+      hostId: options.workerHostId ?? "host-a",
     });
     warmEpic(EPIC, [botChat, threadChat, workerChat]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC);
@@ -1226,6 +1228,20 @@ describe("thread tab child worker rollup", () => {
     expect(
       within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
     ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
+  });
+
+  it("does not mark a thread tab bound to host-a as failed when only a child worker on host-b failed", () => {
+    failureAnswers.byHost.set("host-b", {
+      epics: {},
+      chats: { worker: FAILED },
+      complete: true,
+    });
+    renderThreadTabWithWorker({ workerHostId: "host-b" });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
       within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
     ).toBeNull();

@@ -102,7 +102,7 @@ export function useThreadTabStatus(
         : {
             activity: state.activity,
             needsYou: state.needsYou,
-            failed: state.failed,
+            failed: state.workerFailedHostIds.includes(tile.hostId),
           },
   };
 }

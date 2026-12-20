@@ -110,7 +110,11 @@ function threadSummary(
   overrides: Partial<
     Pick<
       TaskThreadSummary,
-      "activity" | "workerActivity" | "needsYou" | "failed" | "workerFailed"
+      | "activity"
+      | "workerActivity"
+      | "needsYou"
+      | "failed"
+      | "workerFailedHostIds"
     >
   >,
 ): TaskThreadSummary {
@@ -136,7 +140,7 @@ function threadSummary(
     workerActivity: "idle",
     needsYou: null,
     failed: false,
-    workerFailed: false,
+    workerFailedHostIds: [],
     failedHostIds: [],
     ...overrides,
   };
@@ -152,7 +156,7 @@ describe("threadTabStates", () => {
           activity: "working",
           workerActivity: "idle",
           failed: true,
-          workerFailed: false,
+          workerFailedHostIds: [],
         }),
         threadSummary("working", "host-a", "owner-a", {
           activity: "working",
@@ -164,7 +168,7 @@ describe("threadTabStates", () => {
         }),
         threadSummary("failed", "host-b", "owner-b", {
           failed: true,
-          workerFailed: true,
+          workerFailedHostIds: ["host-b"],
           needsYou: "approval",
         }),
       ],
@@ -175,7 +179,7 @@ describe("threadTabStates", () => {
         {
           activity: "working",
           needsYou: null,
-          failed: false,
+          workerFailedHostIds: [],
           hostId: "host-a",
           ownerUserId: "owner-a",
         },
@@ -185,7 +189,7 @@ describe("threadTabStates", () => {
         {
           activity: "waiting",
           needsYou: null,
-          failed: false,
+          workerFailedHostIds: [],
           hostId: "host-a",
           ownerUserId: "owner-a",
         },
@@ -195,7 +199,7 @@ describe("threadTabStates", () => {
         {
           activity: "idle",
           needsYou: "approval",
-          failed: true,
+          workerFailedHostIds: ["host-b"],
           hostId: "host-b",
           ownerUserId: "owner-b",
         },
@@ -205,16 +209,20 @@ describe("threadTabStates", () => {
 });
 
 describe("sameThreadTabState", () => {
-  it("treats any state or owner difference as changed", () => {
+  it("treats any state, failed-host or owner difference as changed", () => {
     const base = {
       activity: "working" as const,
       needsYou: null,
-      failed: false,
+      workerFailedHostIds: ["host-a"],
       hostId: "host-a",
       ownerUserId: "owner-a",
     };
-    expect(sameThreadTabState(base, { ...base })).toBe(true);
-    expect(sameThreadTabState(base, { ...base, failed: true })).toBe(false);
+    expect(
+      sameThreadTabState(base, { ...base, workerFailedHostIds: ["host-a"] }),
+    ).toBe(true);
+    expect(
+      sameThreadTabState(base, { ...base, workerFailedHostIds: ["host-b"] }),
+    ).toBe(false);
     expect(sameThreadTabState(base, { ...base, ownerUserId: "owner-b" })).toBe(
       false,
     );

@@ -95,14 +95,15 @@ export const BotTabStatesContext = createContext<StoreApi<BotTabStates> | null>(
 
 /**
  * A thread's rolled-up status for its desktop canvas tab, with the host and
- * owner its row reads under. `activity` and `failed` come from child workers
- * alone so the thread's own awareness or terminal-failure state cannot be
- * distorted by merging with its own indicator.
+ * owner its row reads under. `activity` and `workerFailedHostIds` come from
+ * child workers alone so the thread's own awareness or terminal-failure state
+ * cannot be distorted by merging with its own indicator, and a host-bound
+ * thread tab shows a child-worker failure only for its own host.
  */
 export interface ThreadTabState {
   readonly activity: TaskBotActivity;
   readonly needsYou: NeedsYouReason | null;
-  readonly failed: boolean;
+  readonly workerFailedHostIds: ReadonlyArray<string>;
   readonly hostId: string | null;
   readonly ownerUserId: string | null;
 }
@@ -113,11 +114,12 @@ export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
 /**
  * The rolled-up states of a task's threads, from the summaries its Bots panel
  * rows read, so a thread's desktop canvas tab reflects child workers just as
- * its side-panel row does. `activity` and `failed` are read from child workers
- * alone (`workerActivity` and `workerFailed`) so the thread's own awareness
- * cannot override its session's running state and its own terminal failure is
- * not promoted to non-terminal; threads with idle workers, no prompt, and no
- * worker failure are omitted.
+ * its side-panel row does. `activity` and `workerFailedHostIds` are read from
+ * child workers alone so the thread's own awareness cannot override its
+ * session's running state, its own terminal failure is not promoted to
+ * non-terminal, and cross-host worker failures stay scoped to the worker's
+ * host; threads with idle workers, no prompt, and no worker failure are
+ * omitted.
  */
 export function threadTabStates(
   bots: ReadonlyArray<TaskBotSummary>,
@@ -128,20 +130,29 @@ export function threadTabStates(
       if (
         thread.workerActivity === "idle" &&
         thread.needsYou === null &&
-        !thread.workerFailed
+        thread.workerFailedHostIds.length === 0
       ) {
         continue;
       }
       states.set(thread.chat.id, {
         activity: thread.workerActivity,
         needsYou: thread.needsYou,
-        failed: thread.workerFailed,
+        workerFailedHostIds: thread.workerFailedHostIds,
         hostId: thread.chat.hostId,
         ownerUserId: thread.chat.userId,
       });
     }
   }
   return states;
+}
+
+function sameHostIds(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((hostId, index) => hostId === right[index]);
 }
 
 export function sameThreadTabState(
@@ -153,7 +164,7 @@ export function sameThreadTabState(
   return (
     left.activity === right.activity &&
     left.needsYou === right.needsYou &&
-    left.failed === right.failed &&
+    sameHostIds(left.workerFailedHostIds, right.workerFailedHostIds) &&
     left.hostId === right.hostId &&
     left.ownerUserId === right.ownerUserId
   );
