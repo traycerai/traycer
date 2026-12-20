@@ -379,7 +379,10 @@ export const taskMoveSchema = lazySchema(() =>
     to: taskMovePlaceSchema,
     targetHostId: idSchema.nullable(),
     state: lenient(TASK_MOVE_STATES, "unknown"),
-    endReason: lenient(TASK_MOVE_END_REASONS, "unknown").nullable(),
+    endReason: z
+      .enum([...TASK_MOVE_END_REASONS, "unknown"])
+      .catch("unknown")
+      .nullable(),
     chats: z
       .array(
         z.object({
