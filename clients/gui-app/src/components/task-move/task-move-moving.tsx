@@ -770,13 +770,13 @@ function rereadMovedTask(
 }
 
 /**
- * On `done`, every open tab of a moved chat that still sits on a computer the
- * chat has left is swapped for one on the computer its record names, and the
- * task's lists are read again so nothing shows the old owner. It runs when the
- * move ends, when a moved chat's record host changes and when such a tab
- * opens later (a notification sent before the move, a reopened closed tab, a
- * restored layout), in any window, and never touches a tab on another
- * computer.
+ * On `done`, every open tab of a moved chat that sits on another computer than
+ * the one its record names (the move's target while the record still names
+ * the source or nothing) is swapped for one on that computer, whichever
+ * computer the tab was on, and the task's lists are read again so nothing
+ * shows the old owner. It runs when the move ends, when a moved chat's record
+ * host changes and when such a tab opens later (a notification sent before
+ * the move, a reopened closed tab, a restored layout), in any window.
  */
 function useMovedTabSwap(input: {
   readonly epicId: string;
