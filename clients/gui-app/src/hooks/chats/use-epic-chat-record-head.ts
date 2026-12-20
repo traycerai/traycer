@@ -20,7 +20,7 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
  * ## A selector, so a head change re-renders only its subscriber
  *
  * The stamp objects in the table are stable across publishes that leave them
- * unchanged (see `applyChatRecordHeadRows`), so `useSyncExternalStore`
+ * unchanged, so `useSyncExternalStore`
  * compares by identity and a metadata-only row write costs this subscriber
  * nothing.
  *

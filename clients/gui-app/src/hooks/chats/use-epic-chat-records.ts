@@ -212,8 +212,8 @@ interface ChatRecordListAnswer {
    */
   readonly touched: readonly RecordListRecencyPatch[];
   /**
-   * The list stamp this answer carried, sent back verbatim as the next
-   * dispatch's `knownRevision` - see {@link useRecordListStamp}.
+   * The host's stamp before accounting for any stream updates that
+   * overtook an `unchanged` answer.
    *
    * `null` is the honest answer from a host that has no revision to report (a
    * `@1.2` peer, through the upgrade path), and it keeps this hook asking for
@@ -277,35 +277,35 @@ interface ChatRecordListAnswer {
   readonly snapshotFacts: string | null;
 }
 
+function stampAfterAnswer(
+  answer: ChatRecordListAnswer,
+  held: RecordListStamp | null,
+): RecordListStamp | null {
+  const incoming = answer.listStamp;
+  // An unchanged reply supplies only recency patches. Applying those before
+  // the contiguous deltas would leave their list revision and this touch
+  // watermark. A snapshot can replace rows and must stand on its own stamp.
+  if (
+    answer.chats === null &&
+    incoming !== null &&
+    held !== null &&
+    held.epoch === incoming.epoch &&
+    held.revision > incoming.revision
+  ) {
+    return { ...incoming, revision: held.revision };
+  }
+  return incoming;
+}
+
 function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
-  viewerUserId: string,
 ): void {
-  // Tabs share the store and query, but hold their own stamps. Applying
-  // one answer twice makes the second apply see the first as a newer
-  // write, so the store reports a partial snapshot and drops both stamps.
-  if (state.chatRecordListAnswerSequence === answer.answerSequence) return;
   if (answer.chats !== null) {
-    // One write before the rows go to the worker and one after, rather
-    // than one per plane: a large task's every store subscriber runs on
-    // each write.
     state.applyChatRecordSnapshot({
       revision: answer.publicationRedirectRevision,
       supported: answer.publicationRedirectRevisionSupported,
       answerSequence: answer.answerSequence,
-      snapshotChatIds: answer.chats
-        .filter(
-          (row) =>
-            row.ownerEpoch !== null &&
-            isChatVisibleToUser(
-              row.origin,
-              row.ownerUserId,
-              viewerUserId,
-              viewerUserId,
-            ),
-        )
-        .map((row) => row.chatId),
       // The fence is used as captured. It was read from THIS store,
       // because the generation is in the cache key - see
       // `ChatRecordListAnswer`.
@@ -431,17 +431,6 @@ export function useEpicSyncChatRecords(
   // `useHostQuery` puts in this query's key, and never `useAddressableHostId()`,
   // which would answer for a host this session is not projecting.
   const hostId = useReactiveHostReadiness(client).hostId;
-  // How the stamp learns that an apply was incomplete. A stable getter rather
-  // than the number itself: it is read at DISPATCH, and a value read at render
-  // would be the one from before the poll's own answer landed. `store` is the
-  // only input, and a new store is a new `fenceIdentity`, so the stamp seam this
-  // feeds keeps one identity across every tick of one session.
-  const readChatSnapshotIncompleteSeq = useCallback(
-    () => store?.getState().chatSnapshotIncompleteSeq ?? null,
-    [store],
-  );
-  // The DELTA half, read reactively rather than at dispatch: it has no
-  // dispatch to be read at, and a move in it has to drive the gap rule below.
   const subscribeToStore = useCallback(
     (onChange: () => void) => store?.subscribe(onChange) ?? (() => undefined),
     [store],
@@ -466,9 +455,8 @@ export function useEpicSyncChatRecords(
     subscribeToStore,
     readChatDeltaIncompleteSeq,
   );
-  // The revision-gating seam. Keyed on the same four facts the cache entry is
-  // (epic, viewer, host, store generation), so the stamp dies with the row set
-  // it describes - see {@link useRecordListStamp}.
+  // Tabs sharing a store share its stamp for the same epic, viewer and host.
+  // Detaching the last reader drops it because stream updates can be missed.
   // A snapshot, never `unchanged`, after a mutation invalidated the list, a
   // reconnect, or a change in the list's negotiated version: the facts below
   // ride with each dispatch, and a held stamp is sent back only under the
@@ -533,19 +521,11 @@ export function useEpicSyncChatRecords(
     () => snapshotFacts(readGeneration(), readListVersion()),
     [readGeneration, readListVersion],
   );
-  const heldSnapshotFacts = useRef<string | null>(null);
-  const stamp = useRecordListStamp({
-    epicId,
-    viewerUserId,
-    hostId,
-    storeGeneration: fenceIdentity,
-    readSnapshotIncompleteSeq: readChatSnapshotIncompleteSeq,
-    readRowSetGeneration: readRefsViewerGeneration,
-  });
+  const stamp = useRecordListStamp(store, epicId, viewerUserId, hostId);
   // The stamp a dispatch sends: the one held, under the facts it was answered
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
-    heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null;
+    stamp.snapshotFacts() === readSnapshotFacts() ? stamp.read() : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -563,6 +543,8 @@ export function useEpicSyncChatRecords(
     options: {
       enabled: epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
+      // Each answer has a new sequence. The store shares unchanged rows.
+      structuralSharing: false,
       // Opt in to the table's fixed cadence. A `fixed` poll policy is OPT-IN
       // in `useHostQuery` (only `condition` policies poll by default), so
       // without this the 20s the table declares - and the paragraph above
@@ -721,7 +703,7 @@ export function useEpicSyncChatRecords(
         hostSupportsPublicationRedirectRevision(hostId) ??
           state.chatPublicationRedirectRevisionSupported ??
           false,
-        state.chatRecordListAnswerSequence,
+        state.chatRecordListAnswerSequence.getState(),
         null,
       );
     }
@@ -748,23 +730,24 @@ export function useEpicSyncChatRecords(
       void refetchOnEdge.current?.();
       return;
     }
-    applyChatRecordAnswer(store.getState(), answer, viewerUserId);
-    // AFTER the apply, and only for an answer that reached a store. The
-    // stamp is the host's record of what this client holds, and holding one
-    // for an answer that was never applied would license an `unchanged`
-    // reply about rows this store never received.
-    //
-    // Reaching a store is not the same as being taken whole by it: the apply
-    // above is a fire-and-forget worker command, and the request-time fence
-    // can hold rows back at the far end. So the dispatch-time
-    // incomplete-apply counter rides along, and the stamp seam drops the
-    // stamp if that counter has moved by the next dispatch.
-    stamp.hold(
-      answer.listStamp,
-      answer.snapshotIncompleteSeqAtDispatch,
-      answer.refsViewerGenerationAtDispatch,
-    );
-    heldSnapshotFacts.current = answer.snapshotFacts;
+    // A sibling can see this cached answer long after the stream advanced
+    // its stamp. Neither the rows nor the stamp may be replayed.
+    const state = store.getState();
+    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
+      applyChatRecordAnswer(state, answer);
+      // The worker can still fence out a row. The dispatch counters keep
+      // the stamp provisional until the next read checks the projection.
+      stamp.hold(
+        stampAfterAnswer(
+          answer,
+          stamp.snapshotFacts() === answer.snapshotFacts ? stamp.read() : null,
+        ),
+        answer.snapshotIncompleteSeqAtDispatch,
+        answer.refsViewerGenerationAtDispatch,
+        answer.snapshotFacts,
+      );
+      store.getState().markChatRecordListAuthoritative();
+    }
     // A reconnect or a version change while this request was out, before
     // a first answer existed, joined the pending request instead of asking
     // again (a query with no data refetches by joining). Ask once more now,
@@ -775,7 +758,6 @@ export function useEpicSyncChatRecords(
     ) {
       void refetchOnEdge.current?.();
     }
-    store.getState().markChatRecordListAuthoritative();
   }, [
     answer,
     readSnapshotFacts,
@@ -784,7 +766,6 @@ export function useEpicSyncChatRecords(
     refsViewerGeneration,
     stamp,
     store,
-    viewerUserId,
   ]);
 
   // The pool lists the viewer's chats and task-visible collaborator chats in
