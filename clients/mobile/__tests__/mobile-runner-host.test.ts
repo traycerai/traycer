@@ -48,6 +48,10 @@ import {
   scopedPersistKey,
 } from "@/lib/persist/keys";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   applyHostPqKeySignal,
@@ -5079,7 +5083,12 @@ describe("MobileRunnerHost", () => {
         expect(touched).not.toContain(key);
         expect(window.localStorage.getItem(key)).toBe("remote-b");
       }
-      await clearAllPersistedStores({ hostClear: null });
+      installComposerWebLocks();
+      try {
+        await clearAllPersistedStores({ hostClear: null });
+      } finally {
+        removeComposerWebLocks();
+      }
       for (const key of keys) {
         expect(window.localStorage.getItem(key)).toBeNull();
       }

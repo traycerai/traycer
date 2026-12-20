@@ -380,6 +380,20 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     expect(order.filter((e) => e.includes("removeItem")).length).toBe(8);
   });
 
+  it("refuses a browser clear before touching host or local state without Web Locks", async () => {
+    serialLocks.restore();
+    const hostClear = vi.fn(() => Promise.resolve());
+
+    await expect(clearAllPersistedStores({ hostClear })).rejects.toThrow(
+      "This browser can't safely clear saved drafts.",
+    );
+
+    expect(hostClear).not.toHaveBeenCalled();
+    expect(resetTabRecoveryHistory).not.toHaveBeenCalled();
+    expect(localStorageMock.getItem("traycer-gui-app:settings")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
   it("awaits `hostClear` BEFORE sweeping (a rejecting clear aborts the sweep + reload)", async () => {
     const order: string[] = [];
     const hostClear = vi.fn(() => {

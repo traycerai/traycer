@@ -257,6 +257,11 @@ async function clearSharedStores(args: {
     // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
+  // Refuse before clearing host state if we cannot lock the browser drafts.
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (cleared === null && browser.locks === undefined) {
+    throw new Error("This browser can't safely clear saved drafts.");
+  }
   const { localStorageCount, sessionStorageCount } =
     await withAccountStorageLock(async () => {
       applyDesktopClear(cleared);
