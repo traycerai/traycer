@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { hashKey, type Mutation } from "@tanstack/react-query";
 import {
+  SANDBOX_REFUSAL_CODE_BUSY,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxSupportReference,
   type SandboxLifecycleVerb,
@@ -31,6 +32,8 @@ export type SandboxRowOperation =
       readonly error: Error;
       readonly code: string | null;
       readonly reference: string;
+      /** Identifies the one ordinary refusal the confirmation belongs to. */
+      readonly busySuspend?: number;
       readonly destroyRequest: SandboxDestroyRequest;
     };
 
@@ -66,7 +69,7 @@ export function useSandboxOperation(
       verb:
         hashKey(mutation.options.mutationKey ?? []) === destroyKey
           ? "destroy"
-          : mutation.state.variables,
+          : displayVerb(mutation.state.variables),
       variables: mutation.state.variables,
       status: mutation.state.status,
       submittedAt: mutation.state.submittedAt,
@@ -106,6 +109,9 @@ export function useSandboxOperation(
     error: latest.error,
     code,
     reference,
+    ...(confirmedSuspendOffered(latest.variables, latest.error)
+      ? { busySuspend: latest.order }
+      : {}),
     destroyRequest: destroyRetryRequest(latest.variables),
   };
 }
@@ -116,7 +122,8 @@ export function useSandboxOperation(
  * offers the action now, so a pod's failure shows only there. For any other
  * sandbox, a transition refused as a conflict only says the sandbox moved;
  * once the surface no longer offers that verb, its state line says where,
- * and a Retry would ask the same question again. Every other failure stays:
+ * and a Retry would ask the same question again. A busy Suspend no longer
+ * applies after the sandbox comes to rest. Every other failure stays:
  * its Retry can still succeed.
  */
 export function sandboxOperationShown(
@@ -126,6 +133,7 @@ export function sandboxOperationShown(
 ): SandboxRowOperation | null {
   return operation?.kind === "failed" &&
     (kind === "automation" ||
+      operation.busySuspend !== undefined ||
       operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT) &&
     !offers(operation.verb)
     ? null
@@ -144,6 +152,36 @@ export function sandboxRetryConfirmation(
 ): "stop" | "destroy" | null {
   if (kind !== "automation") return null;
   return verb === "stop" || verb === "destroy" ? verb : null;
+}
+
+function displayVerb(value: unknown): unknown {
+  return value === "force-suspend" ? "suspend" : value;
+}
+
+function confirmedSuspendOffered(action: unknown, error: Error): boolean {
+  if (action !== "suspend" || !(error instanceof SandboxOperationError))
+    return false;
+  const { failure } = error;
+  return (
+    failure.kind === "refused" &&
+    failure.status === 409 &&
+    failure.code === SANDBOX_REFUSAL_CODE_BUSY &&
+    failure.forceSuspendSupported === true
+  );
+}
+
+export function suspendTarget(
+  summary: SandboxSummary,
+  offered: boolean,
+): SandboxSummary | null {
+  return offered &&
+    summary.state === "awake" &&
+    !summary.frozen &&
+    !summary.updating &&
+    summary.os === "linux" &&
+    summary.kind !== "automation"
+    ? summary
+    : null;
 }
 
 function isRowVerb(value: unknown): value is SandboxRowVerb {

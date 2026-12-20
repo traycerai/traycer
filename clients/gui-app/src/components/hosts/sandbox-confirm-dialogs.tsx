@@ -50,6 +50,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -210,16 +211,17 @@ const VERB_SESSIONS_CAPTION =
 
 function VerbConfirmDialog(
   props: SandboxNamedDialogProps & {
-    readonly verb: "suspend" | "stop";
+    readonly verb: "suspend" | "stop" | "force-suspend";
     readonly title: string;
     readonly outcome: string;
     readonly caption: string;
     readonly actionLabel: string;
   },
 ): ReactNode {
-  const verb = useSandboxVerb(props.sandbox.id);
+  const verb = useSandboxVerb(props.sandbox);
+  const slot = useWriteSlot<"submit">();
   const operation = useSandboxOperation(props.sandbox.id);
-  const pending = operation?.kind === "pending";
+  const pending = operation?.kind === "pending" || slot.holder !== null;
   const report = useDialogSessions(props.sandbox, props.open);
   return (
     <Dialog
@@ -262,12 +264,27 @@ function VerbConfirmDialog(
             disabled={pending}
             data-testid={`sandbox-confirm-${props.verb}-action`}
             onClick={() => {
+              const action = props.verb;
+              if (action !== "force-suspend") {
+                props.onOpenChange(false);
+                verb.mutate(action, {
+                  onSuccess: (outcome) =>
+                    toastSandboxVerbOutcome(action, outcome, props.name),
+                });
+                return;
+              }
+              const release = slot.take("submit");
+              if (release === null) return;
+              const user = signedInUserId();
               props.onOpenChange(false);
-              verb.mutate(props.verb, {
-                onSuccess: (outcome) => {
-                  toastSandboxVerbOutcome(props.verb, outcome, props.name);
-                },
-              });
+              void verb
+                .mutateAsync(action)
+                .then((outcome) => {
+                  if (user === signedInUserId())
+                    toastSandboxVerbOutcome("suspend", outcome, props.name);
+                })
+                .catch(() => undefined)
+                .finally(release);
             }}
           >
             {pending ? (
@@ -282,6 +299,74 @@ function VerbConfirmDialog(
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Only mounted for the latest supported busy refusal of an ordinary Suspend. */
+export function SuspendAnywayAction(props: {
+  readonly sandbox: SandboxSummary;
+}): ReactNode {
+  const { sandbox } = props;
+  const list = useSandboxList(false);
+  const listed = list.data?.sandboxes.find((row) => row.id === sandbox.id);
+  if (
+    list.isError ||
+    listed?.state !== "awake" ||
+    listed.hostId !== sandbox.hostId ||
+    listed.environmentId !== sandbox.environmentId ||
+    listed.lastTransitionAt !== sandbox.lastTransitionAt ||
+    listed.frozen ||
+    listed.updating ||
+    listed.os !== "linux" ||
+    listed.kind === "automation"
+  )
+    return null;
+  return (
+    <ConfirmBusySuspend
+      key={JSON.stringify([
+        listed.id,
+        listed.hostId,
+        listed.environmentId,
+        listed.lastTransitionAt,
+      ])}
+      sandbox={listed}
+    />
+  );
+}
+
+function ConfirmBusySuspend({
+  sandbox,
+}: {
+  readonly sandbox: SandboxSummary;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const storage = storageCredits(useDialogConfiguration(sandbox));
+  return (
+    <>
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={() => setOpen(true)}
+      >
+        Suspend anyway
+      </Button>
+      <VerbConfirmDialog
+        sandbox={sandbox}
+        name={sandbox.displayName}
+        open={open}
+        onOpenChange={setOpen}
+        verb="force-suspend"
+        title={`Suspend ${sandbox.displayName} anyway?`}
+        outcome="This sandbox is still running and charges continue. Suspending pauses active agents and terminals. Unsaved work may be lost."
+        caption={
+          storage === null
+            ? "Storage charges continue while suspended."
+            : `Storage uses ${storage} while suspended.`
+        }
+        actionLabel="Suspend anyway"
+      />
+    </>
   );
 }
 

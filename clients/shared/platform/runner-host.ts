@@ -703,6 +703,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   supportsCapacityWait?(): boolean;
   cancelSandboxWake?(

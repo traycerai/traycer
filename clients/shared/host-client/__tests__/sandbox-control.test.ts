@@ -211,6 +211,60 @@ describe("runSandboxVerbViaHttp", () => {
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe("{}");
   });
 
+  it("sends force only for an explicit suspend and retains answerOnceRecorded", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
+    });
+
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "resume",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+    });
+
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      false,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+    });
+  });
+
   it("ignores the opt-in for suspend", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(200, { sandbox: SUMMARY }),
@@ -459,7 +513,12 @@ describe("runSandboxVerbViaHttp", () => {
   });
 
   it("reads 409 sandbox_busy as a typed refusal", async () => {
-    stubFetch(async () => jsonResponse(409, { code: "sandbox_busy" }));
+    stubFetch(async () =>
+      jsonResponse(409, {
+        code: "sandbox_busy",
+        forceSuspendSupported: true,
+      }),
+    );
     const result = await runSandboxVerbViaHttp(
       BASE,
       BEARER,
@@ -473,6 +532,7 @@ describe("runSandboxVerbViaHttp", () => {
       kind: "refused",
       status: 409,
       code: "sandbox_busy",
+      forceSuspendSupported: true,
     });
   });
 

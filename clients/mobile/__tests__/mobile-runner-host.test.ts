@@ -1009,6 +1009,43 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("sends force only for a manual suspend through the phone transport", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "suspend",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "resume",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+
+    expect(
+      sandboxFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { answerOnceRecorded: true, force: true },
+      { answerOnceRecorded: true },
+    ]);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });

@@ -69,6 +69,7 @@ import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -1457,6 +1458,7 @@ function SandboxHeaderActionSet(props: {
         </span>
       ) : null}
       <SandboxOperationFailure
+        suspendTarget={suspendTarget(summary, actions.includes("suspend"))}
         sandboxId={summary.id}
         name={summary.displayName}
         hostId={summary.hostId}
