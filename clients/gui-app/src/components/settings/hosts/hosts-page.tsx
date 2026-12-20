@@ -41,6 +41,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   HostsListNavigationContext,
   type HostsListNavigation,
@@ -73,7 +74,6 @@ import {
   type HostOverviewSelectTab,
 } from "@/components/settings/panels/host-overview-tab-state";
 import { HostSettingsDetailPane } from "@/components/settings/panels/host-settings-panel";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
@@ -92,7 +92,6 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
@@ -1696,8 +1695,9 @@ function HostsPageBody(props: {
 
   return (
     <>
-      <HostsPageShellLayout
+      <HostsPageLayout
         showListPane={showListPane}
+        isLocalPick={inventory.isLocalPick}
         isMobile={isMobile}
         mobileDetailOpen={mobileDetailOpen}
         unresolved={
@@ -1713,100 +1713,5 @@ function HostsPageBody(props: {
       />
       {dialogs}
     </>
-  );
-}
-
-function HostsPageShellLayout(props: {
-  readonly showListPane: boolean;
-  readonly isMobile: boolean;
-  readonly mobileDetailOpen: boolean;
-  readonly unresolved: boolean;
-  readonly title: string;
-  readonly description: ReactNode;
-  readonly headerAction: ReactNode | undefined;
-  readonly mobileListNotice: ReactNode;
-  readonly listPane: ReactNode;
-  readonly detailPane: ReactNode;
-  readonly onCloseMobileDetail: () => void;
-}): ReactNode {
-  if (!props.showListPane) {
-    const pinned = !props.isMobile && !props.unresolved;
-    return (
-      <SettingsPanelShell
-        title={props.title}
-        description={props.description}
-        headerAction={props.headerAction}
-        fillHeight={pinned}
-        bodyClassName={cn(
-          "overflow-visible rounded-none border-none bg-transparent",
-          pinned && "flex flex-col",
-        )}
-      >
-        {props.detailPane}
-      </SettingsPanelShell>
-    );
-  }
-
-  if (props.isMobile) {
-    return (
-      <SettingsPanelShell
-        title={props.title}
-        description={props.description}
-        headerAction={props.headerAction}
-        fillHeight={false}
-        bodyClassName={
-          props.mobileDetailOpen
-            ? "overflow-visible rounded-none border-none bg-transparent"
-            : undefined
-        }
-      >
-        {props.mobileDetailOpen ? (
-          <div className="flex flex-col gap-3">
-            <div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="hosts-mobile-back"
-                onClick={props.onCloseMobileDetail}
-              >
-                <ArrowLeft aria-hidden />
-                Hosts
-              </Button>
-            </div>
-            {props.detailPane}
-          </div>
-        ) : (
-          <div className="flex max-h-[70vh] min-h-80 flex-col">
-            {props.mobileListNotice}
-            {props.listPane}
-          </div>
-        )}
-      </SettingsPanelShell>
-    );
-  }
-
-  return (
-    <SettingsPanelShell
-      title={props.title}
-      description={props.description}
-      headerAction={props.headerAction}
-      fillHeight
-    >
-      <div
-        data-testid="hosts-two-pane"
-        className="flex h-full min-h-0 flex-row"
-      >
-        <nav
-          aria-label="Hosts"
-          className="flex min-h-0 w-[clamp(13rem,30%,17.5rem)] shrink-0 flex-col border-r border-border/60"
-        >
-          {props.listPane}
-        </nav>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col p-4">
-          {props.detailPane}
-        </div>
-      </div>
-    </SettingsPanelShell>
   );
 }

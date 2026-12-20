@@ -31,6 +31,7 @@ import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { drawnByTestId } from "./bot-marks-queries";
+import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
   archived,
   bot,
@@ -171,6 +172,19 @@ function worker(id: string, parentId: string | null, updatedAt: number) {
   });
 }
 
+function startedThread(
+  id: string,
+  parentId: string,
+  createdAt: number,
+  updatedAt: number,
+) {
+  return { ...thread(id, parentId, updatedAt), createdAt };
+}
+
+function botWithStart(id: string, updatedAt: number, createdAt: number) {
+  return { ...bot(id, updatedAt), createdAt };
+}
+
 /** Every row of the panel that stands for a chat, by the chat id it carries. */
 function chatIdsDrawn(): string[] {
   return Array.from(
@@ -188,6 +202,29 @@ function threadTitles(): string[] {
   return screen
     .queryAllByTestId("task-panel-thread-row")
     .map((row) => /Thread th-?[a-z0-9]+/.exec(row.textContent)?.[0] ?? "");
+}
+
+function threadElbow(row: HTMLElement): HTMLElement {
+  for (
+    let element = row.parentElement;
+    element !== null;
+    element = element.parentElement
+  ) {
+    if (element.classList.contains("before:pointer-events-none"))
+      return element;
+  }
+  throw new Error("no thread elbow wrapper");
+}
+
+function threadPlace(row: HTMLElement): HTMLElement {
+  for (
+    let element = row.parentElement;
+    element !== null;
+    element = element.parentElement
+  ) {
+    if (element.classList.contains("ms-5.5")) return element;
+  }
+  throw new Error("no thread placement wrapper");
 }
 
 /** The uppercase group headings the panel draws. */
@@ -361,6 +398,178 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(screen.queryByText("Thread th-theirs")).toBeNull();
   });
 
+  it("draws nested threads in tree order and keeps each row addressable", () => {
+    botsListState.origins = { "th-child": "th-parent" };
+    mountBotsList([
+      bot("botA", 900),
+      startedThread("th-parent", "botA", 700, 700),
+      startedThread("th-sibling", "botA", 800, 800),
+      startedThread("th-child", "botA", 900, 900),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows
+        .filter((row) => row.hasAttribute("data-sidebar-node-id"))
+        .map((row) => row.getAttribute("data-sidebar-node-id")),
+    ).toEqual(["th-parent", "th-child", "th-sibling"]);
+    expect(
+      threadPlace(rows[1]).classList.contains("ps-(--thread-indent)"),
+    ).toBe(true);
+    expect(threadPlace(rows[1]).style.getPropertyValue("--thread-indent")).toBe(
+      "calc(var(--spacing) * 6.75)",
+    );
+  });
+
+  it("keeps focus and node identity on a thread across reveal", () => {
+    botsListState.origins = {
+      "th-middle": "th-root",
+      "th-deep": "th-middle",
+    };
+    mountBotsList([
+      bot("botA", 900),
+      thread("th-root", "botA", 800),
+      thread("th-middle", "botA", 700),
+      thread("th-deep", "botA", 600),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+
+    const deepRow = screen
+      .getAllByTestId("task-panel-thread-row")
+      .find((row) => row.getAttribute("data-sidebar-node-id") === "th-deep");
+    if (deepRow === undefined) throw new Error("no deep thread row");
+    act(() => deepRow.focus());
+    expect(document.activeElement).toBe(deepRow);
+
+    act(() => {
+      revealChatInTaskPanel(handle, botsListState.tabId, {
+        kind: "chat",
+        id: "th-deep",
+        hostId: HOST,
+        userId: OWNER,
+        published: false,
+      });
+    });
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .find((row) => row.getAttribute("data-sidebar-node-id") === "th-deep"),
+    ).toBe(deepRow);
+    expect(
+      document
+        .querySelector('[data-sidebar-reveal-highlighted="true"]')
+        ?.getAttribute("data-sidebar-node-id"),
+    ).toBe("th-deep");
+    expect(document.activeElement).toBe(deepRow);
+  });
+
+  it("reveals an offscreen depth-three thread across My threads and search", async () => {
+    taskPanelLayout.setViewport(240);
+    botsListState.starters = {
+      "th-root": OWNER,
+      "th-middle": OWNER,
+      "th-deep": "teammate-1",
+    };
+    botsListState.origins = {
+      "th-middle": "th-root",
+      "th-deep": "th-middle",
+    };
+    mountBotsList([
+      ...Array.from({ length: 40 }, (_, index) =>
+        bot(`filler-${String(index).padStart(2, "0")}`, 100 + index),
+      ),
+      botWithStart("botA", 1, 2),
+      thread("th-root", "botA", 800),
+      thread("th-middle", "botA", 700),
+      thread("th-deep", "botA", 600),
+      botWithStart("bot-trailing", 3, 3),
+    ]);
+    taskPanelLayout.scrollTo(0);
+    expect(
+      screen
+        .queryAllByTestId("task-panel-thread-row")
+        .some((row) => row.getAttribute("data-sidebar-node-id") === "th-deep"),
+    ).toBe(false);
+
+    const user = userEvent.setup();
+    const search = screen.getByTestId("task-panel-bots-search-input");
+    await user.type(search, "no matching bot");
+    expect(search).toHaveProperty("value", "no matching bot");
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      revealChatInTaskPanel(handle, botsListState.tabId, {
+        kind: "chat",
+        id: "th-deep",
+        hostId: HOST,
+        userId: OWNER,
+        published: false,
+      });
+    });
+
+    expect(
+      useTaskPanelStore.getState().threadFilterByTabId[botsListState.tabId],
+    ).toBe("all");
+    expect(search).toHaveProperty("value", "");
+    expect(taskPanelLayout.scrollRequests().some((offset) => offset > 0)).toBe(
+      true,
+    );
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .find((row) => row.getAttribute("data-sidebar-node-id") === "th-deep")
+        ?.getAttribute("data-sidebar-node-id"),
+    ).toBe("th-deep");
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .find((row) => row.getAttribute("data-sidebar-node-id") === "th-deep")
+        ?.getAttribute("data-sidebar-reveal-highlighted"),
+    ).toBe("true");
+  });
+
+  it("keeps focus on a thread when its source arrives and the row nests under it", () => {
+    botsListState.origins = { "th-child": "th-late-source" };
+    mountBotsList([bot("botA", 900), thread("th-child", "botA", 700)]);
+    const child = screen.getByTestId("task-panel-thread-row");
+    act(() => child.focus());
+    expect(document.activeElement).toBe(child);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          allIds: [...state.chats.allIds, "th-late-source"],
+          byId: {
+            ...state.chats.byId,
+            "th-late-source": thread("th-late-source", "botA", 600),
+          },
+        },
+      }));
+    });
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows
+        .filter((row) => row.hasAttribute("data-sidebar-node-id"))
+        .map((row) => row.getAttribute("data-sidebar-node-id")),
+    ).toEqual(["th-late-source", "th-child"]);
+    const movedChild = rows.find(
+      (row) => row.getAttribute("data-sidebar-node-id") === "th-child",
+    );
+    expect(movedChild).toBe(child);
+    expect(document.activeElement).toBe(child);
+    expect(threadPlace(child).classList.contains("ps-(--thread-indent)")).toBe(
+      true,
+    );
+    expect(threadPlace(child).style.getPropertyValue("--thread-indent")).toBe(
+      "calc(var(--spacing) * 6.75)",
+    );
+  });
+
   it("lists a thread with an empty title as New thread, with or without an anchor message", () => {
     mountBotsList([
       bot("botA", 900),
@@ -380,6 +589,32 @@ describe("the Bots panel lists bots and threads only", () => {
       expect.stringContaining("New thread"),
       expect.stringContaining("New thread"),
     ]);
+  });
+
+  it("keeps today's flat thread rows free of indentation styles and rails", () => {
+    mountBotsList([
+      bot("botA", 900),
+      thread("th1", "botA", 800),
+      thread("th2", "botA", 700),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(rows.map((row) => row.getAttribute("data-sidebar-node-id"))).toEqual(
+      ["th1", "th2"],
+    );
+    for (const row of rows) {
+      const wrapper = threadPlace(row);
+      expect(wrapper.getAttribute("style")).toBeNull();
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
+      expect(wrapper.classList.contains("ms-5.5")).toBe(true);
+      expect(wrapper.classList.contains("me-1.5")).toBe(true);
+      expect(row.classList.contains("text-start")).toBe(true);
+    }
+    expect(
+      screen
+        .getByTestId("task-panel-bots")
+        .querySelectorAll('span[aria-hidden][class*="border-s"]'),
+    ).toHaveLength(0);
   });
 
   it("leads a thread row with the thread mark", () => {
@@ -754,6 +989,37 @@ describe("the Bots panel in the phone's drawer", () => {
     expect(botRowIds()).toEqual(["botA", "botB"]);
     noWorkerIsDrawn();
   });
+
+  it("keeps today's order and connectors for nested rows", () => {
+    botsListState.origins = { "th-child": "th-parent" };
+    mountBotsList([
+      bot("botA", 900),
+      startedThread("th-parent", "botA", 700, 700),
+      startedThread("th-sibling", "botA", 800, 800),
+      startedThread("th-child", "botA", 900, 900),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows
+        .filter((row) => row.hasAttribute("data-sidebar-node-id"))
+        .map((row) => row.getAttribute("data-sidebar-node-id")),
+    ).toEqual(["th-child", "th-sibling", "th-parent"]);
+    for (const row of rows) {
+      const wrapper = threadPlace(row);
+      expect(wrapper.getAttribute("style")).toBeNull();
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
+    }
+    expect(
+      screen
+        .getByTestId("task-panel-bots")
+        .querySelectorAll('span[aria-hidden][class*="border-s"]'),
+    ).toHaveLength(0);
+    const elbows = rows.map(threadElbow);
+    expect(
+      elbows.map((elbow) => elbow.classList.contains("before:-top-0.75")),
+    ).toEqual([true, false, false]);
+  });
 });
 
 describe("a bot's threads, newest started first", () => {
@@ -904,24 +1170,25 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       if (archivedShown) setShowArchived(true);
     });
 
-    it("says Working, with no count, while a worker of a thread of the bot is in a turn", () => {
+    it("keeps a working worker of a thread on the thread row, leaving the bot Idle", () => {
       mountBotsList(SEED);
       setWorking(["w3"]);
 
       const row = botRow("botA");
-      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
-        "Working",
+      expect(within(row).getByTestId("bot-activity-word").textContent).toMatch(
+        /^Idle/,
       );
       expect(row.textContent).not.toMatch(/worker/i);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(
-        within(row).queryByRole("button", { name: /workers|open bot/i }),
-      ).toBeNull();
+        within(threadRow).getByTestId("thread-working-glyph"),
+      ).toBeTruthy();
       expect(
         within(botRow("botB")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
     });
 
-    it("says Waiting while a worker only works in the background", () => {
+    it("says Waiting while a direct worker only works in the background", () => {
       mountBotsList(SEED);
       setBackground(["w2x"]);
 
@@ -933,7 +1200,20 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       );
     });
 
-    it("says Failed beside Working for a failed thread of a bot that works", () => {
+    it("keeps a waiting thread on the thread row, leaving the bot Idle", () => {
+      mountBotsList(SEED);
+      setBackground(["th1"]);
+
+      expect(
+        within(botRow("botA")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(
+        within(threadRow).getByTestId("thread-waiting-glyph"),
+      ).toBeTruthy();
+    });
+
+    it("keeps a failed thread on the thread row, not on its working bot", () => {
       botsListState.unreadFailures = new Set(["th1"]);
       mountBotsList(SEED);
       setWorking(["w1"]);
@@ -942,19 +1222,47 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(1);
+      expect(failedChipsOn(row)).toBe(0);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
+    });
+
+    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+      botsListState.unreadReplies = new Set(["th1"]);
+      mountBotsList(SEED);
+
+      expect(
+        within(botRow("botA")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
+
+      setWorking(["th1"]);
+      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
     });
 
     it.each([
       ["directly under the bot", "w1"],
-      ["under a thread of the bot", "w3"],
       ["under another worker", "w2x"],
-    ])("says Failed on a bot's row for a failed worker %s", (_where, id) => {
-      botsListState.unreadFailures = new Set([id]);
+    ])(
+      "says Failed on a bot's row for a failed direct worker %s",
+      (_where, id) => {
+        botsListState.unreadFailures = new Set([id]);
+        mountBotsList(SEED);
+
+        expect(failedChipsOn(botRow("botA"))).toBe(1);
+        expect(failedChipsOn(botRow("botB"))).toBe(0);
+      },
+    );
+
+    it("shows Failed on the thread row for a failed worker under a thread, not on the bot", () => {
+      botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(1);
+      expect(failedChipsOn(botRow("botA"))).toBe(0);
       expect(failedChipsOn(botRow("botB"))).toBe(0);
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
     it("says no Failed on a bot's row for an archived worker's failure", () => {

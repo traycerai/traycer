@@ -610,6 +610,8 @@ function createDirtyEpicHandle(
     localProtection: null,
     cloudFreshness: null,
     artifactSync: null,
+    liveUpdatesDelayed: false,
+    outboundSyncBlocked: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,

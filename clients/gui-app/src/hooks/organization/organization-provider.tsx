@@ -57,6 +57,10 @@ import {
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  invalidateOrganizationFilteredCloudEpicTasks,
+  refreshCloudEpicTasksOnHistoryInvalidation,
+} from "@/lib/cloud-epic-tasks-query/cache";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import {
   isHostTransportFailure,
@@ -359,6 +363,13 @@ export function OrganizationProvider({
       queryClient.setQueryData<OrganizationView>(key, (previous) => ({
         ...next,
         ready: previous?.ready || next.ready,
+        // Task chunks can carry tokens from another subscription generation or
+        // a slower upstream read, and an account-wide answer may omit the
+        // optional marker; keep the last defined baseline marker.
+        historyInvalidation:
+          ids.length === 0
+            ? (next.historyInvalidation ?? previous?.historyInvalidation)
+            : previous?.historyInvalidation,
         taskLabels: {
           ...Object.fromEntries(
             Object.entries(previous?.taskLabels ?? {}).filter(
@@ -564,18 +575,28 @@ export function OrganizationProvider({
     )
       return;
     const previous = current.confirmedView;
-    if (previous !== null && organizationFiltersChanged(previous, view)) {
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.methodScope(
-          readServingTierHostId("organization.history", hostId, null, null),
-          "organization.history",
-        ),
-      });
-      void queryClient.invalidateQueries({
-        predicate: (entry) =>
-          entry.queryKey.includes("cloud.listTasks") &&
-          entry.queryKey.includes(userId),
-      });
+    if (previous !== null) {
+      const contentChanged = organizationLabelContentChanged(previous, view);
+      const markerMoved = organizationHistoryMarkerMoved(previous, view);
+      if (contentChanged || markerMoved) {
+        void queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            readServingTierHostId("organization.history", hostId, null, null),
+            "organization.history",
+          ),
+        });
+      }
+      if (markerMoved) {
+        refreshCloudEpicTasksOnHistoryInvalidation(queryClient, {
+          hostId: null,
+          userId,
+        });
+      } else if (contentChanged) {
+        invalidateOrganizationFilteredCloudEpicTasks(queryClient, {
+          hostId: null,
+          userId,
+        });
+      }
     }
     current.confirmedView = view;
   }, [query.data, supported, queryClient, lifecycle, hostId, userId]);
@@ -1022,11 +1043,23 @@ function createOrganizationViewSource() {
   };
 }
 
-function organizationFiltersChanged(
+function organizationHistoryMarkerMoved(
   previous: OrganizationView,
   next: OrganizationView,
 ): boolean {
-  if (previous.historyInvalidation !== next.historyInvalidation) return true;
+  // `undefined -> value` establishes the first baseline (e.g. when a task
+  // chunk landed before the account-wide baseline) and is not a move.
+  return (
+    previous.historyInvalidation !== undefined &&
+    next.historyInvalidation !== undefined &&
+    previous.historyInvalidation !== next.historyInvalidation
+  );
+}
+
+function organizationLabelContentChanged(
+  previous: OrganizationView,
+  next: OrganizationView,
+): boolean {
   if (JSON.stringify(previous.catalog) !== JSON.stringify(next.catalog))
     return true;
   // Loading metadata for a new page must not invalidate the page that loaded it.

@@ -1830,7 +1830,10 @@ function AssistantMetaTooltip({
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (
-            <AssistantMetaRow label="Cost" value={formatUsd(meta.costUsd)} />
+            <AssistantMetaRow
+              label={meta.costEstimated ? "Est. cost" : "Cost"}
+              value={formatAssistantCost(meta.costUsd, meta.costEstimated)}
+            />
           ) : null}
         </>
       )}
@@ -1848,6 +1851,11 @@ function AssistantMetaTooltip({
       />
     </div>
   );
+}
+
+function formatAssistantCost(costUsd: number, estimated: boolean): string {
+  const formatted = formatUsd(costUsd);
+  return estimated && !formatted.startsWith("<") ? `~${formatted}` : formatted;
 }
 
 function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {

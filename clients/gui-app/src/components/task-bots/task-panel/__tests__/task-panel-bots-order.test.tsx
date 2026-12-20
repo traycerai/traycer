@@ -11,8 +11,14 @@ import {
   mountBotsList,
   resetBotsListBeforeEach,
   thread,
+  type MountedPanel,
 } from "@/components/task-bots/task-panel/__tests__/task-panel-bots-list-test-fixture";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
+import {
+  movedBotOrder,
+  ownBotRankKey,
+  teammateBotRankKey,
+} from "@/lib/bots-in-tasks/bot-order";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -43,14 +49,15 @@ const TEAMMATE: CloudChatSummaryV13 = {
 function mountWithOrder(
   chats: ChatProjection[],
   botOrders: OrganizationView["botOrders"],
-): void {
+): MountedPanel {
   botsListState.teammates = teammateTaskBots([TEAMMATE], { artifactIds: [] });
-  const { view, panelTree } = mountBotsList(chats);
-  view.rerender(
+  const mounted = mountBotsList(chats);
+  mounted.view.rerender(
     <OrganizationBotOrderFixture botOrders={botOrders}>
-      {panelTree("visible")}
+      {mounted.panelTree("visible")}
     </OrganizationBotOrderFixture>,
   );
+  return mounted;
 }
 
 function rowOrder(): string[] {
@@ -119,6 +126,70 @@ describe("task panel Bots order", () => {
       "bot:own-last",
       "thread:thread-last",
       "bot:own-first",
+    ]);
+  });
+
+  it("reloads a drop across a deep bot and teammate with the moved bot block intact", () => {
+    const entries = [
+      ownBotRankKey("moved-bot"),
+      ownBotRankKey("deep-bot"),
+      teammateBotRankKey(TEAM_ID),
+    ];
+    botsListState.origins = {
+      "deep-child": "deep-root",
+      "deep-grandchild": "deep-child",
+    };
+
+    const chats = [
+      bot("deep-bot", 3),
+      thread("deep-root", "deep-bot", 3),
+      thread("deep-child", "deep-bot", 2),
+      thread("deep-grandchild", "deep-bot", 1),
+      bot("moved-bot", 2),
+    ];
+    const mounted = mountWithOrder(chats, [
+      { taskId: EPIC_ID, version: "1", entries },
+    ]);
+    expect(rowOrder()).toEqual([
+      "bot:moved-bot",
+      "bot:deep-bot",
+      "thread:deep-root",
+      "thread:deep-child",
+      "thread:deep-grandchild",
+      "teammate:team-bot",
+    ]);
+
+    const afterDeepBot = movedBotOrder({
+      entries,
+      shown: entries,
+      moved: ownBotRankKey("moved-bot"),
+      before: teammateBotRankKey(TEAM_ID),
+    });
+    if (afterDeepBot === null)
+      throw new Error("drop after deep bot did not change the order");
+    const saved = movedBotOrder({
+      entries: afterDeepBot,
+      shown: afterDeepBot,
+      moved: ownBotRankKey("moved-bot"),
+      before: null,
+    });
+    if (saved === null)
+      throw new Error("drop across teammate did not change the order");
+    mounted.view.rerender(
+      <OrganizationBotOrderFixture
+        botOrders={[{ taskId: EPIC_ID, version: "2", entries: [...saved] }]}
+      >
+        {mounted.panelTree("visible")}
+      </OrganizationBotOrderFixture>,
+    );
+
+    expect(rowOrder()).toEqual([
+      "bot:deep-bot",
+      "thread:deep-root",
+      "thread:deep-child",
+      "thread:deep-grandchild",
+      "teammate:team-bot",
+      "bot:moved-bot",
     ]);
   });
 

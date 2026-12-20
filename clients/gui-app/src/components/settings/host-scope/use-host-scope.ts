@@ -1,11 +1,14 @@
-import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import {
   servingComputerHostIdOf,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
@@ -167,8 +170,13 @@ export function useHostScope(): SettingsHostScope {
   const selection = useSettingsHostScopeStore(
     (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
   );
-  const environmentPicked = useSettingsEnvironmentPickStore(
-    (s) => s.pick !== null,
+  const explicitPick = useSettingsEnvironmentPickStore((s) => s.pick);
+  const defaultPick = useSettingsEnvironmentPickStore((s) => s.defaultPick);
+  const defaultHostId = useSettingsEnvironmentPickStore((s) => s.defaultHostId);
+  const environmentPicked = explicitPick !== null;
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
   );
   const entry = useSettingsHostEntry();
   const configuration = configurationOf(pick);
@@ -264,8 +272,13 @@ export function useHostScope(): SettingsHostScope {
     () => settingsRowHosts(fromRow, members, mainOptions.hosts),
     [fromRow, members, mainOptions.hosts],
   );
-  const liveHost = offeredHostReader(options, hosts);
-  const renderedConfiguration = settingsPickerConfiguration();
+  const liveHost = offeredHostReader(options, hosts, viewerGeneration);
+  const renderedConfiguration = formatSettingsPickerConfiguration(
+    explicitPick,
+    defaultPick,
+    defaultHostId,
+    servingHostId,
+  );
   const readHostAtDispatch = (hostId: string): HostScopeOption | null => {
     const store = useSettingsHostScopeStore.getState();
     if (
@@ -331,28 +344,37 @@ export function useHostScope(): SettingsHostScope {
   };
 }
 
+function formatSettingsPickerConfiguration(
+  pick: EnvironmentPick | null,
+  defaultPick: EnvironmentPick,
+  defaultHostId: string | null,
+  servingHostId: string | null,
+): string {
+  return JSON.stringify([
+    environmentPickValue(pick ?? defaultPick),
+    pick === null ? [defaultHostId, servingHostId] : null,
+  ]);
+}
+
 // Read the same window-local pick stores at the click edge, ahead of React's
 // next render. An implicit configuration also belongs to its default host.
 function settingsPickerConfiguration(): string {
   const { pick, defaultPick, defaultHostId } =
     useSettingsEnvironmentPickStore.getState();
-  return JSON.stringify([
-    environmentPickValue(pick ?? defaultPick),
-    pick === null
-      ? [
-          defaultHostId,
-          servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
-        ]
-      : null,
-  ]);
+  return formatSettingsPickerConfiguration(
+    pick,
+    defaultPick,
+    defaultHostId,
+    servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
+  );
 }
 
 /** The live inventory can withdraw a row but cannot expand the offered list. */
 function offeredHostReader(
   options: HostOptions,
   offered: readonly HostScopeOption[],
+  viewer: number,
 ): (hostId: string) => HostScopeOption | null {
-  const viewer = currentViewerGeneration();
   return (hostId) => {
     if (
       viewer !== currentViewerGeneration() ||
@@ -638,10 +660,14 @@ export function useAccountHostScope(): HostScope {
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   const options = useHostOptions();
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
   return useHostScopeWithOptions(
     selection,
     options,
-    offeredHostReader(options, options.hosts),
+    offeredHostReader(options, options.hosts, viewerGeneration),
     true,
   );
 }

@@ -364,6 +364,10 @@ export interface EpicControlProjection {
    * (`epic.status.subscribe@1.2`). `null` means the host did not say.
    */
   readonly artifactSync: EpicArtifactSync | null;
+  /** Whether live invalidations for this task are delayed (`epic.status.subscribe@1.3`). */
+  readonly liveUpdatesDelayed: boolean;
+  /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
+  readonly outboundSyncBlocked: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -469,6 +473,8 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   localProtection: null,
   cloudFreshness: null,
   artifactSync: null,
+  liveUpdatesDelayed: false,
+  outboundSyncBlocked: false,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

@@ -244,6 +244,7 @@ import {
   chatSkeletonChunkSchema,
   chatSkeletonChunkSchemaV153,
   chatTranscriptDerivedSchema,
+  chatTranscriptDerivedSchemaPreCostEstimated,
   chatTranscriptDerivedSchemaPreSetupPlacement,
   chatTranscriptWindowSchema,
   chatTranscriptWindowSchemaPreProviderSelection,
@@ -6685,7 +6686,7 @@ const chatWindowedSnapshotSchemaV113 = lazySchema(() =>
     // line from here to `1.15` inherits this binding.
     pendingApprovals: z.array(chatApprovalStateSchemaPreTier),
     tail: chatTranscriptWindowSchemaPreMessageDelivery,
-    derived: chatTranscriptDerivedSchema,
+    derived: chatTranscriptDerivedSchemaPreCostEstimated,
     // Re-widened here and only here: `1.10` froze the fallback tuples pre-`auto`
     // and `1.11` inherited that freeze, so `1.13` is where a tuple may name the
     // mode again. The failed attempt binds its pre-`waitResumesAt` freeze,
@@ -6831,7 +6832,7 @@ const openChatWindowedSnapshotSchemaPreNotApplied = lazySchema(() =>
     rowCount: z.number().int().nonnegative(),
     indexRevision: z.number().int().nonnegative().nullable(),
     tail: openChatTranscriptWindowSchemaPreNotApplied,
-    derived: chatTranscriptDerivedSchema,
+    derived: chatTranscriptDerivedSchemaPreCostEstimated,
     pendingFallback: pendingFallbackSchemaPreUltracode.optional(),
     pendingReturn: pendingReturnSchemaPreUltracode.optional(),
     lastFailedAttempt: lastFailedAttemptSchemaPreUltracode.optional(),
@@ -9434,6 +9435,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
 export const chatWindowedSnapshotSchema = lazySchema(() =>
   chatWindowedSnapshotSchemaPreUltracode.extend({
     tail: chatTranscriptWindowSchema,
+    derived: chatTranscriptDerivedSchema,
     chat: chatRecordSchemaLive,
     queue: chatQueueStateSchema,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
@@ -9501,6 +9503,7 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
     chat: chatRecordSchemaLive,
     tail: openChatTranscriptWindowSchema,
+    derived: chatTranscriptDerivedSchema,
     queue: openChatQueueStateSchema,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...personWriteFieldsV152,
@@ -9986,6 +9989,7 @@ const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchemaPreRequest,
+        derived: chatTranscriptDerivedSchema,
         ...personWriteFieldsV152,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
@@ -10013,6 +10017,7 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchemaPreExternal,
+        derived: chatTranscriptDerivedSchema,
         ...personWriteFieldsV152,
         ...pendingRequestsFields,
       }),
@@ -10037,6 +10042,7 @@ const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchemaPreExternal,
+        derived: chatTranscriptDerivedSchema,
         ...personWriteFieldsV152,
         ...pendingRequestsFields,
         ...retirementHoldFieldsV155,

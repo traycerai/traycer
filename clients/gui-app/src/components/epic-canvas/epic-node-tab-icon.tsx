@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
+import {
+  ChatProgressIcon,
+  type ChatProgressRollup,
+} from "@/components/chat/chat-progress-icon";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import {
@@ -42,6 +45,10 @@ export function EpicNodeTabIcon(props: {
    * Ignored for non-chat / static paths. Semantic chat status still wins.
    */
   readonly defaultIcon: ReactNode | undefined;
+  /** Optional rolled-up status from child workers of a live chat tab. */
+  readonly chatRollup?: ChatProgressRollup | null;
+  /** When `false`, suppresses live running/notification status on chat tabs. */
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.variant === "live" && props.node.type === "chat") {
     return <ArchiveAwareEpicNodeTabIcon {...props} />;
@@ -60,6 +67,8 @@ function ArchiveAwareEpicNodeTabIcon(props: {
   readonly variant: "live" | "static";
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   const isArchived = useRegisteredEpicNodeArchived(props.epicId, props.node.id);
   const icon = <EpicNodeTabIconContent {...props} />;
@@ -80,6 +89,8 @@ function EpicNodeTabIconContent(props: {
   readonly variant: "live" | "static";
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.node.type === "chat" && props.variant === "live") {
     return (
@@ -93,6 +104,8 @@ function EpicNodeTabIconContent(props: {
         mutedClassName="text-muted-foreground"
         testId="chat-tab-spinner"
         defaultIcon={props.defaultIcon}
+        rollup={props.chatRollup ?? null}
+        liveStatusAllowed={props.chatLiveStatusAllowed ?? true}
       />
     );
   }

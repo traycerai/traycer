@@ -1,4 +1,11 @@
 import { hashKey, type QueryClient } from "@tanstack/react-query";
+import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+
+export interface LocalFirstKeptPagesContext {
+  readonly pageIdentity: string;
+  readonly pageGeneration: number;
+  readonly previousFirstPage: ListTasksResponse;
+}
 
 export interface LocalFirstRevalidationLease {
   readonly identity: string;
@@ -8,6 +15,7 @@ export interface LocalFirstRevalidationLease {
 interface LocalFirstRevalidationEpisode {
   readonly generation: number;
   readonly claimed: boolean;
+  readonly keptPages: LocalFirstKeptPagesContext | null;
 }
 
 // The QueryClient owns History's cache lifetime, so it also owns this finite
@@ -32,26 +40,68 @@ export function claimLocalFirstRevalidation(
   const existing = episodes.get(identity);
   if (existing?.claimed === true) return null;
   const generation = existing?.generation ?? 0;
-  episodes.set(identity, { generation, claimed: true });
+  episodes.set(identity, {
+    generation,
+    claimed: true,
+    keptPages: existing?.keptPages ?? null,
+  });
   return { identity, generation };
+}
+
+function isSettledCloudPage(page: ListTasksResponse): boolean {
+  const cloudPage = page.completeness?.cloudPage;
+  return cloudPage === undefined || cloudPage === "settled";
 }
 
 /**
  * Opens a new finite-revalidation episode for a first-page query dispatch.
  * Supersedes an in-flight follow-up from an earlier response before this
- * initial request can replace its cache value.
+ * initial request can replace its cache value. When the dispatch keeps
+ * retained pages, `keptPages` carries the replaced settled first page so the
+ * settled cloud follow-up reconciles pushed-down or removed rows when it lands.
+ * If a second kept-pages dispatch starts while the cache still holds an
+ * unsettled pending local-first page, the previous episode's settled
+ * comparison page is preserved for the same page identity and generation.
  */
 export function beginLocalFirstRevalidationEpisode(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
-): void {
+  keptPages: LocalFirstKeptPagesContext | null,
+): LocalFirstKeptPagesContext | null {
   const identity = localFirstRevalidationIdentity(queryKey);
   const episodes = episodesFor(queryClient);
   const existing = episodes.get(identity);
+  const effectiveKeptPages =
+    keptPages !== null &&
+    !isSettledCloudPage(keptPages.previousFirstPage) &&
+    existing?.keptPages !== null &&
+    existing?.keptPages !== undefined &&
+    existing.keptPages.pageIdentity === keptPages.pageIdentity &&
+    existing.keptPages.pageGeneration === keptPages.pageGeneration
+      ? existing.keptPages
+      : keptPages;
   episodes.set(identity, {
     generation: (existing?.generation ?? 0) + 1,
     claimed: false,
+    keptPages: effectiveKeptPages,
   });
+  return effectiveKeptPages;
+}
+
+/**
+ * Returns the kept-pages context attached to `lease`'s current episode, or
+ * `null` when the episode was a normal resetting dispatch or is no longer
+ * current.
+ */
+export function readLocalFirstRevalidationKeptPages(
+  queryClient: QueryClient,
+  lease: LocalFirstRevalidationLease,
+): LocalFirstKeptPagesContext | null {
+  const episode = episodesFor(queryClient).get(lease.identity);
+  if (episode === undefined || episode.generation !== lease.generation) {
+    return null;
+  }
+  return episode.keptPages;
 }
 
 export function isCurrentLocalFirstRevalidation(
@@ -90,6 +140,7 @@ export function releaseLocalFirstRevalidation(
   episodes.set(lease.identity, {
     generation: episode.generation,
     claimed: false,
+    keptPages: episode.keptPages,
   });
 }
 
