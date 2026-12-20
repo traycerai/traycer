@@ -1,8 +1,5 @@
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  HostRequestAbortedError,
-  mayHaveReachedHost,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -60,7 +57,7 @@ interface PendingDispatchExecution {
   readonly register: () => void;
   readonly refuse: () => void;
   readonly finish: (response: CreateChatResponseV17) => void;
-  readonly fail: (error: unknown) => void;
+  readonly fail: (error: unknown, boundary: number) => void;
 }
 
 /** Resolve only after receipt processing and the in-flight guard are finished. */
@@ -113,15 +110,7 @@ export async function runPendingDispatch(
         );
       });
     } catch (error: unknown) {
-      // A request stopped before dispatch must not mark another window’s
-      // newer attempt uncertain. Keep handling lost replies as before.
-      if (
-        error instanceof HostRequestAbortedError &&
-        !mayHaveReachedHost(error) &&
-        !pendingSandboxIssueCurrent(send, dispatch, boundary)
-      )
-        return;
-      execution.fail(error);
+      execution.fail(error, boundary);
       return;
     }
     if (response.refusal !== undefined) {

@@ -350,6 +350,7 @@ import {
   type PendingSandboxSendRequest,
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
+  pendingSandboxIssueCurrent,
   pendingSandboxSendRecordText,
   markedPendingSendFacts,
   readPendingSandboxSend,
@@ -2702,8 +2703,8 @@ function PendingCreateDispatchDriver(props: {
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
-            fail: (error) =>
-              handlePendingDispatchFailure(send, dispatch, error),
+            fail: (error, boundary) =>
+              handlePendingDispatchFailure(send, dispatch, error, boundary),
           });
         }
       })
@@ -3681,11 +3682,14 @@ function handlePendingDispatchFailure(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
   error: unknown,
+  boundary: number,
 ): void {
   if (pendingDispatchRefusal(error)) {
     refusePendingDispatch(send, dispatch);
     sayPendingDispatchRefusal(send, error);
-  } else {
+  } else if (pendingSandboxIssueCurrent(send, dispatch, boundary)) {
+    // A lost reply belongs to one attempt, even if another window has
+    // already started the same request again.
     usePendingSandboxSendStore
       .getState()
       .markDispatchUncertain(send.id, dispatch);
@@ -5229,7 +5233,11 @@ function PendingStagedSendItem(props: {
             applyingPending: newHost.applyingPending,
             applyingError: newHost.applyingError,
             onStop: stop,
-            onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
+            onOpenTerminal: pendingTerminalButtonAction(
+              send,
+              stage,
+              newHost.onOpenTerminal,
+            ),
             onChooseModel: lineRemedies.onChooseModel,
           }}
         />
@@ -5276,6 +5284,27 @@ function PendingSendSetupLine(props: {
       notSentMessage={captureNeedsUpdate ? CAPTURE_HOST_UPDATE_LINE : undefined}
     />
   );
+}
+
+function pendingTerminalButtonAction(
+  send: PendingSandboxSend,
+  stage: StagedSandbox,
+  open: ((provenance: NestedFocusProvenance) => boolean) | null,
+): (() => void) | null {
+  if (open === null || send.request.kind !== "terminal")
+    return terminalOpenButtonAction(open);
+  const surfaceKey = pendingSendSurfaceKey(send.id);
+  return () => {
+    if (!open("user")) return;
+    // Opening marks the stage in use, so compare its target after placement.
+    const live = readStagedSandbox(surfaceKey);
+    if (
+      live !== null &&
+      sameHandoffTarget(live, stage) &&
+      readPendingSandboxSend(send.id) === send
+    )
+      completePendingSandboxTerminal(send.id);
+  };
 }
 
 /** A visible terminal ask holds its original-account ownership and repairs legacy intent. */
