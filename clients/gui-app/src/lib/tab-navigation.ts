@@ -79,7 +79,9 @@ import {
   noteSystemModalRequest,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 import {
+  clearHistorySearchParams,
   historySearchToParams,
   parseHistorySearch,
 } from "@/lib/history-search";
@@ -778,7 +780,7 @@ function seedHistoryModalFrom(
 ): void {
   const params = search ?? {};
   if (Object.keys(params).some((key) => key.startsWith("history")))
-    useHistorySearchStore.setState({ search: parseHistorySearch(params) });
+    useHistorySearchStore.getState().update(parseHistorySearch(params));
   armHistoryModalScope(parseHistoryScope(params));
 }
 
@@ -845,6 +847,7 @@ export class TabNavigationController {
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
+  private stopHistoryClears: (() => void) | undefined;
   private readonly correctionKeys = new Set<string>();
   private readonly failureListeners = new Set<() => void>();
   private readonly hydrationListeners = new Set<() => void>();
@@ -1206,6 +1209,8 @@ export class TabNavigationController {
     this.queuedExternal = null;
     this.resolutionFailure = null;
     this.pending.clear();
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
     this.latestRouteByRef.clear();
     this.correctionKeys.clear();
     this.notifyFailureListeners();
@@ -1409,16 +1414,16 @@ export class TabNavigationController {
       intent.kind === "history"
         ? this.latestRouteByRef.get(tabRefKey(ref))?.committedSearch
         : undefined;
-    // The person's History tab keeps its search in the History memory too,
-    // with what was typed but not yet written to the address when they left
-    // it (`useHistorySearchState`), so going back shows that.
-    const rememberedHistorySearch =
+    // Memory can be ahead of the URL when the person leaves while typing.
+    // Rebinding an account with no saved search resets the store to defaults,
+    // which must not erase the same account's committed tab search.
+    const memory =
       committedHistorySearch !== undefined && systemTabHeldAsTab("history")
-        ? {
-            ...committedHistorySearch,
-            ...historySearchToParams(useHistorySearchStore.getState().search),
-          }
-        : committedHistorySearch;
+        ? useHistorySearchStore.getState()
+        : null;
+    const rememberedHistorySearch = memory?.hasMemory
+      ? { ...committedHistorySearch, ...historySearchToParams(memory.search) }
+      : committedHistorySearch;
     if (
       typeof requestedSearch === "function" &&
       rememberedHistorySearch !== undefined
@@ -2479,26 +2484,45 @@ export class TabNavigationController {
     committedSearch: Readonly<Record<string, unknown>> | undefined,
     historyLocation: { readonly state: unknown } | undefined,
   ): void {
-    if (
-      intent.kind === "history" &&
-      isStaleHistory(historyLocation, undefined)
-    ) {
-      this.latestRouteByRef.delete(tabRefKey(ref));
-      return;
-    }
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
-    const search = committedSearch && withOverlayCleared(committedSearch);
-    let history: { readonly state: unknown } | undefined;
-    if (intent.kind === "history") {
-      history = hasHistoryStamp(historyLocation)
-        ? historyLocation
-        : { state: historyStamp() };
+    let search = committedSearch && withOverlayCleared(committedSearch);
+    const key = tabRefKey(ref);
+    if (intent.kind !== "history") {
+      this.latestRouteByRef.set(key, { intent, committedSearch: search });
+      return;
     }
-    this.latestRouteByRef.set(tabRefKey(ref), {
+
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
+    if (isStaleHistory(historyLocation, undefined)) {
+      this.latestRouteByRef.delete(key);
+      return;
+    }
+    const history = hasHistoryStamp(historyLocation)
+      ? historyLocation
+      : { state: historyStamp() };
+    const clears = appliedClearCount();
+    // A clear from another window can arrive while this tab is inactive.
+    // Apply it before sign-out resets the account's search memory.
+    this.stopHistoryClears = useHistorySearchStore.subscribe((memory) => {
+      if (
+        memory.hasMemory &&
+        memory.search.query === "" &&
+        search !== undefined &&
+        systemTabHeldAsTab("history") &&
+        !isStaleHistory(history, undefined)
+      )
+        search = { ...search, ...historySearchToParams(memory.search) };
+    });
+    this.latestRouteByRef.set(key, {
       intent,
       get committedSearch() {
-        return isStaleHistory(history, undefined) ? undefined : search;
+        if (isStaleHistory(history, undefined)) return undefined;
+        // Local-data Clear also covers a History tab that was inactive.
+        if (search !== undefined && clears !== appliedClearCount())
+          return clearHistorySearchParams(search);
+        return search;
       },
     });
   }

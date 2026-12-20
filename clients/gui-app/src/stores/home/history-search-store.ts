@@ -27,6 +27,8 @@ import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
  */
 interface HistorySearchStoreState {
   readonly search: HistorySearchState;
+  /** An edit (including Clear) or a saved search, even when it matches the defaults. */
+  readonly hasMemory: boolean;
   readonly update: (patch: HistorySearchPatch) => void;
   readonly clear: () => void;
 }
@@ -35,12 +37,16 @@ export const useHistorySearchStore = create<HistorySearchStoreState>()(
   persistRouted(
     (set, get) => ({
       search: DEFAULT_HISTORY_SEARCH,
+      hasMemory: false,
       update: (patch) => {
-        set({ search: patchHistorySearch(get().search, patch) });
+        set({
+          search: patchHistorySearch(get().search, patch),
+          hasMemory: true,
+        });
       },
       clear: () => {
-        if (get().search === DEFAULT_HISTORY_SEARCH) return;
-        set({ search: DEFAULT_HISTORY_SEARCH });
+        if (get().hasMemory && get().search === DEFAULT_HISTORY_SEARCH) return;
+        set({ search: DEFAULT_HISTORY_SEARCH, hasMemory: true });
       },
     }),
     {
@@ -52,12 +58,16 @@ export const useHistorySearchStore = create<HistorySearchStoreState>()(
       // value written before a `HistorySearchState` field existed rehydrates
       // without it and every `.length` read on the new field crashes the
       // renderer (chatHosts, #1303). Normalize against defaults instead.
-      merge: (persistedState, currentState) => ({
-        ...currentState,
-        search: normalizePersistedHistorySearch(
-          isRecord(persistedState) ? persistedState.search : undefined,
-        ),
-      }),
+      merge: (persistedState, currentState) => {
+        const search = isRecord(persistedState)
+          ? persistedState.search
+          : undefined;
+        return {
+          ...currentState,
+          search: normalizePersistedHistorySearch(search),
+          hasMemory: isRecord(search),
+        };
+      },
     },
   ),
 );
