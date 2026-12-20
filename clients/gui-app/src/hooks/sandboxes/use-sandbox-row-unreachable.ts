@@ -6,14 +6,18 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useSandboxListAnswerWhile } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListReadSequence,
+  useSandboxListAnswerWhile,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface ReachabilityObservation {
   readonly sandboxId: string;
+  readonly hostId: string;
   readonly userId: string | null;
   readonly unavailable: boolean;
-  readonly listAtEdge: SandboxListResponse | null | undefined;
+  readonly sequenceAtEdge: number;
 }
 
 /**
@@ -37,23 +41,22 @@ export function useSandboxRowUnreachable(
     summary.guestConfigured !== false &&
     (statusFailed || entry === null || hostUnavailability(entry) === "offline");
   const listData = useSandboxListAnswerWhile(unavailable);
-  const [observation, setObservation] = useState<ReachabilityObservation>({
+  const sequence = listData ? (sandboxListReadSequence(listData) ?? 0) : 0;
+  const current: ReachabilityObservation = {
     sandboxId: summary.id,
+    hostId: summary.hostId,
     userId,
     unavailable,
-    listAtEdge: listData,
-  });
+    sequenceAtEdge: sequence,
+  };
+  const [observation, setObservation] = useState(current);
   if (
     observation.sandboxId !== summary.id ||
+    observation.hostId !== summary.hostId ||
     observation.userId !== userId ||
     observation.unavailable !== unavailable
   ) {
-    setObservation({
-      sandboxId: summary.id,
-      userId,
-      unavailable,
-      listAtEdge: listData,
-    });
+    setObservation(current);
   }
 
   useEffect(() => {
@@ -62,20 +65,27 @@ export function useSandboxRowUnreachable(
     }
   }, [observation, refetchList]);
 
-  // Each successful list read has its own response identity, even for an
-  // identical answer. A failed refresh cannot validate the old awake row;
-  // a later cadence read can.
+  // A verb can replace the cached list while retaining its read sequence.
+  // Only a newer list answer can confirm this host is still running.
   return (
     userId !== null &&
     unavailable &&
-    listData !== observation.listAtEdge &&
-    (listData?.sandboxes.some(
+    sequence > observation.sequenceAtEdge &&
+    listsAwakePair(listData, summary)
+  );
+}
+
+function listsAwakePair(
+  list: SandboxListResponse | null | undefined,
+  summary: SandboxSummary,
+): boolean {
+  return (
+    list?.sandboxes.some(
       (row) =>
         row.id === summary.id &&
+        row.hostId === summary.hostId &&
         row.state === "awake" &&
-        !row.frozen &&
-        row.guestConfigured !== false,
-    ) ??
-      false)
+        !row.frozen,
+    ) ?? false
   );
 }

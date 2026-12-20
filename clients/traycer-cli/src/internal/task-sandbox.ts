@@ -355,11 +355,12 @@ export async function readyTaskSandbox(
       : (rows.find((row) => row.hostId === hostId) ?? null);
   };
   const initial = accepted ?? (await read(null));
-  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (initial?.hostId !== hostId) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, selection);
   }
   let last = initial;
+  let setupReported = initial.guestConfigured !== null;
   let lastState = initial.state;
   let reported: SandboxSummary["state"] | null = null;
   const reportWaiting = (row: SandboxSummary): void => {
@@ -452,6 +453,7 @@ export async function readyTaskSandbox(
         )
           lastState = row.state;
         last = row;
+        setupReported ||= row.guestConfigured !== null;
         reportWaiting(last);
         return last;
       },
@@ -477,17 +479,28 @@ export async function readyTaskSandbox(
       !row.frozen
     ) {
       last = row;
+      setupReported ||= row.guestConfigured !== null;
       answer = { kind: "awake" };
     }
   }
   switch (answer.kind) {
-    case "awake":
-      if (last.guestConfigured === false) {
+    case "awake": {
+      const host = await waitForTaskHost(cloud, hostId);
+      const row = await read(null);
+      if (row?.id !== initial.id) throw unreachableTaskHost();
+      if (row.lastTransitionAt < last.lastTransitionAt)
+        throw unreachableTaskHost();
+      if (isSandboxTerminalState(row.state)) throw terminalSandboxError(row);
+      if (row.frozen || row.state !== "awake") throw unreachableTaskHost();
+      if (setupReported && row.guestConfigured === null)
+        throw unreachableTaskHost();
+      if (row.guestConfigured === false) {
         throw sandboxError(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return waitForTaskHost(cloud, hostId);
+      return host;
+    }
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
         throw sandboxError("the wait for room was cancelled.");
