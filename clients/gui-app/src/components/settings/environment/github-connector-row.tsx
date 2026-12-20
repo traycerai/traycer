@@ -5,9 +5,14 @@ import {
   useRef,
   useState,
 } from "react";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_ACCOUNT_STATUS_REASONS,
+  type GithubAccountStatusReason,
+  type GithubConnectorAccount,
+} from "@traycer/protocol/environment/connector-installs";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { useOpenLink } from "@/lib/links/open-link";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { ConnectorMark } from "./connector-mark";
@@ -44,7 +49,7 @@ export function GithubFeedback({
   useLayoutEffect(() => {
     const target = refresh.current;
     if (!connection.waiting || target === null) return;
-    const opener = document.activeElement;
+    const opener = connection.opener;
     target.focus();
     return () => {
       if (
@@ -56,7 +61,7 @@ export function GithubFeedback({
       )
         opener.focus();
     };
-  }, [connection.waiting]);
+  }, [connection.waiting, connection.opener]);
   if (!connection.waiting)
     return connection.message === null ? null : (
       <p role="status" className="text-ui-xs text-muted-foreground">
@@ -114,12 +119,45 @@ function AccountDetail({
   );
 }
 
+// Suspended and unavailable links are still removable. Unknown combinations
+// are display-only until the app understands the server's reason.
+function accountActions({ status, statusReason }: GithubConnectorAccount): {
+  connect: boolean;
+  remove: "cancel" | "disconnect";
+} | null {
+  if (statusReason === null)
+    return status === "connected"
+      ? { connect: false, remove: "disconnect" }
+      : null;
+  const reason: GithubAccountStatusReason | undefined =
+    GITHUB_ACCOUNT_STATUS_REASONS.find((value) => value === statusReason);
+  switch (reason) {
+    case undefined:
+      return null;
+    case "github_install_requested":
+    case "github_install_approved":
+      return status === "awaiting_approval"
+        ? { connect: reason === "github_install_approved", remove: "cancel" }
+        : null;
+    case "github_installation_suspended":
+    case "github_unavailable":
+    case "github_reproving":
+      return status === "disconnected"
+        ? { connect: reason === "github_reproving", remove: "disconnect" }
+        : null;
+  }
+}
+
 function AccountRow({
   account,
   connection,
   canEdit,
+  pending,
+  onConnect,
   onDisconnect,
 }: {
+  readonly pending: "connect" | "disconnect" | null;
+  readonly onConnect: () => void;
   readonly onDisconnect: (
     account: GithubConnectorAccount,
     button: HTMLButtonElement,
@@ -130,10 +168,8 @@ function AccountRow({
 }) {
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
-  const waiting = account.status === "awaiting_approval";
-  const reconnect =
-    account.status === "disconnected" ||
-    (waiting && account.statusReason === "github_install_approved");
+  const actions = canEdit ? accountActions(account) : null;
+  const cancel = actions?.remove === "cancel";
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
@@ -142,28 +178,30 @@ function AccountRow({
           <span className="sr-only">{COPY.connected}</span>
         ) : null}
       </span>
-      {canEdit && reconnect ? (
+      {actions?.connect ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          aria-disabled={connection.busy}
+          disabled={connection.busy}
           aria-describedby={loginId}
-          onClick={connection.connect}
+          onClick={onConnect}
         >
+          {pending === "connect" ? <MutedAgentSpinner /> : null}
           Connect
         </Button>
       ) : null}
-      {canEdit && account.status !== "disconnected" ? (
+      {actions ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          aria-disabled={connection.busy}
-          aria-label={waiting ? COPY.cancel(login) : `Disconnect ${login}`}
+          disabled={connection.busy}
+          aria-label={cancel ? COPY.cancel(login) : `Disconnect ${login}`}
           onClick={(event) => onDisconnect(account, event.currentTarget)}
         >
-          {waiting ? COPY.cancelRequest : "Disconnect"}
+          {pending === "disconnect" ? <MutedAgentSpinner /> : null}
+          {cancel ? COPY.cancelRequest : "Disconnect"}
         </Button>
       ) : null}
     </li>
@@ -172,7 +210,11 @@ function AccountRow({
 
 function GithubPerson({
   connection,
+  pending,
+  onPress,
 }: {
+  readonly pending: boolean;
+  readonly onPress: () => void;
   readonly connection: GithubConnection;
 }) {
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -184,13 +226,17 @@ function GithubPerson({
         type="button"
         variant="ghost"
         size="sm"
-        aria-disabled={connection.busy}
+        disabled={connection.busy}
         onClick={() => {
           if (connection.busy) return;
           if (github.personLinked) setConfirm(github.selectionVersion);
-          else connection.link();
+          else {
+            onPress();
+            connection.link();
+          }
         }}
       >
+        {pending ? <MutedAgentSpinner /> : null}
         {github.personLinked ? COPY.unlink : COPY.link}
       </Button>
       {github.personLinked ? (
@@ -207,6 +253,7 @@ function GithubPerson({
           blockedReason={null}
           onConfirm={() => {
             setConfirm(null);
+            onPress();
             connection.unlink();
           }}
         />
@@ -226,10 +273,15 @@ export function GithubConnectorRow({
   readonly canEdit: boolean;
   readonly focused: boolean;
 }) {
+  // All actions share a write slot. Only the control pressed shows progress.
+  const [pressed, setPressed] = useState<
+    "add" | "person" | { linkId: string; kind: "connect" | "disconnect" }
+  >("add");
+  const pending = connection.busy ? pressed : null;
   const add = useRef<HTMLButtonElement>(null);
   const removing = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    if (removing.current && !removing.current.isConnected) {
+    if (!connection.busy && removing.current && !removing.current.isConnected) {
       if (document.activeElement === document.body) add.current?.focus();
       removing.current = null;
     }
@@ -239,6 +291,7 @@ export function GithubConnectorRow({
     button: HTMLButtonElement,
   ) {
     if (connection.busy) return;
+    setPressed({ kind: "disconnect", linkId: account.linkId });
     removing.current = button;
     connection.disconnect(account);
   }
@@ -254,15 +307,25 @@ export function GithubConnectorRow({
             <span role="status">{GITHUB_UNAVAILABLE}</span>
           ) : (
             <>
-              {!focused ? <GithubPerson connection={connection} /> : null}
+              {!focused ? (
+                <GithubPerson
+                  connection={connection}
+                  pending={pending === "person"}
+                  onPress={() => setPressed("person")}
+                />
+              ) : null}
               {canEdit ? (
                 <Button
                   ref={add}
                   type="button"
                   size="sm"
-                  aria-disabled={connection.busy}
-                  onClick={connection.connect}
+                  disabled={connection.busy}
+                  onClick={() => {
+                    setPressed("add");
+                    connection.connect();
+                  }}
                 >
+                  {pending === "add" ? <MutedAgentSpinner /> : null}
                   {focused || !accounts.length ? "Connect" : COPY.add}
                 </Button>
               ) : null}
@@ -276,6 +339,17 @@ export function GithubConnectorRow({
                 key={account.linkId}
                 account={account}
                 connection={connection}
+                pending={
+                  pending &&
+                  typeof pending === "object" &&
+                  pending.linkId === account.linkId
+                    ? pending.kind
+                    : null
+                }
+                onConnect={() => {
+                  setPressed({ kind: "connect", linkId: account.linkId });
+                  connection.connect();
+                }}
                 onDisconnect={disconnect}
                 canEdit={canEdit ? !focused : false}
               />

@@ -641,6 +641,17 @@ describe("GitHub account connector summaries", () => {
     }
   });
 
+  it("keeps a statusReason this reader does not know, since the wire reason is an open string", () => {
+    const future = { ...githubAccount, statusReason: "github_new_reason" };
+    const summary = githubSummary([future], "connected");
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [summary],
+      }),
+    ).toEqual({ connectors: [summary] });
+  });
+
   it("strips additive account-list fields for readers while strict serializers reject them", () => {
     const summary = githubSummary([githubAccount], "connected");
     const additive = {

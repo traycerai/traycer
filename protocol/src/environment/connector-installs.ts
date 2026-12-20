@@ -487,6 +487,17 @@ function hasConsistentConnector(connector: {
   );
 }
 
+/** Known to account action menus. Keep the wire open to newer reasons. */
+export const GITHUB_ACCOUNT_STATUS_REASONS = [
+  "github_install_requested",
+  "github_install_approved",
+  "github_installation_suspended",
+  "github_unavailable",
+  "github_reproving",
+] as const;
+export type GithubAccountStatusReason =
+  (typeof GITHUB_ACCOUNT_STATUS_REASONS)[number];
+
 export const githubConnectorAccountSchema = lazySchema(() =>
   githubConnectorDisconnectBodySchema.extend({
     linkId: z.string().uuid(),

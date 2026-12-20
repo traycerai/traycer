@@ -1445,15 +1445,19 @@ describe("ConnectorProposalLive", () => {
       actionSnapshot: { tools: null, install: null },
     });
     expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-    // Connect stays on the card, held by aria-disabled, and focus moves to the waiting Refresh.
-    expect(
-      screen
-        .getByRole("button", { name: "Connect" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    // Connect stays on the card, held by native `disabled`; focus moves to the
+    // waiting Refresh, and Refresh and Cancel stay usable.
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     const refresh = screen.getByRole("button", { name: "Refresh" });
+    expect(refresh).toHaveProperty("disabled", false);
     await waitFor(() => expect(document.activeElement).toBe(refresh));
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     expect(screen.queryByText("Connected")).toBeNull();
   });
 
@@ -1591,11 +1595,10 @@ describe("ConnectorProposalLive", () => {
     expect(
       screen.queryByText("Cancelled on GitHub. Nothing changed."),
     ).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Connect" })
-        .getAttribute("aria-disabled"),
-    ).not.toBe("true");
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 
   it.each([

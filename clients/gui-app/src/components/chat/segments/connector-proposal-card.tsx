@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
 const COPY = {
@@ -85,13 +86,10 @@ function ConnectorActions(props: ConnectorProposalCardProps) {
           variant={focused ? "default" : "outline"}
           className={focused ? REQUEST_PRIMARY_TARGET : undefined}
           size="sm"
-          disabled={props.connectDisabled}
-          aria-disabled={props.connectPending}
-          onClick={() => {
-            if (props.connectDisabled || props.connectPending) return;
-            props.onConnect();
-          }}
+          disabled={props.connectDisabled || props.connectPending}
+          onClick={props.onConnect}
         >
+          {props.connectPending ? <MutedAgentSpinner /> : null}
           {COPY.connect}
         </Button>
       ) : null}

@@ -2478,7 +2478,7 @@ function GithubTools(props: {
   const { server, providers, onIssue } = props;
   const source = useConfigurationSource();
   const { putItem } = useConfigurationMcpServerMutations();
-  const slot = useWriteSlot<"tools">();
+  const slot = useWriteSlot<string>();
   const mayEdit = useCanEditConfigurationNow();
   const [expanded, setExpanded] = useState(false);
   const { item, managedGithub } = server;
@@ -2486,9 +2486,13 @@ function GithubTools(props: {
     return null;
   const canEdit = props.canEdit && slot.holder === null;
   const disabledProviders = new Set(item.offFor);
-  const save = (toggles: McpToolToggles, offFor: readonly string[]) => {
+  const save = (
+    control: string,
+    toggles: McpToolToggles,
+    offFor: readonly string[],
+  ) => {
     if (!canEdit || !mayEdit() || source.kind !== "pool") return;
-    const release = slot.take("tools");
+    const release = slot.take(control);
     if (!release) return;
     void putItem
       .mutateAsync({
@@ -2524,11 +2528,14 @@ function GithubTools(props: {
             return (
               <div key={providerId} className="flex flex-col gap-2">
                 <div className="flex items-center justify-between text-ui-xs">
-                  <span>{label}</span>
+                  <span className="inline-flex items-center gap-1">
+                    {label}
+                    {slot.holder === providerId ? <MutedAgentSpinner /> : null}
+                  </span>
                   <Switch
                     checked={enabled}
                     aria-label={`${managedGithub.accountLogin} ${label}`}
-                    aria-disabled={!canEdit}
+                    disabled={!canEdit}
                     onCheckedChange={(next) => {
                       if (
                         !canEdit ||
@@ -2539,7 +2546,7 @@ function GithubTools(props: {
                       const offFor = next
                         ? item.offFor.filter((id) => id !== harness)
                         : [...item.offFor, harness];
-                      save(item.toolToggles, offFor);
+                      save(providerId, item.toolToggles, offFor);
                     }}
                   />
                 </div>
@@ -2548,10 +2555,9 @@ function GithubTools(props: {
                     <McpServerTools
                       server={server}
                       providerId={providerId}
-                      showProvider={false}
+                      pending={slot.holder}
                       saveToggles={save}
                       canEdit={canEdit}
-                      onIssue={onIssue}
                     />
                   </TeamViewingHostBinding>
                 ) : null}
@@ -2567,19 +2573,18 @@ function GithubTools(props: {
  * One provider's tools of a server, each with its switch, as the viewing host
  * reports them. A tool's switch writes the server's item.
  */
-export function McpServerTools(props: {
+function McpServerTools(props: {
   readonly server: EnvironmentMcpServer;
   readonly providerId: ProviderId;
   readonly canEdit: boolean;
-  readonly showProvider: boolean;
-  readonly saveToggles?: (
+  readonly pending: string | null;
+  readonly saveToggles: (
+    control: string,
     toggles: McpToolToggles,
     offFor: readonly string[],
   ) => void;
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const source = useConfigurationSource();
-  const { putItem } = useConfigurationMcpServerMutations();
   const item = props.server.item;
   const hostId = useAddressableHostId();
   const list = useProvidersMcpList({
@@ -2596,9 +2601,6 @@ export function McpServerTools(props: {
   const label = providerDisplayName(props.providerId);
   return (
     <div className="flex flex-col gap-2">
-      {props.showProvider ? (
-        <h4 className="text-ui-xs font-medium">{label}</h4>
-      ) : null}
       {list.isPending ? <MutedAgentSpinner /> : null}
       {/* The tools are the host's read, not the page's: say where it is. */}
       {list.isError && !list.isFetching ? (
@@ -2613,6 +2615,7 @@ export function McpServerTools(props: {
         </p>
       ) : null}
       {tools.map((tool) => {
+        const control = `${props.providerId}:${tool.name}`;
         const enabled = item.toolToggles[harness]?.[tool.name] ?? tool.enabled;
         return (
           <div
@@ -2621,19 +2624,17 @@ export function McpServerTools(props: {
           >
             <span className="min-w-0 wrap-anywhere text-ui-sm">
               {tool.name}
+              {props.pending === control ? <MutedAgentSpinner /> : null}
             </span>
             <Switch
               aria-label={`${connectorDisplayName(props.server)} ${label} ${tool.name}`}
               checked={enabled}
-              disabled={
-                !props.saveToggles && (!props.canEdit || putItem.isPending)
-              }
-              aria-disabled={!props.canEdit || putItem.isPending}
+              disabled={!props.canEdit}
               onCheckedChange={(next) => {
                 if (
                   source.kind !== "pool" ||
                   !props.canEdit ||
-                  putItem.isPending
+                  next === enabled
                 )
                   return;
                 const toggles = {
@@ -2643,25 +2644,7 @@ export function McpServerTools(props: {
                     [tool.name]: next,
                   },
                 };
-                if (props.saveToggles) {
-                  props.saveToggles(toggles, item.offFor);
-                  return;
-                }
-                putItem.mutate(
-                  {
-                    environmentId: source.environmentId,
-                    kind: "mcp_server",
-                    key: item.key,
-                    os: null,
-                    value: mcpItemValue(props.server, toggles, item.offFor),
-                    revision: item.revision,
-                    from: null,
-                  },
-                  {
-                    onSuccess: (result) =>
-                      props.onIssue(configurationWriteIssue(result)),
-                  },
-                );
+                props.saveToggles(control, toggles, item.offFor);
               }}
             />
           </div>

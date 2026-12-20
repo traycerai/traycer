@@ -15,7 +15,10 @@ import {
   unlinkConfigurationGithubPerson,
   type GithubPress,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  EnvironmentCloudError,
+  SETTINGS_REFUSED_MESSAGE,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   GithubConnectorAccount,
   GithubConnectorSummary,
@@ -79,6 +82,16 @@ function refusal(code: string): string {
   }
 }
 
+function startRefusal(error: unknown): string | null {
+  if (
+    error instanceof EnvironmentCloudError &&
+    error.kind === "refused" &&
+    error.message === SETTINGS_REFUSED_MESSAGE
+  )
+    return SETTINGS_REFUSED_MESSAGE;
+  return error instanceof ConnectorStartRefusal ? refusal(error.code) : null;
+}
+
 function uncertainStart(error: unknown): boolean {
   if (error instanceof ConnectorStartRefusal) return false;
   return (
@@ -89,7 +102,7 @@ function uncertainStart(error: unknown): boolean {
 }
 
 type Action =
-  | { kind: "start"; press: GithubPress }
+  | { kind: "start"; press: GithubPress; opener: Element | null }
   | { kind: "disconnect"; account: GithubConnectorAccount }
   | { kind: "unlink" };
 
@@ -131,6 +144,7 @@ export interface GithubConnection {
   readonly row: GithubConnectorSummary | undefined;
   readonly busy: boolean;
   readonly waiting: boolean;
+  readonly opener: Element | null;
   readonly message: string | null;
   readonly connect: () => void;
   readonly link: () => void;
@@ -152,8 +166,9 @@ export function useGithubConnect(
 ): GithubConnection {
   const open = useOpenLink();
   const rendered = useRenderedConnectorServicesRead(services.answer);
+  const viewAllowed = services.isViewAllowed();
   const row =
-    services.isSuccess && services.isViewAllowed()
+    services.isSuccess && viewAllowed
       ? services.data?.connectors.find(
           (item): item is GithubConnectorSummary => "github" in item,
         )
@@ -165,6 +180,7 @@ export function useGithubConnect(
     services.viewKey,
     services.answer?.generation,
     services.accessRefused,
+    viewAllowed,
     scope,
     canEdit,
   ]);
@@ -454,8 +470,9 @@ export function useGithubConnect(
         }
       } catch (error) {
         if (!attempt.current() || attempt.cancelled) return;
-        if (error instanceof ConnectorStartRefusal) {
-          finish(attempt, refusal(error.code));
+        const message = startRefusal(error);
+        if (message !== null) {
+          finish(attempt, message);
         } else if (error instanceof ConnectorRevisionConflictError) {
           attempt.startFailure = COPY.changed;
           void refresh(read, false);
@@ -471,13 +488,19 @@ export function useGithubConnect(
   }
 
   function start(purpose: GithubPress["purpose"]) {
-    send({ kind: "start", press: { purpose, pressId: crypto.randomUUID() } });
+    // A native disabled button can lose focus before the waiting row mounts.
+    send({
+      kind: "start",
+      press: { purpose, pressId: crypto.randomUUID() },
+      opener: document.activeElement,
+    });
   }
 
   return {
     row,
     busy: watch !== null,
     waiting: watch?.kind === "start",
+    opener: watch?.kind === "start" ? watch.opener : null,
     message: notice,
     connect: () => start("install"),
     link: () => start("person-link"),

@@ -1584,12 +1584,21 @@ describe("Connect GitHub from an unreadable private repository", () => {
         ),
       );
       expect(page.starts()).toBe(1);
-      // Connect stays on the dialog while the wait lasts, held by aria-disabled.
+      // Connect stays on the dialog while the wait lasts, held by native `disabled`.
       expect(
-        within(page.dialog)
-          .getByRole("button", { name: "Connect GitHub" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
+        within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
+      ).toHaveProperty("disabled", true);
+      // The wait's own Refresh and Cancel stay usable.
+      const wait = within(page.dialog).getByText(
+        "Waiting for GitHub",
+      ).parentElement;
+      if (wait === null) throw new Error("The wait has no controls.");
+      expect(
+        within(wait).getByRole("button", { name: "Refresh" }),
+      ).toHaveProperty("disabled", false);
+      expect(
+        within(wait).getByRole("button", { name: "Cancel" }),
+      ).toHaveProperty("disabled", false);
       expect(screen.getByLabelText("From a repository")).toHaveProperty(
         "value",
         PRIVATE,

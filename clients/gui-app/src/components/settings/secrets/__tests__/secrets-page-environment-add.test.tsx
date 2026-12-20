@@ -10,6 +10,8 @@ import {
   CLEAN_DELIVERY,
   FAILED_DELIVERY,
   replaceBodySchema,
+  SECRET_2_ID,
+  type HarnessState,
   asInput,
   makeSecret,
   toListRow,
@@ -677,6 +679,125 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
       expect(state.createBodies).toHaveLength(1);
       expect(state.replaceBodies).toEqual([]);
+    });
+
+    /**
+     * Add over a list that has not yet shown `name`: the create answers
+     * "taken" for the environment key SECRET_1_ID at VERSION_1_ID. `afterAnswer`
+     * sets what the list read that follows the conflict returns, and that read
+     * is held until the test has looked at the form.
+     */
+    async function takenOverStaleList(
+      name: string,
+      afterAnswer: (state: HarnessState) => void,
+    ) {
+      const user = userEvent.setup();
+      const { harness, state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [],
+      });
+      const editor = await screen.findByTestId("secrets-inline-add");
+      const gate = openGate();
+      harness.cloudResponses.set(CREATE_KEY, (request) => {
+        state.createBodies.push(
+          sandboxSecretValueCreateRequestSchema.parse(request.body),
+        );
+        afterAnswer(state);
+        state.plainListGate = gate.promise;
+        return authnAnswer(409, {
+          code: "secret_name_taken",
+          message: `${name} is already in use.`,
+          accessMode: "environment",
+          secretId: SECRET_1_ID,
+          versionId: VERSION_1_ID,
+        });
+      });
+      const reads = plainListReads(harness);
+      await saveNewKey(user, editor, name);
+      await waitFor(() => {
+        expect(plainListReads(harness)).toBeGreaterThan(reads);
+      });
+      // Nothing is offered on the answer alone, while the fresh read is out.
+      expect(
+        within(editor).queryByTestId("secret-editor-replace-instead"),
+      ).toBeNull();
+      gate.resolve();
+      await settled(harness);
+      await within(editor).findByTestId("secret-editor-problem");
+      return { user, state, editor };
+    }
+
+    it.each([
+      {
+        why: "the fresh list shows it as the managed GitHub key",
+        afterAnswer: (state: HarnessState) => {
+          state.secrets = [makeSecret({ name: "GH_TOKEN", kind: "github" })];
+        },
+      },
+      {
+        why: "the fresh list does not show it",
+        afterAnswer: (state: HarnessState) => {
+          state.secrets = [];
+        },
+      },
+      {
+        why: "the fresh list shows another key under that name",
+        afterAnswer: (state: HarnessState) => {
+          state.secrets = [
+            makeSecret({ name: "GH_TOKEN", secretId: SECRET_2_ID }),
+          ];
+        },
+      },
+      {
+        why: "the fresh list read fails",
+        afterAnswer: (state: HarnessState) => {
+          state.plainListFailing = true;
+        },
+      },
+    ])(
+      "never offers Replace for a taken GH_TOKEN over a stale list when $why",
+      async ({ afterAnswer }) => {
+        const { state, editor } = await takenOverStaleList(
+          "GH_TOKEN",
+          afterAnswer,
+        );
+
+        expect(
+          within(editor).queryByTestId("secret-editor-replace-instead"),
+        ).toBeNull();
+        expect(
+          within(editor).getByTestId("secret-editor-problem").textContent,
+        ).toContain(secretNameTakenMessage("GH_TOKEN"));
+        expect(state.createBodies).toHaveLength(1);
+        expect(state.replaceBodies).toEqual([]);
+      },
+    );
+
+    it("offers Replace for a taken GH_TOKEN once a fresh list shows the same key, pinned to the answer's version", async () => {
+      const { user, state, editor } = await takenOverStaleList(
+        "GH_TOKEN",
+        (harnessState) => {
+          harnessState.secrets = [
+            makeSecret({ name: "GH_TOKEN", versionId: VERSION_2_ID }),
+          ];
+        },
+      );
+
+      expect(
+        within(editor).getByTestId("secret-editor-problem").textContent,
+      ).toContain(SECRET_DUPLICATE_NAME_MESSAGE);
+      await user.click(
+        within(editor).getByTestId("secret-editor-replace-instead"),
+      );
+      await user.click(within(editor).getByTestId("secret-editor-submit"));
+
+      await waitFor(() => {
+        expect(state.replaceBodies).toHaveLength(1);
+      });
+      expect(state.replaceBodies[0]).toEqual({
+        secretId: SECRET_1_ID,
+        body: { expectedVersionId: VERSION_1_ID, value: TYPED_SECRET },
+      });
     });
 
     it("says to use the row only while a row of that name is listed, and the generic taken-name line once the list drops it", async () => {

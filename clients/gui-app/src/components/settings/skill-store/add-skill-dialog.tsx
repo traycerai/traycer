@@ -627,9 +627,10 @@ function RepositoryScanFeedback(props: {
             type="button"
             size="sm"
             className="shrink-0"
-            aria-disabled={props.githubBusy}
+            disabled={props.githubBusy}
             onClick={connectHandler}
           >
+            {props.githubBusy ? <MutedAgentSpinner /> : null}
             Connect GitHub
           </Button>
         ) : null}
