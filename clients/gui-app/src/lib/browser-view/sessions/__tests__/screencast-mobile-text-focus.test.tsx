@@ -216,6 +216,75 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     expect(document.activeElement).toBe(imeInput);
   });
 
+  it("drops a queued tap's focus and recovers the keyboard after geometry unblocks", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      }),
+    );
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(10));
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const arm = sent.findLast((frame) => frame.kind === "arm");
+    if (arm?.kind !== "arm") throw new Error("touch did not request control");
+    expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
+
+    controller.setVideoGeometryBlocked(true);
+    controller.setVideoGeometryBlocked(false);
+    controller.noteArmed(arm.armEpoch);
+    expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
+    expect(document.activeElement).toBe(document.body);
+
+    // The queued first tap was assigned id 1. Its late answer must not revive it.
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: 1,
+        editable: true,
+      }),
+    );
+    expect(document.activeElement).toBe(document.body);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const recoveredTap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (
+      recoveredTap?.kind !== "pointer" ||
+      recoveredTap.focusTapId === undefined
+    )
+      throw new Error("recovered tap did not carry its focus tap id");
+    expect(recoveredTap.focusTapId).toBe(2);
+
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: arm.armEpoch,
+        documentRevision: 1,
+        settledTapId: recoveredTap.focusTapId,
+        editable: true,
+      }),
+    );
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(
+      sent
+        .filter((frame) => frame.kind === "keyboard")
+        .map((frame) => frame.type),
+    ).toEqual(["rawKeyDown", "keyUp"]);
+  });
+
   it("does not raise the keyboard for a wrong-arm editable reply", () => {
     setMobileApp(true);
     setMobileAppPlatform("ios");

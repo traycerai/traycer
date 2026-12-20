@@ -1587,6 +1587,141 @@ describe("native touch on the input channel", () => {
     expect(channels.sends.map((send) => send.frame)).toEqual(sent);
   });
 
+  it("cancels a native touch on video geometry block and ignores its later events", () => {
+    const { controller, sent, overlay, channels } = channelTouchTile(
+      true,
+      "video",
+    );
+
+    touchAt(overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    controller.setVideoGeometryBlocked(true);
+
+    expect(kinds(sent)).toEqual(["pointer:touchStart", "pointer:touchCancel"]);
+
+    touchAt(overlay, "pointerMove", {
+      clientX: 200,
+      clientY: 340,
+      buttons: 1,
+    });
+    controller.setVideoGeometryBlocked(false);
+    touchAt(overlay, "pointerMove", {
+      clientX: 200,
+      clientY: 380,
+      buttons: 1,
+    });
+    touchAt(overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 380,
+      buttons: 0,
+    });
+
+    expect(kinds(sent)).toEqual(["pointer:touchStart", "pointer:touchCancel"]);
+    touchTap(overlay, 200, 300);
+
+    expect(kinds(sent)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchCancel",
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(channels.sends.map((send) => send.frame)).toEqual(sent);
+  });
+
+  it("does not replay a queued native contact after video geometry was blocked", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+      readChannelTouch: () => true,
+    });
+    const channels = channelRecorder();
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channels.transport);
+    fireEvent.focus(mounted.imeInput);
+    fireEvent(mounted.imeInput, insertTextEvent("held"));
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+
+    mounted.controller.setVideoGeometryBlocked(true);
+    touchAt(mounted.overlay, "pointerMove", {
+      clientX: 200,
+      clientY: 340,
+      buttons: 1,
+    });
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 340,
+      buttons: 0,
+    });
+    mounted.controller.setVideoGeometryBlocked(false);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      mounted.sent.filter(
+        (frame) => frame.kind === "pointer" && frame.touchId !== undefined,
+      ),
+    ).toEqual([]);
+    expect(
+      channels.sends.filter(
+        ({ frame }) => frame.kind === "pointer" && frame.touchId !== undefined,
+      ),
+    ).toEqual([]);
+  });
+
+  it("sends owed mouse and key releases while blocking new presses", () => {
+    const { controller, sent, overlay, imeInput, channels } = channelTouchTile(
+      false,
+      "video",
+    );
+
+    pointerDown(overlay);
+    fireEvent.keyDown(imeInput, { key: "ArrowDown", code: "ArrowDown" });
+    controller.setVideoGeometryBlocked(true);
+    pointerUp(overlay);
+    fireEvent.keyUp(imeInput, { key: "ArrowDown", code: "ArrowDown" });
+
+    expect(kinds(sent)).toEqual([
+      "pointer:down",
+      "keyboard",
+      "pointer:up",
+      "keyboard",
+    ]);
+    expect(keyboardMarks(sent)).toEqual([
+      "rawKeyDown:ArrowDown",
+      "keyUp:ArrowDown",
+    ]);
+    const mouseLifts = sent.filter(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    expect(mouseLifts).toHaveLength(1);
+    const mouseLift = mouseLifts[0];
+    expect(mouseLift).toMatchObject({
+      castSequence: null,
+      viewportEpoch: null,
+    });
+    expect(mouseLift).not.toHaveProperty("focusTapId");
+    expect(
+      channels.sends.filter(
+        ({ frame }) => frame.kind === "pointer" && frame.type === "up",
+      ),
+    ).toEqual([{ label: "input-reliable", frame: mouseLift }]);
+    expect(mouseLift).toMatchObject({ normalizedX: 0.25, normalizedY: 0.5 });
+
+    const beforeBlockedPress = sent.length;
+    pointerDown(overlay);
+    fireEvent.keyDown(imeInput, { key: "ArrowUp", code: "ArrowUp" });
+    pointerUp(overlay);
+    fireEvent.keyUp(imeInput, { key: "ArrowUp", code: "ArrowUp" });
+
+    expect(sent.slice(beforeBlockedPress)).toEqual([]);
+  });
+
   it("sends a still picture's touch tap on both and keeps its stamp, while a mouse click stays on the socket", () => {
     const { sent, overlay, channels } = channelTouchTile(true, "still");
 
