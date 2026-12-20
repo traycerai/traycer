@@ -4286,6 +4286,49 @@ describe("<ChatTile />", () => {
     resetNegotiatedManifests();
   });
 
+  it("does not render a thread header for a non-thread live chat tile", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+
+  it("renders a direct thread header through a live chat tile", async () => {
+    const threadId = CHAT_ARTIFACT.id;
+    renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the task session");
+    const thread = chatProjection(threadId, {
+      hostId: HOST_ID,
+      userId: "owner-1",
+      chatKind: "thread",
+      threadOf: "bot-of-thread",
+    });
+    act(() => {
+      epic.store.setState({
+        chats: { allIds: [threadId], byId: { [threadId]: thread } },
+      });
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        chatId: threadId,
+        chatParentId: "bot-of-thread",
+        chatRole: { kind: "thread" },
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await screen.findByTestId("courier-thread-header");
+
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Thread path" }),
+    ).toBeNull();
+  });
+
   afterEach(() => {
     cleanup();
     __resetChatOpenExpectationsForTests();
