@@ -11237,21 +11237,40 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    function setTriggerAccess(allowed: boolean): void {
+      triggerMayAct = allowed;
+      if (!allowed) waitingTriggers.clear();
+    }
+
     function noteTriggerSnapshot(
-      proof: SnapshotProof | null,
-      messages: readonly OpenMessage[],
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
     ): void {
-      if (proof?.connectionEpoch === connectionEpoch) {
-        const { chat, access } = proof;
-        triggerMayAct = access.canAct && triggerGrant(get());
-        waitingTriggers.accept(
-          chat.id === options.chatId &&
-            chat.hostId === servingHostId &&
-            chat.userId === access.ownerUserId
-            ? access.ownerUserId
-            : null,
-          messages,
-        );
+      if (epoch !== connectionEpoch) return;
+      const { chat, access } = snapshot;
+      const owner =
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId
+          ? access.ownerUserId
+          : null;
+      const allowed = access.canAct && triggerGrant(get());
+      if (accepted) {
+        setTriggerAccess(allowed);
+        // A previously observed proposal can settle while its editor is away.
+        const trackRows =
+          snapshot.chatRole?.kind === "bot" ||
+          waitingTriggers.hasObservedProposals;
+        waitingTriggers.accept(owner, trackRows ? snapshot.tail.messages : []);
+      } else if (
+        !allowed &&
+        owner !== null &&
+        owner === waitingTriggers.ownerUserId
+      ) {
+        // Index revisions order the transcript only. The host can publish
+        // a denial here without sending another access change.
+        setTriggerAccess(false);
       }
     }
 
@@ -12843,7 +12862,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             state.subscriberMayAct,
           ),
         }));
-        triggerMayAct = triggerGrant(get());
+        setTriggerAccess(triggerGrant(get()));
         waitingTriggers.refresh();
       },
       onChatHistoryChanged: (frame) => {
@@ -12919,6 +12938,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // settles on that peer's minor and the legacy handlers above serve the
       // session instead.
       onWindowedSnapshot: (frame) => {
+        const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
@@ -13124,7 +13144,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
-        noteTriggerSnapshot(proof, frame.snapshot.tail.messages);
+        noteTriggerSnapshot(
+          frame.snapshot,
+          snapshotConnectionEpoch,
+          snapshotAccepted,
+        );
         commitChatWindowBudget(window);
         // An aux-only re-broadcast - a queue change, an approval - clears the
         // resnapshot latch and `invalidated` while sending no chunks at all

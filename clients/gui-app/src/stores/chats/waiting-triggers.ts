@@ -3,6 +3,7 @@ import { createStore } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { ChatStreamClientHandle } from "./chat-session-store";
 
 interface Address {
@@ -29,12 +30,17 @@ const idle: View = {
   dismissals: new Map(),
 };
 
+// A proposal can settle outside the snapshot tail. Bound the ids we can
+// no longer see without evicting waiting rows still in the accepted tail.
+const MAX_RECENT_WAITING_IDS = 256;
+
 // One controller per live chat, above virtualized rows. A parent's requests bar
 // can attend a child too. Only a surface editing this very bot may start a pass.
 export class WaitingTriggers {
   readonly view = createStore<View>(() => idle);
   private readonly editors = new Map<string, string>();
-  private readonly seen = new Set<string>();
+  private readonly recent = new Set<string>();
+  private tail = new Set<string>();
   private acceptedOwner: string | null = null;
   private generation = 0;
   private scheduled = false;
@@ -87,20 +93,34 @@ export class WaitingTriggers {
 
   reset(): void {
     this.held = false;
-    this.acceptedOwner = null;
-    this.clear();
+    this.resetOwner(null);
   }
 
-  private clear(): void {
+  get ownerUserId(): string | null {
+    return this.acceptedOwner;
+  }
+
+  get hasObservedProposals(): boolean {
+    return this.recent.size > 0 || this.tail.size > 0;
+  }
+
+  // Revocation invalidates queued actions even during a hold. Keep the
+  // subscription identity so a later grant can apply without a new snapshot.
+  clear(): void {
     this.generation++;
     this.scheduled = false;
-    this.seen.clear();
     this.view.setState(idle, true);
   }
 
-  accept(owner: string | null, messages: readonly OpenMessage[]): void {
-    if (owner !== this.acceptedOwner) this.clear();
+  private resetOwner(owner: string | null): void {
     this.acceptedOwner = owner;
+    this.recent.clear();
+    this.tail.clear();
+    this.clear();
+  }
+
+  accept(owner: string | null, messages: readonly OpenMessage[]): void {
+    if (owner !== this.acceptedOwner) this.resetOwner(owner);
     this.refresh();
     this.observe(messages, true);
   }
@@ -133,9 +153,16 @@ export class WaitingTriggers {
   }
 
   completed(blockId: string): void {
-    if (!this.view.getState().active || this.seen.has(blockId)) return;
-    this.seen.add(blockId);
-    this.request();
+    // Activation checks every waiting proposal on this subscription. A
+    // replay of one already covered by that pass must not start another.
+    if (
+      this.acceptedOwner === null ||
+      this.recent.has(blockId) ||
+      this.tail.has(blockId)
+    )
+      return;
+    addWithFifoEviction(this.recent, blockId, MAX_RECENT_WAITING_IDS);
+    if (this.view.getState().active) this.request();
   }
 
   private request(): void {
@@ -217,8 +244,23 @@ export class WaitingTriggers {
   }
 
   observe(messages: readonly OpenMessage[], snapshot: boolean): void {
+    if (this.acceptedOwner === null) return;
+    if (
+      this.view.getState() === idle &&
+      !this.hasObservedProposals &&
+      (!snapshot || messages.length === 0)
+    )
+      return;
+    const nextTail = snapshot ? new Set<string>() : null;
+    this.reconcileRows(messages, nextTail);
+    if (nextTail) this.tail = nextTail;
+  }
+
+  private reconcileRows(
+    messages: readonly OpenMessage[],
+    nextTail: Set<string> | null,
+  ): void {
     const { statuses, dismissals } = this.view.getState();
-    if (this.view.getState() === idle) return;
     const nextStatuses = new Map(statuses);
     const nextDismissals = new Map(dismissals);
     for (const message of messages) {
@@ -229,10 +271,14 @@ export class WaitingTriggers {
         if (state === "waiting") {
           // A repair can add a waiting stamp without a completion. Merely
           // paging through older records must never trigger a protected read.
-          if (snapshot) this.completed(block.blockId);
+          if (nextTail) {
+            this.completed(block.blockId);
+            nextTail.add(block.blockId);
+          }
           continue;
         }
-        this.seen.delete(block.blockId);
+        this.recent.delete(block.blockId);
+        this.tail.delete(block.blockId);
         nextStatuses.delete(block.blockId);
         if (
           state === undefined ||

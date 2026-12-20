@@ -57,6 +57,7 @@ export interface WaitingSession {
   /** Every frame the store put on the wire, `attention` included. */
   readonly sent: SentFrame[];
   callbacks(): ChatStreamCallbacks;
+  nextRequest(): Promise<void>;
 }
 
 export interface Capabilities {
@@ -83,6 +84,7 @@ export function disposeNow(session: WaitingSession): void {
 /** A real chat store on a stream double that records what it is sent. */
 export function openWaitingSession(capabilities: Capabilities): WaitingSession {
   const sent: SentFrame[] = [];
+  let requested: (() => void) | undefined;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -99,6 +101,10 @@ export function openWaitingSession(capabilities: Capabilities): WaitingSession {
       return {
         sendAction: (frame) => {
           sent.push(frame);
+          if (frame.kind === "resolveWaitingTriggers") {
+            requested?.();
+            requested = undefined;
+          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
@@ -114,6 +120,10 @@ export function openWaitingSession(capabilities: Capabilities): WaitingSession {
   const session: WaitingSession = {
     handle,
     sent,
+    nextRequest: () =>
+      new Promise<void>((resolve) => {
+        requested = resolve;
+      }),
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;

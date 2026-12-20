@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ACCEPTED,
@@ -351,6 +352,211 @@ describe("a waiting card that arrives later", () => {
   });
 });
 
+// Deliver events in separate tasks so a replay cannot hide behind the
+// previous event's coalesced request.
+function nextTask(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      port2.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
+
+describe("waiting proposals on a replacement subscription", () => {
+  const request = "resolveWaitingTriggers";
+  const card = { ...ACCEPTED, messages: [rowWith("block-1", WAITING_STAMP)] };
+
+  async function replacement() {
+    const session = openWaitingSession(FULL_LINE);
+    register(session);
+    attend(session, SURFACE);
+    const first = session.nextRequest();
+    connect(session, card);
+    await first;
+    const previous = session.callbacks();
+    session.handle.store.getState().retry();
+    expect(session.callbacks()).not.toBe(previous);
+    blur(session, SURFACE);
+    await nextTask();
+    session.sent.length = 0;
+    connect(session, ACCEPTED);
+    await nextTask();
+    startTurn(session);
+    return session;
+  }
+
+  it.each(["completion", "attention"])(
+    "asks once for the proposal with %s first, ignoring its later snapshot",
+    async (first) => {
+      const session = await replacement();
+      const complete = () =>
+        completeProposal(session, "block-1", WAITING_STAMP);
+      const focus = () => attend(session, SURFACE);
+      const expected = ["attention:false", "attention:true"];
+      if (first === "attention") {
+        const opening = session.nextRequest();
+        focus();
+        await opening;
+        expected.push(request);
+        expect(wire(session)).toEqual(expected);
+      } else {
+        complete();
+      }
+      await nextTask();
+      if (first === "completion")
+        expect(wire(session)).toEqual(["attention:false"]);
+
+      const proposal = session.nextRequest();
+      if (first === "attention") complete();
+      else focus();
+      await proposal;
+      await nextTask();
+      snapshot(session, card);
+      await nextTask();
+      expect(wire(session)).toEqual([...expected, request]);
+    },
+  );
+
+  it("stays quiet in the background until a later editor opens the waiting card", async () => {
+    const session = await replacement();
+    completeProposal(session, "block-1", WAITING_STAMP);
+    await nextTask();
+    snapshot(session, card);
+    await nextTask();
+    expect(wire(session)).toEqual(["attention:false"]);
+    disposeNow(session);
+
+    const editor = openWaitingSession(FULL_LINE);
+    register(editor);
+    attend(editor, SURFACE);
+    const opening = editor.nextRequest();
+    connect(editor, card);
+    await opening;
+    await nextTask();
+    snapshot(editor, card);
+    await nextTask();
+    expect(wire(editor)).toEqual(["attention:true", request]);
+  });
+
+  it("covers an unattended snapshot on activation and forgets the id on replacement", async () => {
+    const session = openWaitingSession(FULL_LINE);
+    register(session);
+    connect(session, card);
+    await nextTask();
+    const opening = session.nextRequest();
+    attend(session, SURFACE);
+    await opening;
+    await nextTask();
+    snapshot(session, card);
+    await nextTask();
+    changeAccess(session, NOT_OWNER);
+    snapshot(session, { ...VIEWER, messages: [rowWith("block-1", null)] });
+    await nextTask();
+    expect(wire(session)).toEqual([
+      "attention:false",
+      "attention:true",
+      request,
+    ]);
+
+    const resumed = session.nextRequest();
+    changeAccess(session, ALLOWED);
+    await resumed;
+    await nextTask();
+    const next = session.nextRequest();
+    snapshot(session, card);
+    await next;
+    expect(resolveFrames(session)).toHaveLength(3);
+  });
+
+  it.each(["editor withdrawal", "access loss"])(
+    "checks once on reactivation after %s, then ignores the same row",
+    async (loss) => {
+      const session = openWaitingSession(FULL_LINE);
+      connect(session, card);
+      await nextTask();
+      const opening = session.nextRequest();
+      register(session);
+      attend(session, SURFACE);
+      await opening;
+      await nextTask();
+      snapshot(session, card);
+      await nextTask();
+      expect(resolveFrames(session)).toHaveLength(1);
+
+      if (loss === "editor withdrawal")
+        waitingTriggersOf(session).setEditor(SURFACE, null);
+      else changeAccess(session, NOT_OWNER);
+      await nextTask();
+      const resumed = session.nextRequest();
+      if (loss === "editor withdrawal") register(session);
+      else changeAccess(session, ALLOWED);
+      await resumed;
+      await nextTask();
+      snapshot(session, card);
+      await nextTask();
+      expect(resolveFrames(session)).toHaveLength(2);
+    },
+  );
+
+  it("keeps the accepted tail beyond 256 ids and evicts older off-tail ids without rotating on replay", async () => {
+    const session = openWaitingSession(FULL_LINE);
+    const messages = Array.from({ length: 257 }, (_, i) =>
+      rowWith(`w-${i}`, WAITING_STAMP),
+    );
+    const wide = { ...ACCEPTED, messages };
+    register(session);
+    connect(session, wide);
+    await nextTask();
+    const opening = session.nextRequest();
+    attend(session, SURFACE);
+    await opening;
+    await nextTask();
+    snapshot(session, wide);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(1);
+
+    snapshot(session, ACCEPTED);
+    await nextTask();
+    startTurn(session);
+    // w-1 is the oldest remaining id. Replaying it must not move it
+    // behind w-2 when the next distinct proposal arrives.
+    completeProposal(session, "w-1", WAITING_STAMP);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(1);
+    completeProposal(session, "w-257", WAITING_STAMP);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(2);
+    completeProposal(session, "w-2", WAITING_STAMP);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(2);
+    completeProposal(session, "w-1", WAITING_STAMP);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(3);
+  });
+
+  it("does not count a paged row as a waiting arrival", async () => {
+    const session = await replacement();
+    const waiting = waitingTriggersOf(session);
+    waiting.observe(card.messages, false);
+    await nextTask();
+    const opening = session.nextRequest();
+    attend(session, SURFACE);
+    await opening;
+    await nextTask();
+    waiting.observe(card.messages, false);
+    await nextTask();
+    expect(resolveFrames(session)).toHaveLength(1);
+    const proposal = session.nextRequest();
+    completeProposal(session, "block-1", WAITING_STAMP);
+    await proposal;
+    expect(resolveFrames(session)).toHaveLength(2);
+  });
+});
+
 describe("subscription continuity and access changes", () => {
   it("re-arms on continued open without a snapshot, never during the hold", async () => {
     const session = await armed(ACCEPTED);
@@ -530,6 +736,105 @@ describe("subscription continuity and access changes", () => {
     await settle();
     expect(resolveFrames(session)).toEqual([RESOLVE_FRAME]);
   });
+
+  const current = { ...ACCEPTED, indexRevision: 3 };
+  const older = { ...ACCEPTED, indexRevision: 2 };
+
+  it("keeps the active pass and ignores replacement and waiting rows in an older allowed window", async () => {
+    const session = await armed(current);
+    emitStatus(session, "block-1", "failed");
+
+    snapshot(session, {
+      ...older,
+      messages: [rowWith("block-1", null), rowWith("block-2", WAITING_STAMP)],
+    });
+    await settle();
+
+    expect(
+      waitingTriggersOf(session).view.getState().statuses.get("block-1"),
+    ).toBe("failed");
+    expect(resolveFrames(session)).toHaveLength(1);
+
+    blur(session, SURFACE);
+    attend(session, SURFACE);
+    await settle();
+    expect(resolveFrames(session)).toHaveLength(2);
+  });
+
+  it.each([
+    ["a refusal", { accessVerdict: NOT_OWNER }],
+    ["lost action rights", { access: VIEWER_ACCESS }],
+    ["a pending verdict", { accessVerdict: { kind: "pending" } }],
+    ["a non-bot role", { chatRole: { kind: "thread" } }],
+  ] as const)(
+    "cancels the queued request on %s in an older window",
+    async (_name, loss) => {
+      const session = openWaitingSession(FULL_LINE);
+      register(session);
+      attend(session, SURFACE);
+      connect(session, current);
+      const waiting = waitingTriggersOf(session);
+      emitStatus(session, "block-1", "failed");
+      expect(waiting.view.getState().statuses.get("block-1")).toBe("failed");
+      snapshot(session, { ...older, ...loss });
+      expect(
+        session.handle.store.getState().transcriptWindow.indexRevision,
+      ).toBe(3);
+      expect(waiting.view.getState().statuses.size).toBe(0);
+      snapshot(session, older);
+      waiting.dismiss("block-1");
+      await settle();
+      expect(resolveFrames(session)).toEqual([]);
+      expect(dismissFrames(session)).toEqual([]);
+
+      changeAccess(session, ALLOWED);
+      await settle();
+      expect(resolveFrames(session)).toEqual([RESOLVE_FRAME]);
+    },
+  );
+
+  it.each([
+    ["another host", { chatHostId: "host-other" }],
+    ["another chat user", { chatUserId: "someone-else" }],
+    ["another access owner", { ownerUserId: "someone-else" }],
+    ["another matching pair", { chatUserId: "other", ownerUserId: "other" }],
+  ] as const)("ignores an older refusal naming %s", async (_name, wrong) => {
+    const session = await armed(current);
+    snapshot(session, { ...VIEWER, indexRevision: 2, ...wrong });
+    blur(session, SURFACE);
+    attend(session, SURFACE);
+    await settle();
+    expect(resolveFrames(session)).toHaveLength(2);
+  });
+
+  it.each(["publication", "older snapshot", "accepted snapshot"])(
+    "drops the outstanding dismissal on loss by %s while held and waits for a new grant",
+    async (source) => {
+      const session = await armed(current);
+      const waiting = waitingTriggersOf(session);
+      waiting.dismiss("block-1");
+      const [dismissal] = dismissFrames(session);
+      expect(hostDispatchIsCurrent(dismissal)).toBe(true);
+      holdConnection(session);
+      if (source === "publication") changeAccess(session, NOT_OWNER);
+      else
+        snapshot(session, {
+          ...VIEWER,
+          indexRevision: source === "older snapshot" ? 2 : 4,
+        });
+      expect(waiting.view.getState().dismissals.size).toBe(0);
+
+      continueConnection(session);
+      snapshot(session, older);
+      await settle();
+      expect(resolveFrames(session)).toHaveLength(1);
+      changeAccess(session, ALLOWED);
+      await settle();
+      expect(resolveFrames(session)).toHaveLength(2);
+      expect(dismissFrames(session)).toHaveLength(1);
+      expect(hostDispatchIsCurrent(dismissal)).toBe(false);
+    },
+  );
 
   it("waits for the first snapshot if the stream was held before its first frame", async () => {
     const session = openWaitingSession(FULL_LINE);
