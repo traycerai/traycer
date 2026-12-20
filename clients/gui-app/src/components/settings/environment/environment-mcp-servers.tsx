@@ -2605,11 +2605,12 @@ function McpServerTools(props: {
   const source = useConfigurationSource();
   const item = props.server.item;
   const hostId = useAddressableHostId();
+  const listEnabled = item !== null && props.providerId !== "antigravity";
   const list = useProvidersMcpList({
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: item !== null && props.providerId !== "antigravity",
+    enabled: listEnabled,
     pollWhilePending: false,
   });
   if (item === null) return null;
@@ -2619,7 +2620,7 @@ function McpServerTools(props: {
   const label = providerDisplayName(props.providerId);
   return (
     <div className="flex flex-col gap-2">
-      {list.isPending ? <MutedAgentSpinner /> : null}
+      {listEnabled && list.isPending ? <MutedAgentSpinner /> : null}
       {/* The tools are the host's read, not the page's: say where it is. */}
       {list.isError && !list.isFetching ? (
         <TeamReadFailed

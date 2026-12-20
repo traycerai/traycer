@@ -15,7 +15,10 @@ import {
   unlinkConfigurationGithubPerson,
   type GithubPress,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  EnvironmentCloudError,
+  EnvironmentTransportError,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
   GITHUB_ACCOUNT_COPY,
@@ -355,7 +358,8 @@ export function useGithubConnect(
           environmentId,
           action.account,
         );
-      if (!attempt.current()) return;
+      // The write outlives the view. Only its original sign-in owns the refresh.
+      if (!cloud.onOriginSignIn()) return;
       await refresh(read, action.kind === "unlink" ? "viewer" : "environment");
       finish(attempt, null);
     } catch (error) {
@@ -436,11 +440,11 @@ export function useGithubConnect(
       const startOnce = () =>
         startConfigurationGithubConnect(cloud, environmentId, press, row);
       try {
-        // Replay only the same unacknowledged press. The server returns its
-        // unconsumed URL without dispatching another authorization.
+        // Replay the same press only if the transport lost the answer.
+        // An HTTP 5xx goes straight to status because the press may have committed.
         const answer = await startOnce().catch((error) => {
           if (
-            !uncertainStart(error) ||
+            !(error instanceof EnvironmentTransportError) ||
             !attempt.current() ||
             attempt.cancelled ||
             Date.now() >= attempt.expires

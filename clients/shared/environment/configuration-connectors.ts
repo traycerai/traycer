@@ -153,7 +153,7 @@ export async function startConfigurationConnectorInstall(
     `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
     body.data,
   );
-  checkStartAnswer(cloud, answer);
+  checkStartAnswer(cloud, answer, provider);
   if (provider === "slack") {
     return parseSettings(
       answer,
@@ -182,6 +182,7 @@ function requireOriginSignIn(cloud: EnvironmentCloud): void {
 function checkStartAnswer(
   cloud: EnvironmentCloud,
   answer: EnvironmentAnswer,
+  provider: DirectStartProvider | "github",
 ): void {
   requireOriginSignIn(cloud);
   if (!isSuccess(answer)) {
@@ -195,6 +196,7 @@ function checkStartAnswer(
         SETTINGS_REFUSED_MESSAGE,
       );
     const refusal = settingsRefusal(answer);
+    if (provider === "github" && answer.status >= 500) throw refusal;
     if (code === "connector_app_update_required" && answer.status !== 409)
       throw refusal;
     if (code !== null)
@@ -234,7 +236,7 @@ export async function startConfigurationGithubConnect(
     body.data,
     [GITHUB_CONNECT_CAPABILITY],
   );
-  checkStartAnswer(cloud, answer);
+  checkStartAnswer(cloud, answer, "github");
   const result = parseSettings(answer, githubAppStartResponseReaderSchema);
   if (
     result.pressId !== press.pressId ||

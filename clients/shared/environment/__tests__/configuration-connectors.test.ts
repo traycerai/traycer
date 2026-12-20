@@ -630,6 +630,35 @@ describe("GitHub account actions", () => {
     },
   );
 
+  it.each([
+    { purpose: "install", route: "start" },
+    { purpose: "person-link", route: "person-link/start" },
+  ] as const)(
+    "rejects a 503 internal_error on the GitHub $purpose start as unavailable, not as a start refusal",
+    async ({ purpose, route }) => {
+      const { cloud, requests } = cloudAnswering(503, {
+        code: "internal_error",
+      });
+      const failure = await startConfigurationGithubConnect(
+        cloud,
+        ENVIRONMENT_ID,
+        { pressId: GITHUB_PRESS_ID, purpose },
+        githubConnector,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).not.toBeInstanceOf(ConnectorStartRefusal);
+      expect(failure).toMatchObject({ kind: "unavailable" });
+      expect(requests).toHaveLength(1);
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/${route}`,
+      );
+    },
+  );
+
   it("reads status and cancellation by exact press id and purpose", async () => {
     const personLinkPressId = "ad7c18b0-4db3-41a3-aebd-88ac3b7a9168";
     const requests: EnvironmentTransportRequest[] = [];
@@ -1167,6 +1196,29 @@ describe("direct connector starts", () => {
       expect(requests[0]?.body).toEqual({
         actionSnapshot: serviceSnapshot,
       });
+    },
+  );
+
+  it.each(directStartCases)(
+    "still carries a 503 internal_error code on the $provider start",
+    async ({ provider }) => {
+      const { cloud, requests } = cloudAnswering(503, {
+        code: "internal_error",
+      });
+
+      const failure = await startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        serviceSnapshot,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(ConnectorStartRefusal);
+      expect(failure).toMatchObject({ code: "internal_error" });
+      expect(requests).toHaveLength(1);
     },
   );
 

@@ -1,4 +1,7 @@
-import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  environmentConfigurationItemPutRequestSchema,
+  type EnvironmentMcpServerDeclaration,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   openConnectorAuthorization,
   ALL_METHODS,
@@ -15,12 +18,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
+import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { describe, expect, it, vi } from "vitest";
 import {
   type EnvironmentTransportAnswer,
   type EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import {
   providerDisplayName,
@@ -105,6 +110,8 @@ interface World {
   servers: unknown[];
   /** The environment's hosts. */
   hosts: (typeof reachableHost)[];
+  /** The MCP-capable providers the viewing host lists. */
+  providers: readonly ProviderId[];
   /** A configuration item write answers once this settles. */
   holdPut: Promise<void>;
   /** Answers the nth start of a press; the replay of an unanswered start is its second. */
@@ -140,6 +147,7 @@ function newWorld(accounts: GithubConnectorAccount[]): World {
     selectionVersion: GITHUB_SELECTION_VERSION,
     servers: [],
     hosts: [reachableHost],
+    providers: ["codex"],
     holdPut: Promise.resolve(),
     start: (press) => startedWith(press),
     press: (press) => pressing(press, "pending"),
@@ -215,7 +223,7 @@ function mountGithub(
     ...handlers({
       servers: () => [...declared],
       hostServers,
-      providers: ["codex"],
+      providers: world.providers,
     }),
     "environment.host.list": () => ({ hosts: [...world.hosts] }),
     "environment.configuration.items.put": async () => {
@@ -271,6 +279,22 @@ function EnvironmentBPerson() {
       {personLinked ? "linked" : "unlinked"} {selectionVersion}
     </p>
   );
+}
+
+/** Answers env-b's connector-services read from `world` and counts its reads. */
+function answerEnvironmentB(
+  harness: TeamPageHarness,
+  world: World,
+): { readonly reads: () => number } {
+  let reads = 0;
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-b/connector-services",
+    () => {
+      reads += 1;
+      return githubServicesAnswer([], world);
+    },
+  );
+  return { reads: () => reads };
 }
 
 async function githubItem(): Promise<HTMLElement> {
@@ -1168,12 +1192,11 @@ describe("a managed account's tools", () => {
     });
     const world = newWorld([account]);
     world.servers = [managed];
-    const harness = mountGithub(
-      world,
-      "editor",
-      [declared],
-      [hostMcpServer(key, ["search"])],
-    );
+    // The saved item shows on the next read, as authn's list would.
+    const listed = [declared];
+    const harness = mountGithub(world, "editor", listed, [
+      hostMcpServer(key, ["search"]),
+    ]);
     renderPage(harness);
     const github = await githubItem();
 
@@ -1204,6 +1227,19 @@ describe("a managed account's tools", () => {
     expect(provider).toHaveProperty("disabled", true);
     expect(tool.parentElement?.querySelector(SPINNER)).not.toBeNull();
     expect(provider.parentElement?.querySelector(SPINNER)).toBeNull();
+    const saved = environmentConfigurationItemPutRequestSchema.parse(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    );
+    const value = authnMcpServerItemValueSchema.parse(saved.value);
+    listed[0] = {
+      ...declared,
+      item: {
+        key: saved.key,
+        revision: 5,
+        toolToggles: value.toolToggles,
+        offFor: value.offFor ?? [],
+      },
+    };
     held.resolve();
     await waitFor(() => expect(provider).toHaveProperty("disabled", false));
     expect(
@@ -1257,7 +1293,47 @@ describe("a managed account's tools", () => {
       expect(writes[1]).toHaveProperty("value.offFor", [
         providerIdToGuiHarnessId("codex"),
       ]);
+      expect(writes[1]).toHaveProperty("value.toolToggles", {
+        [providerIdToGuiHarnessId("codex")]: { search: false },
+      });
     });
+  });
+
+  it("shows no tools spinner for Antigravity, whose list read is off, when a server with an item is open", async () => {
+    const account = githubAccount(1, {});
+    const managed = managedGithubServer(account);
+    const key = managed.managedGithub.nativeKey;
+    const world = newWorld([account]);
+    world.servers = [managed];
+    world.providers = ["antigravity"];
+    const harness = mountGithub(
+      world,
+      "editor",
+      [
+        declaredServer({
+          serverId: managed.id,
+          name: key,
+          url: "https://api.githubcopilot.com/mcp/",
+        }),
+      ],
+      [],
+    );
+    renderPage(harness);
+    const github = await githubItem();
+
+    await userEvent.click(
+      await within(github).findByRole("button", { name: "Tools for octo-1" }),
+    );
+
+    await within(github).findByRole("switch", {
+      name: `GitHub tools for octo-1 in ${providerDisplayName("antigravity")}`,
+    });
+    expect(github.querySelector(SPINNER)).toBeNull();
+    for (const request of harness.paramsOf("providers.list")) {
+      expect(request).not.toMatchObject({
+        native: { kind: "mcp", providerId: "antigravity" },
+      });
+    }
   });
 
   it("toasts the connect-GitHub refusal, not the generic save failure, when the provider switch is refused with 409 github_connect_required", async () => {
@@ -1649,8 +1725,10 @@ describe("one press of GitHub Connect", () => {
 
   it("replays an unanswered start once with the same press and selection to recover the URL", async () => {
     const world = newWorld([githubAccount(1, {})]);
-    world.start = (press, attempt) =>
-      attempt === 1 ? json(503, {}) : startedWith(press);
+    world.start = (press, attempt) => {
+      if (attempt === 1) throw new Error("The transport did not answer.");
+      return startedWith(press);
+    };
     const harness = mountGithub(world, "editor", [], []);
     renderPage(harness);
     const github = await githubItem();
@@ -1672,9 +1750,38 @@ describe("one press of GitHub Connect", () => {
     );
   });
 
+  it.each([
+    { answer: "coded internal_error", body: { code: "internal_error" } },
+    { answer: "bare", body: {} },
+  ])(
+    "reads the press status and sends no second start when the start answers a $answer HTTP 503",
+    async ({ body }) => {
+      const world = newWorld([githubAccount(1, {})]);
+      world.start = () => json(503, body);
+      const harness = mountGithub(world, "editor", [], []);
+      renderPage(harness);
+      const github = await githubItem();
+
+      fireEvent.click(topConnect(github));
+
+      await waitFor(() =>
+        expect(postsEnding(harness, "/status")).toHaveLength(1),
+      );
+      const [start] = posts(harness, GITHUB_PATHS.start);
+      expect(new URL(postsEnding(harness, "/status")[0].url).pathname).toBe(
+        GITHUB_PATHS.status(pressIdOf(start)),
+      );
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1);
+      expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    },
+  );
+
   it("ends with the failure line when the replayed start is not answered either, without a third start", async () => {
     const world = newWorld([githubAccount(1, {})]);
-    world.start = () => json(503, {});
+    world.start = () => {
+      throw new Error("The transport did not answer.");
+    };
     const harness = mountGithub(world, "editor", [], []);
     renderPage(harness);
     const github = await githubItem();
@@ -2278,16 +2385,9 @@ describe("the person link and per-account actions", () => {
     "refetches a mounted read of another environment of the same viewer when $action succeeds, and leaves another viewer's cache fresh",
     async ({ before, after, prepare, press, settled }) => {
       const world = newWorld([githubAccount(1, {})]);
-      let readsOfB = 0;
       const harness = mountGithub(world, "editor", [], []);
       prepare(world, harness);
-      harness.cloudResponses.set(
-        "GET /api/v3/environments/env-b/connector-services",
-        () => {
-          readsOfB += 1;
-          return githubServicesAnswer([], world);
-        },
-      );
+      const environmentB = answerEnvironmentB(harness, world);
       render(
         <>
           <EnvironmentMcpServersPage />
@@ -2298,7 +2398,7 @@ describe("the person link and per-account actions", () => {
       const github = await githubItem();
       const person = await screen.findByTestId("env-b-person");
       expect(person.textContent).toBe(before);
-      expect(readsOfB).toBe(1);
+      expect(environmentB.reads()).toBe(1);
       const otherViewerInB = [
         ...connectorServicesScopeKey("env-b", "another-viewer"),
         1,
@@ -2317,7 +2417,7 @@ describe("the person link and per-account actions", () => {
 
       await settled(github);
       await waitFor(() => expect(person.textContent).toBe(after));
-      expect(readsOfB).toBe(2);
+      expect(environmentB.reads()).toBe(2);
       expect(screen.getByTestId("env-b-person")).toBe(person);
       expect(harness.queryClient.getQueryData(otherViewerInB)).toBe(
         "another viewer's read",
@@ -2327,6 +2427,84 @@ describe("the person link and per-account actions", () => {
       ).toBe(false);
     },
   );
+
+  describe("an Unlink that answers after the person left", () => {
+    const UNLINKED = `unlinked ${GITHUB_SELECTION_VERSION}`;
+
+    /** The page beside the env-b probe, with Unlink held; the page can be dropped. */
+    async function holdUnlink() {
+      const world = newWorld([githubAccount(1, {})]);
+      world.personLinked = true;
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      const harness = mountGithub(world, "editor", [], []);
+      const environmentB = answerEnvironmentB(harness, world);
+      harness.cloudResponses.set(
+        `POST ${GITHUB_PATHS.unlink}`,
+        () => held.promise,
+      );
+      const signIn = controlTeamSignIn(harness);
+      const tree = (page: boolean) => (
+        <>
+          {page ? <EnvironmentMcpServersPage /> : null}
+          <EnvironmentBPerson />
+        </>
+      );
+      const view = render(tree(true), { wrapper: harness.Wrapper });
+      const github = await githubItem();
+      const person = await screen.findByTestId("env-b-person");
+      expect(person.textContent).toBe(`linked ${GITHUB_SELECTION_VERSION}`);
+      fireEvent.click(within(github).getByRole("button", { name: "Unlink" }));
+      fireEvent.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: "Unlink",
+        }),
+      );
+      await waitFor(() =>
+        expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
+      );
+      return {
+        harness,
+        environmentB,
+        person,
+        signIn,
+        dropPage: () => view.rerender(tree(false)),
+        answer: () => {
+          world.personLinked = false;
+          held.resolve(json(200, { status: "unlinked" }));
+        },
+      };
+    }
+
+    it("still refetches another environment's mounted read when the page unmounted mid-Unlink", async () => {
+      const { environmentB, person, dropPage, answer } = await holdUnlink();
+      dropPage();
+
+      answer();
+
+      await waitFor(() => expect(person.textContent).toBe(UNLINKED));
+      expect(environmentB.reads()).toBe(2);
+      expect(screen.getByTestId("env-b-person")).toBe(person);
+    });
+
+    it("leaves every environment's read alone when the sign-in changed mid-Unlink", async () => {
+      const { harness, environmentB, signIn, answer } = await holdUnlink();
+      signIn.switchTo("another-user");
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      const reads = environmentB.reads();
+
+      answer();
+
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      expect(environmentB.reads()).toBe(reads);
+      expect(
+        harness.queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ["environment", "connector-services"] })
+          .filter((query) => query.state.isInvalidated),
+      ).toEqual([]);
+    });
+  });
 
   it("says it couldn't unlink and keeps the link when the unlink fails", async () => {
     const world = newWorld([githubAccount(1, {})]);
