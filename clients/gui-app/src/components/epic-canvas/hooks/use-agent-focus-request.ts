@@ -269,10 +269,9 @@ export interface RouteFocusRequest {
   readonly agentAnswer: AgentFocusOpen | null;
   /** The id the request opens: the bare id, or the answered agent's chat id. */
   readonly requestedArtifactId: string | undefined;
-  /**
-   * Names the request from the moment it is seen until it is answered, so its
-   * wait and its retirement are measured from the click, not from the answer.
-   */
+  /** Names the focus request carried by the URL throughout the visit. */
+  readonly routeRequestId: string | undefined;
+  /** Names the request while it can still affect landing. */
   readonly requestKeyId: string | undefined;
   /**
    * The active tab is the requested one. For a public id that is an ADDRESS:
@@ -310,27 +309,28 @@ export function useRouteFocusRequest(input: {
    */
   readonly boundHostId: string | null;
 }): RouteFocusRequest {
+  const publicId =
+    input.focusArtifactId === undefined ? input.focusAgentPublicId : undefined;
   const agentFocus = useAgentFocusRequest({
     epicId: input.epicId,
     tabId: input.tabId,
-    publicId:
-      input.focusArtifactId === undefined
-        ? input.focusAgentPublicId
-        : undefined,
+    publicId,
     focusedAt: input.focusedAt,
   });
-  return describeRouteFocusRequest(input, agentFocus);
+  const routeRequestId =
+    publicId === undefined ? input.focusArtifactId : `agent:${publicId}`;
+  return describeRouteFocusRequest(input, agentFocus, routeRequestId);
 }
 
 function describeRouteFocusRequest(
   input: {
     readonly focusArtifactId: string | undefined;
-    readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
     readonly activeArtifactRef: EpicCanvasTileRef | null;
     readonly boundHostId: string | null;
   },
   agentFocus: AgentFocusRequest,
+  routeRequestId: string | undefined,
 ): RouteFocusRequest {
   const agentAnswer = agentFocus.kind === "open" ? agentFocus : null;
   const agentTarget = agentAnswer?.target ?? null;
@@ -344,9 +344,8 @@ function describeRouteFocusRequest(
     agentTarget,
     agentAnswer,
     requestedArtifactId,
-    requestKeyId:
-      input.focusArtifactId ??
-      (agentRequestLive ? `agent:${input.focusAgentPublicId}` : undefined),
+    routeRequestId,
+    requestKeyId: agentRequestLive ? routeRequestId : input.focusArtifactId,
     activeSatisfiesRequest:
       requestedArtifactId !== undefined &&
       input.activeArtifactId === requestedArtifactId &&

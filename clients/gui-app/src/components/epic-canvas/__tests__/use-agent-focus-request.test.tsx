@@ -1297,6 +1297,7 @@ describe("a route that names a bare id", () => {
       agentTarget: null,
       agentAnswer: null,
       requestedArtifactId: "bare-chat-1",
+      routeRequestId: "bare-chat-1",
       requestKeyId: "bare-chat-1",
       activeSatisfiesRequest: false,
       asking: false,

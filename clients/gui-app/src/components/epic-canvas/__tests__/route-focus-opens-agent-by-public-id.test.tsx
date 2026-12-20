@@ -66,6 +66,7 @@ import {
   markReturnedToNestedFocusRequest,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
+import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   makeSelectActiveEpicArtifactId,
@@ -354,11 +355,14 @@ async function answerHandled(): Promise<void> {
   });
 }
 
+/** The request as the route's answer signal last saw it. */
+const seenRequest: { latest: RouteFocusRequest | null } = { latest: null };
+
 function RouteAnswerSignal(props: {
   readonly intent: EpicRouteFocusIntent;
 }): null {
   const { intent } = props;
-  const { asking } = useRouteFocusRequest({
+  const request = useRouteFocusRequest({
     epicId: intent.epicId,
     tabId: intent.tabId,
     focusArtifactId: intent.focusArtifactId,
@@ -368,6 +372,10 @@ function RouteAnswerSignal(props: {
     activeArtifactRef: null,
     boundHostId: null,
   });
+  const { asking } = request;
+  useEffect(() => {
+    seenRequest.latest = request;
+  }, [request]);
   useEffect(() => {
     if (!asking) routeAnswered.resolve();
   }, [asking]);
@@ -641,6 +649,7 @@ function mountSwappable(
 
 beforeEach(() => {
   routeAnswered = Promise.withResolvers<void>();
+  seenRequest.latest = null;
   mountedBodies.clear();
   tileLeaves.armed = null;
   beforePublication.armed = null;
@@ -1818,6 +1827,91 @@ describe("an answered agent whose chat the task stops listing, while it lists on
     expect(install).toHaveBeenCalledTimes(1);
     expect(openTiles()).toEqual([]);
     expect(expectationOfTheChat()).toBeNull();
+  });
+
+  it("places nothing for a request the person retired, though a plain refusal of its answer clears and the cached answer opens again, on the same URL and timestamp", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    const viewer = useAuthStore.getState().contextMetadata?.userId ?? "";
+    const otherOwnersRecord: ChatRecordRefRow = {
+      chatId: CHAT_ID,
+      ownerUserId: "owner-key-other",
+      originHostId: HOST_ID,
+      title: "Fix the build",
+      publicId: PUBLIC_ID,
+      pendingMove: false,
+    };
+    recordsStore.set([
+      {
+        id: BYSTANDER_ID,
+        parentId: null,
+        name: "Bystander",
+        type: "spec",
+        hostId: HOST_ID,
+      },
+    ]);
+    useEpicCanvasStore.getState().openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: BYSTANDER_ID,
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: HOST_ID,
+      }),
+    );
+    const release = holdAnswer(agentAnswer(EPIC_ID));
+    const navigate = mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+    await waitFor(() => {
+      expect(hostMocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    // The person closes the only other tile; the URL does not change.
+    act(() => {
+      closeTileIn(TAB_ID, "inst-bystander");
+      recordsStore.set([]);
+      markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+    });
+    release();
+    await waitFor(() => {
+      expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
+    });
+    await answerHandled();
+    expect(openTiles()).toEqual([]);
+
+    // A plain address collision: another owner's record under the chat's id.
+    act(() => {
+      session?.store
+        .getState()
+        .applyChatRecordRefs([otherOwnersRecord], null, true, viewer);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_NOT_IDENTIFIED_NOTICE,
+        expect.anything(),
+      );
+    });
+    expect(seenRequest.latest?.agentTarget).toBeNull();
+    expect(openTiles()).toEqual([]);
+
+    // Only that record goes: the cached answer is eligible to open again.
+    act(() => {
+      session?.store.getState().applyChatRecordRefs([], null, true, viewer);
+    });
+    await waitFor(() => {
+      expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
+    });
+    expect(openTiles()).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+    expect(hostMocks.request).toHaveBeenCalledTimes(1);
+
+    // Control: a genuine later request for the same agent is served.
+    navigate({ ...INTENT, focusedAt: 2 });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
   });
 });
 
