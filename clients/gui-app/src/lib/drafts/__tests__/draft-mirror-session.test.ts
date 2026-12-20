@@ -249,8 +249,8 @@ function createRpc(handlers: {
 function queueThroughApply(
   applyUpsert: DraftMirrorSink["applyUpsert"],
 ): DraftListing["queueUpsert"] {
-  return async (document, stillCurrent) => {
-    const installed = applyUpsert(document, stillCurrent);
+  return async (document, stillCurrent, sessionOwner) => {
+    const installed = applyUpsert(document, stillCurrent, sessionOwner);
     await installed.then(undefined, () => undefined);
     return { installed };
   };
@@ -2034,53 +2034,74 @@ describe("DraftMirrorSession", () => {
     session.close();
   });
 
-  it("drops a collected write when submission fences it during preparation", async () => {
-    let finishPrepare: () => void = () => {
-      throw new Error("prepare did not start");
-    };
-    let prepareStarted = false;
-    const pendingDeletes = new Set<string>();
-    const write = landingWrite("collected-before-submit", 0);
-    let upsertCount = 0;
-    const sink = createSink({
-      dirty: new Set([write.draftId]),
-      writes: [{ write, generation: 1 }],
-      pendingDeletes,
-      prepareWrite: async (_hostId, prepared) => {
-        prepareStarted = true;
-        await new Promise<void>((resolve) => {
-          finishPrepare = resolve;
-        });
-        return prepared;
-      },
-    });
-    const session = new DraftMirrorSession({
-      hostId: HOST_ID,
-      rpc: createRpc({
-        list: () => Promise.resolve(listResponse([], 1, [])),
-        upsert: () => {
-          upsertCount += 1;
-          return Promise.resolve({
-            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
-          });
+  it.each(["submission", "sibling Clear", "interrupted Clear"])(
+    "drops a collected write on %s during preparation",
+    async (mode) => {
+      const finishPrepare = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const { phoneDraftLifetimeKey } =
+        await import("@/lib/persist/phone-draft-journal");
+      const previous = window.localStorage.getItem(phoneDraftLifetimeKey);
+      onTestFinished(() => {
+        if (previous === null)
+          window.localStorage.removeItem(phoneDraftLifetimeKey);
+        else window.localStorage.setItem(phoneDraftLifetimeKey, previous);
+      });
+      const pendingDeletes = new Set<string>();
+      const write = landingWrite("collected-before-submit", 0);
+      let upsertCount = 0;
+      const sink = createSink({
+        dirty: new Set([write.draftId]),
+        writes: [{ write, generation: 1 }],
+        pendingDeletes,
+        prepareWrite: async (_hostId, prepared) => {
+          started.resolve();
+          await finishPrepare.promise;
+          return prepared;
         },
-        delete: () => Promise.resolve({ deleted: true }),
-      }),
-      streamClient: createStreamHarness().client,
-      sink,
-      timing: { debounceMs: 0, maxWaitMs: 0 },
-      now: () => 0,
-    });
-    session.start();
-    await vi.waitFor(() => expect(prepareStarted).toBe(true));
-    pendingDeletes.add(write.draftId);
-    finishPrepare();
-    await vi.waitFor(() => expect(sink.synced).toEqual([]));
-    expect(upsertCount).toBe(0);
-    session.close();
-  });
+      });
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => Promise.resolve(listResponse([], 1, [])),
+          upsert: () => {
+            upsertCount += 1;
+            return Promise.resolve({
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            });
+          },
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: createStreamHarness().client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      const flush = session.flush([write.draftId]);
+      await started.promise;
+      if (mode === "submission") pendingDeletes.add(write.draftId);
+      else
+        window.localStorage.setItem(
+          phoneDraftLifetimeKey,
+          mode === "sibling Clear" ? "next" : "clearing:next",
+        );
+      finishPrepare.resolve();
+      await flush;
+      expect(sink.synced).toEqual([]);
+      expect(upsertCount).toBe(0);
+      session.close();
+    },
+  );
 
   it("upserts a landing draft created after bootstrap by adopting on the sync path", async () => {
+    const { status, contextMetadata } = useAuthStore.getState();
+    onTestFinished(() => {
+      useAuthStore.setState({ status, contextMetadata });
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "landing-owner", username: "owner" },
+    });
     resetDraftMirrorCoordinatorForTests();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     bindLandingAdoptionHost(HOST_ID);
@@ -2320,6 +2341,209 @@ describe("DraftMirrorSession", () => {
 
     expect(sink.synced).toEqual([]);
     session.close();
+  });
+
+  it.each(["wait", "collection", "preparation"])(
+    "recollects after phone recovery during %s and acknowledges the recovered generation",
+    async (phase) => {
+      const { PhoneDraftCommits } =
+        await import("@/lib/persist/phone-draft-commits");
+      const { installFakeWebLocks } =
+        await import("@/lib/persist/test-support/fake-web-locks");
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const release = locks.holdGrants();
+      const id = "recover-before-send";
+      const first = landingWrite(id, 1);
+      const latest = landingWrite(id, 2);
+      const writes = [{ write: first, generation: 1 }];
+      const sent: DraftWrite[] = [];
+      const acknowledged: number[] = [];
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const sink = createSink({
+        collectDirtyWrites: async () => {
+          const snapshot = [...writes];
+          if (phase === "collection" && snapshot[0].write === first) {
+            paused.resolve();
+            await resume.promise;
+          }
+          return snapshot;
+        },
+        prepareWrite: async (_host, write) => {
+          if (phase === "preparation" && write === first) {
+            paused.resolve();
+            await resume.promise;
+          }
+          return write;
+        },
+        dirty: new Set(),
+        writes,
+        rememberSynced: (_id, _revision, generation) => {
+          acknowledged.push(generation);
+        },
+      });
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => Promise.resolve(listResponse([], 1, [])),
+          upsert: (write) => {
+            sent.push(write);
+            return Promise.resolve({
+              draft: landingDocument({ draftId: id, revision: 3 }),
+            });
+          },
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: createStreamHarness().client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      const queue = new PhoneDraftCommits(
+        () => true,
+        () => {
+          writes.splice(0, 1, { write: latest, generation: 2 });
+        },
+      );
+
+      const wait = queue.wait.bind(queue);
+      vi.spyOn(queue, "wait").mockImplementation(() => {
+        paused.resolve();
+        return wait();
+      });
+      if (phase !== "preparation")
+        queue.enqueue(() => undefined, new Set([id]));
+      const flush = session.flush([id]);
+      await paused.promise;
+      if (phase === "preparation")
+        queue.enqueue(() => undefined, new Set([id]));
+      expect(sent).toEqual([]);
+      const settled = navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      release();
+      await settled;
+      resume.resolve();
+      await flush;
+      expect(sent).toEqual([latest]);
+      expect(acknowledged).toEqual([2]);
+      session.close();
+    },
+  );
+
+  it.each(["caret-only commit", "replacement content"])(
+    "checks a same-generation %s during the RPC before acknowledgement",
+    async (mode) => {
+      const { PhoneDraftCommits } =
+        await import("@/lib/persist/phone-draft-commits");
+      const { installFakeWebLocks } =
+        await import("@/lib/persist/test-support/fake-web-locks");
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const id = "caret-in-flight";
+      const sent = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<{
+        readonly draft: DraftDocument;
+      }>();
+      const write = landingWrite(id, 1);
+      const writes = [{ write, generation: 1 }];
+      const sink = createSink({ dirty: new Set([id]), writes });
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => Promise.resolve(listResponse([], 1, [])),
+          upsert: () => {
+            sent.resolve();
+            return response.promise;
+          },
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: createStreamHarness().client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      onTestFinished(() => {
+        session.close();
+      });
+      const flush = session.flush([id]);
+      await sent.promise;
+      const queue = new PhoneDraftCommits(
+        () => true,
+        () => {
+          writes[0] = {
+            generation: 1,
+            write: {
+              ...write,
+              lastTouchedAt: 2,
+              portable: {
+                ...write.portable,
+                content:
+                  mode === "replacement content"
+                    ? {
+                        type: "doc",
+                        content: [
+                          {
+                            type: "paragraph",
+                            content: [{ type: "text", text: "new document" }],
+                          },
+                        ],
+                      }
+                    : write.portable.content,
+                selection: { from: 1, to: 1 },
+              },
+            },
+          };
+        },
+      );
+      queue.enqueue(() => undefined, new Set([id]));
+      await navigator.locks.request(
+        "traycer-account-retirement",
+        () => undefined,
+      );
+      response.resolve({
+        draft: landingDocument({ draftId: id, revision: 3 }),
+      });
+      await flush;
+      expect(sink.synced).toEqual(
+        mode === "replacement content"
+          ? []
+          : [{ draftId: id, hostRevision: 3 }],
+      );
+    },
+  );
+  it("ignores a successful upsert that answers after close", async () => {
+    const draftId = "row-after-close";
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<{ readonly draft: DraftDocument }>();
+    const sink = createSink({
+      dirty: new Set(),
+      writes: [{ write: landingWrite(draftId, 4), generation: 1 }],
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 0, EMPTY_LIST_TOMBSTONES)),
+        delete: () => Promise.resolve({ deleted: true }),
+        upsert: () => {
+          started.resolve();
+          return response.promise;
+        },
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+    session.start();
+    const flushed = session.flush([draftId]);
+    await started.promise;
+    session.close();
+    response.resolve({ draft: landingDocument({ draftId, revision: 7 }) });
+    await flushed;
+    expect(sink.synced).toEqual([]);
   });
 
   it("advances the committed upsert frontier before acknowledging deletion", async () => {

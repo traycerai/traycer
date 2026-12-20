@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { composerDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -71,7 +72,9 @@ async function syncedChat(sendFirst: boolean) {
 
 /** The test chat's row in main's saved composer record. */
 async function savedRow(main: Parameters<typeof savedComposerState>[0]) {
-  const raw = (await savedComposerState(main)).drafts[chatDraftKey(address)];
+  const raw = (await savedComposerState(main)).drafts[
+    stampDraftKey(target.accountId, chatDraftKey(address))
+  ];
   return raw === undefined
     ? null
     : (JSON.parse(raw) as { draftId: string | null; content: unknown });
