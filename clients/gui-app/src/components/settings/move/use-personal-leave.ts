@@ -24,6 +24,7 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const PREVIEW = {
   method: "environment.move.stopPreview",
@@ -117,6 +118,7 @@ export function usePersonalLeaveProviders(
 }
 
 interface HeldSignIn {
+  readonly userId: string | null;
   readonly providerId: EnvironmentMovePersonalProfile["providerId"];
   readonly holderId: string;
 }
@@ -127,6 +129,7 @@ export function usePersonalLeaveAccounts(
   const [states, setStates] = useState<PersonalLeaveAccountStates>(
     () => new Map(),
   );
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const cancel = useProvidersCancelLoginForClient(client);
   // This sheet's own claims on its staged admissions, by folder. Another
   // window can hold the same admission, so a claim is released by its holder
@@ -135,6 +138,10 @@ export function usePersonalLeaveAccounts(
   const cancelHeld = cancel.mutateAsync;
   const release = useCallback(
     (signIn: HeldSignIn): void => {
+      // Cleanup can run after the client has switched to another account.
+      const currentUser =
+        useAuthStore.getState().contextMetadata?.userId ?? null;
+      if (currentUser !== signIn.userId) return;
       void cancelHeld({
         providerId: signIn.providerId,
         profileId: null,
@@ -157,6 +164,7 @@ export function usePersonalLeaveAccounts(
     const address = personalLeaveAddress(row);
     if (state?.kind === "signed-in" && state.holderId !== null)
       held.current.set(address, {
+        userId,
         providerId: row.providerId,
         holderId: state.holderId,
       });
@@ -170,6 +178,31 @@ export function usePersonalLeaveAccounts(
   return {
     states,
     change,
+    /**
+     * Once Confirm is pressed the request owns the submitted claims.
+     * Dismissing the review can release only its remaining claims. A
+     * refusal returns the submitted ones to a live review, or releases
+     * them if the review has gone. A lost reply leaves them with the host.
+     */
+    takeSubmitted: (choices: readonly EnvironmentMoveProfileSignInChoice[]) => {
+      const submitted = new Map<string, HeldSignIn>();
+      for (const choice of choices) {
+        if (choice.signIn.kind !== "signed-in") continue;
+        const address = personalLeaveAddress(choice);
+        const claim = held.current.get(address);
+        if (claim === undefined) continue;
+        held.current.delete(address);
+        submitted.set(address, claim);
+      }
+      return (restore: boolean): void => {
+        for (const [address, claim] of submitted) {
+          if (restore && !held.current.has(address))
+            held.current.set(address, claim);
+          else release(claim);
+        }
+        submitted.clear();
+      };
+    },
     /**
      * Puts each row whose staged sign-in the host reported stale back on Sign
      * in / Skip and releases this sheet's claim on it. A stale handle can

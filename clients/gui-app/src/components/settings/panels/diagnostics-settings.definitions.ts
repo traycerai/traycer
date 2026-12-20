@@ -1,11 +1,15 @@
-import { alwaysAvailable } from "@/lib/settings/settings-availability";
+import {
+  alwaysAvailable,
+  neverOffered,
+} from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-// The Log detail card is dropped for a host too old to answer the log-level
-// RPC, so it and its rows fold into the page.
+// Retired into each host's Diagnostics tab on Hosts (`HOST_OVERVIEW`). Its
+// definitions stay for `DiagnosticsSettingsPanel` and `log-level-controls.ts`,
+// while no shell offers this section in search.
 export const HOST_DIAGNOSTICS = defineSettingsSection("diagnostics", {
   page: {
-    availableWhen: alwaysAvailable,
+    availableWhen: neverOffered,
     label: "Diagnostics",
     description:
       "Log verbosity and recent log output for the host selected above.",

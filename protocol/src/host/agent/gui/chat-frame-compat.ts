@@ -17,6 +17,10 @@ export {
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+import {
+  CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  chatSubscribeSupportsCodexGoal,
+} from "./codex-goal";
 export {
   CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
   chatSubscribeSupportsAccessPublication,
@@ -52,6 +56,7 @@ import {
 } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   autoJudgeNoticeRowSource,
   autoJudgeUnattendedDenialRowSource,
@@ -1920,21 +1925,33 @@ export function chatSubscribeHostHandlesPersonReaction(
 
 /**
  * Skeleton entries as the negotiated line carries them: below 1.53 without
- * the `personReaction` flag, which those lines' frozen entry does not have.
- * The host projects outbound skeleton frames AND its resume digest through
- * this one function, so a client agrees on every block its line can see.
+ * `personReaction` or `usage.costEstimated`, which those lines' frozen entry
+ * does not have. The host projects outbound skeleton frames AND its resume
+ * digest through this one function, so a client agrees on every block its
+ * line can see.
  */
-export function rowSkeletonEntriesForLine<
-  Entry extends { readonly personReaction?: true },
->(
-  entries: readonly Entry[],
+export function rowSkeletonEntriesForLine(
+  entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
-): readonly Omit<Entry, "personReaction">[] | readonly Entry[] {
+): readonly RowSkeletonEntry[] {
   if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
-  if (!entries.some((entry) => entry.personReaction !== undefined)) {
+  if (
+    !entries.some(
+      (entry) =>
+        entry.personReaction !== undefined ||
+        entry.usage?.costEstimated !== undefined,
+    )
+  ) {
     return entries;
   }
-  return entries.map(({ personReaction: _personReaction, ...entry }) => entry);
+  return entries.map((entry) => {
+    const { personReaction: _personReaction, ...rest } = entry;
+    if (entry.usage?.costEstimated === undefined) {
+      return rest;
+    }
+    const { costEstimated: _costEstimated, ...usage } = entry.usage;
+    return { ...rest, usage };
+  });
 }
 
 /**
@@ -2442,6 +2459,27 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectCodexGoalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsCodexGoal(negotiated)) return frame;
+  if (frame.kind === "codexGoalChanged") {
+    throw new Error(
+      `codexGoalChanged requires chat.subscribe@1.${CHAT_SUBSCRIBE_CODEX_GOAL_MINOR} or newer`,
+    );
+  }
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "codexGoal" in frame.snapshot
+  ) {
+    const { codexGoal: _codexGoal, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2473,7 +2511,10 @@ export function projectChatServerFrameForVersion(
                   projectToolCallStampsFrame(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
-                        projectHistoryFactFrame(frame, negotiated),
+                        projectHistoryFactFrame(
+                          projectCodexGoalFrame(frame, negotiated),
+                          negotiated,
+                        ),
                         negotiated,
                       ),
                       negotiated,

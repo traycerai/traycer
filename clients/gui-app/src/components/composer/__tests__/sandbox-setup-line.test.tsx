@@ -159,6 +159,31 @@ function buttonLabels(line: HTMLElement): string[] {
     .map((button) => button.textContent);
 }
 
+it.each([true, false])(
+  "keeps Stop on a held setup and offers withdrawal only for a message (terminalOnly=%s)",
+  (terminalOnly) => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={created()}
+        name="api-refactor"
+        facts={{ ...facts(false), setupHeld: "held", terminalOnly }}
+        actions={{ ...ACTIONS, onOpenTerminal: vi.fn() }}
+        withdrawalAllowed
+      />,
+    );
+
+    const line = screen.getByTestId("sandbox-setup-line");
+    expect(buttonLabels(line)).toEqual([
+      "Stop",
+      "Use This computer",
+      ...(terminalOnly ? [] : ["Cancel the message"]),
+      "Details",
+    ]);
+    fireEvent.click(within(line).getByRole("button", { name: "Stop" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  },
+);
+
 describe("withdrawing a message from every refusal or failure", () => {
   const failures: readonly StagedSandboxFailure[] = [
     { kind: "credits", shortfallMc: 120 },

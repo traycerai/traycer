@@ -5,7 +5,10 @@ import {
   ChevronRight,
   type LucideIcon,
 } from "lucide-react";
-import type { OutcomeTone } from "@/components/chat/segments/request-look";
+import {
+  outcomeLook,
+  type OutcomeTone,
+} from "@/components/chat/segments/request-look";
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
@@ -19,7 +22,67 @@ import { cn } from "@/lib/utils";
  * keeps its bubble so it never reads as a work row.
  */
 
-export type RequestKindLabel = "Permission" | "Question" | "Secret";
+export type RequestKindLabel =
+  | "Permission"
+  | "Question"
+  | "Secret"
+  | "Trigger"
+  | "Connector";
+
+interface ProposalRequest {
+  readonly kind: "Trigger" | "Connector";
+  readonly readOnly: boolean;
+  readonly subject: string;
+  readonly verdict: string | null;
+  /** A longer verdict belongs below the summary so it can wrap. */
+  readonly verdictNotice?: ReactNode;
+  readonly body: ReactNode;
+  readonly footer: ReactNode;
+}
+
+export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
+
+export function ProposalRequestShell({
+  request,
+  askedAt,
+}: {
+  readonly request: ProposalRequest;
+  readonly askedAt: number | null;
+}) {
+  const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
+    request;
+  const muted =
+    verdict === "Dismissed" ||
+    verdict === "Removed" ||
+    verdict === "Disconnected" ||
+    verdict === "Paused";
+  return (
+    <RequestShell
+      readOnly={readOnly}
+      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      kind={kind}
+      askedAt={askedAt}
+      aside={null}
+      footer={footer}
+      settled={
+        verdict === null
+          ? null
+          : {
+              ...outcomeLook(muted ? "skipped" : "answered"),
+              verdict,
+              subject,
+              mono: false,
+              at: null,
+              answerLink: null,
+              notice: verdictNotice ?? null,
+              facts: null,
+            }
+      }
+    >
+      {body}
+    </RequestShell>
+  );
+}
 
 /** What a settled request's closed row says, and what it links to. */
 export interface RequestSettledHead {
@@ -33,7 +96,7 @@ export interface RequestSettledHead {
   readonly at: number | null;
   /** The jump to the person's answer further down, in place of the time. */
   readonly answerLink: ReactNode;
-  /** Always shown under the row: an answer the agent has not taken yet. */
+  /** Visible even when the details are collapsed. */
   readonly notice: ReactNode;
   /** The detailed view's facts, under the frozen card when it is open. */
   readonly facts: ReactNode;
@@ -47,6 +110,8 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
+  /** A proposal whose decision the viewer cannot read is informational. */
+  readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;
   readonly kind: RequestKindLabel;
@@ -75,18 +140,20 @@ export function RequestShell(props: {
         COURIER_BOT_BUBBLE,
       )}
     >
-      <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-warning"
-        />
-        <span className="shrink-0 font-medium text-warning-foreground">
-          Needs you
-        </span>
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
+        {props.readOnly ? null : (
+          <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full bg-warning"
+            />
+            Needs you
+          </span>
+        )}
         <span className="shrink-0">{props.kind}</span>
-        <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className="flex min-w-0 flex-auto items-center justify-end gap-2">
           {props.aside}
-        </span>
+        </div>
         {props.askedAt === null || !Number.isFinite(props.askedAt) ? null : (
           <RequestTime at={props.askedAt} />
         )}
@@ -167,6 +234,8 @@ function SettledShell(props: {
           <span
             className={cn(
               "shrink-0 font-medium whitespace-nowrap transition-colors",
+              // The trigger notice spells out the verdict below the toggle.
+              props.kind === "Trigger" && settled.notice !== null && "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",

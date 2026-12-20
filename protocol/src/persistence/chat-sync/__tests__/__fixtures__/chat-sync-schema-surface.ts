@@ -7232,6 +7232,18 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "type": "null"
                                                       }
                                                     ]
+                                                  },
+                                                  "codexGoal": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "objective": {
+                                                        "type": "string"
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "objective"
+                                                    ],
+                                                    "additionalProperties": false
                                                   }
                                                 },
                                                 "required": [
@@ -8127,6 +8139,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "costUsd": {
                                     "type": "number"
+                                  },
+                                  "costEstimated": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [

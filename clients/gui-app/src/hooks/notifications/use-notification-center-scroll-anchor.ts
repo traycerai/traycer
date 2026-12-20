@@ -12,9 +12,12 @@ import {
 export const NOTIFICATION_CENTER_SCROLL_TOP_THRESHOLD_PX = 8;
 
 const FEED_ROW_ATTRIBUTE = "notificationId";
+const DEPARTING_ATTR = "data-notification-departing";
+const LIVE_ROW_SELECTOR = `[data-notification-id]:not([${DEPARTING_ATTR}])`;
+const SCROLL_IDLE_SETTLE_MS = 120;
 
 export interface NotificationCenterScrollAnchorInput {
-  /** The rendered feed order (Attention ids, then Recent ids) - must match
+  /** The rendered feed order (Needs you, Attention, Recent) - must match
    * DOM order exactly, since anchoring reads row positions by `feedId`. */
   readonly orderedFeedIds: ReadonlyArray<string>;
 }
@@ -25,6 +28,11 @@ export interface NotificationCenterScrollAnchorResult {
    * this hook's own compensation on the same flag so neither logic drifts
    * from the other's idea of "at top". */
   readonly isAtTop: boolean;
+  /** True during an active user/programmatic scroll gesture; used to suspend
+   * layout projection while virtual rows recycle on scroll frames. */
+  readonly isScrolling: boolean;
+  /** Re-checks the visible anchor after a virtual window commits rows. */
+  readonly syncVisibleAnchor: (renderedOrder: ReadonlyArray<string>) => void;
   readonly scrollToTop: () => void;
 }
 
@@ -38,6 +46,42 @@ interface AnchorSnapshot {
   readonly offsetTopPx: number;
 }
 
+interface StoredAnchorState {
+  readonly anchor: AnchorSnapshot;
+  readonly elementRef: WeakRef<HTMLElement> | null;
+  readonly orderedFeedIds: ReadonlyArray<string>;
+  readonly scrollTop: number;
+}
+
+type FeedOrder = ReadonlyArray<string>;
+
+interface ActiveScrollState {
+  readonly active: boolean;
+  readonly orderedFeedIds: FeedOrder;
+}
+
+interface TimerRef {
+  current: number | null;
+}
+
+function clearIdleTimer(timerRef: TimerRef): void {
+  if (timerRef.current === null) return;
+  window.clearTimeout(timerRef.current);
+  timerRef.current = null;
+}
+
+function sameFeedOrder(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 /** One DOM read of every rendered row's position relative to the scrollport,
  * keyed by `feedId` - a single pass instead of one `querySelector` per
  * candidate row. */
@@ -46,7 +90,7 @@ export function collectFeedRowMetrics(
 ): ReadonlyMap<string, FeedRowMetrics> {
   const scrollRect = scrollEl.getBoundingClientRect();
   const metrics = new Map<string, FeedRowMetrics>();
-  const rows = scrollEl.querySelectorAll<HTMLElement>("[data-notification-id]");
+  const rows = scrollEl.querySelectorAll<HTMLElement>(LIVE_ROW_SELECTOR);
   rows.forEach((row) => {
     const feedId = row.dataset[FEED_ROW_ATTRIBUTE];
     if (feedId === undefined) return;
@@ -122,6 +166,74 @@ export function computeScrollAnchorCorrectionPx(input: {
   return null;
 }
 
+function captureStoredAnchor(
+  scrollEl: HTMLElement,
+  orderedFeedIds: ReadonlyArray<string>,
+  metrics: ReadonlyMap<string, FeedRowMetrics>,
+  scrollTop: number,
+): StoredAnchorState | null {
+  const nextAnchor = findFirstVisibleAnchor(orderedFeedIds, metrics);
+  if (nextAnchor === null) return null;
+  const element = scrollEl.querySelector<HTMLElement>(
+    `[data-notification-id="${CSS.escape(nextAnchor.feedId)}"]:not([${DEPARTING_ATTR}])`,
+  );
+  return {
+    anchor: nextAnchor,
+    elementRef: element === null ? null : new WeakRef(element),
+    orderedFeedIds,
+    scrollTop,
+  };
+}
+
+function isStoredAnchorStillVisible(
+  scrollEl: HTMLElement,
+  previous: StoredAnchorState | null,
+): boolean {
+  if (previous === null) return false;
+  const element = previous.elementRef?.deref() ?? null;
+  if (element === null || !element.isConnected) return false;
+  if (element.hasAttribute(DEPARTING_ATTR)) return false;
+  if (scrollEl.scrollTop === previous.scrollTop) return true;
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const rowRect = element.getBoundingClientRect();
+  return rowRect.bottom > scrollRect.top && rowRect.top < scrollRect.bottom;
+}
+
+function useScrollIdleTracker(orderedFeedIds: FeedOrder): {
+  readonly isScrolling: boolean;
+  readonly markScrolling: (currentOrder: FeedOrder) => void;
+  readonly clearPendingIdle: () => void;
+} {
+  const idleTimerRef = useRef<number | null>(null);
+  const [scrollState, setScrollState] = useState<ActiveScrollState>(() => ({
+    active: false,
+    orderedFeedIds,
+  }));
+  const clearPendingIdle = useCallback(() => {
+    clearIdleTimer(idleTimerRef);
+  }, []);
+  const markScrolling = useCallback((currentOrder: FeedOrder) => {
+    setScrollState((current) =>
+      current.active && current.orderedFeedIds === currentOrder
+        ? current
+        : { active: true, orderedFeedIds: currentOrder },
+    );
+    clearIdleTimer(idleTimerRef);
+    idleTimerRef.current = window.setTimeout(() => {
+      idleTimerRef.current = null;
+      setScrollState((current) =>
+        current.active
+          ? { active: false, orderedFeedIds: current.orderedFeedIds }
+          : current,
+      );
+    }, SCROLL_IDLE_SETTLE_MS);
+  }, []);
+  const isScrolling =
+    scrollState.active &&
+    sameFeedOrder(scrollState.orderedFeedIds, orderedFeedIds);
+  return { isScrolling, markScrolling, clearPendingIdle };
+}
+
 /**
  * Preserves the reader's visual place across live insertions, lifecycle
  * moves (read/resolution), and pagination: `overflow-anchor: none` stops the
@@ -130,26 +242,30 @@ export function computeScrollAnchorCorrectionPx(input: {
  * corrects `scrollTop` against the anchor captured from the PRIOR commit
  * (falling back to the nearest surviving successor, then predecessor, if
  * that exact row disappeared), then captures a fresh anchor for the next
- * commit. Skipped entirely within the 8px top threshold, where new rows must
- * insert live instead.
+ * commit. When a long virtualized scroll unmounts the previously captured
+ * anchor row, re-captures from the newly mounted visible window so a later
+ * live arrival never mistakes the virtualized gap for content shift.
  */
 export function useNotificationCenterScrollAnchor(
   input: NotificationCenterScrollAnchorInput,
 ): NotificationCenterScrollAnchorResult {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const anchorRef = useRef<{
-    readonly anchor: AnchorSnapshot;
-    readonly orderedFeedIds: ReadonlyArray<string>;
-    readonly scrollTop: number;
-  } | null>(null);
+  const anchorRef = useRef<StoredAnchorState | null>(null);
+  const committedOrderRef = useRef<FeedOrder | null>(null);
+  const lastScrollTopRef = useRef(0);
   const [isAtTop, setIsAtTop] = useState(true);
+  const idle = useScrollIdleTracker(input.orderedFeedIds);
+  const { markScrolling, clearPendingIdle } = idle;
 
   useLayoutEffect(() => {
     const scrollEl = scrollRef.current;
-    if (scrollEl === null) return;
-    const metrics = collectFeedRowMetrics(scrollEl);
+    if (scrollEl === null) {
+      committedOrderRef.current = input.orderedFeedIds;
+      return;
+    }
+    let metrics = collectFeedRowMetrics(scrollEl);
     const previous = anchorRef.current;
-    const currentScrollTop = scrollEl.scrollTop;
+    let currentScrollTop = scrollEl.scrollTop;
     if (
       previous !== null &&
       currentScrollTop > NOTIFICATION_CENTER_SCROLL_TOP_THRESHOLD_PX
@@ -162,39 +278,81 @@ export function useNotificationCenterScrollAnchor(
         currentScrollTop,
       });
       if (correction !== null && correction !== 0) {
+        const beforeCorrectionTop = currentScrollTop;
         scrollEl.scrollTop += correction;
+        currentScrollTop = scrollEl.scrollTop;
+        lastScrollTopRef.current = currentScrollTop;
+        if (currentScrollTop !== beforeCorrectionTop) {
+          metrics = collectFeedRowMetrics(scrollEl);
+        }
       }
     }
-    const nextAnchor = findFirstVisibleAnchor(input.orderedFeedIds, metrics);
-    anchorRef.current =
-      nextAnchor === null
-        ? null
-        : {
-            anchor: nextAnchor,
-            orderedFeedIds: input.orderedFeedIds,
-            scrollTop: currentScrollTop,
-          };
+    anchorRef.current = captureStoredAnchor(
+      scrollEl,
+      input.orderedFeedIds,
+      metrics,
+      currentScrollTop,
+    );
+    committedOrderRef.current = input.orderedFeedIds;
   }, [input.orderedFeedIds]);
+
+  const syncVisibleAnchor = useCallback(
+    (renderedOrder: ReadonlyArray<string>) => {
+      const committedOrder = committedOrderRef.current;
+      if (committedOrder === null || renderedOrder !== committedOrder) return;
+      const scrollEl = scrollRef.current;
+      if (scrollEl === null) return;
+      const top = scrollEl.scrollTop;
+      if (top <= NOTIFICATION_CENTER_SCROLL_TOP_THRESHOLD_PX) return;
+      if (isStoredAnchorStillVisible(scrollEl, anchorRef.current)) return;
+      const metrics = collectFeedRowMetrics(scrollEl);
+      anchorRef.current = captureStoredAnchor(
+        scrollEl,
+        committedOrder,
+        metrics,
+        top,
+      );
+    },
+    [],
+  );
 
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (scrollEl === null) return;
+    function syncAtTop(top: number): void {
+      setIsAtTop(top <= NOTIFICATION_CENTER_SCROLL_TOP_THRESHOLD_PX);
+    }
     function handleScroll(): void {
       if (scrollEl === null) return;
-      setIsAtTop(
-        scrollEl.scrollTop <= NOTIFICATION_CENTER_SCROLL_TOP_THRESHOLD_PX,
-      );
+      const top = scrollEl.scrollTop;
+      syncAtTop(top);
+      const currentOrder = committedOrderRef.current;
+      if (top !== lastScrollTopRef.current && currentOrder !== null) {
+        lastScrollTopRef.current = top;
+        markScrolling(currentOrder);
+      }
+      if (currentOrder !== null) {
+        syncVisibleAnchor(currentOrder);
+      }
     }
-    handleScroll();
+    lastScrollTopRef.current = scrollEl.scrollTop;
+    syncAtTop(scrollEl.scrollTop);
     scrollEl.addEventListener("scroll", handleScroll, { passive: true });
     return () => {
+      clearPendingIdle();
       scrollEl.removeEventListener("scroll", handleScroll);
     };
-  }, []);
+  }, [clearPendingIdle, markScrolling, syncVisibleAnchor]);
 
   const scrollToTop = useCallback(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, []);
 
-  return { scrollRef, isAtTop, scrollToTop };
+  return {
+    scrollRef,
+    isAtTop,
+    isScrolling: idle.isScrolling,
+    syncVisibleAnchor,
+    scrollToTop,
+  };
 }

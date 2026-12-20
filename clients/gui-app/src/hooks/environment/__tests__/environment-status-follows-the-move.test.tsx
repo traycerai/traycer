@@ -6,7 +6,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import {
   buildEnvironmentClient,
@@ -77,7 +77,7 @@ vi.mock("@/components/settings/details/overview-card-details-line", () => ({
 }));
 
 /** Not moved and waiting for the person's word: the pre-move note. */
-const AWAITING_CONSENT: EnvironmentStatusResponseV13 = environmentStatusFixture(
+const AWAITING_CONSENT: EnvironmentStatusResponseV14 = environmentStatusFixture(
   {
     principal: null,
     planes: { records: "local", broker: "local", room: "local" },
@@ -96,13 +96,14 @@ const AWAITING_CONSENT: EnvironmentStatusResponseV13 = environmentStatusFixture(
  * fixture that sets it here would let a cadence keyed on the consent pass a
  * test the real feed fails.
  */
-function moving(applied: number): EnvironmentStatusResponseV13 {
+function moving(applied: number): EnvironmentStatusResponseV14 {
   const keys = ["ANTHROPIC_AUTH_TOKEN", "DEPLOY_KEY", "github"];
   return environmentStatusFixture({
     principal: { kind: "personal" },
     planes: { records: "local", broker: "local", room: "local" },
     consent: null,
     setup: { stage: "moving_settings", state: "running" },
+    moveDestination: { kind: "personal" },
     items: keys.map((key, index) =>
       itemStatusFixture({
         kind: "env_var",
@@ -114,13 +115,13 @@ function moving(applied: number): EnvironmentStatusResponseV13 {
 }
 
 /** The move finished: this computer runs Personal. */
-const MOVED: EnvironmentStatusResponseV13 = environmentStatusFixture({
+const MOVED: EnvironmentStatusResponseV14 = environmentStatusFixture({
   principal: { kind: "personal" },
   consent: { acceptedAt: ACCEPTED_AT, planHash: "plan-1" },
   setup: { stage: "done", state: "done" },
 });
 
-function renderNote(answer: () => EnvironmentStatusResponseV13): {
+function renderNote(answer: () => EnvironmentStatusResponseV14): {
   readonly queryClient: QueryClient;
   readonly reads: () => number;
 } {
@@ -143,8 +144,8 @@ function renderNote(answer: () => EnvironmentStatusResponseV13): {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <LocalMovePageOr section="mcp-servers">
-        <p>Real MCP settings</p>
+      <LocalMovePageOr section="sandboxes">
+        <p>Real Sandboxes settings</p>
       </LocalMovePageOr>
     </QueryClientProvider>,
   );
@@ -185,11 +186,11 @@ afterEach(() => {
 
 describe("the status read while this computer's move runs", () => {
   it("counts the items up and clears the note when the move ends, within the move's own span", async () => {
-    let answer: EnvironmentStatusResponseV13 = AWAITING_CONSENT;
+    let answer: EnvironmentStatusResponseV14 = AWAITING_CONSENT;
     const { queryClient } = renderNote(() => answer);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     // The person presses Move to Personal: the host starts the upload.
@@ -217,7 +218,7 @@ describe("the status read while this computer's move runs", () => {
     const { reads } = renderNote(() => AWAITING_CONSENT);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     await holdFor(BEFORE_THE_STEADY_READ_MS);
@@ -243,7 +244,7 @@ describe("the status read while this computer's move runs", () => {
     const { reads } = renderNote(() => stoppedSharing);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     await holdFor(BEFORE_THE_STEADY_READ_MS);

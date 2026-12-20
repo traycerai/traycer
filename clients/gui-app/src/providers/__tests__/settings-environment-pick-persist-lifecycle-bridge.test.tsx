@@ -4,7 +4,10 @@ import { useLayoutEffect } from "react";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  progressTargetFromPendingMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { settingsEnvironmentPickKey } from "@/lib/persist";
 import {
@@ -99,7 +102,11 @@ function resetState(): void {
   window.localStorage.clear();
   tab.id = "tab-1";
   useAuthStore.getState().setSignedOutUnclassified();
-  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    pendingMoves: [],
+    moveActs: new Map(),
+  });
   useSettingsHostScopeStore.getState().reset();
 }
 
@@ -111,6 +118,134 @@ afterEach(() => {
 });
 
 describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
+  const move = {
+    hostId: LAPTOP.hostId,
+    hostName: LAPTOP.name,
+    acceptanceId: "11111111-1111-4111-8111-111111111111",
+    direction: "team_to_team" as const,
+    sourceEnvironmentId: "env-alice-team",
+    destinationKind: "team" as const,
+    targetEnvironmentId: "team-b",
+    commitGeneration: 5,
+  };
+
+  it("ignores an older reply on the same computer and retires pending navigation across account re-entry", () => {
+    mountBridge();
+    signIn(ALICE_ID);
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const newer = {
+      ...move,
+      acceptanceId: "22222222-2222-4222-8222-222222222222",
+      targetEnvironmentId: "team-c",
+    };
+    act(() => {
+      picks.setPick(ALICE_TEAM);
+      const first = picks.startMove(move.hostId);
+      const second = picks.startMove(move.hostId);
+      picks.waitForMove({ act: second, userId: ALICE_ID, move: newer });
+      picks.waitForMove({ act: first, userId: ALICE_ID, move });
+    });
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
+      state: { pick: ALICE_TEAM, host: null, waitingForMove: newer },
+    });
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(1);
+    signIn(BOB_ID);
+    expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual([]);
+    signIn(ALICE_ID);
+    expect(
+      useSettingsEnvironmentPickStore.getState().moveActs.has(move.hostId),
+    ).toBe(false);
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
+      state: { pick: ALICE_TEAM, host: null },
+    });
+  });
+
+  it("a later choice of the same row cancels a saved follow, including after delayed sign-in", () => {
+    mountBridge();
+    signIn(ALICE_ID);
+    const picks = useSettingsEnvironmentPickStore.getState();
+    act(() => {
+      picks.setPick(ALICE_TEAM);
+      picks.waitForMove({
+        act: picks.startMove(move.hostId),
+        userId: ALICE_ID,
+        move,
+      });
+    });
+    cleanup();
+    useAuthStore.getState().setSignedOutUnclassified();
+    mountBridge();
+    signIn(ALICE_ID);
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move,
+    ).toEqual(move);
+    act(() => picks.setPick(ALICE_TEAM));
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
+      state: { pick: ALICE_TEAM, host: null, cloudReconciliations: [move] },
+    });
+    signIn(BOB_ID);
+    expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual([]);
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
+      state: { pick: ALICE_TEAM, host: null },
+    });
+  });
+
+  it("restores the plan identity after a failed sign-in without assuming the move committed", () => {
+    const planId = "33333333-3333-4333-8333-333333333333";
+    mountBridge();
+    signIn(ALICE_ID);
+    const picks = useSettingsEnvironmentPickStore.getState();
+    act(() => {
+      picks.setPick(ALICE_TEAM);
+      picks.waitForMove({
+        act: picks.startMove(move.hostId),
+        userId: ALICE_ID,
+        move,
+        executing: true,
+        progressTarget: {
+          hostId: move.hostId,
+          hostName: move.hostName,
+          acceptanceId: move.acceptanceId,
+          planId,
+          commitKnown: false,
+          destinationLabel: "Team B",
+        },
+        onLocal: vi.fn(),
+      });
+      useAuthStore.getState().setSignedOutUnclassified();
+    });
+    signIn(ALICE_ID);
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(1);
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
+      state: {
+        pick: ALICE_TEAM,
+        host: null,
+        waitingForMove: { ...move, planId },
+      },
+    });
+    cleanup();
+    useSettingsEnvironmentPickStore.setState({ pendingMoves: [] });
+    mountBridge();
+    const restored = useSettingsEnvironmentPickStore.getState().pendingMoves[0];
+    expect(restored.move).toEqual({ ...move, planId });
+    expect(progressTargetFromPendingMove(restored)).toMatchObject({
+      acceptanceId: move.acceptanceId,
+      planId,
+      commitKnown: false,
+    });
+    expect(restored.executing).toBeUndefined();
+    expect(restored.onLocal).toBeUndefined();
+  });
+
   it("restores this window's pick for the signed-in account after a reload, as its newest act", () => {
     saveBeforeReload(ALICE_ID, { pick: ALICE_TEAM, host: null });
     const earlierFollow = useSettingsEnvironmentPickStore

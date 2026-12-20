@@ -27,6 +27,11 @@ export const ITEM_ROUTE_KINDS = [
   "sandbox_defaults",
   "storage_policy",
   "snapshot_policy",
+  "provider_enabled",
+  "provider_auto_judge",
+  "provider_options",
+  "model_provider_config",
+  "skill_provider_toggle",
 ] as const;
 const revisionSchema = lazySchema(() => z.number().int().nonnegative());
 const epochMsSchema = lazySchema(() => z.number().int().nonnegative());
@@ -92,6 +97,15 @@ const authnMcpServerSchema = lazySchema(() =>
     toolToggles: z.record(z.string(), z.record(z.string(), z.boolean())),
     status: z.string().optional(),
     authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
+    managedGithub: z
+      .object({
+        linkId: z.string().uuid(),
+        ownershipGeneration: z.string().uuid(),
+        revision: z.number().int().positive(),
+        nativeKey: z.string().min(1),
+        accountLogin: z.string().min(1),
+      })
+      .optional(),
     credentials: z.object({
       pat: authnMcpCredentialSchema,
       customHeaders: authnMcpCredentialSchema,

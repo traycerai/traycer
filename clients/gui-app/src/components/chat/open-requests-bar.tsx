@@ -564,6 +564,7 @@ export function OpenRequestsSheetChip(props: {
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
       <ChatDockCompactChip
+        caption={null}
         variant="pill"
         tone="attention"
         icon={<NeedsYouDot />}

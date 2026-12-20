@@ -36,10 +36,6 @@ const EXEMPTIONS: ReadonlyMap<string, string> = new Map([
     "Each disabled door-state observer repeats its failed read after checking the live sign-in.",
   ],
   [
-    "components/settings/panels/team-give-dialog.tsx\nauthQueryKeys.hostOwnershipAfterMove( attempt?.press.runtime.auth ?? null, attempt?.press.userId ?? null, attempt?.press.hostId ?? null, attempt?.attemptId ?? null, )",
-    "The disabled readback repeats a failed ownership answer inside its own sign-in check.",
-  ],
-  [
     "hooks/teams/use-claimed-computer-notice.ts\nauthQueryKeys.claimedComputers(auth, userId, environmentId)",
     "The notice is refreshed with the registered-host list and does not hold a failed answer.",
   ],

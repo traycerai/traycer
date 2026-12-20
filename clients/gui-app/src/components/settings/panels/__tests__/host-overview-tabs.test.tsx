@@ -19,7 +19,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -28,6 +34,7 @@ interface HostBindingMock {
   readonly directory: {
     readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
     // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
     // which reads `directory.list()` for its query and subscribes via
@@ -203,7 +210,10 @@ import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-env
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  RetryableTransportError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostMethods,
   recordNegotiatedHostManifest,
@@ -341,6 +351,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
     directory: {
       findById: () => null,
       getLocalEntry: () => null,
+      getLocalHostId: () => null,
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
     },
@@ -484,7 +495,7 @@ afterEach(() => {
 });
 
 describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
-  it("shows the settings row above the tabs, on the default tab", async () => {
+  it("shows the settings row on the Overview tab, under the tab bar", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -520,40 +531,40 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
 
     const row = await screen.findByTestId("host-settings-source");
     expect(row.textContent).toContain("Environment");
-    expect(row.textContent).toContain(
-      "Runs its own settings, not in Personal yet",
-    );
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(within(trigger).getByText("host-a")).toBeTruthy();
-    expect(within(trigger).queryByText("Local")).toBeNull();
+    expect(row.textContent).toContain("Local · settings stay on host-a");
     expect(
-      within(trigger).getByText("its own settings, not in Personal yet"),
+      within(row).getByTestId("host-environment-move-personal"),
     ).toBeTruthy();
-    expect(within(row).getByText("Details")).toBeTruthy();
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
+    const pane = screen.getByTestId("host-overview-tab-panel-overview");
+    expect(pane.contains(row)).toBe(true);
     const tabList = screen.getAllByRole("tab")[0].closest("[role='tablist']");
+    if (tabList === null) {
+      throw new Error("overview tab list missing");
+    }
     expect(
-      row.compareDocumentPosition(tabList ?? row) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      tabList.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
   });
 
-  it("opens on Installation, ahead of Updates, Data, Ports, Secrets, Costs and Mobile simulators", () => {
+  it("opens on Overview, ahead of Providers, Variables, Worktrees, Ports, Simulators, Data and Diagnostics", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(HOST_OVERVIEW_TABS).toEqual([
-      "installation",
-      "updates",
-      "data",
+      "overview",
+      "providers",
+      "variables",
+      "worktrees",
       "ports",
-      "secrets",
-      "costs",
       "simulators",
+      "data",
+      "diagnostics",
     ]);
   });
 
@@ -601,6 +612,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -611,31 +623,22 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     renderPanel();
 
     expect(
-      await screen.findByTestId("host-overview-tab-installation"),
+      await screen.findByTestId("host-overview-tab-overview"),
     ).toBeTruthy();
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(screen.queryByTestId("host-overview-tab-sandbox")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
     expect(
       screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-testid")),
     ).toEqual([
-      "host-overview-tab-installation",
-      "host-overview-tab-updates",
-      "host-overview-tab-data",
+      "host-overview-tab-overview",
+      "host-overview-tab-worktrees",
       "host-overview-tab-ports",
-      "host-overview-tab-secrets",
-      "host-overview-tab-costs",
       "host-overview-tab-simulators",
+      "host-overview-tab-data",
+      "host-overview-tab-diagnostics",
     ]);
-    expect(
-      screen
-        .getByTestId("host-overview-tab-secrets")
-        .getAttribute("data-settings-anchor"),
-    ).toBeNull();
-    expect(
-      screen
-        .getByTestId("host-overview-tab-costs")
-        .getAttribute("data-settings-anchor"),
-    ).toBeNull();
   });
 
   it("keeps Secrets and Costs off a computer that reports no environment binding", () => {
@@ -663,7 +666,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
@@ -681,12 +684,12 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(screen.queryByRole("tab", { name: "Access and setup" })).toBeNull();
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
-  it("an 'access' open intent arriving on another tab opens Installation, the retired tab's replacement, and spends the intent", () => {
+  it("an 'access' open intent arriving on another tab opens Overview, the retired tab's replacement, and spends the intent", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -694,12 +697,12 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     armSettingsOpenIntent({
       section: "host",
       resetToGeneral: false,
-      tab: "updates",
+      tab: "data",
       draft: null,
       hostId: null,
     });
     renderPanel();
-    expect(activeTabTestId()).toBe("host-overview-tab-updates");
+    expect(activeTabTestId()).toBe("host-overview-tab-data");
 
     act(() => {
       armSettingsOpenIntent({
@@ -711,7 +714,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       });
     });
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
@@ -723,17 +726,17 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     armSettingsOpenIntent({
       section: "host",
       resetToGeneral: false,
-      tab: "updates",
+      tab: "data",
       draft: null,
       hostId: null,
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-updates");
+    expect(activeTabTestId()).toBe("host-overview-tab-data");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
-  it("an open intent naming the retired 'status' tab opens Updates instead", () => {
+  it("an open intent naming the retired 'status' tab opens Overview", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -747,7 +750,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-updates");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
@@ -784,13 +787,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
   describe("a settings-search landing", () => {
     for (const tab of HOST_OVERVIEW_TABS.filter(
-      (value) => value !== "secrets" && value !== "costs",
+      (value) =>
+        value !== "overview" && value !== "providers" && value !== "variables",
     )) {
       it(`selects ${tab} for its trigger's anchor`, () => {
         const fixture = buildFixture("host-a");
@@ -823,12 +827,12 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
           pendingReveal: { section: "host", anchor, requestedAt: 1 },
         });
         const view = renderPanel();
-        expect(activeTabTestId()).toBe("host-overview-tab-installation");
+        expect(activeTabTestId()).toBe("host-overview-tab-overview");
         view.unmount();
       }
     });
 
-    it("a search naming the old Secrets or Costs anchors stays on Overview, and a sandbox still draws those tabs", () => {
+    it("a search naming the old Secrets or Costs anchors stays on Overview, and a sandbox draws neither tab", () => {
       const fixture = buildFixture("host-a");
       recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
       hostBindingMock.current = bindingWith(fixture.client);
@@ -840,6 +844,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
           kind: "sandbox",
           sandbox: {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: sandboxSummaryFixture({ hostId: "host-a" }),
             ownerKind: "unknown",
@@ -856,9 +861,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
           },
         });
         const view = renderPanel();
-        expect(activeTabTestId()).toBe("host-overview-tab-installation");
-        expect(screen.getByTestId("host-overview-tab-secrets")).toBeTruthy();
-        expect(screen.getByTestId("host-overview-tab-costs")).toBeTruthy();
+        expect(activeTabTestId()).toBe("host-overview-tab-overview");
+        expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+        expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
         view.unmount();
       }
     });
@@ -917,11 +922,11 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     scopeOverrides.current = scopeFrom("host-b", fixtureB);
     view.rerender(makeUi());
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
   });
 
-  it("falls back to Installation when a sandbox gives way to an unbound computer, and reselects Secrets on return", async () => {
+  it("keeps Overview selected when a sandbox gives way to an unbound computer and back", async () => {
     const fixtureA = buildFixture("host-a");
     const fixtureB = buildFixture("host-b");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -935,6 +940,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -943,14 +949,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       }),
     };
     const view = renderPanelPersistent();
-    await selectHostOverviewTab("secrets");
-    expect(activeTabTestId()).toBe("host-overview-tab-secrets");
+    await selectHostOverviewTab("overview");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
 
     hostBindingMock.current = bindingWith(fixtureB.client);
     scopeOverrides.current = scopeFrom("host-b", fixtureB);
     view.rerender();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
 
     hostBindingMock.current = bindingWith(fixtureA.client);
@@ -962,6 +968,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: sandboxSummaryFixture({ hostId: "host-a" }),
           ownerKind: "unknown",
@@ -971,7 +978,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     };
     view.rerender();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-secrets");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
   });
 
   describe("on a phone", () => {
@@ -1032,14 +1041,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBe(true);
   });
 
-  it("renders the five personal-host tab triggers under a connecting host", async () => {
+  it("renders the six local-settings tab triggers under a connecting host", async () => {
     scopeOverrides.current = coldConnectingScope();
     renderPanel();
 
     const tabs = HOST_OVERVIEW_TABS.filter(
-      (tab) => tab !== "secrets" && tab !== "costs",
+      (tab) => tab !== "providers" && tab !== "variables",
     );
-    expect(tabs).toHaveLength(5);
+    expect(tabs).toHaveLength(6);
     for (const tab of tabs) {
       expect(
         await screen.findByTestId(`host-overview-tab-${tab}`),
@@ -1052,7 +1061,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     renderPanel();
 
     const installation = await screen.findByTestId(
-      "host-overview-tab-panel-installation",
+      "host-overview-tab-panel-overview",
     );
     expect(
       within(installation).getByTestId("host-scope-connecting").textContent,
@@ -1092,7 +1101,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     // default tab) still shows its independent connecting placeholder.
     expect(
       within(
-        screen.getByTestId("host-overview-tab-panel-installation"),
+        screen.getByTestId("host-overview-tab-panel-overview"),
       ).getByTestId("host-scope-connecting"),
     ).not.toBeNull();
   });
@@ -1343,9 +1352,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     cloudReads.namesFailures = 1;
     mountBound("host-a", PERSONAL);
     renderPanelPersistent();
-    await screen.findByTestId("host-overview-tab-secrets");
-    await selectHostOverviewTab("secrets");
-    const pane = within(screen.getByTestId("host-overview-tab-panel-secrets"));
+    const pane = within(screen.getByTestId("host-overview-tab-panel-overview"));
     await pane.findByText("Couldn't load secrets and variables.");
     expect(pane.queryByText("No secrets listed.")).toBeNull();
 
@@ -1399,13 +1406,12 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     cloudReads.environments["env-personal"] = personal;
     mountBound("host-a", PERSONAL);
     const view = renderPanelPersistent();
-    await screen.findByTestId("host-overview-tab-secrets");
-    expect(cloudReads.requests).toEqual([]);
-
-    await selectHostOverviewTab("secrets");
-    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-overview");
     await within(pane).findByText("LIVE_KEY");
-    expect(within(pane).queryByRole("button")).toBeNull();
+    // The settings row's Move and Details controls sit on this pane. The
+    // names list itself still has no button: reading a name grants nothing.
+    const names = within(pane).getByRole("region", { name: "Secret names" });
+    expect(within(names).queryByRole("button")).toBeNull();
     for (const shown of [
       "Secret names",
       "Viewing these names doesn’t grant this host access.",
@@ -1482,8 +1488,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       picks.setPickUnprompted(PERSONAL_PICK);
     });
     await read;
-    await screen.findByTestId("host-overview-tab-secrets");
-    await selectHostOverviewTab("secrets");
     await screen.findByText("LIVE_KEY");
     expect(cloudReads.ownershipReads).toBe(2);
     expect(cloudReads.requests).toEqual([PERSONAL.environmentId]);
@@ -1493,9 +1497,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     cloudReads.environments["env-team"] = named("TEAM_KEY", "TEAM_VAR");
     mountBound("host-a", TEAM);
     const view = renderPanelPersistent();
-    await screen.findByTestId("host-overview-tab-secrets");
-    await selectHostOverviewTab("secrets");
-    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-overview");
     await within(pane).findByText("TEAM_KEY");
     expect(pane.textContent).toContain("TEAM_VAR");
 
@@ -1507,7 +1509,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     view.rerender();
     await screen.findByTestId("host-settings-source");
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
-    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(activeTabTestId()).toBe("host-overview-tab-overview");
   });
 
   describe("after the same computer's environment changes", () => {
@@ -1519,8 +1521,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       const bound = mountBound("host-a", TEAM);
       viewOwnedBy(teamOwner(TEAM));
       const view = renderPanelPersistent();
-      await screen.findByTestId("host-overview-tab-secrets");
-      await selectHostOverviewTab("secrets");
       const body = screen.getByTestId("host-overview-tab-body");
       await within(body).findByText("TEAM_KEY");
       return { bound, view, body, seen: cloudReads.requests.length };
@@ -1626,8 +1626,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(cloudReads.requests).toEqual([]);
 
       fireEvent.click(retry);
-      await screen.findByTestId("host-overview-tab-secrets");
-      await selectHostOverviewTab("secrets");
       await within(screen.getByTestId("host-overview-tab-body")).findByText(
         "TEAM_KEY",
       );
@@ -1698,9 +1696,62 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       );
       fireEvent.click(retry);
       await reread;
-      await screen.findByTestId("host-overview-tab-secrets");
-      await selectHostOverviewTab("secrets");
       await within(body).findByText("TEAM_KEY");
+    });
+
+    it("waits for the computer, and offers no Retry, after a placement read its restart lost", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const lost = Promise.withResolvers<void>();
+      const entered = bound.change({ ...TEAM, generation: 2 }, lost.promise);
+      act(() => {
+        void view.queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+            "host-a",
+            "environment.status",
+            {},
+          ),
+        });
+      });
+      await entered;
+      const cache = view.queryClient.getQueryCache();
+      const binding = cache.find({
+        queryKey: hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
+      });
+      const failed = Promise.withResolvers<void>();
+      const unsubscribe = cache.subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query === binding &&
+          event.action.type === "error"
+        ) {
+          failed.resolve();
+        }
+      });
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          lost.reject(
+            new RetryableTransportError({
+              replaySafetyFromKey: false,
+              code: "RPC_ERROR",
+              message: "The computer restarted.",
+              requestId: "req-restart",
+              method: "environment.host.read",
+              fatalDetails: null,
+            }),
+          );
+          await failed.promise;
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        unsubscribe();
+        vi.useRealTimers();
+      }
+      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+      expectOldNamesWithheld(body, seen);
+      expect(
+        screen.queryByRole("button", { name: "Retry loading settings" }),
+      ).toBeNull();
     });
 
     it("refreshes names exactly once after a combined invalidation reconfirms membership", async () => {
@@ -1870,30 +1921,39 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     const environmentId = PERSONAL.environmentId;
     const answer = named("LIVE_KEY", "LIVE_VAR");
     cloudReads.environments[environmentId] = answer;
+    cloudReads.namesFailures = 1;
     mountBound("host-a", PERSONAL);
-    const view = renderPanelPersistent();
     const namesKey = environmentCloudQuery(
       "environment.secrets.list",
       { environmentId },
       cloudReads.viewerId,
       ["overview", "host-a"],
     ).queryKey;
-    view.queryClient.setQueryDefaults(namesKey, {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    queryClient.setQueryDefaults(namesKey, {
       retry: 1,
       retryDelay: retryDelayMs,
     });
-    cloudReads.namesFailures = 1;
-    const trigger = await screen.findByTestId("host-overview-tab-secrets");
     vi.useFakeTimers();
     const advance = async (ms: number): Promise<void> => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(ms);
       });
     };
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={makeRunnerHost()}>
+          <HostSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
     try {
-      fireEvent.mouseDown(trigger, { button: 0 });
+      // Overview mounts the inventory on open, so the names read starts
+      // without a Secrets tab click.
       await advance(10);
-      expect(view.queryClient.getQueryState(namesKey)).toMatchObject({
+      expect(queryClient.getQueryState(namesKey)).toMatchObject({
         fetchFailureCount: 1,
         fetchStatus: "fetching",
       });
@@ -1905,7 +1965,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       const gate = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       cloudReads.park = { environmentId, gate: gate.promise, entered };
-      const refresh = view.queryClient.invalidateQueries({
+      const refresh = queryClient.invalidateQueries({
         queryKey: membershipKey(environmentId),
       });
       await act(() => entered.promise);
@@ -1929,7 +1989,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
 
       // Reconfirmed as a computer: the read goes out again, once.
       cloudReads.environments[environmentId] = answer;
-      await refetchCloud(view.queryClient, environmentId);
+      await refetchCloud(queryClient, environmentId);
       await advance(3 * retryDelayMs);
       expect(body.textContent).toContain("LIVE_KEY");
       expect(cloudReads.requests).toEqual([environmentId, environmentId]);
@@ -1987,6 +2047,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
           },
           sandbox: {
             state,
+            registryState: state,
             frozen: false,
             teamOwned: false,
             ownerKind: "user",
@@ -2006,7 +2067,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     };
     showSandbox("suspended", false);
     await selectHostOverviewTab("secrets");
-    const pane = screen.getByTestId("host-overview-tab-panel-secrets");
+    const pane = screen.getByTestId("host-overview-tab-panel-overview");
     expect(pane.textContent).not.toContain("OLD_VAR");
     showSandbox("suspended", true);
     showSandbox("awake", true);

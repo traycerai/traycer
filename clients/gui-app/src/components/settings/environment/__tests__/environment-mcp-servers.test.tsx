@@ -15,7 +15,19 @@ import {
   openDetailsLine,
   openRemoveForGithub,
 } from "./environment-mcp-servers-test-support";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  BotConnectorSettingsClient,
+  BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
@@ -36,9 +48,201 @@ import { authnMcpServer } from "./team-environment-cloud-handlers";
 import {
   mountSignedInTeamPage,
   poolSource,
+  TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
+class EnvironmentUsageClient implements BotConnectorSettingsClient {
+  readonly requests: string[] = [];
+  readonly gate = Promise.withResolvers<void>();
+  private readonly signInValue: BotConnectorSignIn = {
+    identity: TEAM_TEST_VIEWER,
+    session: 1,
+    credential: 1,
+  };
+
+  signIn(): BotConnectorSignIn {
+    return this.signInValue;
+  }
+
+  subscribe(_listener: () => void): () => void {
+    return () => undefined;
+  }
+
+  async send(
+    request: BotConnectorSettingsRequest,
+    _origin: BotConnectorSignIn,
+  ): Promise<BotConnectorSettingsResult> {
+    if (request.op !== "usage.list") return { kind: "not_found" };
+    this.requests.push(request.environmentId);
+    await this.gate.promise;
+    return { kind: "ok", answer: { op: "usage.list", usage: LINEAR_USAGE } };
+  }
+}
+
+const LINEAR_INSTALL = "963a86c6-6a78-47a2-aa2f-4a724769301a";
+const LINEAR_GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const LINEAR_USAGE: ConnectorUsageResponse = {
+  environmentId: "env-a",
+  installs: [
+    {
+      provider: "linear",
+      installKey: LINEAR_INSTALL,
+      ownershipGeneration: LINEAR_GENERATION,
+      complete: true,
+      total: 1,
+      bots: [
+        {
+          taskId: "linear-task",
+          botOwnerKey: "linear-owner",
+          botChatId: "linear-chat",
+          title: "Linear bot",
+        },
+      ],
+    },
+  ],
+};
+
 describe("The MCP servers page", () => {
+  it("shows usage loading for each committed row render and services-only refetch", async () => {
+    negotiateMethods(ALL_METHODS);
+    const usageClient = new EnvironmentUsageClient();
+    const servicesGate = Promise.withResolvers<void>();
+    let serviceReads = 0;
+    const linearService = {
+      catalogueId: "linear",
+      tools: null,
+      events: {
+        status: "connected" as const,
+        installs: [
+          {
+            id: LINEAR_INSTALL,
+            environmentId: "env-a",
+            provider: "linear",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "connected" as const,
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: {
+        tools: null,
+        install: {
+          installKey: LINEAR_INSTALL,
+          ownershipGeneration: LINEAR_GENERATION,
+          credentialRevision: 1,
+        },
+      },
+    };
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-services",
+      async () => {
+        serviceReads += 1;
+        if (serviceReads > 1) await servicesGate.promise;
+        return {
+          status: 200,
+          text: JSON.stringify({ connectors: [linearService] }),
+        };
+      },
+    );
+    const committedRows: string[] = [];
+    const recordCommit = (): void => {
+      const row = screen.queryByText("Linear", { exact: true })?.closest("li");
+      if (row !== null && row !== undefined)
+        committedRows.push(row.textContent);
+    };
+    render(
+      <BotConnectorSettingsClientContext value={usageClient}>
+        <Profiler id="environment-mcp-servers" onRender={recordCommit}>
+          <EnvironmentMcpServersPage />
+        </Profiler>
+      </BotConnectorSettingsClientContext>,
+      { wrapper: harness.Wrapper },
+    );
+
+    try {
+      expect(
+        await screen.findByText("Loading bots…", { exact: true }),
+      ).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+      usageClient.gate.resolve();
+      expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
+      expect(committedRows.some((text) => text.includes("Loading bots…"))).toBe(
+        true,
+      );
+      expect(committedRows.some((text) => text.includes("1 bot"))).toBe(true);
+      expect(committedRows.every((text) => !text.includes("Unknown"))).toBe(
+        true,
+      );
+
+      const servicesRefetch = harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      });
+      expect(
+        await screen.findByText("Loading bots…", { exact: true }),
+      ).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+
+      servicesGate.resolve();
+      await act(async () => servicesRefetch);
+      expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
+      expect(usageClient.requests).toEqual(["env-a"]);
+    } finally {
+      usageClient.gate.resolve();
+      servicesGate.resolve();
+    }
+  });
+
+  it("waits for the services read before showing an empty search result", async () => {
+    negotiateMethods(ALL_METHODS);
+    let releaseServices = (): void => undefined;
+    const servicesGate = new Promise<void>((resolve) => {
+      releaseServices = resolve;
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-services",
+      async () => {
+        await servicesGate;
+        return { status: 200, text: JSON.stringify({ connectors: [] }) };
+      },
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    try {
+      const search = await screen.findByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.type(search, "no-such-connector");
+      await waitFor(() => {
+        expect(
+          harness.cloudRequests.some(
+            (request) =>
+              request.method === "GET" &&
+              new URL(request.url).pathname ===
+                "/api/v3/environments/env-a/connector-services",
+          ),
+        ).toBe(true);
+      });
+      expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+
+      releaseServices();
+      expect(
+        await screen.findByText("No matches", { exact: true }),
+      ).toBeTruthy();
+    } finally {
+      releaseServices();
+    }
+  });
+
   it("keeps Add custom beside Connectors, and Remove on each row", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(

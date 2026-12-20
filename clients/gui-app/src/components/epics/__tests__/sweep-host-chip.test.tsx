@@ -266,6 +266,7 @@ function sleepingSandbox(hostId: string, awakeMc: number): HostScopeOption {
     entry: sandboxHostEntryFixture(hostId, "suspended", false),
     sandbox: {
       state: "suspended",
+      registryState: "suspended",
       frozen: false,
       summary: sandboxSummaryFixture({
         hostId,

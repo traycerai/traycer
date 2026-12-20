@@ -218,6 +218,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrows, Home and End walking the minimap's own list - named keys inside an
   // open card, not chords.
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
+  // Enter and Space activate a focused row. A departing row blocks both keys.
+  "gui-app/src/components/notifications/notification-row.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
   // A task menu's Labels panel walks itself: Up and Down through its rows,
@@ -236,6 +238,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
+  // key, not registered shortcut identity.
+  "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,

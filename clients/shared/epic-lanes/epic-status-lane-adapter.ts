@@ -87,7 +87,10 @@ import { EPIC_STATUS_LANE_ID } from "./lane-events";
  */
 function durabilityLegsOf(
   frame: EpicStatusDurabilityLegs &
-    Pick<EpicStatusSnapshotFrame, "artifactSync">,
+    Pick<
+      EpicStatusSnapshotFrame,
+      "artifactSync" | "liveUpdatesDelayed" | "outboundSyncBlocked"
+    >,
   peerServesDurabilityLegs: boolean,
 ): EpicCloudSyncDurability {
   return {
@@ -98,6 +101,8 @@ function durabilityLegsOf(
     freshness: frame.freshness,
     peerSpeaksDurabilityLegs: peerServesDurabilityLegs,
     artifactSync: frame.artifactSync,
+    liveUpdatesDelayed: frame.liveUpdatesDelayed,
+    outboundSyncBlocked: frame.outboundSyncBlocked,
   };
 }
 

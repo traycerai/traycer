@@ -68,6 +68,14 @@ describe("gettingStartedGuideIsComplete", () => {
     expect(gettingStartedGuideIsComplete(moved)).toBe(true);
   });
 
+  it("keeps the move card open, unchecked, while a move is under way", () => {
+    const moving = facts({ ...ALL_BUT_CREDITS, thisComputersMove: "moving" });
+    expect(gettingStartedVisibleCards(moving).map((card) => card.id)).toContain(
+      "move",
+    );
+    expect(gettingStartedGuideIsComplete(moving)).toBe(false);
+  });
+
   it("leaves the move out where this computer cannot answer it", () => {
     // No local host, a host without the method, or a read that failed: a card
     // nobody can finish would hold the checklist open for ever.

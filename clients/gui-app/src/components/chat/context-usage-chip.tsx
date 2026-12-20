@@ -1,7 +1,6 @@
 import {
   useCallback,
   useLayoutEffect,
-  useContext,
   useRef,
   type CSSProperties,
   type Ref,
@@ -38,7 +37,6 @@ import {
 import type { ContextStyle } from "@/lib/layout/layout-values";
 import { cn } from "@/lib/utils";
 import { useLayoutStore } from "@/stores/layout/layout-store";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 
 interface ContextUsageChipProps {
   /**
@@ -85,7 +83,6 @@ function contextUsageChipDraws(
 }
 
 export function ContextUsageChip(props: ContextUsageChipProps) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const tileId = useComposerTileId();
   const { ref, editing, ghost } = useLayoutRegion({
     regionId: "contextUsage",
@@ -94,21 +91,17 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   // Layout ▸ Chat ▸ Context usage can hide the chip (the switch had no
   // reader). A hidden chip still materialises while the editor points at it
   // (L-14), the same rule every hideable control follows.
-  const shown = useRegionShown("contextUsage") || (ghost && !readOnly);
+  const shown = useRegionShown("contextUsage") || ghost;
   if (!shown) return null;
   const chip = (
-    <ContextUsageChipView
-      {...props}
-      ref={readOnly ? null : ref}
-      contextEditing={readOnly ? false : editing}
-    />
+    <ContextUsageChipView {...props} ref={ref} contextEditing={editing} />
   );
   // L-144: every pointable region offers its verbs on right-click. The one
   // case that gets no menu root is the one with nothing to point AT - the
   // chip hides itself outside an editing session when no turn has carried a
   // usable rollup, and a `display: contents` trigger around nothing would
   // still answer a press landing on whatever is behind it.
-  if (readOnly || !contextUsageChipDraws(props.usage, editing)) return chip;
+  if (!contextUsageChipDraws(props.usage, editing)) return chip;
   return (
     <LayoutRegionContextMenu regionId="contextUsage">
       {chip}
@@ -124,7 +117,6 @@ export function ContextUsageChipView({
   ref: ((node: HTMLElement | null) => void) | null;
   contextEditing: boolean;
 }) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const preserveFocusOnOpenRef = useRef(false);
   const pinBreakdownActionRef = useRef<HTMLButtonElement>(null);
   const compactTriggerRef = useRef<HTMLButtonElement>(null);
@@ -188,7 +180,7 @@ export function ContextUsageChipView({
     setPinContextUsageBreakdown(false);
   };
 
-  if (pinContextUsageBreakdown && !readOnly) {
+  if (pinContextUsageBreakdown) {
     return (
       <span
         ref={contextHotspotRef}
@@ -299,7 +291,7 @@ export function ContextUsageChipView({
           onOpenAutoFocus={(event) => {
             if (preserveFocusOnOpenRef.current) {
               event.preventDefault();
-            } else if (!readOnly) {
+            } else {
               event.preventDefault();
               pinBreakdownActionRef.current?.focus();
             }
@@ -312,7 +304,6 @@ export function ContextUsageChipView({
             pinned={pinContextUsageBreakdown}
             onPinnedChange={pinFromPopover}
             actionRef={pinBreakdownActionRef}
-            readOnly={readOnly}
           />
         </PopoverContent>
       </Popover>
@@ -415,7 +406,6 @@ function ContextUsageRing({ percent, style }: ContextUsageRingProps) {
 }
 
 interface ContextUsageBreakdownProps {
-  readonly readOnly: boolean;
   readonly rows: readonly ContextUsageRow[];
   readonly effective: EffectiveContextUsage;
   readonly pinned: boolean;
@@ -424,7 +414,6 @@ interface ContextUsageBreakdownProps {
 }
 
 function ContextUsageBreakdown({
-  readOnly,
   rows,
   effective,
   pinned,
@@ -452,28 +441,26 @@ function ContextUsageBreakdown({
           <UsageRow key={row.key} row={row} />
         ))}
       </div>
-      {readOnly ? null : (
-        <Button
-          ref={actionRef}
-          type="button"
-          variant="outline"
-          size="sm"
-          className="mt-1 w-full justify-center"
-          onClick={(event) => {
-            onPinnedChange(
-              !pinned,
-              document.activeElement === event.currentTarget,
-            );
-          }}
-        >
-          {pinned ? (
-            <PinOff className="size-3.5" aria-hidden />
-          ) : (
-            <Pin className="size-3.5" aria-hidden />
-          )}
-          {pinned ? "Unpin breakdown" : "Pin breakdown"}
-        </Button>
-      )}
+      <Button
+        ref={actionRef}
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-1 w-full justify-center"
+        onClick={(event) => {
+          onPinnedChange(
+            !pinned,
+            document.activeElement === event.currentTarget,
+          );
+        }}
+      >
+        {pinned ? (
+          <PinOff className="size-3.5" aria-hidden />
+        ) : (
+          <Pin className="size-3.5" aria-hidden />
+        )}
+        {pinned ? "Unpin breakdown" : "Pin breakdown"}
+      </Button>
     </div>
   );
 }

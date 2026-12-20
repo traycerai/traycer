@@ -84,6 +84,7 @@ function renderIcon(
   render(
     <TaskChatTabIcon
       tab={tab}
+      thread={null}
       worker={<span data-testid="worker-node" />}
       fallback={<span data-testid="existing-icon" />}
       botStateTile={null}
@@ -111,6 +112,28 @@ describe("TaskChatTabIcon", () => {
     expect(screen.queryByTestId("thread-mark")).not.toBeNull();
   });
 
+  it("draws the custom thread node when provided for a stated thread", () => {
+    warmEpic(EPIC_ID, [
+      BOT,
+      chat("thread", { chatKind: "thread", threadOf: "bot" }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <TaskChatTabIcon
+          tab={live("thread")}
+          thread={<span data-testid="custom-thread-node" />}
+          worker={<span data-testid="worker-node" />}
+          fallback={<span data-testid="existing-icon" />}
+          botStateTile={null}
+        />
+      </EpicSessionContext.Provider>,
+    );
+    expect(screen.queryByTestId("custom-thread-node")).not.toBeNull();
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
   it("draws a stated bot's own mascot", () => {
     renderIcon([BOT], live("bot"));
     expect(screen.queryByTestId("bot-mascot-bot")).not.toBeNull();
@@ -135,18 +158,21 @@ describe("TaskChatTabIcon", () => {
         <div>
           <TaskChatTabIcon
             tab={live("bot")}
+            thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="bot-fallback" />}
             botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("thread")}
+            thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="thread-fallback" />}
             botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("agent")}
+            thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="agent-fallback" />}
             botStateTile={null}

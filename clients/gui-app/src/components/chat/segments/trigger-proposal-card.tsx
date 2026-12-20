@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { RenderProposalRequest } from "./request-shell";
 import { Zap } from "lucide-react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -9,7 +10,23 @@ function filterName(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+function renderTriggerStatus(status: string | null, name: string) {
+  if (status === null) return null;
+  return (
+    <span
+      role="status"
+      className="mr-auto text-ui-xs text-muted-foreground wrap-anywhere"
+    >
+      {status === "Disconnected"
+        ? `${name} is disconnected. Reconnect it in Connectors.`
+        : status}
+    </span>
+  );
+}
+
 export function TriggerProposalCard(props: {
+  readonly verdict?: string | null;
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly proposal: TriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
@@ -17,21 +34,11 @@ export function TriggerProposalCard(props: {
   readonly actions: ReactNode;
 }) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
-  if (proposal.dismissed) return null;
+  if (proposal.dismissed && props.renderRequest === undefined) return null;
   const name =
     connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId;
-  return (
-    <div
-      role="group"
-      aria-label="Proposed trigger"
-      data-testid="trigger-proposal"
-      data-find-skip=""
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
-    >
-      <div className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
-        <Zap aria-hidden className="size-3.5" /> Add trigger
-      </div>
+  const details = (
+    <>
       <div className="flex min-w-0 items-center gap-2.5">
         <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
         <div className="min-w-0 flex-1 wrap-anywhere">
@@ -55,16 +62,52 @@ export function TriggerProposalCard(props: {
           </span>
         ))}
       </div>
+    </>
+  );
+  const statusLine = renderTriggerStatus(status, name);
+  if (props.renderRequest !== undefined) {
+    const verdict = proposal.dismissed ? "Dismissed" : (props.verdict ?? null);
+    return props.renderRequest({
+      kind: "Trigger",
+      readOnly: actions === null,
+      subject: [name, proposal.scopeLabel, eventLabel].join(" · "),
+      verdict,
+      verdictNotice: verdict === "Disconnected" ? statusLine : null,
+      body: (
+        <div
+          data-testid="trigger-proposal"
+          className="flex min-w-0 flex-col gap-2"
+        >
+          {details}
+        </div>
+      ),
+      footer:
+        verdict === null && statusLine !== null ? (
+          <>
+            {statusLine}
+            {actions}
+          </>
+        ) : (
+          actions
+        ),
+    });
+  }
+  return (
+    <div
+      role="group"
+      aria-label="Proposed trigger"
+      data-testid="trigger-proposal"
+      data-find-skip=""
+      data-mobile-shell-touch-scope=""
+      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+    >
+      <div className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <Zap aria-hidden className="size-3.5" /> Add trigger
+      </div>
+      {details}
       {status !== null || actions !== null ? (
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {status !== null ? (
-            <span
-              role="status"
-              className="mr-auto text-ui-xs text-muted-foreground wrap-anywhere"
-            >
-              {status}
-            </span>
-          ) : null}
+          {statusLine}
           {actions}
         </div>
       ) : null}

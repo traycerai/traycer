@@ -2,6 +2,7 @@
 import {
   Suspense,
   use,
+  useMemo,
   useState,
   type ReactElement,
   type ReactNode,
@@ -104,6 +105,8 @@ export interface BotsListState {
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
+  /** Origins supplied at the tab boundary, where the record has no field yet. */
+  origins: Readonly<Record<string, string>>;
 }
 
 export const botsListState: BotsListState = {
@@ -114,6 +117,7 @@ export const botsListState: BotsListState = {
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
+  origins: {},
 };
 
 function indicators() {
@@ -141,6 +145,22 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
+  const displayBots = useMemo(
+    () =>
+      Object.keys(botsListState.origins).length === 0
+        ? bots
+        : bots.map((bot) => ({
+            ...bot,
+            threads: bot.threads.map((thread) => ({
+              ...thread,
+              chat: {
+                ...thread.chat,
+                originThreadId: botsListState.origins[thread.chat.id] ?? null,
+              },
+            })),
+          })),
+    [bots],
+  );
   const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
@@ -151,7 +171,7 @@ function Panel(): ReactNode {
           epicId={EPIC_ID}
           tabId={botsListState.tabId}
           sessionHostId={HOST}
-          bots={bots}
+          bots={displayBots}
           frontBotId={frontBotId}
         />
       </TaskPanelDrawerContext>
@@ -303,6 +323,7 @@ export function resetBotsListBeforeEach(): void {
     profile: { userId: OWNER, userName: "Person", email: "person@example.com" },
   });
   botsListState.starters = { th1: OWNER };
+  botsListState.origins = {};
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,

@@ -256,6 +256,17 @@ async function openReview(
   return screen.findByRole("dialog");
 }
 
+function enabledMergeButton(review: HTMLElement): Promise<HTMLElement> {
+  return waitFor(() => {
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    expect(merge.hasAttribute("disabled")).toBe(false);
+    expect(merge.getAttribute("aria-disabled")).not.toBe("true");
+    return merge;
+  });
+}
+
 describe("Traycer's update review", () => {
   it.each([
     {
@@ -747,18 +758,11 @@ describe("Traycer's update review", () => {
     const user = userEvent.setup();
     const review = await openReview(user, "traycer-review");
 
-    const merge = within(review).getByRole("button", {
-      name: "Merge with an agent",
-    });
-    await waitFor(() => {
-      if (merge.hasAttribute("disabled"))
-        throw new Error("Merge action is disabled");
-    });
-    await user.hover(merge);
+    await user.hover(await enabledMergeButton(review));
     expect(
       await screen.findByText("Opens a new chat with the request written."),
     ).toBeTruthy();
-    await user.click(merge);
+    await user.click(await enabledMergeButton(review));
 
     await waitFor(() => {
       expect(useLandingDraftStore.getState().activeDraftId).toBe(
@@ -830,14 +834,7 @@ describe("Traycer's update review", () => {
     const user = userEvent.setup();
     const review = await openReview(user, "review-ours");
 
-    const merge = within(review).getByRole("button", {
-      name: "Merge with an agent",
-    });
-    await waitFor(() => {
-      if (merge.hasAttribute("disabled"))
-        throw new Error("Merge action is disabled");
-    });
-    await user.click(merge);
+    await user.click(await enabledMergeButton(review));
 
     await waitFor(() => {
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
@@ -874,12 +871,19 @@ describe("Traycer's update review", () => {
     });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
+    const releaseDraw = holdDrawing();
     const review = await openReview(user, "review-for-invoices");
-    const merge = within(review).getByRole("button", {
+    await within(review).findByTestId("diff-patch");
+    const pendingMerge = within(review).getByRole("button", {
       name: "Merge with an agent",
     });
-    await waitFor(() => expect(merge.hasAttribute("disabled")).toBe(false));
-    await user.click(merge);
+    expect(pendingMerge.hasAttribute("disabled")).toBe(true);
+    await user.click(pendingMerge);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(shell.writes()).toEqual([]);
+    act(() => releaseDraw());
+
+    await user.click(await enabledMergeButton(review));
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
     );

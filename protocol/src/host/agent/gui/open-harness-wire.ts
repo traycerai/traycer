@@ -154,6 +154,7 @@ export {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,

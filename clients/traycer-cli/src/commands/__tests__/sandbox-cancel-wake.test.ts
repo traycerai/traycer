@@ -132,7 +132,9 @@ describe("traycer sandbox cancel-wake", () => {
       operationId: OPERATION_ID,
       outcome: "cancelled",
     });
-    expect(result.human).toBe(`${SANDBOX_ID} is no longer waiting for room.`);
+    expect(result.human).toBe(
+      `Cancelled the requested wait for ${SANDBOX_ID}.`,
+    );
     expect(cancelMock).toHaveBeenCalledExactlyOnceWith(
       config.serverBaseUrl,
       "tok",
@@ -167,7 +169,7 @@ describe("traycer sandbox cancel-wake", () => {
         operationId: OPERATION_ID,
         outcome: "cancelled",
       },
-      human: `${SANDBOX_ID} is no longer waiting for room.`,
+      human: `Cancelled the requested wait for ${SANDBOX_ID}.`,
       exitCode: 0,
     });
     expect(cancelMock).toHaveBeenCalledTimes(1);
@@ -205,6 +207,9 @@ describe("traycer sandbox cancel-wake", () => {
     const replay = await command(makeCtx());
 
     expect(replay).toEqual(first);
+    expect(replay.human).toBe(
+      `Cancelled the requested wait for ${SANDBOX_ID}.`,
+    );
     expect(listMock).not.toHaveBeenCalled();
     expect(verbMock).not.toHaveBeenCalled();
   });

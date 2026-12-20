@@ -34,6 +34,7 @@ import { Route as SettingsDevArtifactProofRouteImport } from "./routes/settings.
 import { Route as SettingsDevCanvasProofRouteImport } from "./routes/settings.dev-canvas-proof";
 import { Route as SettingsDevicesRouteImport } from "./routes/settings.devices";
 import { Route as SettingsDiagnosticsRouteImport } from "./routes/settings.diagnostics";
+import { Route as SettingsEnvironmentsRouteImport } from "./routes/settings.environments";
 import { Route as SettingsFallbackRouteImport } from "./routes/settings.fallback";
 import { Route as SettingsGeneralRouteImport } from "./routes/settings.general";
 import { Route as SettingsGettingStartedRouteImport } from "./routes/settings.getting-started";
@@ -187,6 +188,11 @@ const SettingsDiagnosticsRoute = SettingsDiagnosticsRouteImport.update({
   path: "/diagnostics",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsEnvironmentsRoute = SettingsEnvironmentsRouteImport.update({
+  id: "/environments",
+  path: "/environments",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsFallbackRoute = SettingsFallbackRouteImport.update({
   id: "/fallback",
   path: "/fallback",
@@ -327,6 +333,7 @@ export interface FileRoutesByFullPath {
   "/settings/dev-canvas-proof": typeof SettingsDevCanvasProofRoute;
   "/settings/devices": typeof SettingsDevicesRoute;
   "/settings/diagnostics": typeof SettingsDiagnosticsRoute;
+  "/settings/environments": typeof SettingsEnvironmentsRoute;
   "/settings/fallback": typeof SettingsFallbackRoute;
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
@@ -375,6 +382,7 @@ export interface FileRoutesByTo {
   "/settings/dev-canvas-proof": typeof SettingsDevCanvasProofRoute;
   "/settings/devices": typeof SettingsDevicesRoute;
   "/settings/diagnostics": typeof SettingsDiagnosticsRoute;
+  "/settings/environments": typeof SettingsEnvironmentsRoute;
   "/settings/fallback": typeof SettingsFallbackRoute;
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
@@ -426,6 +434,7 @@ export interface FileRoutesById {
   "/settings/dev-canvas-proof": typeof SettingsDevCanvasProofRoute;
   "/settings/devices": typeof SettingsDevicesRoute;
   "/settings/diagnostics": typeof SettingsDiagnosticsRoute;
+  "/settings/environments": typeof SettingsEnvironmentsRoute;
   "/settings/fallback": typeof SettingsFallbackRoute;
   "/settings/general": typeof SettingsGeneralRoute;
   "/settings/getting-started": typeof SettingsGettingStartedRoute;
@@ -478,6 +487,7 @@ export interface FileRouteTypes {
     | "/settings/dev-canvas-proof"
     | "/settings/devices"
     | "/settings/diagnostics"
+    | "/settings/environments"
     | "/settings/fallback"
     | "/settings/general"
     | "/settings/getting-started"
@@ -526,6 +536,7 @@ export interface FileRouteTypes {
     | "/settings/dev-canvas-proof"
     | "/settings/devices"
     | "/settings/diagnostics"
+    | "/settings/environments"
     | "/settings/fallback"
     | "/settings/general"
     | "/settings/getting-started"
@@ -576,6 +587,7 @@ export interface FileRouteTypes {
     | "/settings/dev-canvas-proof"
     | "/settings/devices"
     | "/settings/diagnostics"
+    | "/settings/environments"
     | "/settings/fallback"
     | "/settings/general"
     | "/settings/getting-started"
@@ -792,6 +804,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsDiagnosticsRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/environments": {
+      id: "/settings/environments";
+      path: "/environments";
+      fullPath: "/settings/environments";
+      preLoaderRoute: typeof SettingsEnvironmentsRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/fallback": {
       id: "/settings/fallback";
       path: "/fallback";
@@ -983,6 +1002,7 @@ interface SettingsRouteChildren {
   SettingsDevCanvasProofRoute: typeof SettingsDevCanvasProofRoute;
   SettingsDevicesRoute: typeof SettingsDevicesRoute;
   SettingsDiagnosticsRoute: typeof SettingsDiagnosticsRoute;
+  SettingsEnvironmentsRoute: typeof SettingsEnvironmentsRoute;
   SettingsFallbackRoute: typeof SettingsFallbackRoute;
   SettingsGeneralRoute: typeof SettingsGeneralRoute;
   SettingsGettingStartedRoute: typeof SettingsGettingStartedRoute;
@@ -1023,6 +1043,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsDevCanvasProofRoute: SettingsDevCanvasProofRoute,
   SettingsDevicesRoute: SettingsDevicesRoute,
   SettingsDiagnosticsRoute: SettingsDiagnosticsRoute,
+  SettingsEnvironmentsRoute: SettingsEnvironmentsRoute,
   SettingsFallbackRoute: SettingsFallbackRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
   SettingsGettingStartedRoute: SettingsGettingStartedRoute,

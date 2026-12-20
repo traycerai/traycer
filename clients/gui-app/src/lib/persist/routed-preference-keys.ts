@@ -94,6 +94,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   // Seen and told
   { key: "traycer-gui-app:onboarding", scope: "device", members: null },
   {
+    key: "traycer-gui-app:one-plan-kept-local",
+    scope: "device",
+    members: null,
+  },
+  {
     key: "traycer-gui-app:feature-announcements",
     scope: "device",
     members: null,

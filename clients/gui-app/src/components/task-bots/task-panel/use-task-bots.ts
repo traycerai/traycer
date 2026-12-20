@@ -27,7 +27,7 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
+import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -63,7 +63,10 @@ import {
   writtenThreadsOnly,
 } from "./task-bots-model";
 import { useFirstTaskBot } from "./use-first-task-bot";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  taskChatCensus,
+  uncheckedTaskChatIds,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 const rowsByChats = new WeakMap<
   ChatsSlice,
@@ -164,6 +167,11 @@ const archivedByRows = new WeakMap<
   }
 >();
 const NO_CHAT_IDS: readonly string[] = [];
+const EMPTY_TASK_CENSUS = censusOf({
+  chatIds: NO_CHAT_IDS,
+  artifactIds: NO_CHAT_IDS,
+  uncheckedChatIds: NO_CHAT_IDS,
+});
 const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
 
 function sharedTaskDerivation<T>(
@@ -316,15 +324,21 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * How many of the open task's bots show an unread failure, as their rows read
- * it: a bot whose own chat, a thread or a worker it lists failed
- * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
- * without meeting the task's threads, so a row that only shows the task
- * leaves its threads unread.
+ * How many of the open task's conversations (bots and their threads) show an
+ * unread failure, as their rows read it: a bot whose own chat or direct worker
+ * failed (`TaskBotState.failed`), plus each thread whose own chat or worker
+ * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
+ * threads, so a row that only shows the task leaves its threads unread.
  */
 export function useOpenTaskFailedCount(epicId: string): number {
-  return useOpenTaskBotSummaries(epicId).filter((bot) => bot.state.failed)
-    .length;
+  let count = 0;
+  for (const bot of useOpenTaskBotSummaries(epicId)) {
+    if (bot.state.failed) count += 1;
+    for (const thread of bot.threads) {
+      if (thread.failed) count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -335,15 +349,7 @@ export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useMaybeEpicStore(
-    (state) => state.artifacts,
-    EMPTY_PROJECTED_SLICES.artifacts,
-  );
-  const deletedArtifacts = useMaybeEpicStore(
-    (state) => state.deletedArtifacts,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts,
-  );
-  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -352,37 +358,19 @@ export function useOpenTaskBotSummaries(
       sharedTaskDerivation(
         summariesByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-        ],
+        [activity, census, epicId, failures, needsYou],
         () =>
           writtenThreadsOnly(
             summarizeTaskBots({
               chats: rows,
-              artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-              uncheckedChatIds,
+              census,
               activity,
               needsYou,
               failures,
             }),
           ),
       ),
-    [
-      activity,
-      artifacts,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      rows,
-    ],
+    [activity, census, epicId, failures, needsYou, rows],
   );
 }
 

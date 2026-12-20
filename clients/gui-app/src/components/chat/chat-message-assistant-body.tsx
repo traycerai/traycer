@@ -14,6 +14,12 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { TriggerProposalLive } from "./segments/trigger-proposal-live";
+import { ConnectorProposalLive } from "./segments/connector-proposal-live";
+import {
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./segments/request-shell";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -594,12 +600,8 @@ export function AssistantMessageBody({
           const line = courierLineItem(item.segment, index < leadingLines, key);
           if (line !== undefined) return line;
           if (courierSkin) {
-            const questionCard = courierQuestionItem(
-              key,
-              item.id,
-              item.segment,
-            );
-            if (questionCard !== null) return questionCard;
+            const requestCard = courierRequestItem(key, item.id, item.segment);
+            if (requestCard !== null) return requestCard;
           }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -726,11 +728,51 @@ function courierTurnDetails(input: {
   );
 }
 
-function courierQuestionItem(
+function courierRequestItem(
   itemKey: string,
   blockId: string,
   segment: MessageSegment,
 ): ReactNode {
+  if (
+    segment.kind === "tool" &&
+    segment.request === undefined &&
+    segment.agentMessageSend === null
+  ) {
+    const renderRequest: RenderProposalRequest = (request) => (
+      <CourierRequestBubble
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={request.subject}
+      >
+        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+      </CourierRequestBubble>
+    );
+    if (segment.triggerProposal !== undefined) {
+      return (
+        <TriggerProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.triggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const connector = segment.connectorProposal;
+    if (connector !== undefined) {
+      return (
+        <ConnectorProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          dismissed={connector.dismissed}
+          environmentResolver={undefined}
+          connect={undefined}
+          dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+  }
   if (
     segment.kind === "tool" &&
     segment.request !== undefined &&
@@ -738,7 +780,7 @@ function courierQuestionItem(
     segment.request.input !== null
   ) {
     return (
-      <CourierQuestionBubble
+      <CourierRequestBubble
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -748,12 +790,12 @@ function courierQuestionItem(
           stamp={segment.request}
           askedAt={segment.startedAt}
         />
-      </CourierQuestionBubble>
+      </CourierRequestBubble>
     );
   }
   if (segment.kind === "interview") {
     return (
-      <CourierQuestionBubble
+      <CourierRequestBubble
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -765,19 +807,19 @@ function courierQuestionItem(
         })}
       >
         <CourierAnsweredQuestionCard segment={segment} />
-      </CourierQuestionBubble>
+      </CourierRequestBubble>
     );
   }
   return null;
 }
 
 /**
- * A question card (open or settled) in a bot's conversation: the bot bubble's
+ * A request card (open or settled) in a bot's conversation: the bot bubble's
  * width and actions, which show on its top edge (and dock on touch), and its
  * own box marked so a keyboard jump from a reply quote strip lands focus on
  * it.
  */
-function CourierQuestionBubble(props: {
+function CourierRequestBubble(props: {
   readonly blockId: string;
   readonly quotedBlockId: string;
   readonly text: string;
@@ -1748,7 +1790,10 @@ function AssistantMetaTooltip({
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (
-            <AssistantMetaRow label="Cost" value={formatUsd(meta.costUsd)} />
+            <AssistantMetaRow
+              label={meta.costEstimated ? "Est. cost" : "Cost"}
+              value={formatAssistantCost(meta.costUsd, meta.costEstimated)}
+            />
           ) : null}
         </>
       )}
@@ -1766,6 +1811,11 @@ function AssistantMetaTooltip({
       />
     </div>
   );
+}
+
+function formatAssistantCost(costUsd: number, estimated: boolean): string {
+  const formatted = formatUsd(costUsd);
+  return estimated && !formatted.startsWith("<") ? `~${formatted}` : formatted;
 }
 
 function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {

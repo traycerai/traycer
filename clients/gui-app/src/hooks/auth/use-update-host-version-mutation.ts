@@ -9,6 +9,8 @@ import {
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { recordAnsweredVersionPolicy } from "@/hooks/environment/answered-version-policies";
+import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -65,10 +67,12 @@ function unwrapUpdateHostVersionPolicyResult(
  *   - auto-policy toggle → `{ updatePolicy }`
  *   - "Apply now"       → `{ force: true }`
  *
- * On settling, success or not, invalidates the My Hosts list query so the
- * row's `desiredVersion` / `updatePolicy` / `updateState` show what the
- * registry holds promptly instead of waiting out the ~15s poll: the switch
- * renders the stored value, never the one it asked for.
+ * The answer, which is what authn stored, is written onto every cached
+ * environment host list in its own turn: the Hosts page row reads its
+ * Auto-update switch and version line from there, so both change with it. On
+ * settling, success or not, the registry, the sandbox list and the host lists
+ * are read again: the switch renders the stored value, never the one it asked
+ * for.
  */
 export function useUpdateHostVersionPolicy(
   hostId: string,
@@ -124,7 +128,18 @@ export function useUpdateHostVersionPolicy(
           return unwrapUpdateHostVersionPolicyResult(result);
         },
       ),
+    onSuccess: (answered, _variables, context) => {
+      recordAnsweredVersionPolicy(
+        queryClient,
+        hostId,
+        answered,
+        () =>
+          (useAuthStore.getState().contextMetadata?.userId ?? null) ===
+          context.userId,
+      );
+    },
     onSettled: (_data, _error, _variables, context) => {
+      refreshEnvironmentHostLists(queryClient);
       if (context === undefined || context.auth === null) {
         return;
       }

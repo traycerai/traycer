@@ -127,44 +127,49 @@ export function PersonalPageFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environmentPage = SETTINGS_SECTIONS.some(
-    (section) => section.id === props.section && section.group === "personal",
-  );
+  const environmentPage =
+    props.section !== "environments" &&
+    SETTINGS_SECTIONS.some(
+      (section) => section.id === props.section && section.group === "personal",
+    );
   if (pick.kind === "unresolved" && environmentPage) {
     return <UnresolvedEnvironmentPage />;
   }
-  if (pick.kind === "team" && environmentPage) {
-    return (
-      <CloudPageFrame
-        key={pick.environmentId}
-        section={props.section}
-        pick={pick}
-        target={{ kind: "team", environmentId: pick.environmentId }}
-      >
-        {props.children}
-      </CloudPageFrame>
-    );
-  }
-  if (
-    pick.kind === "personal" &&
-    (CLOUD_ONLY_SECTIONS.has(props.section) || props.section === "permissions")
-  ) {
-    return (
-      <CloudPageFrame
-        section={props.section}
-        pick={pick}
-        target={{ kind: "personal" }}
-      >
-        {props.children}
-      </CloudPageFrame>
-    );
-  }
-  if (pick.kind === "personal" && environmentPage) {
-    return (
-      <PersonalSourceFrame section={props.section} pick={pick}>
-        {props.children}
-      </PersonalSourceFrame>
-    );
+  if (props.section !== "skills") {
+    if (pick.kind === "team" && environmentPage) {
+      return (
+        <CloudPageFrame
+          key={pick.environmentId}
+          section={props.section}
+          pick={pick}
+          target={{ kind: "team", environmentId: pick.environmentId }}
+        >
+          {props.children}
+        </CloudPageFrame>
+      );
+    }
+    if (
+      pick.kind === "personal" &&
+      (CLOUD_ONLY_SECTIONS.has(props.section) ||
+        props.section === "permissions")
+    ) {
+      return (
+        <CloudPageFrame
+          section={props.section}
+          pick={pick}
+          target={{ kind: "personal" }}
+        >
+          {props.children}
+        </CloudPageFrame>
+      );
+    }
+    if (pick.kind === "personal" && environmentPage) {
+      return (
+        <PersonalSourceFrame section={props.section} pick={pick}>
+          {props.children}
+        </PersonalSourceFrame>
+      );
+    }
   }
   return (
     <HostPageFrame section={props.section}>
@@ -183,9 +188,11 @@ export function PersonalPageFrame(props: {
  * Pages Personal reads from the cloud even when the window's host runs it.
  */
 const CLOUD_ONLY_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
+  "host",
   "providers",
   "fallback",
   "mcp-servers",
+  "shell",
 ]);
 
 /**
@@ -259,11 +266,11 @@ function HostPageFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const computerPage = SETTINGS_SECTIONS.some(
-    (section) =>
-      section.id === props.section &&
-      (section.group === "personal" || section.group === "host"),
-  );
+  const computerPage =
+    props.section !== "environments" &&
+    SETTINGS_SECTIONS.some(
+      (section) => section.id === props.section && section.group === "personal",
+    );
   const content = <HostPageContents {...props} />;
   return pick.kind === "local" && computerPage ? (
     <LocalComputerPageGate>{content}</LocalComputerPageGate>

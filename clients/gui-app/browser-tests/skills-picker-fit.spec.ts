@@ -72,29 +72,78 @@ function columnOf(button: Locator): Locator {
 }
 
 /**
- * Opens the real Skills page and hands it `pick` through the store the page
- * remembers its pick in, so the page draws the picker for it without a
- * sign-in or any read of the skill store.
+ * Skills mounts its picker only after the active environment is listed.
+ * Give this page's mock host a synthetic directory and an empty skill store,
+ * then use the same entry point as a link to a task's skills.
  */
 async function openSkillsPage(
   page: Page,
   query: string,
-  pick: object,
-  pickName: string,
+  pick: typeof PERSONAL_PICK | typeof LONG_TASK_PICK,
 ): Promise<Locator> {
   await page.goto(`${fixture("settings-modal-only")}?${query}`);
   await page.waitForFunction("window.__settingsModalOnly?.ready === true");
+  const places = [PERSONAL_PICK.environment, LONG_TASK_PICK.environment];
   await page.evaluate(`(async () => {
-    const { useSkillsPickStore } = await import("/src/stores/settings/skills-pick-store.ts");
-    useSkillsPickStore.getState().setPick(${JSON.stringify(pick)});
+    const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
+    const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
+    const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
+    const { openSkillsPage } = await import("/src/components/settings/skill-store/open-skills-page.ts");
+    const { auth } = getHostBindingSnapshot();
+    const pick = ${JSON.stringify(pick)};
+    const userId = "picker-viewer";
+    const teamId = "picker-team";
+    const environments = ${JSON.stringify(places)}
+      .map(({ environmentId, personal, name }) => ({
+        environmentId,
+        ownerKind: personal ? "user" : "organization",
+        ownerId: personal ? userId : teamId,
+        roomId: "room-" + environmentId,
+        label: name,
+      }));
+    const { cloud } = fakeEnvironmentCloud(({ method, url }) => {
+      if (method !== "GET") return { status: 405, body: {} };
+      const path = new URL(url).pathname;
+      if (path.endsWith("/hosts") || path.endsWith("/host-overrides/summary"))
+        return { status: 200, body: { hosts: [] } };
+      if (path.endsWith("/members"))
+        return { status: 200, body: { viewer: { effectiveRole: "admin" } } };
+      if (path.endsWith("/revision")) return { status: 200, body: { revision: "0" } };
+      return { status: 404, body: {} };
+    });
+    auth.environmentCloud = () => cloud;
+    auth.listEnvironments = async () => ({ kind: "ok", list: { environments } });
+    auth.skillsRequest = async (route) => {
+      if (route !== "list" && route !== "deleted" && route !== "activity")
+        return { kind: "no_response" };
+      const body = route === "activity"
+        ? { skills: [], readAt: 1, seenUpTo: null }
+        : { skills: [], reviewer: true, newSkillsFrozen: false };
+      return { kind: "answered", status: 200, text: JSON.stringify(body) };
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "Picker" },
+      shareableTeams: [{ teamId, slug: "acme", avatarUrl: null }],
+    });
+    openSkillsPage(pick);
   })()`);
+  const pickName = "taskId" in pick ? pick.name : pick.environment.name;
   const button = page
     .locator(PANEL_BODY)
-    .getByRole("button", { name: pickName });
+    .getByRole("button", { name: pickName })
+    .filter({ has: page.getByText(pickName, { exact: true }) });
   await expect(button).toBeVisible();
+  await expect(
+    pickerRowOf(button).getByRole("button", {
+      name: `New skills in ${pick.environment.name} Self-evolving`,
+      exact: true,
+    }),
+  ).toBeVisible();
   // The picker sits in its flex row inside the page's flex column: if either
   // container changes layout, this test stops exercising the real geometry.
   await expect(pickerRowOf(button)).toHaveCSS("flex-direction", "row");
+  await expect(pickerRowOf(button)).toHaveCSS("flex-wrap", "wrap");
   await expect(columnOf(button)).toHaveCSS("flex-direction", "column");
   // The dialog scales in as it opens, and boxes read mid-scale are not the
   // ones it rests at. The phone's page has no dialog.
@@ -134,12 +183,7 @@ for (const layout of LAYOUTS) {
     test("a short pick's button is as wide as its name, at the page's left", async ({
       page,
     }) => {
-      const button = await openSkillsPage(
-        page,
-        layout.query,
-        PERSONAL_PICK,
-        PERSONAL_NAME,
-      );
+      const button = await openSkillsPage(page, layout.query, PERSONAL_PICK);
       const column = await boxOf(columnOf(button));
       const box = await boxOf(button);
 
@@ -147,28 +191,28 @@ for (const layout of LAYOUTS) {
       // A stretched button fills the column; one as wide as "Personal" and
       // its icons is a fraction of it.
       expect(box.width).toBeLessThan(column.width / 2);
+      const name = button.getByText(PERSONAL_NAME, { exact: true });
+      expect(
+        await name.evaluate((label) => label.scrollWidth <= label.clientWidth),
+      ).toBe(true);
     });
 
     test("a very long pick's button stays inside the page's column with its name truncated", async ({
       page,
     }) => {
-      const button = await openSkillsPage(
-        page,
-        layout.query,
-        LONG_TASK_PICK,
-        LONG_TASK_NAME,
-      );
+      const button = await openSkillsPage(page, layout.query, LONG_TASK_PICK);
       const column = await boxOf(columnOf(button));
       const box = await boxOf(button);
-      const label = await button
-        .getByText(LONG_TASK_NAME, { exact: true })
-        .evaluate((element) => ({
-          clientWidth: element.clientWidth,
-          scrollWidth: element.scrollWidth,
-        }));
+      const name = button.getByText(LONG_TASK_NAME, { exact: true });
+      await expect(name).toHaveCSS("text-overflow", "ellipsis");
+      const label = await name.evaluate((element) => ({
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+      }));
 
       expect(box.x).toBeCloseTo(column.x, 0);
       expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width);
+      expect(label.clientWidth).toBeGreaterThan(0);
       expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
       await expectNoSidewaysScroll(page);
     });

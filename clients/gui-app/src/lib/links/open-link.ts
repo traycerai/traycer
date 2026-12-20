@@ -7,7 +7,10 @@ import {
   useIsRemoteLoopbackUrl,
   useOpenBrowserUrl,
 } from "@/lib/links/open-browser-url";
-import { useOpenExternalLink } from "@/lib/links/open-external-link";
+import {
+  useOpenExternalLink,
+  type ExternalLinkTarget,
+} from "@/lib/links/open-external-link";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
 import {
   linkOpenModeForKind,
@@ -93,7 +96,9 @@ export function useOpenLinkWithPending(): OpenLinkWithPending {
         useSettingsStore.getState().addBrowserDevOrigin(parsed.origin);
       }
       if (parsed === null || !isConfigurableLinkKind(kind)) {
-        return openInOsBrowser(trimmed);
+        return openInOsBrowser(
+          kind === "github-connect" ? { githubConnect: trimmed } : trimmed,
+        );
       }
       if (event?.ctrlKey === true || event?.metaKey === true) {
         return openWebUrlIn(parsed.href, "external", modifiersOf(event));
@@ -169,7 +174,7 @@ const NO_MODIFIERS: TileOpenModifiers = {
 
 interface LinkOpeners {
   /** Hands `href` to the OS browser; rejects when the handoff fails (L1). */
-  readonly openInOsBrowser: (href: string) => Promise<void>;
+  readonly openInOsBrowser: (target: ExternalLinkTarget) => Promise<void>;
   /** Opens an already-parsed http(s) URL at a decided destination. */
   readonly openWebUrlIn: (
     webUrl: string,
@@ -210,8 +215,8 @@ function useLinkOpeners(): LinkOpeners {
   // what keeps the report-issue publish flow on its preview screen instead of
   // advancing to the confirmation (L1).
   const openInOsBrowser = useCallback(
-    (href: string): Promise<void> => {
-      const done = mutateAsync(href);
+    (link: ExternalLinkTarget): Promise<void> => {
+      const done = mutateAsync(link);
       void done.catch(() => undefined);
       return done;
     },

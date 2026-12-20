@@ -40,6 +40,7 @@ import {
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
   autonomousResumeBlockSchema,
+  autonomousResumeBlockSchemaPreCodexGoal,
   autonomousResumeBlockSchemaPreConversationImages,
   autonomousResumeBlockSchemaPreConversationMessage,
   commandBlockSchema,
@@ -76,6 +77,7 @@ import {
   toolCallBlockSchemaPreFeedbackDraft,
   toolCallBlockSchemaPreDelivery,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { tokenUsageSchemaPreCostEstimated } from "@traycer/protocol/persistence/epic/foundation";
 import {
   assistantMessageSchema,
   assistantMessageSchemaPreFeedbackOrigin,
@@ -253,7 +255,7 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     openPlanBlockSchema,
     errorBlockSchema,
     compactionBlockSchema,
-    autonomousResumeBlockSchema,
+    autonomousResumeBlockSchemaPreCodexGoal,
     openSteerBlockSchema,
     interviewBlockSchema,
     artifactOperationBlockSchema,
@@ -278,7 +280,18 @@ const openBlockOptionsBeforeApproval = [
   commandBlockSchema,
   subAgentBlockSchema,
 ] as const;
+/** The members after the approval that every line through `1.66` ships: no Codex goal on a resume trigger. */
 const openBlockOptionsAfterApproval = [
+  todoBlockSchema,
+  openPlanBlockSchema,
+  errorBlockSchema,
+  compactionBlockSchema,
+  autonomousResumeBlockSchemaPreCodexGoal,
+  openSteerBlockSchema,
+  interviewBlockSchema,
+  artifactOperationBlockSchema,
+] as const;
+const openBlockOptionsAfterApprovalLive = [
   todoBlockSchema,
   openPlanBlockSchema,
   errorBlockSchema,
@@ -396,7 +409,8 @@ const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
     ...openBlockOptionsAfterApproval,
   ]),
 );
-export const openContentBlockSchema = lazySchema(() =>
+/** Open blocks `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("type", [
     openTextBlockSchema,
     reasoningBlockSchema,
@@ -404,6 +418,16 @@ export const openContentBlockSchema = lazySchema(() =>
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
+  ]),
+);
+export const openContentBlockSchema = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchema,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
   ]),
 );
 export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
@@ -622,6 +646,13 @@ export const openAssistantMessageSchema = lazySchema(() =>
 );
 export type OpenAssistantMessage = z.infer<typeof openAssistantMessageSchema>;
 
+/** Frozen open assistant row for `chat.subscribe@1.45–1.52`, before `costEstimated`. */
+const openAssistantMessageSchemaPreCostEstimated = lazySchema(() =>
+  openAssistantMessageSchema.extend({
+    usage: tokenUsageSchemaPreCostEstimated.nullable(),
+  }),
+);
+
 /**
  * The open assistant row `chat.subscribe@1.43` ships: no images on a trigger
  * and no `1.45` feedback draft projection.
@@ -679,7 +710,7 @@ export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
 export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
     }),
   ]),
@@ -688,7 +719,7 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
 export const openMessageSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreSandbox),
     }),
   ]),
@@ -697,7 +728,7 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
 export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
   ]),
@@ -706,7 +737,7 @@ export const openMessageSchemaPreRemoteShell = lazySchema(() =>
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
   ]),
@@ -715,7 +746,7 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
 export const openMessageSchemaPrePersonReaction = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPrePersonReaction),
     }),
   ]),
@@ -769,6 +800,15 @@ export const openMessageSchemaPreTriggerProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreTriggerProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openMessageSchemaPreCodexGoal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreCodexGoal),
     }),
   ]),
 );

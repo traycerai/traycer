@@ -22,6 +22,8 @@ import {
   recoveryForHost,
 } from "@/components/settings/details/details-copy";
 
+import { FAILURE_REASONS } from "@/components/settings/personal/personal-page-status";
+import { ownValue } from "@/lib/own-value";
 import { loadSecretDetails } from "@/components/settings/details/secret-details-status";
 import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
 
@@ -44,6 +46,20 @@ function historySubject(subject: DetailsSubject): HistorySubject {
   return { kind: subject.kind, key: subject.key };
 }
 
+/**
+ * Why a computer has not applied the environment's CLI version, in the words
+ * its own page uses for the code. Every other subject keeps its code for
+ * Export diagnostics only.
+ */
+function notAppliedReason(
+  host: HistoryResponse["hostStates"][number],
+  itemKind: string | null,
+): string | null {
+  if (itemKind !== "pack_policy" || host.reason === null) return null;
+  if (host.state !== "not_applied" && host.state !== "failed") return null;
+  return ownValue(FAILURE_REASONS, host.reason) ?? null;
+}
+
 /** A host's state for the read; a subject with no key names no item. */
 function hostStatus(
   host: HistoryResponse["hostStates"][number],
@@ -54,7 +70,7 @@ function hostStatus(
     name: host.hostName,
     item: null,
     state: host.state,
-    reason: null,
+    reason: notAppliedReason(host, itemKind),
     at: host.at,
     lastReportedAt: host.lastReportedAt,
     recovery:

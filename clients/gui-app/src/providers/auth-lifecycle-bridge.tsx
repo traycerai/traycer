@@ -20,6 +20,9 @@ import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-s
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
@@ -130,6 +133,15 @@ export function EpicSessionLifecycleBridge(
       // host, profile and sign-in flag together; the tab half is separate.
       useProvidersFocusStore.getState().clearFocusHarnessId();
       useProvidersFocusStore.getState().clearFocusTab();
+      // The move dialogs are module-level too, and each names the outgoing
+      // account's computer: the review holds the host and where it goes, the
+      // progress dialog the team name, plan and generation of a move that
+      // account committed, the sheet the host it asked about. Left standing, account B would read "Moving Studio
+      // to Acme", possibly Done. The kept-Local answers stay: they are stored
+      // per account.
+      useOnePlanMoveStore.getState().close();
+      useMoveProgressDialogStore.getState().closeDialog();
+      useMoveSheetStore.getState().closeSheet();
       // A composer's staged sandbox names the outgoing account's
       // configuration, its create key and the host it made; account B would
       // otherwise send into A's team or resubmit A's create. A send's stage

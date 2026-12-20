@@ -200,6 +200,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(SUSPEND_CASE, null);
     const sandbox: HostScopeSandbox = {
       state: main.state,
+      registryState: main.state,
       frozen: false,
       summary: main,
       ownerKind: "unknown",
@@ -302,6 +303,7 @@ describe("sandbox row operations", () => {
       const row = await press(testCase);
       const sandbox: HostScopeSandbox = {
         state: testCase.initial,
+        registryState: testCase.initial,
         frozen,
         summary: main,
         ownerKind: "unknown",
@@ -384,11 +386,13 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <section aria-label="Another view">
         <SandboxRowActions
+          pod={null}
           summary={main}
           configuration={LISTED_UNDER}
           credits={mocks.configuration}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />
       </section>,
@@ -499,6 +503,7 @@ describe("sandbox row operations", () => {
     const card = (state: HostSandboxState) => {
       const sandbox: HostScopeSandbox = {
         state,
+        registryState: state,
         frozen: false,
         summary: { ...main, state },
         ownerKind: "unknown",
@@ -737,4 +742,99 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
     },
   );
+
+  it("asks for the pod's name again in the Overview header after its Destroy failed from the Settings row", async () => {
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-acme",
+      teamName: "Acme",
+      environmentId: "env-acme",
+    };
+    const { answer, binding, client, main } = setup(FROZEN_DESTROY_CASE, {
+      kind: "automation",
+      state: "awake",
+    });
+    const sandbox: HostScopeSandbox = {
+      state: "awake",
+      registryState: "awake",
+      frozen: false,
+      summary: main,
+      ownerKind: "unknown",
+      teamOwned: true,
+    };
+    await renderWithRunnerHost(
+      <>
+        <section aria-label="Settings pod row">
+          <SandboxRowActions
+            pod={{ name: "build-box (Pod 1)", lifecycle: true }}
+            summary={main}
+            configuration={LISTED_UNDER}
+            credits={mocks.configuration}
+            unreachable={false}
+            frozenOffersAddCredits={false}
+            now={Date.now()}
+            settingsFailed={false}
+          />
+        </section>
+        <div data-testid="sandbox-header-actions">
+          <SandboxHeaderActions
+            hostName={main.displayName}
+            sandbox={sandbox}
+            onDestroyed={null}
+            renderActions={null}
+          />
+        </div>
+      </>,
+      client,
+    );
+    const row = await screen.findByRole("region", {
+      name: "Settings pod row",
+    });
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "More actions for build-box (Pod 1)",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Destroy" }),
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Destroy build-box (Pod 1)?",
+    );
+    await userEvent.type(
+      within(screen.getByRole("dialog")).getByRole("textbox", {
+        name: "Type the name to confirm",
+      }),
+      "build-box (Pod 1)",
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Destroy",
+      }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1),
+    );
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_transition_conflict"));
+      await answer.promise;
+    });
+
+    const header = screen.getByTestId("sandbox-header-actions");
+    await userEvent.click(
+      await within(header).findByRole("button", { name: "Retry" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Type the name to confirm" }),
+      "build-box",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy" }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
+  });
 });

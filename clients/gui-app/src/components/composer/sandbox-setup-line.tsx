@@ -78,7 +78,6 @@ import {
   type StagedSandbox,
   type StagedSandboxFailure,
   type StagedSandboxStep,
-  type StagedWaitStart,
 } from "@/stores/composer/staged-sandbox-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
@@ -156,16 +155,8 @@ export interface SandboxSetupLineActions {
   readonly onKeepWaiting: () => void;
   /** Withdraw the local start or message without cancelling a queued wake. */
   readonly onCancel: (() => void) | null;
-  /**
-   * A terminal-only start's wait for room was cancelled: take that start off
-   * the surface, as Cancel does, only while the surface still holds the exact
-   * start attempt the press acted on (`clientRequestId` and `attempt`) and is
-   * still mounted.
-   */
-  readonly onWaitCancelled: {
-    readonly attempt: number;
-    readonly cancel: (start: StagedWaitStart) => void;
-  } | null;
+  /** Withdraw only the terminal start that owns the cancelled wait. */
+  readonly onWaitCancelled: (() => void) | null;
   readonly onChooseAnotherHost: (() => void) | null;
   readonly chooseAnotherHostLabel: string;
   /** A new create with a new key, after a terminal failure. */
@@ -197,6 +188,7 @@ export interface SandboxSetupLineActions {
 /** The facts the line reads beyond the stage. */
 export interface SandboxSetupLineFacts {
   readonly readinessLine?: string | null;
+  readonly setupHeld?: "held" | "recovered" | null;
   /** The cost line of the staged shape, shown when the line is expanded. */
   readonly costLine: string;
   /** The region and shape, for the shape refusal. */
@@ -268,7 +260,6 @@ export function SandboxSetupLine(props: {
         withdrawalAllowed={props.withdrawalAllowed}
         onCancel={actions.onCancel}
         onWaitCancelled={actions.onWaitCancelled}
-        clientRequestId={stage.clientRequestId}
       />
     );
   }
@@ -317,6 +308,8 @@ export function SandboxSetupLine(props: {
       </div>
     ) : null;
   }
+  if (props.facts.setupHeld)
+    return <HeldSetupLine {...props} actions={actions} />;
   return (
     <SandboxProgressLine
       stage={stage}
@@ -340,11 +333,8 @@ function SandboxCapacityWaitLine(props: {
   readonly withdrawalAllowed: boolean | undefined;
   readonly onCancel: (() => void) | null;
   readonly onWaitCancelled: SandboxSetupLineActions["onWaitCancelled"];
-  /** The create key of the start this line draws, which the wait's Cancel acts on. */
-  readonly clientRequestId: string | null;
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
-  const { onWaitCancelled, clientRequestId } = props;
   return (
     <div
       className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
@@ -354,15 +344,7 @@ function SandboxCapacityWaitLine(props: {
       {props.terminalOnly && waitCancels ? (
         <SandboxStartCapacityWait
           summary={props.summary}
-          onCancelled={
-            onWaitCancelled === null
-              ? null
-              : () =>
-                  onWaitCancelled.cancel({
-                    clientRequestId,
-                    attempt: onWaitCancelled.attempt,
-                  })
-          }
+          onCancelled={props.onWaitCancelled}
         />
       ) : (
         <>
@@ -393,6 +375,26 @@ function capacityWaitCancelLabel(
   return withdrawalAllowed === undefined
     ? CANCEL_AND_KEEP_THE_DRAFT
     : CANCEL_THE_MESSAGE;
+}
+
+function HeldSetupLine(props: Parameters<typeof SandboxSetupLine>[0]) {
+  const { stage, actions } = props;
+  return (
+    <div data-testid="sandbox-setup-line" className="flex flex-wrap gap-2">
+      {props.name}
+      {props.facts.setupHeld === "recovered" &&
+      props.withdrawalAllowed === undefined &&
+      !preparingDraft(stage) ? (
+        <FailedRetryButton gone={false} resuming actions={actions} />
+      ) : null}
+      <SettingsFailureButtons
+        stage={stage}
+        terminalOnly={props.facts.terminalOnly}
+        actions={actions}
+        held
+      />
+    </div>
+  );
 }
 
 type RefusalFailure = Extract<
@@ -1014,6 +1016,7 @@ function ProgressBranchButtons(props: {
 }
 
 function SettingsFailureButtons(props: {
+  readonly held?: boolean;
   readonly stage: StagedSandbox;
   readonly terminalOnly: boolean;
   readonly actions: SandboxSetupLineActions;
@@ -1022,7 +1025,7 @@ function SettingsFailureButtons(props: {
   const sandboxId = props.stage.createdSandboxId;
   return (
     <>
-      {sandboxId === null ? null : (
+      {props.held || sandboxId === null ? null : (
         <>
           <LineButton
             label={RETRY_APPLYING}
@@ -1041,7 +1044,7 @@ function SettingsFailureButtons(props: {
       <LineButton
         label={OPEN_TERMINAL}
         testId="sandbox-setup-open-terminal"
-        onClick={actions.onOpenTerminal}
+        onClick={props.held ? null : actions.onOpenTerminal}
       />
       <LineButton
         label={STOP}

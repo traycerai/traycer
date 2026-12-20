@@ -133,7 +133,7 @@ export function cancelSandboxWakeCommand(
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
-        human: `${sandboxId} is no longer waiting for room.`,
+        human: `Cancelled the requested wait for ${sandboxId}.`,
         exitCode: 0,
       };
     }

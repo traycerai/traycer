@@ -1,5 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import {
@@ -8,10 +21,14 @@ import {
 } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/environment-schemas";
+import { environmentStatusResponseSchemaV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostStatusV112 } from "@traycer/protocol/host/status/contracts";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -25,7 +42,13 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 const state = vi.hoisted(() => ({
   client: null as HostRequester<HostRpcRegistry> | null,
   support: true as boolean | null,
-  entry: null as { websocketUrl: string; transportDialability: string } | null,
+  entry: null as {
+    websocketUrl: string | null;
+    version?: string | null;
+    transportDialability: string;
+    publicKey?: string | null;
+    pqPublicKey?: string | null;
+  } | null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -38,12 +61,20 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => state.support,
 }));
 
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+  readHostRegistrationEpoch,
+  useHostRegistrationEpoch,
+  type HostRegistrationDirectory,
+} from "../use-sandbox-setup-held";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 
 const HOST_ID = mockLocalHostEntry.hostId;
 
 function status(items: readonly { kind: string; status: string }[]) {
-  return environmentStatusResponseSchemaV13.parse({
+  return environmentStatusResponseSchemaV14.parse({
     principal: { kind: "personal" },
     reachability: "connected",
     bindingGeneration: 1,
@@ -112,6 +143,14 @@ function mount(
   answers: readonly (() => unknown)[],
   hostStatusAnswers: readonly (() => unknown)[],
 ) {
+  return mountGuest(answers, hostStatusAnswers, false);
+}
+
+/** A real host client answering `host.status` and `environment.status` from scripts. */
+function hostHarness(
+  answers: readonly (() => unknown)[],
+  hostStatusAnswers: readonly (() => unknown)[],
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -130,7 +169,7 @@ function mount(
       "environment.status": async () => {
         const answer = answers[Math.min(reads, answers.length - 1)];
         reads += 1;
-        return environmentStatusResponseSchemaV13.parse(await answer());
+        return environmentStatusResponseSchemaV14.parse(await answer());
       },
     },
   });
@@ -149,11 +188,44 @@ function mount(
       {props.children}
     </QueryClientProvider>
   );
+  /** Resolves when an `environment.status` read lands in the query cache. */
+  const answered = () =>
+    new Promise<void>((resolve) => {
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          JSON.stringify(event.query.queryKey).includes("environment.status")
+        ) {
+          unsubscribe();
+          resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+    });
+  return {
+    client,
+    Wrapper,
+    answered,
+    probes: () => probes,
+    reads: () => reads,
+  };
+}
+
+function mountGuest(
+  answers: readonly (() => unknown)[],
+  hostStatusAnswers: readonly (() => unknown)[],
+  positive: boolean,
+) {
+  const harness = hostHarness(answers, hostStatusAnswers);
   interface Props {
     readonly transitionAt: number;
     readonly guestConfigured?: boolean;
   }
-  const initialProps: Props = { transitionAt: 1 };
+  const initialProps: Props = positive
+    ? { transitionAt: 1, guestConfigured: true }
+    : { transitionAt: 1 };
+  const firstAnswered = harness.answered();
   const view = renderHook(
     ({ transitionAt, guestConfigured }: Props) =>
       useSandboxSettingsStatus(
@@ -161,12 +233,41 @@ function mount(
           hostId: HOST_ID,
           state: "awake",
           lastTransitionAt: transitionAt,
+          phase: positive ? "ready" : null,
           ...(guestConfigured === undefined ? {} : { guestConfigured }),
         }),
       ),
-    { wrapper: Wrapper, initialProps },
+    { wrapper: harness.Wrapper, initialProps },
   );
-  return Object.assign(view, { probes: () => probes, reads: () => reads });
+  return Object.assign(view, {
+    firstAnswered,
+    answered: harness.answered,
+    probes: harness.probes,
+    reads: harness.reads,
+  });
+}
+
+/**
+ * The hook as its owner holds it: one row object, and a render on every
+ * change to the host's setup guard, as `useSandboxSetupHeld` gives the
+ * pending send's row.
+ */
+function mountOwnedRow(row: SandboxSummary) {
+  const harness = hostHarness([() => APPLIED], [() => HOST_STATUS]);
+  const firstAnswered = harness.answered();
+  const view = renderHook(
+    () => {
+      useSetupAfter((setups) => setups.get(row.hostId));
+      return useSandboxSettingsStatus(row);
+    },
+    { wrapper: harness.Wrapper },
+  );
+  return Object.assign(view, {
+    client: harness.client,
+    reads: harness.reads,
+    firstAnswered,
+    answered: harness.answered,
+  });
 }
 
 function mockEntry() {
@@ -184,9 +285,85 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   state.client = null;
+  useSetupAfter.setState(new Map(), true);
+  vi.useRealTimers();
 });
 
 describe("useSandboxSettingsStatus readiness", () => {
+  it.each([false, true])(
+    "keeps a slow receipt across three two-second list polls only during continuous readiness (interrupted=%s)",
+    async (interrupted) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      // Query notifications land inside act, so each step awaits an event, not time.
+      notifyManager.setScheduler((callback) => callback());
+      onTestFinished(() => {
+        notifyManager.setScheduler(defaultScheduler);
+      });
+      const first = gate();
+      const second = gate();
+      const firstAsked = gate();
+      const secondAsked = gate();
+      const row = sandboxSummaryFixture({
+        hostId: HOST_ID,
+        state: "awake",
+        guestConfigured: true,
+        phase: "ready",
+        lastTransitionAt: 1,
+      });
+      recordSetupRead([row], nextListRead());
+      const view = mountGuest(
+        [
+          () => {
+            firstAsked.resolve(undefined);
+            return first.promise;
+          },
+          () => {
+            secondAsked.resolve(undefined);
+            return second.promise;
+          },
+        ],
+        [() => HOST_STATUS],
+        true,
+      );
+      await act(async () => {
+        await firstAsked.promise;
+      });
+      expect(view.reads()).toBe(1);
+      for (let poll = 1; poll <= 3; poll += 1) {
+        vi.setSystemTime(Date.now() + 2_000);
+        if (interrupted && poll === 2)
+          recordSetupRead([{ ...row, phase: null }], nextListRead());
+        recordSetupRead([{ ...row }], nextListRead());
+        view.rerender({ transitionAt: 1, guestConfigured: true });
+        expect(view.result.current.ready).toBe(false);
+      }
+      if (interrupted) {
+        await act(async () => {
+          first.resolve(APPLIED);
+          await first.promise;
+          await secondAsked.promise;
+        });
+        expect(view.reads()).toBe(2);
+        expect(view.result.current.readyNow()).toBe(false);
+        expect(view.result.current.ready).toBe(false);
+        await act(async () => {
+          const landed = view.answered();
+          second.resolve(APPLIED);
+          await landed;
+        });
+      } else {
+        await act(async () => {
+          const landed = view.answered();
+          first.resolve(APPLIED);
+          await landed;
+        });
+      }
+      expect(view.result.current.ready).toBe(true);
+      expect(view.result.current.readyNow()).toBe(true);
+      expect(view.reads()).toBe(interrupted ? 2 : 1);
+    },
+  );
+
   it("is ready once a fresh status reports every item applied", async () => {
     const view = mount([() => APPLIED], [() => HOST_STATUS]);
     expect(view.result.current.ready).toBe(false);
@@ -539,16 +716,306 @@ describe("useSandboxSettingsStatus readiness", () => {
   });
 });
 
+function publishSettingsSynchronously() {
+  notifyManager.setScheduler((callback) => callback());
+  onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+}
+
 it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
+  publishSettingsSynchronously();
+  const first = gate();
   const view = mount(
-    [() => APPLIED, () => status([{ kind: "variable", status: "pending" }])],
+    [
+      () => first.promise,
+      () => status([{ kind: "variable", status: "pending" }]),
+    ],
     [() => HOST_STATUS],
   );
-  await waitFor(() => expect(view.result.current.ready).toBe(true));
-  const { readyNow } = view.result.current;
+  const { readyNow, statusNow } = view.result.current;
+  expect(readyNow()).toBe(false);
+  expect(statusNow()).toBe("pending");
+  await act(async () => {
+    first.resolve(APPLIED);
+    await view.firstAnswered;
+  });
+  expect(view.result.current.ready).toBe(true);
   expect(readyNow()).toBe(true);
+  expect(statusNow()).toBe("ready");
   await act(async () => {
     await view.result.current.refetch();
   });
   expect(readyNow()).toBe(false);
+  expect(statusNow()).toBe("unready");
 });
+
+it.each(["a re-admission", "the row leaving the list"] as const)(
+  "a captured readiness callback stops counting a ready receipt after %s, before the next render",
+  async (change) => {
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
+    const view = mountGuest([() => APPLIED], [() => HOST_STATUS], true);
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
+    const { readyNow, statusNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
+
+    const refreshed = view.answered();
+    if (change === "a re-admission") {
+      recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+      recordSetupRead([row], nextListRead());
+    } else recordSetupRead([], nextListRead());
+
+    expect(statusNow(), "superseded receipt still counts").toBe("pending");
+    expect(readyNow()).toBe(false);
+    view.rerender({ transitionAt: 1, guestConfigured: true });
+    await act(async () => refreshed);
+    expect(view.result.current.readyNow()).toBe(true);
+    expect(view.reads()).toBe(2);
+  },
+);
+
+it.each([
+  "a list read re-admits its row",
+  "an outage drops its setup",
+  "the account switches",
+] as const)(
+  "starts a new settings episode when %s, with the row, host entry and client unchanged",
+  async (change) => {
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
+    const view = mountOwnedRow(row);
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
+    const { statusNow, readyNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
+    const before = view.result.current.episode;
+    const refreshed = view.answered();
+
+    act(() => {
+      if (change === "a list read re-admits its row") {
+        recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+        recordSetupRead([row], nextListRead());
+      } else if (change === "an outage drops its setup") {
+        observeSandboxSetup([], new Set([HOST_ID]));
+      } else {
+        view.client.setRequestContext(
+          createRequestContextFixture({
+            origin: "renderer",
+            bearerToken: "tok-2",
+            identity: {
+              userId: "user-2",
+              username: "second",
+              providerHandle: null,
+            },
+          }),
+        );
+        // The issue callback still belongs to the prior commit.
+        expect(statusNow()).toBe("pending");
+        expect(readyNow()).toBe(false);
+      }
+    });
+
+    expect(view.result.current.episode).not.toBe(before);
+    expect(view.result.current.ready, "receipt read before the change").toBe(
+      false,
+    );
+    expect(view.result.current.data).toBeUndefined();
+    expect(view.result.current.readyNow()).toBe(false);
+    await act(async () => refreshed);
+    expect(view.result.current.ready).toBe(true);
+    expect(view.reads()).toBe(2);
+  },
+);
+
+it("changes the reported settings episode when host registration fields change", async () => {
+  state.entry = {
+    websocketUrl: "ws://host-a.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  publishSettingsSynchronously();
+  const view = mount([() => APPLIED], [() => HOST_STATUS]);
+  await act(async () => view.firstAnswered);
+  expect(view.result.current.ready).toBe(true);
+  const initial = view.result.current.episode;
+
+  for (const next of [
+    {
+      websocketUrl: "ws://host-b.test",
+      version: "2.0.0",
+      transportDialability: "dialable",
+    },
+    {
+      websocketUrl: "ws://host-a.test",
+      version: "2.1.0",
+      transportDialability: "dialable",
+    },
+    {
+      websocketUrl: "ws://host-a.test",
+      version: "2.0.0",
+      transportDialability: "not-dialable",
+    },
+  ]) {
+    state.entry = next;
+    view.rerender({ transitionAt: 1 });
+    expect(view.result.current.episode).not.toBe(initial);
+  }
+});
+
+it("never reuses a settings episode token when host registration returns A -> B -> A, including across remounts", async () => {
+  const entryA = {
+    websocketUrl: "ws://host-a.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  const entryB = {
+    websocketUrl: "ws://host-b.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  state.entry = entryA;
+  publishSettingsSynchronously();
+  const view = mount([() => APPLIED], [() => HOST_STATUS]);
+  await act(async () => view.firstAnswered);
+  expect(view.result.current.ready).toBe(true);
+  const firstA = view.result.current.episode;
+
+  // Remounting without an intermediate change preserves the claiming-page token.
+  view.unmount();
+  const sameA = mount([() => APPLIED], [() => HOST_STATUS]);
+  await act(async () => sameA.firstAnswered);
+  expect(sameA.result.current.ready).toBe(true);
+  expect(sameA.result.current.episode).toBe(firstA);
+
+  // Returning A -> B -> A while mounted advances past the original token.
+  state.entry = entryB;
+  sameA.rerender({ transitionAt: 1 });
+  const duringB = sameA.result.current.episode;
+  expect(duringB).not.toBe(firstA);
+
+  state.entry = entryA;
+  sameA.rerender({ transitionAt: 1 });
+  const returnedMounted = sameA.result.current.episode;
+  expect(returnedMounted).not.toBe(firstA);
+  expect(returnedMounted).not.toBe(duringB);
+
+  // Returning A -> B -> unmount -> remount at A also advances past the prior token.
+  state.entry = entryB;
+  sameA.rerender({ transitionAt: 1 });
+  const secondB = sameA.result.current.episode;
+  sameA.unmount();
+
+  state.entry = entryA;
+  const returnedRemounted = mount([() => APPLIED], [() => HOST_STATUS]);
+  await act(async () => returnedRemounted.firstAnswered);
+  expect(returnedRemounted.result.current.ready).toBe(true);
+  expect(returnedRemounted.result.current.episode).not.toBe(firstA);
+  expect(returnedRemounted.result.current.episode).not.toBe(returnedMounted);
+  expect(returnedRemounted.result.current.episode).not.toBe(secondB);
+});
+
+it("does not let a mounted registration snapshot restore A after the directory emits B", () => {
+  const entryA = sandboxHostEntry(HOST_ID, null);
+  const entryB = {
+    ...entryA,
+    websocketUrl: "wss://relay-b.invalid/attach",
+  };
+  let current = entryA;
+  const listeners = new Set<(entries: readonly HostDirectoryEntry[]) => void>();
+  const directory: HostRegistrationDirectory = {
+    findById: () => current,
+    snapshot: () => [current],
+    onChange: (listener) => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    },
+  };
+  const first = renderHook(() =>
+    useHostRegistrationEpoch(HOST_ID, directory, entryA),
+  );
+  const epochA = first.result.current;
+  const second = renderHook(() =>
+    useHostRegistrationEpoch(HOST_ID, directory, entryA),
+  );
+  expect(second.result.current).toBe(epochA);
+
+  act(() => {
+    current = entryB;
+    for (const listener of [...listeners]) listener([entryB]);
+  });
+
+  expect(readHostRegistrationEpoch(HOST_ID)).toBe(epochA + 1);
+  expect(first.result.current).toBe(epochA + 1);
+  expect(second.result.current).toBe(epochA + 1);
+});
+
+it.each(["websocketUrl", "publicKey"] as const)(
+  "starts a new settings episode when host registration flaps A -> B -> A on %s between observations, while mounted and across unmount",
+  async (field) => {
+    const baseEntry = sandboxHostEntry(HOST_ID, null);
+    const entryA = { ...baseEntry };
+    const entryB =
+      field === "websocketUrl"
+        ? { ...baseEntry, websocketUrl: "wss://relay-b.invalid/attach" }
+        : { ...baseEntry, publicKey: `pubkey-rotated-${HOST_ID}` };
+    state.entry = entryA;
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    publishSettingsSynchronously();
+    const view = mountOwnedRow(row);
+    await act(async () => view.firstAnswered);
+    expect(view.result.current.ready).toBe(true);
+    const firstA = view.result.current.episode;
+    const { statusNow, readyNow, episodeNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
+    expect(episodeNow()).toBe(firstA);
+
+    const refreshed = view.answered();
+    // Two synchronous registration changes return to A before React renders.
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    expect(statusNow(), "pre-render callback kept prior receipt").toBe(
+      "pending",
+    );
+    expect(readyNow()).toBe(false);
+    expect(episodeNow(), "pre-render episode reused prior A token").not.toBe(
+      firstA,
+    );
+
+    await act(async () => refreshed);
+    expect(view.result.current.episode).not.toBe(firstA);
+    expect(view.result.current.ready).toBe(true);
+    expect(view.reads()).toBe(2);
+    const secondA = view.result.current.episode;
+
+    // Unmount at A, flap A -> B -> A while unmounted, and remount at A.
+    view.unmount();
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    const remounted = mountOwnedRow(row);
+    await act(async () => remounted.firstAnswered);
+    expect(remounted.result.current.ready).toBe(true);
+    expect(remounted.result.current.episode).not.toBe(firstA);
+    expect(remounted.result.current.episode).not.toBe(secondA);
+  },
+);

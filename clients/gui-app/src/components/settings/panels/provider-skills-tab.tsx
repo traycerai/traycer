@@ -91,6 +91,7 @@ import {
   useConfigurationSource,
   useCanEditConfiguration,
 } from "@/components/settings/environment/configuration-source";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
@@ -149,6 +150,7 @@ function ProviderSkillsTabBody({
   const activeAccount = accountSelection?.account ?? null;
   const accountReady = !requiresAccount || activeAccount !== null;
   const source = useConfigurationSource();
+  const localEnvironment = useEnvironmentPick().kind === "local";
   const canEdit = useCanEditConfiguration();
   const listOnly = !canEdit;
   const scopeState = useProviderNativeScope(caps.actionScopes.list);
@@ -556,7 +558,11 @@ function ProviderSkillsTabBody({
         {openSkill === null ? null : (
           <ProviderSkillDetailDialog
             skill={openSkill}
-            sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
+            sourceLabel={skillSourceLabel(
+              openSkill.source,
+              providerLabel,
+              localEnvironment,
+            )}
             removal={
               // For a viewer, who gets no Remove at all, a shared folder's
               // skill falls through: the ordinary check hides its footer line.
@@ -833,6 +839,7 @@ function SkillSourceFilterMenu({
   const present = SKILL_SOURCE_ORDER.filter((source) =>
     skills.some((skill) => skill.source === source),
   );
+  const localEnvironment = useEnvironmentPick().kind === "local";
   if (present.length === 0) return null;
   const active = hiddenSources.size > 0;
   const label = active
@@ -882,7 +889,7 @@ function SkillSourceFilterMenu({
               onHiddenSourcesChange(next);
             }}
           >
-            {skillSourceLabel(source, providerLabel)}
+            {skillSourceLabel(source, providerLabel, localEnvironment)}
           </DropdownMenuCheckboxItem>
         ))}
       </DropdownMenuContent>
@@ -1232,8 +1239,12 @@ function useOpenSkillActions({
   };
 }
 
-function skillOpenLabel(skill: ProviderSkill, providerLabel: string): string {
-  const badge = skillSourceLabel(skill.source, providerLabel);
+function skillOpenLabel(
+  skill: ProviderSkill,
+  providerLabel: string,
+  localEnvironment: boolean,
+): string {
+  const badge = skillSourceLabel(skill.source, providerLabel, localEnvironment);
   if (skill.conflict === true) {
     return `Open ${skill.name} (${badge}, ${SKILL_CONFLICT_LABEL}: ${SKILL_CONFLICT_TOOLTIP})`;
   }
@@ -1254,6 +1265,7 @@ function SkillRow({
   readonly hostRunsEnvironments: boolean | null;
   readonly onOpen: () => void;
 }): ReactNode {
+  const localEnvironment = useEnvironmentPick().kind === "local";
   return (
     <li className="flex items-center gap-2">
       <button
@@ -1265,7 +1277,7 @@ function SkillRow({
         // skill name under `shared`, `provider`, `plugin` and `managed` roots
         // (rows are keyed `source:path`), which would leave a screen reader
         // with several buttons all reading "Open deploy".
-        aria-label={skillOpenLabel(skill, providerLabel)}
+        aria-label={skillOpenLabel(skill, providerLabel, localEnvironment)}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-lg border border-border/60 px-3 py-2 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         {/* No leading tile. A skill is a markdown directory; no provider's
@@ -1309,7 +1321,7 @@ function SkillRow({
               SKILL_SOURCE_TONE[skill.source],
             )}
           >
-            {skillSourceLabel(skill.source, providerLabel)}
+            {skillSourceLabel(skill.source, providerLabel, localEnvironment)}
           </span>
         </span>
         <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />

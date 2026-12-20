@@ -23,6 +23,8 @@ import {
   START_TARGET,
   TEAM_TARGET,
   answerHost,
+  answerReadySettings,
+  answerSettingsUnsupported,
   answerSandboxRows,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
@@ -167,6 +169,7 @@ import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
+import * as hostClients from "@/hooks/host/use-host-client-for-host-id";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -213,6 +216,8 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
+import { v5 as uuidv5 } from "uuid";
+import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   makeOpenableNodeRef,
@@ -369,6 +374,15 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     expect(
       await screen.findByRole("combobox", { name: "Open into pane" }),
     ).toBeDefined();
+  });
+
+  it("delivers to a host that answers the settings read as unsupported, as main does", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    answerSettingsUnsupported();
+    mount();
+
+    await waitForCreateChats(1);
   });
 
   it("shows the chat after delivery", async () => {
@@ -618,6 +632,43 @@ function createNamedDefaultToolbar(hostId: string, profileId: string) {
     profileId,
   });
   return toolbar;
+}
+
+function expectPlacedTerminal(
+  sendId: string,
+  provenance: "user" | "automatic",
+): void {
+  const name = `pending-sandbox-send:${sendId}`;
+  const terminalId = `term-${uuidv5(`${name}:terminal`, uuidv5.URL)}`;
+  expect(mocks.openTile.mock.calls).toMatchObject([
+    [
+      {
+        node: {
+          type: "terminal",
+          authority: "host",
+          hostId: SANDBOX_HOST,
+          id: terminalId,
+          instanceId: uuidv5(`${name}:terminal-tile`, uuidv5.URL),
+          legacyFallback: { cwd: "/home/sandbox" },
+        },
+        target: { tabId: "tab-1" },
+        gesture: "explicit",
+        source: "direct_ui",
+      },
+      provenance,
+    ],
+  ]);
+  expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+    {
+      status: "accepted",
+      request: {
+        hostId: SANDBOX_HOST,
+        terminalId,
+        epicId: "epic-1",
+        cwd: "/home/sandbox",
+      },
+    },
+  ]);
 }
 
 describe("a send waiting for the requested agent on its sandbox", () => {
@@ -1263,6 +1314,8 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      guestConfigured: true,
+      phase: "ready",
     });
     mocks.listSandboxes.mockResolvedValue(listAnswers([awake]));
     answerSandboxRows([{ ...awake, state: "suspended" }], Date.now() + 120_000);
@@ -1376,12 +1429,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       within(line).getByRole("button", { name: "Open terminal instead" }),
     );
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("user");
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "user");
   });
 
   it("shows the setup line above the pending message, and the line opens to its steps", () => {
@@ -1430,19 +1478,16 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
     mount();
 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "automatic");
     expect(createChatCalls()).toEqual([]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(SURFACE)).toBeNull();
@@ -1635,6 +1680,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -1704,6 +1750,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -2242,6 +2289,8 @@ describe("a send at its handoff whose sandbox is gone", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       }),
     ];
     mount();
@@ -2432,6 +2481,8 @@ describe("a send whose task may not exist yet", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;
@@ -2780,6 +2831,8 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -3053,11 +3106,13 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     });
 
     it.each([
-      "before Retry populates wakeOperationId",
-      "after Retry populates a new wakeOperationId",
-    ])(
-      "keeps a pending terminal send on Retry with the same clientRequestId (%s) when the first wake's cancel settles late",
-      async (timing) => {
+      ["before Retry populates wakeOperationId", false],
+      ["after Retry populates a new wakeOperationId", false],
+      ["before Retry populates wakeOperationId", true],
+      ["after Retry populates a new wakeOperationId", true],
+    ] as const)(
+      "keeps a pending terminal send on Retry with the same clientRequestId (%s, press after Retry: %s) when the first wake's cancel settles late",
+      async (timing, cancelAfterRetry) => {
         const OPERATION_ID_B = "660e8400-e29b-41d4-a716-446655440001";
         mocks.capacityWaitSupported = true;
         userSignedIn();
@@ -3158,10 +3213,17 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
           () => heldRefresh.promise,
         );
 
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        await waitFor(() => {
-          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-        });
+        async function pressCancelForA() {
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+          await waitFor(() => {
+            expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+          });
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+            SANDBOX_ID,
+            OPERATION_ID,
+          );
+        }
+        if (!cancelAfterRetry) await pressCancelForA();
 
         act(() => {
           answerSandboxRows([resting], Date.now() + 1_000);
@@ -3184,6 +3246,12 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
           clientRequestId: createKey,
           wakeOperationId: null,
         });
+
+        if (cancelAfterRetry) {
+          act(() => answerSandboxRows([queuedA], Date.now() + 1_001));
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBeNull();
+          await pressCancelForA();
+        }
 
         if (timing === "after Retry populates a new wakeOperationId") {
           const queuedB = {
@@ -3485,8 +3553,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
 
   it("does not wake a sandbox that is awake", async () => {
     seed({ ...SEEDED, phase: "handoff", created: true });
-    mocks.listReadAt = FRESH;
-    mocks.sandboxes = [rowIn("awake")];
+    answerSandboxRows([rowIn("awake")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
     mount();
     await act(async () => {
@@ -3544,6 +3611,8 @@ describe("a message for an existing chat whose sandbox rests", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -3835,8 +3904,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, answers);
     }
@@ -4164,8 +4232,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, CODEX_READY);
     }
@@ -4181,6 +4248,37 @@ describe("a message for an existing chat whose sandbox rests", () => {
       return ids.join("");
     }
 
+    it("does not send a claimed chat message when a live negative settings receipt arrives before the session opens", async () => {
+      seedAwakeMessage();
+      mount();
+
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "sending" });
+      });
+      expect(sendFrames()).toEqual([]);
+
+      // Simulate a negative poll landing in QueryCache before React re-renders.
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "failed" }],
+      };
+      mocks.settingsReady = false;
+
+      act(() => {
+        session.openAsOwner();
+      });
+      await settleAsyncWork();
+      expect(sendFrames()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+    });
+
     it("resolves a folded account alias for a bound message before sending it through the chat session", async () => {
       const settings = {
         ...PICKED_SETTINGS,
@@ -4194,8 +4292,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
       session.openAsOwner();
@@ -4536,8 +4633,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       // Managed 1 is installed; the line a new chat would start on, Managed 2,
       // failed to set up. The chat itself is recorded on line 1.
@@ -5167,12 +5263,17 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const real = await vi.importActual<typeof epicChatMutations>(
       "@/hooks/epic/use-epic-chat-mutations",
     );
+    const resolveClient = hostClients.useHostClientForHostId;
+    const byHost = vi
+      .spyOn(hostClients, "useHostClientForHostId")
+      .mockImplementation((hostId) =>
+        hostId === SANDBOX_HOST ? targetClient : resolveClient(hostId),
+      );
     const useCreate = vi
       .spyOn(epicChatMutations, "useEpicCreateChatForPendingSandbox")
-      .mockImplementation((_client, owner) =>
-        real.useEpicCreateChatForPendingSandbox(targetClient, owner),
-      );
+      .mockImplementation(real.useEpicCreateChatForPendingSandbox);
     onTestFinished(() => {
+      byHost.mockRestore();
       useCreate.mockRestore();
     });
     recordNegotiatedHostManifest(SANDBOX_HOST, {
@@ -5265,7 +5366,20 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
   });
 
-  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", async () => {
+  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
+    heldAttachment("settings"));
+
+  it("does not claim a message with the previous wake’s true guest while the new phase is not ready, and Cancel returns its text", () =>
+    heldAttachment("wake"));
+
+  it("returns the message on Cancel when the guest never reports configuration", () =>
+    heldAttachment("guest"));
+  it("returns the message on Cancel when the guest never reports a phase", () =>
+    heldAttachment("phase"));
+
+  async function heldAttachment(
+    change: "settings" | "wake" | "guest" | "phase",
+  ) {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
       IMAGE_BYTES,
@@ -5300,11 +5414,21 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
     ).toBeNull();
 
-    mocks.settingsStatus = {
-      principal: { kind: "personal" },
-      items: [{ kind: "variable", status: "pending" }],
-    };
-    notifyAnswerListeners();
+    if (change === "settings") {
+      mocks.settingsReady = false;
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "pending" }],
+      };
+      notifyAnswerListeners();
+    } else {
+      const [awake] = mocks.sandboxes;
+      expect(awake).toMatchObject({ phase: "ready", guestConfigured: true });
+      const next = { ...awake, lastTransitionAt: Date.now() };
+      if (change === "guest") next.guestConfigured = null;
+      else next.phase = change === "phase" ? null : "proxy-reachable";
+      answerSandboxRows([next], Date.now() + 60_000);
+    }
     const cancel = await screen.findByRole("button", {
       name: /Cancel/i,
     });
@@ -5331,7 +5455,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(returned).toEqual(content);
     if (!returned) throw new Error("the message was not returned");
     expect(composerDisplayPlainText(returned)).toBe("see this");
-  });
+  }
 
   it("resumes an owner image upload after A to B to A during the held image read", async () => {
     const hash = await putAndEnd(
@@ -5772,9 +5896,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();
@@ -5785,10 +5909,7 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
+    expectPlacedTerminal(sendId, "automatic");
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(surfaceKey)).toBeNull();
   });
@@ -5817,9 +5938,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();
@@ -5830,7 +5951,6 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("automatic");
+    expectPlacedTerminal(sendId, "automatic");
   });
 });

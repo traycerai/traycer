@@ -17,6 +17,8 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { WorktreeAutoCleanupPolicyState } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 /**
  * The automatic-cleanup CHIP's state ladder and its one write.
@@ -390,6 +392,38 @@ describe("WorktreeAutoCleanupChip", () => {
     await waitFor(() => {
       expect(chip().textContent).toBe("Cleanup · On · 7d");
     });
+  });
+
+  it("does not submit custom days on blur after losing edit access", async () => {
+    const queryClient = new QueryClient();
+    const client = clientWithPolicy({
+      get: () => policyFixture({ enabled: true }),
+      set: (request) => policyFixture(request),
+    });
+    const tree = (role: "editor" | "viewer") => (
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            {chipForHost(client, HOST_A, noop)}
+          </ConfigurationSourceContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("editor"));
+    await openPopover();
+    await loadedCleanupToggle();
+    const input = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Custom inactivity days",
+    });
+    input.focus();
+    fireEvent.change(input, { target: { value: "45" } });
+    view.rerender(tree("viewer"));
+    expect(input.disabled).toBe(true);
+    fireEvent.blur(input);
+
+    // A dispatched write enters the cache before the host receives its RPC.
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+    expect(chip().textContent).toBe("Cleanup · On · 30d");
   });
 
   it("offers only the presets inside the host's bounds", async () => {

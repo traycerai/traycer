@@ -3,9 +3,12 @@ import {
   useEpicArtifactSyncReading,
   useEpicHasFreshCloudSyncStatus,
   useEpicHostTransportStatus,
+  useEpicLiveUpdatesDelayed,
+  useEpicOutboundSyncBlocked,
   useEpicSyncPillState,
   useEpicWriteCommandAlert,
 } from "@/lib/epic-selectors";
+import { useLiveUpdatesDelayed } from "@/components/epic-canvas/panels/use-live-updates-delayed";
 import { useLinkDownTooLong } from "@/components/epic-canvas/panels/use-link-down-too-long";
 import { useCloudLinkGrace } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import {
@@ -240,15 +243,22 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
   // entirely: the settle hold exists to stop routine save churn from strobing,
   // and a terminal write outcome is neither routine nor transient.
   const writeCommandAlert = useEpicWriteCommandAlert();
+  const outboundSyncBlocked = useEpicOutboundSyncBlocked();
+  const liveUpdatesDelayed = useLiveUpdatesDelayed(
+    useEpicLiveUpdatesDelayed(),
+    derived,
+  );
   const artifactSync = useArtifactSyncStatus(useEpicArtifactSyncReading());
   // Visuals use the settled state to avoid strobing; the tooltip uses the raw
   // verdict so it can truthfully say synced during the positive settle hold.
   const secondarySignals = {
     writeCommandAlert,
+    outboundSyncBlocked,
     artifactSync,
     durability: props.durability,
     chatBackupStatus,
     terminalCatalogUnavailable,
+    liveUpdatesDelayed,
     commGraphFeedHealth,
     presenceDegraded,
     presenceMayLead: !servedByPool || presenceDegraded !== "stream-down",
@@ -366,10 +376,12 @@ interface PillIndicator {
 type PillSource =
   | "artifact"
   | "write-command"
+  | "outbound-sync-blocked"
   | "artifact-sync"
   | "durability"
   | "chat-backup"
   | "terminal-catalog"
+  | "live-updates"
   | "comm-graph"
   | "agent-activity";
 
@@ -468,10 +480,12 @@ const SEVERITY_RANK: Record<PillIndicator["severity"], number> = {
 interface PillSignals {
   readonly artifactIndicator: PillIndicator;
   readonly writeCommandAlert: EpicWriteCommandAlert | null;
+  readonly outboundSyncBlocked: boolean;
   readonly artifactSync: ArtifactSyncStatus;
   readonly durability: EpicDurabilityPlane | null;
   readonly chatBackupStatus: EpicChatBackupStatus | null;
   readonly terminalCatalogUnavailable: boolean;
+  readonly liveUpdatesDelayed: boolean;
   readonly commGraphFeedHealth: CommGraphFeedHealth | null;
   readonly presenceDegraded: AgentActivityPresenceDegradedReason | null;
   readonly presenceMayLead: boolean;
@@ -522,6 +536,12 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
       indicator: indicatorForWriteCommandAlert(signals.writeCommandAlert),
     });
   }
+  if (signals.outboundSyncBlocked) {
+    secondary.push({
+      source: "outbound-sync-blocked",
+      indicator: OUTBOUND_SYNC_BLOCKED_INDICATOR,
+    });
+  }
   if (signals.artifactSync.kind !== "calm") {
     secondary.push({
       source: "artifact-sync",
@@ -547,6 +567,12 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
     secondary.push({
       source: "terminal-catalog",
       indicator: indicatorForTerminalCatalogUnavailable(),
+    });
+  }
+  if (signals.liveUpdatesDelayed) {
+    secondary.push({
+      source: "live-updates",
+      indicator: LIVE_UPDATES_DELAYED_INDICATOR,
     });
   }
   if (signals.commGraphFeedHealth !== null) {
@@ -629,6 +655,20 @@ const WRITE_COMMAND_ALERT_COPY: Record<
     message:
       "A recent change was sent but its result is unknown, so it may not have been applied. It settles on its own once the server confirms.",
   },
+};
+
+const OUTBOUND_SYNC_BLOCKED_INDICATOR: PillIndicator = {
+  severity: "danger",
+  label: "Changes couldn't be saved",
+  tooltip: "Some changes were refused and could not be saved.",
+  ariaLabel: "Some changes were refused and could not be saved.",
+};
+
+const LIVE_UPDATES_DELAYED_INDICATOR: PillIndicator = {
+  severity: "warning",
+  label: null,
+  tooltip: "Live updates delayed — checking periodically.",
+  ariaLabel: "Live updates delayed — checking periodically.",
 };
 
 function indicatorForWriteCommandAlert(

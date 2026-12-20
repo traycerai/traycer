@@ -2,6 +2,7 @@
  * Docs: see ../SETTINGS.md (Host ▸ Overview).
  * Update that file whenever this settings surface changes.
  */
+import "@/components/settings/environment/host-overrides.css";
 import { useState, type ReactNode } from "react";
 import {
   DEFAULT_HOST_OVERVIEW_TAB,
@@ -94,24 +95,32 @@ export function HostOverviewTabs(props: {
             tabs={tabs}
           />
         ) : (
-          <TabsList
-            variant="line"
-            className="h-auto w-full max-w-full shrink-0 flex-wrap justify-start"
-          >
-            {tabs.map((value) => (
-              <TabsTrigger
-                key={value}
-                value={value}
-                className="flex-none"
-                data-settings-anchor={
-                  HOST_OVERVIEW_TAB_GROUPS[value].anchor ?? undefined
-                }
-                data-testid={`host-overview-tab-${value}`}
-              >
-                {HOST_OVERVIEW_TAB_GROUPS[value].label}
-                {props.badges[value]}
-              </TabsTrigger>
-            ))}
+          <TabsList variant="line" size="wrap" className="w-full shrink-0">
+            {tabs.map((value) => {
+              const label = HOST_OVERVIEW_TAB_GROUPS[value].label;
+              return (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  className="flex-none"
+                  data-settings-anchor={
+                    HOST_OVERVIEW_TAB_GROUPS[value].anchor ?? undefined
+                  }
+                  data-testid={`host-overview-tab-${value}`}
+                >
+                  <span className="inline-flex flex-col items-center">
+                    <span>{label}</span>
+                    <span
+                      aria-hidden
+                      className="pointer-events-none invisible h-0 overflow-hidden font-semibold select-none"
+                    >
+                      {label}
+                    </span>
+                  </span>
+                  {props.badges[value]}
+                </TabsTrigger>
+              );
+            })}
           </TabsList>
         )}
       </div>
@@ -149,6 +158,27 @@ export function HostOverviewTabSections(props: {
     <div className={cn("flex flex-col", compact ? "gap-3.5 p-4" : "gap-5 p-5")}>
       {props.children}
     </div>
+  );
+}
+
+/**
+ * Shared light and dark override count badge
+ * shown on `Providers` and `Variables & shell` tabs when overrides exist.
+ */
+export function HostOverrideCountBadge(props: {
+  readonly count: number;
+  readonly testId: string;
+}): ReactNode {
+  if (props.count <= 0) return null;
+  return (
+    <span
+      data-testid={props.testId}
+      data-count={props.count}
+      data-host-override-count-badge=""
+    >
+      <span aria-hidden>{props.count}</span>
+      <span className="sr-only">{`, ${props.count} ${props.count === 1 ? "difference" : "differences"}`}</span>
+    </span>
   );
 }
 

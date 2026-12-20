@@ -15,15 +15,18 @@ import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe"
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 
-// The one faked boundary: the host RPCs behind the managed-command rows. This
-// suite is about how background items nest and read; the managed-command
-// surfaces have their own suite.
+const managedCommandStopAll = vi.hoisted(() => ({ mutate: vi.fn() }));
+
+// Mock host mutations while keeping the panel's row and action behavior real.
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",
   () => ({
     useManagedCommandStart: () => ({ mutate: vi.fn(), isPending: false }),
     useManagedCommandStop: () => ({ mutate: vi.fn(), isPending: false }),
-    useManagedCommandStopAll: () => ({ mutate: vi.fn(), isPending: false }),
+    useManagedCommandStopAll: () => ({
+      mutate: managedCommandStopAll.mutate,
+      isPending: false,
+    }),
     useManagedCommandStopAllIsPending: () => false,
     useManagedCommandDelete: () => ({ mutate: vi.fn(), isPending: false }),
     useManagedCommandConfigureIsPending: () => false,
@@ -36,6 +39,11 @@ vi.mock(
     useManagedCommandDeliverHeldIsPending: () => false,
   }),
 );
+
+const managedCommandDoor = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock("@/lib/managed-commands/use-managed-command-door", () => ({
+  useManagedCommandDoor: () => managedCommandDoor.open,
+}));
 
 // A port-forward row reaches out to the tab's real host client and the host
 // directory; neither is this suite's concern (the row's own behavior has its
@@ -57,7 +65,6 @@ vi.mock("@/lib/links/open-link", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 
 // A port-forward row's Stop control is wired through a real `useMutation`,
@@ -1165,7 +1172,65 @@ describe("<BackgroundItemsPanel />", () => {
     }
   });
 
-  it("a read-only held row shows the live glyph while its shell is still running, never the stopped glyph", () => {
+  it("keeps tree navigation for a viewer while stop actions stay disabled", () => {
+    const onItemClick = vi.fn();
+    const onStopItem = vi.fn(() => null);
+    const onStopAll = vi.fn(() => null);
+    const onStopSession = vi.fn(() => null);
+    const command = backgroundItem({
+      taskId: "command-read-only",
+      kind: "command",
+      title: "Deploy service",
+      blockId: "command-read-only-block",
+      parentTaskId: null,
+      scheduledFor: null,
+      individualStopUnavailable: null,
+    });
+    const cron = backgroundItem({
+      taskId: "cron-read-only",
+      kind: "cron",
+      title: "Every five minutes",
+      blockId: "cron-read-only",
+      parentTaskId: null,
+      schedule: "*/5 * * * *",
+      humanSchedule: "Every five minutes",
+      prompt: "check the build",
+      recurring: true,
+      scheduledFor: null,
+    });
+    renderPanel({
+      items: [command, cron],
+      onItemClick,
+      onStopItem,
+      onStopAll,
+      onStopSession,
+      readOnly: true,
+      canAct: false,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Background/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Deploy service/ }));
+
+    expect(onItemClick).toHaveBeenCalledWith(command);
+    expect(
+      within(
+        screen.getByTestId("cron-background-row-cron-read-only"),
+      ).queryByRole("button"),
+    ).toBeNull();
+    const stopCommand = screen.getByRole("button", { name: "Stop Command" });
+    const stopOtherItems = screen.getByRole("button", {
+      name: "Stop other items",
+    });
+    expect(stopCommand).toHaveProperty("disabled", true);
+    expect(stopOtherItems).toHaveProperty("disabled", true);
+    fireEvent.click(stopCommand);
+    fireEvent.click(stopOtherItems);
+    expect(onStopItem).not.toHaveBeenCalled();
+    expect(onStopAll).not.toHaveBeenCalled();
+    expect(onStopSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps held and managed viewer rows openable and draggable without row Stop", () => {
     const session = installManagedCommandChatSession({
       epicId: "epic-1",
       chatId: "chat-1",
@@ -1176,7 +1241,14 @@ describe("<BackgroundItemsPanel />", () => {
       monitoring: true,
       description: "deploy watcher",
     });
-    session.setCommands([running]);
+    session.setCommands([
+      running,
+      managedCommand({
+        id: "cmd-active",
+        monitoring: false,
+        description: "build",
+      }),
+    ]);
     session.setHeldUpdates([
       {
         commandId: running.id,
@@ -1194,134 +1266,42 @@ describe("<BackgroundItemsPanel />", () => {
         canAct: false,
       });
       fireEvent.click(screen.getByRole("button", { name: /Background/ }));
-      const row = screen.getByText("deploy watcher").closest("li");
-      if (row === null) throw new Error("held row not found");
-      // The live monitor glyph (`data-monitor-icon`), not the pause glyph a
-      // held-but-stopped shell gets - the bug was the readOnly row always
-      // rendering the pause glyph, ignoring that this command is still
-      // running.
-      expect(row.querySelector("[data-monitor-icon]")).toBeTruthy();
-      expect(within(row).getByText("Held")).toBeTruthy();
-    } finally {
-      session.dispose();
-      disposeManagedCommandChatSessions();
-    }
-  });
 
-  it("a read-only running shell/monitor row matches the live row's grammar - no 'Running' text, no duplicate kind pill", () => {
-    const session = installManagedCommandChatSession({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      hostId: "host-1",
-    });
-    const shell = managedCommand({
-      id: "cmd-shell",
-      monitoring: false,
-      description: "db migration",
-    });
-    const monitor = managedCommand({
-      id: "cmd-monitor",
-      monitoring: true,
-      description: "deploy watcher",
-    });
-    session.setCommands([shell, monitor]);
-    try {
-      renderPanel({
-        items: [],
-        onItemClick: () => undefined,
-        onStopItem: () => null,
-        onStopAll: () => null,
-        readOnly: true,
-        canAct: false,
-      });
-      fireEvent.click(screen.getByRole("button", { name: /Background/ }));
-      const shellRow = screen.getByText("Shell · db migration").closest("li");
-      const monitorRow = screen
-        .getByText("Monitor · deploy watcher")
-        .closest("li");
-      if (shellRow === null || monitorRow === null) {
-        throw new Error("shell/monitor row not found");
+      fireEvent.click(
+        screen.getByTestId("held-managed-command-row-cmd-held-running"),
+      );
+      const managedRow = screen.getByTestId(
+        "managed-command-background-row-cmd-active",
+      );
+      if (!(managedRow instanceof HTMLButtonElement)) {
+        throw new Error("Managed command row was not a button.");
       }
-      // The regular (non-readOnly) row carries neither a "Running" label nor
-      // a kind pill - the noun is already in the title ("Shell ·" / "Monitor
-      // ·"). The readOnly row used to duplicate both; it must not any more.
-      expect(screen.queryByText("Running")).toBeNull();
-      expect(screen.queryByText("Shell")).toBeNull();
-      expect(screen.queryByText("Monitor")).toBeNull();
-      // Parity still carries the live elapsed timer.
-      expect(shellRow.querySelector(".tabular-nums")).toBeTruthy();
-      expect(monitorRow.querySelector(".tabular-nums")).toBeTruthy();
-    } finally {
-      session.dispose();
-      disposeManagedCommandChatSessions();
-    }
-  });
-
-  it("hides the Deliver held-output action while read-only, even with genuinely held output on a still-running shell", () => {
-    const session = installManagedCommandChatSession({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      hostId: "host-1",
-    });
-    const running = managedCommand({
-      id: "cmd-held-running",
-      monitoring: true,
-      description: "deploy watcher",
-    });
-    session.setCommands([running]);
-    session.setHeldUpdates([
-      {
-        commandId: running.id,
-        description: running.description,
-        heldAtMs: 10,
-      },
-    ]);
-    try {
-      renderPanel({
-        items: [],
-        onItemClick: () => undefined,
-        onStopItem: () => null,
-        onStopAll: () => null,
-        readOnly: true,
-        canAct: false,
-      });
-      fireEvent.click(screen.getByRole("button", { name: /Background/ }));
-      // Held output is genuinely present (the row itself still renders), so
-      // the absence of the action below can only be the read-only guard.
-      expect(screen.getByText("deploy watcher")).toBeTruthy();
-      expect(screen.queryByTestId("background-deliver-held")).toBeNull();
-    } finally {
-      session.dispose();
-      disposeManagedCommandChatSessions();
-    }
-  });
-
-  it("hides the Stop all action while read-only, even with a running managed command present", () => {
-    const session = installManagedCommandChatSession({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      hostId: "host-1",
-    });
-    const running = managedCommand({
-      id: "cmd-shell",
-      monitoring: false,
-      description: "db migration",
-    });
-    session.setCommands([running]);
-    try {
-      renderPanel({
-        items: [],
-        onItemClick: () => undefined,
-        onStopItem: () => null,
-        onStopAll: () => null,
-        readOnly: true,
-        canAct: false,
-      });
-      fireEvent.click(screen.getByRole("button", { name: /Background/ }));
-      // The command is genuinely present (the row itself still renders), so
-      // the absence of the action below can only be the read-only guard.
-      expect(screen.getByText("Shell · db migration")).toBeTruthy();
-      expect(screen.queryByTestId("background-stop-all")).toBeNull();
+      expect(managedRow.classList.contains("cursor-grab")).toBe(true);
+      expect(managedRow.disabled).toBe(false);
+      fireEvent.click(managedRow);
+      expect(managedCommandDoor.open).toHaveBeenNthCalledWith(
+        1,
+        "cmd-held-running",
+        null,
+      );
+      expect(managedCommandDoor.open).toHaveBeenNthCalledWith(
+        2,
+        "cmd-active",
+        null,
+      );
+      expect(
+        screen.queryByTestId("managed-command-stop-cmd-held-running"),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId("managed-command-stop-cmd-active"),
+      ).toBeNull();
+      const stopAll = screen.getByTestId("background-stop-all");
+      const deliver = screen.getByTestId("background-deliver-held");
+      expect(stopAll).toHaveProperty("disabled", true);
+      expect(deliver).toHaveProperty("disabled", true);
+      fireEvent.click(stopAll);
+      fireEvent.click(deliver);
+      expect(managedCommandStopAll.mutate).not.toHaveBeenCalled();
     } finally {
       session.dispose();
       disposeManagedCommandChatSessions();
@@ -1393,15 +1373,7 @@ function panelElement(input: PanelInput) {
       </TabHostProvider>
     </QueryClientProvider>
   );
-  // Real consumers (`BotSessionStatus`) set the panel's own `readOnly` prop
-  // and the row-level `ChatStatusReadOnlyContext` together - the row
-  // components (`HeldManagedCommandRow`, `ManagedCommandRow`) read the
-  // CONTEXT, not the prop, for their own readOnly branch.
-  return input.readOnly === true ? (
-    <ChatStatusReadOnlyContext value>{panel}</ChatStatusReadOnlyContext>
-  ) : (
-    panel
-  );
+  return panel;
 }
 
 function backgroundItem(input: BackgroundItem): BackgroundItem {

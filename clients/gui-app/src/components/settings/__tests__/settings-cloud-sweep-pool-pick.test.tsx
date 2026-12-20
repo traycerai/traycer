@@ -108,7 +108,7 @@ function namesPool(state: ScopeState): boolean {
 }
 
 const SCOPED_SECTIONS = SETTINGS_SECTIONS.filter(
-  (section) => section.group === "personal" || section.group === "host",
+  (section) => section.group === "personal",
 ).map((section) => section.id);
 
 /** Visits every Environment and Host section under whatever the pick has become. */

@@ -257,6 +257,62 @@ describe("courierLiftedSendCard", () => {
   });
 });
 
+describe("projectCourierTranscript: nested connector proposal cards", () => {
+  function proposedTool(
+    id: string,
+    parentId: string,
+    stamp: Pick<ToolSegment, "connectorProposal" | "triggerProposal">,
+  ): ToolSegment {
+    return {
+      ...sendToPerson({ id, message: "", status: "completed", parentId }),
+      agentMessageSend: null,
+      ...stamp,
+    };
+  }
+
+  it("keeps connector and trigger stamps in order through nested bot calls", () => {
+    const connector = proposedTool("nested-connector", "scout", {
+      connectorProposal: {
+        catalogueId: "github",
+        reason: "Find relevant issues.",
+        dismissed: false,
+      },
+    });
+    const trigger = proposedTool("nested-trigger", "reviewer", {
+      triggerProposal: {
+        catalogueId: "sentry",
+        scopeKey: "project:checkout-web",
+        scopeLabel: "checkout-web",
+        eventKind: "issue.created",
+        filters: {},
+        reason: "Watch checkout errors.",
+        installSnapshot: { state: "disconnected" },
+        dismissed: false,
+      },
+    });
+    const rows = projected(
+      exchange([
+        subagent("scout", null, [
+          connector,
+          subagent("reviewer", "scout", [trigger]),
+        ]),
+      ]),
+    );
+    const calls = rows.flatMap((row) =>
+      row.role === "assistant" ? row.segments : [],
+    );
+
+    expect(calls.map((call) => call.id)).toEqual([
+      "nested-connector",
+      "nested-trigger",
+    ]);
+    expect(calls).toMatchObject([
+      { connectorProposal: { catalogueId: "github" } },
+      { triggerProposal: { catalogueId: "sentry" } },
+    ]);
+  });
+});
+
 function approvalOf(approved: boolean | null): ApprovalSegment {
   return {
     id: "approval-1",

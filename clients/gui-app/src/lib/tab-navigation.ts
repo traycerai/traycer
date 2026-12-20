@@ -90,6 +90,7 @@ import {
 } from "@/lib/history-search-admission";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -1052,6 +1053,23 @@ export class TabNavigationController {
     this.resolveExternalLocation(location, false, false, navigate);
   }
 
+  /** Clears pre-replay history tracking when the restored route replaces the startup entry. */
+  noteRestoredRouteReplay(): void {
+    this.lastObservedKey = null;
+    this.queuedExternal = null;
+  }
+
+  private hasPreHydrationNavigationAt(
+    location: TabNavigationLocation,
+  ): boolean {
+    return (
+      !this.hydrationReady &&
+      this.queuedExternal !== null &&
+      !this.queuedExternal.preserveStartupFocus &&
+      sameQueuedLocation(this.queuedExternal, location)
+    );
+  }
+
   synchronizeInitialLocation(): void {
     const location = this.readCurrentLocation();
     const navigate = this.navigator;
@@ -1060,7 +1078,9 @@ export class TabNavigationController {
     const previousKey = this.lastObservedKey;
     const synchronizationOnly =
       previousKey !== null && key !== null && previousKey === key;
-    const preserveStartupFocus = previousKey === null || synchronizationOnly;
+    const preserveStartupFocus =
+      (previousKey === null || synchronizationOnly) &&
+      !this.hasPreHydrationNavigationAt(location);
     this.currentLocation = location;
     this.lastObservedKey = key;
     if (!this.hydrationReady) {
@@ -1898,6 +1918,22 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
+    // Both the phone page and the wide-window modal start at this committed
+    // redirect. Internal activations spread the previous entry's state, so
+    // neither those nor a history step should replay its one-shot tab hint.
+    if (
+      !historyStep &&
+      location.pathname === "/settings/host" &&
+      isRecord(location.state) &&
+      !(HISTORY_ENVELOPE_KEY in location.state)
+    ) {
+      const tab = location.state.retiredHostTab;
+      if (tab === "diagnostics" || tab === "worktrees") {
+        const hosts = useHostsPageStore.getState();
+        hosts.selectTab(tab);
+        if (isMobileViewport()) hosts.openMobileDetail();
+      }
+    }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
       if (intent !== null)

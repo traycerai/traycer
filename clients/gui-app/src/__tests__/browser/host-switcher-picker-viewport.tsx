@@ -48,6 +48,7 @@ const DEMO_HOSTS: readonly HostScopeOption[] = [
     kind: "sandbox",
     sandbox: {
       state: "suspended",
+      registryState: "suspended",
       frozen: false,
       summary: sandboxSummaryFixture({
         id: "compact-sandbox-summary",
@@ -99,6 +100,7 @@ const MANY_HOSTS: readonly HostScopeOption[] = [
       kind: "sandbox",
       sandbox: {
         state,
+        registryState: state,
         frozen: false,
         summary: sandboxSummaryFixture({
           id: `${id}-summary`,

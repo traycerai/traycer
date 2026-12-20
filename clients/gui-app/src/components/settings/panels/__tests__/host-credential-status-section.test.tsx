@@ -57,6 +57,23 @@ vi.mock(
   },
 );
 
+// The upgrade card counts the window's hosts through the scope, which needs a
+// runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = hostScopeFixture({});
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
+
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {

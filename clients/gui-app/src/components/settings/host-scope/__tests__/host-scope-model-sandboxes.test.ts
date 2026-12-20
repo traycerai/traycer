@@ -116,6 +116,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(options.get("sbx-host")?.kind).toBe("sandbox");
     expect(options.get("sbx-host")?.sandbox).toEqual({
       state: "suspended",
+      registryState: "suspended",
       frozen: false,
       summary,
       ownerKind: "unknown",
@@ -287,6 +288,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     }).get("sbx-host");
     expect(option?.sandbox).toEqual({
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: null,
       ownerKind: "unknown",
@@ -318,6 +320,7 @@ describe("sandbox grouping predicates", () => {
     kind: "sandbox",
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "n", burst: false }),
       ownerKind: "unknown",
@@ -329,6 +332,7 @@ describe("sandbox grouping predicates", () => {
     kind: "sandbox",
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId: "b", burst: true }),
       ownerKind: "unknown",
@@ -340,6 +344,7 @@ describe("sandbox grouping predicates", () => {
     kind: "sandbox",
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: null,
       ownerKind: "unknown",
@@ -389,6 +394,7 @@ describe("sleeping sandbox picks", () => {
       connectable: input.connectable,
       sandbox: {
         state: input.state,
+        registryState: input.state,
         frozen: input.frozen,
         summary: sandboxSummaryFixture({
           hostId: "s",
@@ -492,6 +498,7 @@ describe("sandbox row words", () => {
     expect(
       sandboxStateWord({
         state: "suspended",
+        registryState: "suspended",
         frozen: true,
         summary: null,
         ownerKind: "unknown",
@@ -501,6 +508,7 @@ describe("sandbox row words", () => {
     expect(
       sandboxStateWord({
         state: "stopped",
+        registryState: "stopped",
         frozen: false,
         summary: null,
         ownerKind: "unknown",
@@ -510,6 +518,7 @@ describe("sandbox row words", () => {
     expect(
       sandboxStateWord({
         state: null,
+        registryState: null,
         frozen: false,
         summary: null,
         ownerKind: "unknown",
@@ -527,6 +536,7 @@ describe("sandbox row words", () => {
           kind: "sandbox",
           sandbox: {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: null,
             ownerKind: "unknown",

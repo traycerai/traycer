@@ -2,6 +2,15 @@ import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
+import { useConfigurationEnvironmentId } from "@/components/settings/environment/configuration-source";
+import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
+import {
+  diffingHostIdsForKeySuffix,
+  useEnvironmentOverrideHosts,
+  type EnvironmentOverrideHost,
+} from "@/components/settings/environment/environment-host-controls-model";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -72,6 +81,16 @@ export function SkillListTab(props: {
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { list, listing } = props;
+  const environmentId = useConfigurationEnvironmentId();
+  const isEnvPick = props.pick.kind === "environment" && environmentId !== null;
+  const overrideHosts = useEnvironmentOverrideHosts();
+  const overrideSummary = useHostOverridesSummaryReadQuery({
+    environmentId,
+    enabled: isEnvPick,
+  });
+  const rowOverrides = isEnvPick
+    ? { hosts: overrideHosts, summary: overrideSummary.data }
+    : null;
   const changingNewSkills = useNewSkillsSettingChanging(
     props.pick.environment.environmentId,
   );
@@ -116,6 +135,7 @@ export function SkillListTab(props: {
               pick={props.pick}
               list={listing.list.groups}
               shipped={listing.shipped}
+              rowOverrides={rowOverrides}
               onPick={props.onPick}
               onOpen={props.onOpen}
             />
@@ -124,6 +144,7 @@ export function SkillListTab(props: {
               <SearchedRows
                 list={listing.list.groups}
                 search={props.search}
+                rowOverrides={rowOverrides}
                 onOpen={props.onOpen}
               />
               {/* Built-ins not yet read are not searched; say so, with its Retry. */}
@@ -166,11 +187,17 @@ function SkillSearch(props: {
   );
 }
 
+interface SkillRowOverrides {
+  readonly hosts: readonly EnvironmentOverrideHost[];
+  readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
+}
+
 /** The three groups, each heading with its line, in the words of the pick. */
 function PickGroups(props: {
   readonly pick: SkillsPick;
   readonly list: PickList;
   readonly shipped: ShippedRead;
+  readonly rowOverrides: SkillRowOverrides | null;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -192,7 +219,11 @@ function PickGroups(props: {
           Nothing here yet.
         </p>
       ) : (
-        <Rows rows={list.own} onOpen={props.onOpen} />
+        <Rows
+          rows={list.own}
+          rowOverrides={props.rowOverrides}
+          onOpen={props.onOpen}
+        />
       )}
       {list.inside.length === 0 ? null : (
         <>
@@ -208,7 +239,9 @@ function PickGroups(props: {
             <SubGroupRows
               key={group.key}
               group={group}
+              environmentId={pick.environment.environmentId}
               notice={null}
+              rowOverrides={null}
               onPick={props.onPick}
               onOpen={props.onOpen}
             />
@@ -225,6 +258,10 @@ function PickGroups(props: {
             <SubGroupRows
               key={group.key}
               group={group}
+              environmentId={pick.environment.environmentId}
+              rowOverrides={
+                group.key === FROM_TRAYCER ? props.rowOverrides : null
+              }
               notice={
                 group.key === FROM_TRAYCER ? (
                   <ShippedState
@@ -255,15 +292,13 @@ function GroupHeading(props: {
   );
 }
 
-/**
- * A task's, a bot's or a source's rows under its name. A name that names a
- * task, a bot or an environment picks it, so the page shows that place's
- * view without leaving Settings.
- */
+/** A heading can only narrow the sidebar's current environment. */
 function SubGroupRows(props: {
   readonly group: SubGroup;
+  readonly environmentId: string;
   /** Said under the rows: why Traycer's built-ins are not all listed. */
   readonly notice: ReactNode;
+  readonly rowOverrides: SkillRowOverrides | null;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -272,7 +307,8 @@ function SubGroupRows(props: {
   return (
     <>
       <div className="border-t border-border/60 px-3 pt-2.5 pb-1 pl-6 text-ui-xs font-semibold text-muted-foreground">
-        {picks === null ? (
+        {picks === null ||
+        picks.environment.environmentId !== props.environmentId ? (
           group.heading
         ) : (
           <Button
@@ -293,7 +329,11 @@ function SubGroupRows(props: {
           </Button>
         )}
       </div>
-      <Rows rows={group.rows} onOpen={props.onOpen} />
+      <Rows
+        rows={group.rows}
+        rowOverrides={props.rowOverrides}
+        onOpen={props.onOpen}
+      />
       {props.notice}
     </>
   );
@@ -332,6 +372,7 @@ function ShippedState(props: {
 function SearchedRows(props: {
   readonly list: PickList;
   readonly search: string;
+  readonly rowOverrides: SkillRowOverrides | null;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const seen = new Set<string>();
@@ -346,24 +387,80 @@ function SearchedRows(props: {
         No skills match.
       </p>
     );
-  return <Rows rows={rows} onOpen={props.onOpen} />;
+  return (
+    <Rows rows={rows} rowOverrides={props.rowOverrides} onOpen={props.onOpen} />
+  );
 }
 
 function Rows(props: {
   readonly rows: readonly ListRow[];
+  readonly rowOverrides: SkillRowOverrides | null;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   return props.rows.map((row) => (
     <SkillListEntry
       key={row.key}
       row={row}
+      rowOverrides={props.rowOverrides}
       onOpen={() => props.onOpen(row.opens)}
     />
   ));
 }
 
+function skillOverrideSuffix(row: ListRow): string | null {
+  if (row.skill !== null) return `:store:${row.skill.skillId}`;
+  if (row.builtIn !== null) return `:builtin:${row.builtIn.id}`;
+  return null;
+}
+
+function resolveSkillRowDiffingIds(
+  row: ListRow,
+  rowOverrides: SkillRowOverrides | null,
+): readonly string[] {
+  if (rowOverrides === null || !reachesWholeEnvironment(row.places)) return [];
+  const suffix = skillOverrideSuffix(row);
+  if (suffix === null) return [];
+  return diffingHostIdsForKeySuffix(
+    rowOverrides.summary,
+    ["skill_provider_toggle"],
+    suffix,
+  );
+}
+
+function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
+  const { row } = props;
+  const mark = row.source === null ? null : sourceMark(row.source);
+  return (
+    <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
+      {row.notInUse === null ? null : (
+        <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
+      )}
+      {mark === null ? null : (
+        <>
+          <TextChip
+            text={mark.label}
+            tooltip={mark.tooltip}
+            truncate={row.source?.kind !== "built_in"}
+          />
+          {row.customized ? (
+            <TextChip
+              text="Customized"
+              tooltip={customizedTooltipFor(row.source)}
+              truncate={false}
+            />
+          ) : null}
+        </>
+      )}
+      {/* A built-in says only where it reaches less or more than all of its environment. */}
+      {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
+        <SkillPlaceChip places={row.places} owner={row.owner} />
+      )}
+    </span>
+  );
+}
+
 /**
- * A row opens its skill wherever it is pressed; it holds no other control.
+ * A row opens its skill. The optional Differs link sits beside the button.
  * Wide, the name's column is as wide on every row, so the descriptions start
  * together. Under 28rem the name keeps the row's width beside who changed it,
  * and the description and the chips each take a line of their own. There the
@@ -374,6 +471,7 @@ function Rows(props: {
  */
 function SkillListEntry(props: {
   readonly row: ListRow;
+  readonly rowOverrides: SkillRowOverrides | null;
   readonly onOpen: () => void;
 }): ReactNode {
   const { row } = props;
@@ -383,14 +481,17 @@ function SkillListEntry(props: {
   const sourceUpdate = row.waiting
     .map(sourceUpdatePublisher)
     .find((publisher): publisher is string => publisher !== null);
-  const mark = row.source === null ? null : sourceMark(row.source);
-  return (
+  const diffingIds = resolveSkillRowDiffingIds(row, props.rowOverrides);
+  const mainButton = (
     <button
       type="button"
       onClick={props.onOpen}
       className={cn(
         justAdded && "skill-row-added",
-        "grid w-full grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
+        diffingIds.length === 0
+          ? "w-full border-t border-border/60"
+          : "min-w-0 flex-1",
+        "grid grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
       )}
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
@@ -423,31 +524,7 @@ function SkillListEntry(props: {
       <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
         {row.descriptionLine}
       </span>
-      <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
-        {row.notInUse === null ? null : (
-          <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
-        )}
-        {mark === null ? null : (
-          <>
-            <TextChip
-              text={mark.label}
-              tooltip={mark.tooltip}
-              truncate={row.source?.kind !== "built_in"}
-            />
-            {row.customized ? (
-              <TextChip
-                text="Customized"
-                tooltip={customizedTooltipFor(row.source)}
-                truncate={false}
-              />
-            ) : null}
-          </>
-        )}
-        {/* A built-in says only where it reaches less or more than all of its environment. */}
-        {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-          <SkillPlaceChip places={row.places} owner={row.owner} />
-        )}
-      </span>
+      <SkillRowChips row={row} />
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
         {row.lastChange === null ? (
           <TooltipWrapper
@@ -467,6 +544,31 @@ function SkillListEntry(props: {
         )}
       </span>
     </button>
+  );
+  if (diffingIds.length === 0 || props.rowOverrides === null) {
+    return mainButton;
+  }
+  return (
+    <div className="flex items-center border-t border-border/60">
+      {mainButton}
+      <div className="shrink-0 pr-3">
+        <DiffersOnLink
+          hosts={props.rowOverrides.hosts}
+          diffingHostIds={diffingIds}
+          tab="providers"
+          providerId={null}
+          segment="skills"
+          focusKey={row.skill?.skillId ?? row.builtIn?.id ?? row.name}
+          returnTo={{
+            section: "skills",
+            label: "Skills",
+            providerId: null,
+          }}
+          hostFilterLabel={row.name}
+          className={undefined}
+        />
+      </div>
+    </div>
   );
 }
 

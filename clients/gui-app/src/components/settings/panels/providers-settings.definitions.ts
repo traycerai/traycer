@@ -118,6 +118,26 @@ export const PROVIDERS = defineSettingsSection("providers", {
     availableWhen: alwaysAvailable,
     keywords: ["shared", "every provider", "all providers"],
   },
+  // Environment CLI & Args, directly under the Managed table. The row has no
+  // description sentence; the switch is the whole control.
+  packUpdates: {
+    kind: "group",
+    search: { anchor: null },
+    label: "Updates",
+    description: null,
+    breadcrumb: "Providers",
+    availableWhen: alwaysAvailable,
+    keywords: ["download", "updates", "automatic", "auto download"],
+  },
+  packUpdatesAutoDownload: {
+    kind: "row",
+    group: "packUpdates",
+    search: { contributesTo: "packUpdates" },
+    label: "Download updates automatically",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["download", "updates", "automatic"],
+  },
   nativeSubagents: {
     kind: "group",
     search: { anchor: null },

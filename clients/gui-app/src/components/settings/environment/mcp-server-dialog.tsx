@@ -1,3 +1,4 @@
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { useState, type ReactNode } from "react";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ import {
 } from "./configuration-source";
 import {
   initialMcpServerForm,
+  isGithubMcpUrl,
   mcpServerCredential,
   mcpServerSave,
   mcpServerReady,
@@ -99,7 +101,8 @@ export function McpServerDialog(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const update: FormUpdate = (patch) =>
     setForm((current) => ({ ...current, ...patch }));
-  const credential = mcpServerCredential(form, server);
+  const reserved = reservedGithub(server, form);
+  const credential = reserved ? null : mcpServerCredential(form, server);
   const { validSelection, validToken } = credentialValidity(
     credential,
     secretList,
@@ -116,13 +119,18 @@ export function McpServerDialog(props: {
     submittedCredential.read,
     props.enableAfterSave === true,
   );
+  const ready = canSubmitMcp(
+    form,
+    credential,
+    validToken && validSelection,
+    props.fence === "pending" || put.isPending,
+  );
   const submit = (): void => {
     if (
       source.kind !== "pool" ||
       props.fence === "pending" ||
       credential === null ||
-      !validToken ||
-      !validSelection
+      !ready
     )
       return;
     setProblem(null);
@@ -174,15 +182,21 @@ export function McpServerDialog(props: {
             onChange={(event) => update({ name: event.target.value })}
           />
           <McpServerTransportFields form={form} update={update} />
-          <McpServerCredentialFields
-            form={form}
-            update={update}
-            secrets={secretList}
-            secretsRead={secretsRead}
-            custody={custodySentence(personal, "This environment")}
-            currentSecret={server?.credential ?? null}
-            tokenOnly={props.tokenOnly === true}
-          />
+          {reserved ? (
+            <p role="status" className="text-ui-xs">
+              {GITHUB_ACCOUNT_COPY.reserved}
+            </p>
+          ) : (
+            <McpServerCredentialFields
+              form={form}
+              update={update}
+              secrets={secretList}
+              secretsRead={secretsRead}
+              custody={custodySentence(personal, "This environment")}
+              currentSecret={server?.credential ?? null}
+              tokenOnly={props.tokenOnly === true}
+            />
+          )}
           {problem === null ? null : (
             <p role="status" className="text-ui-xs text-warning-foreground">
               {problem}
@@ -193,17 +207,7 @@ export function McpServerDialog(props: {
           <Button type="button" variant="ghost" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button
-            type="button"
-            disabled={
-              !mcpServerReady(form, credential) ||
-              !validToken ||
-              !validSelection ||
-              props.fence === "pending" ||
-              put.isPending
-            }
-            onClick={submit}
-          >
+          <Button type="button" disabled={!ready} onClick={submit}>
             {server === null ? "Add" : "Save"}
             {put.isPending ? (
               <AgentSpinningDots
@@ -473,4 +477,23 @@ function McpServerSecretFields(props: {
       <p className="text-ui-xs text-muted-foreground">{props.custody}</p>
     </>
   );
+}
+
+function reservedGithub(
+  server: EnvironmentMcpServer | null,
+  form: McpServerForm,
+): boolean {
+  return (
+    isGithubMcpUrl(server?.url ?? null) ||
+    (form.transport === "http" && isGithubMcpUrl(form.url))
+  );
+}
+
+function canSubmitMcp(
+  form: McpServerForm,
+  credential: EnvironmentMcpServerCredentialV11 | null,
+  valid: boolean,
+  pending: boolean,
+) {
+  return !pending && valid && mcpServerReady(form, credential);
 }

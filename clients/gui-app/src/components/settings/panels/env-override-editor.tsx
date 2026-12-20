@@ -616,6 +616,7 @@ function EnvOverrideRow(props: {
         <EnvDraftFields
           draft={draft}
           disabled={disabled}
+          lockName
           phone={props.phone}
           lineBreak={lineBreakIn(entry, draft)}
           nameLabel={`Name for ${entry.key}`}
@@ -973,6 +974,7 @@ function lineBreakIn(entry: EnvOverrideValue, draft: Draft): boolean {
 function EnvDraftFields(props: {
   readonly draft: Draft;
   readonly disabled: boolean;
+  readonly lockName: boolean;
   readonly phone: boolean;
   /**
    * The saved value or the draft has a line break: a field that keeps it,
@@ -997,7 +999,7 @@ function EnvDraftFields(props: {
         {props.phone ? "Name" : null}
         <Input
           value={props.draft.key}
-          disabled={props.disabled}
+          disabled={props.disabled || props.lockName}
           spellCheck={false}
           aria-label={props.nameLabel}
           className={
