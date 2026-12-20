@@ -1,3 +1,4 @@
+import { epicPreviewArchivedThreadsV10 } from "@traycer/protocol/host/epic/archived-thread-preview";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -11388,6 +11389,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           // 1.13 caller can send: an older caller's request upgrades with none,
           // and is answered `snapshot` or `unchanged`.
           responseGrowthProjectionGated: true,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.previewArchivedThreads": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewArchivedThreadsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
