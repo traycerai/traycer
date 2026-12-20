@@ -210,35 +210,76 @@ describe("swapping a moved task's tabs", () => {
     expect(registry.peek("task-1", "chat-a", "host-box")).toBeNull();
   });
 
-  it("leaves a tab opened on purpose on another computer alone, and swaps only the tabs on the computers the chat left", () => {
-    const caught = new Map([["chat-a", "host-box"]]);
+  it.each([
+    ["names the source", "host-laptop"],
+    ["names the target", "host-box"],
+    ["is absent", undefined],
+  ])(
+    "swaps a tab on a third computer to where the moved chat now lives when the record %s",
+    (_label, recordHostId) => {
+      const records = new Map(
+        recordHostId === undefined ? [] : [["chat-a", recordHostId]],
+      );
+      const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+      openChat(tab, "chat-a", "host-third");
+      openChat(tab, "chat-a", "host-laptop");
+
+      expect(
+        movedChatTileOffTarget(
+          useEpicCanvasStore.getState(),
+          "task-1",
+          MOVE,
+          records,
+        ),
+      ).toBe(true);
+      expect(
+        swapMovedTaskTabs({
+          epicId: "task-1",
+          move: MOVE,
+          titles: new Map(),
+          records,
+        }),
+      ).toBe(true);
+      expect(chatTiles(tab).every((tile) => tile === "chat-a@host-box")).toBe(
+        true,
+      );
+      expect(
+        movedChatTileOffTarget(
+          useEpicCanvasStore.getState(),
+          "task-1",
+          MOVE,
+          records,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("leaves a tab of a chat the move did not re-own alone, whatever computer it is on", () => {
+    const left: TaskMove = {
+      ...MOVE,
+      chats: [
+        { chatId: "chat-a", state: "copied", sourceHostId: "host-laptop" },
+      ],
+    };
     const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    openChat(tab, "chat-a", "host-third");
     openChat(tab, "chat-a", "host-laptop");
-    openChat(tab, "chat-a", "host-mini");
 
     expect(
       swapMovedTaskTabs({
         epicId: "task-1",
-        move: MOVE,
+        move: left,
         titles: new Map(),
-        records: caught,
+        records: HOSTS,
       }),
-    ).toBe(true);
-    expect([...chatTiles(tab)].sort()).toEqual([
-      "chat-a@host-box",
-      "chat-a@host-mini",
-    ]);
-    expect(
-      movedChatTileOffTarget(
-        useEpicCanvasStore.getState(),
-        "task-1",
-        MOVE,
-        caught,
-      ),
     ).toBe(false);
+    expect([...chatTiles(tab)].sort()).toEqual([
+      "chat-a@host-laptop",
+      "chat-a@host-third",
+    ]);
   });
 
-  it("swaps a tab that appears at any time in a window that never watched the move, by the source the move names, and leaves other computers alone", () => {
+  it("swaps a tab that appears at any time in a window that never watched the move, from any computer", () => {
     const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
     openChat(tab, "chat-a", "host-mini");
     expect(
@@ -248,8 +289,8 @@ describe("swapping a moved task's tabs", () => {
         titles: new Map(),
         records: HOSTS,
       }),
-    ).toBe(false);
-    expect(chatTiles(tab)).toEqual(["chat-a@host-mini"]);
+    ).toBe(true);
+    expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
 
     // A restored layout or a notification opens the old copy later.
     openChat(tab, "chat-a", "host-laptop");
@@ -269,10 +310,7 @@ describe("swapping a moved task's tabs", () => {
         records: HOSTS,
       }),
     ).toBe(true);
-    expect([...chatTiles(tab)].sort()).toEqual([
-      "chat-a@host-box",
-      "chat-a@host-mini",
-    ]);
+    expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
     expect(
       movedChatTileOffTarget(
         useEpicCanvasStore.getState(),
@@ -283,7 +321,7 @@ describe("swapping a moved task's tabs", () => {
     ).toBe(false);
   });
 
-  it("swaps nothing for a chat taken from its cloud copy, which has no source computer", () => {
+  it("swaps a chat taken from its cloud copy, which has no source computer, to its record's computer", () => {
     const cloud: TaskMove = {
       ...MOVE,
       chats: [{ chatId: "chat-a", state: "rekeyed", sourceHostId: null }],
@@ -297,11 +335,11 @@ describe("swapping a moved task's tabs", () => {
         titles: new Map(),
         records: HOSTS,
       }),
-    ).toBe(false);
-    expect(chatTiles(tab)).toEqual(["chat-a@host-laptop"]);
+    ).toBe(true);
+    expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
   });
 
-  it("leaves a chat alone while its record host is not known", () => {
+  it("sends a chat whose record host is not known yet to the move's target", () => {
     const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
     openChat(tab, "chat-a", "host-laptop");
     expect(
@@ -311,7 +349,7 @@ describe("swapping a moved task's tabs", () => {
         titles: new Map(),
         records: new Map(),
       }),
-    ).toBe(false);
-    expect(chatTiles(tab)).toEqual(["chat-a@host-laptop"]);
+    ).toBe(true);
+    expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
   });
 });

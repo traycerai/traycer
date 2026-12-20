@@ -699,7 +699,7 @@ describe("a moved agent opened later on its old computer", () => {
     );
   }
 
-  it("leaves a tile the person opened on another computer after the move, also when the task's records change", () => {
+  it("swaps a tile opened on a third computer after the move, also when the task's records change", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
     harness.move = moveIn("preparing", {});
     const rerender = mount();
@@ -715,6 +715,6 @@ describe("a moved agent opened later on its old computer", () => {
       agentHosts: new Map([["chat-1", "host-box"]]),
     });
     rerender();
-    expect(chatTilesOf(tabId)).toEqual(["chat-1@host-mini"]);
+    expect(chatTilesOf(tabId)).toEqual(["chat-1@host-box"]);
   });
 });
