@@ -408,6 +408,13 @@ describe("a pending new task across draft and chat transitions", () => {
 });
 
 describe("an unanswered create", () => {
+  // A browser answer is saved under the composer lock.
+  beforeEach(async () => {
+    installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
+  });
+  afterEach(removeComposerWebLocks);
+
   it.each(["retry", "edit and resubmit", "intent retry"] as const)(
     "%s reuses the first create's wire fields and billing after the clock and selection change",
     async (recovery) => {

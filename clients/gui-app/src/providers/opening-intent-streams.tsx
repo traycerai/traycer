@@ -87,7 +87,13 @@ function OpeningIntentStream({
         row.clientActionId !== actionId
       )
         return;
-      settleOpeningAnswer(row, { roomInfo: null, intent });
+      void settleOpeningAnswer(
+        row,
+        { roomInfo: null, intent },
+        () => active && useAuthStore.getState().profile?.userId === userId,
+      ).catch(() => {
+        // Storage refused the answer. The saved intent remains subscribed.
+      });
     });
     return () => {
       active = false;

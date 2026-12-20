@@ -1685,13 +1685,42 @@ describe("an opening whose create answer was lost", () => {
       ]);
     });
 
+    it("keeps a started opening and its queue without Web Locks", async () => {
+      registerLostAnswerHandoff(true);
+      attachTwoFollowUps();
+      const queued = selectFollowUps();
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({ messageDelivery: openingDelivery(2, STARTED) });
+      await locks.idle();
+      removeComposerWebLocks();
+      try {
+        mountReceiptDrivers(handle, USER_ID);
+        expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+        expect(selectFollowUps()).toEqual(queued);
+      } finally {
+        locks = installComposerWebLocks();
+      }
+    });
+
     it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async () => {
       registerLostAnswerHandoff(true);
       expect(await queueFromComposer(textDoc("plain queued"))).toBe(true);
       const hash = await putAndEnd(startImageWrite(), pngBytes());
       expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
+      const stale = useInitialChatHandoffStore.getState().handoffs;
       expect(await queueFromComposer(MENTION_FOLLOW_UP)).toBe(true);
       const queued = selectFollowUps();
+      // A sibling appended the last follow-up after this tab's last read.
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        Object.keys(stale)[0],
+      );
+      const saved = localStorage.getItem(key);
+      if (!saved) throw new Error("expected the sibling queue");
+      useInitialChatHandoffStore.setState({ handoffs: stale });
+      localStorage.setItem(key, saved);
       const handle = buildHandle(false, CHAT_ID);
       handles.push(handle);
       markSnapshotLoadedAndActable(handle, false);

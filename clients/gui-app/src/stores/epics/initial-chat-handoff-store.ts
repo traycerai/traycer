@@ -492,6 +492,7 @@ const handoffState: StateCreator<
           if (
             stored?.hostId === scope.hostId &&
             stored.clientActionId === actionId &&
+            jsonValuesEqual(stored.followUps, next.followUps) &&
             stored.opening?.committed === next.opening?.committed &&
             JSON.stringify(stored.opening?.intent) ===
               JSON.stringify(next.opening?.intent)

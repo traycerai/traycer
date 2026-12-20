@@ -47,7 +47,21 @@ import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { toast } from "sonner";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 vi.mock(
   "@/hooks/host/use-host-directory-entry",
@@ -249,6 +263,18 @@ function submitDraft(
 
 describe("useLandingComposerActions durable create intent", () => {
   setupLandingComposerActions();
+
+  // A browser answer is saved under the composer lock shared with every tab.
+  let locks: ComposerWebLocks;
+  beforeEach(async () => {
+    locks = installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
+    await locks.idle();
+  });
+  afterEach(async () => {
+    await locks.idle();
+    removeComposerWebLocks();
+  });
 
   it.each<{
     readonly label: string;
@@ -902,8 +928,9 @@ describe("useLandingComposerActions durable create intent", () => {
       emit({ ...answer.intent, intentId: "intent-other", revision: 3 });
       expect(handoffOf(ids.epicId)?.opening).toEqual(held);
 
-      const advancePending = () => {
+      const advancePending = async () => {
         emit({ ...answer.intent, revision: 3, step: step() });
+        await locks.idle();
         expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
           revision: 3,
           kind: "creating-task",
@@ -911,7 +938,7 @@ describe("useLandingComposerActions durable create intent", () => {
         expect(useFirstTaskGuideStore.getState().status).toBe("active");
       };
       if (commit === "stream frame") {
-        advancePending();
+        await advancePending();
         emit({ ...answer.intent, revision: 4, step: committed(ids.epicId) });
       } else {
         const row = handoffOf(ids.epicId);
@@ -919,11 +946,12 @@ describe("useLandingComposerActions durable create intent", () => {
         await act(async () => {
           const retry = result.current.actions.retryOpening(row);
           const payload = await retrySent.promise;
-          advancePending();
+          await advancePending();
           retryAnswer.resolve(createIntentAnswer(payload, 4, committed));
           await retry;
         });
       }
+      await act(() => locks.idle());
       expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
         intentId: "intent-1",
         revision: 4,
@@ -932,6 +960,169 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(useFirstTaskGuideStore.getState().status).toBe("finished");
     },
   );
+
+  it.each(["enqueue first", "frame first", "stream closed"] as const)(
+    "serializes a delivered frame and a sibling enqueue with %s",
+    async (order) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      onTestFinished(resetDoorbellHosts);
+      const draftId = "draft-stale-tab";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result } = setupActionsHarness(draftId);
+      const issued = Promise.withResolvers<unknown>();
+      const reply = Promise.withResolvers<unknown>();
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        issued.resolve(payload);
+        return reply.promise;
+      });
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+      const payload = await issued.promise;
+      const ids = sentIdsAt(0);
+      const answer = createIntentAnswer(payload, 3, (epicId) => ({
+        kind: "chat-committed",
+        chatKind: "bot",
+        task: taskFixture(epicId),
+        permissionState: "verified",
+        retry: null,
+      }));
+      const holdAnswer = locks.hold();
+      try {
+        await act(async () => {
+          reply.resolve(answer);
+          await reply.promise;
+        });
+        expect(handoffOf(ids.epicId)?.opening?.committed).toBe(false);
+        landingMocks.getActiveHostId.mockReturnValue("host-other");
+      } finally {
+        holdAnswer.release();
+      }
+      await act(() => locks.idle());
+      const view = render(<OpeningIntentStreams />);
+      const session = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
+      if (session === undefined) throw new Error("expected an open stream");
+      const row = handoffOf(ids.epicId);
+      if (!row) throw new Error("expected the committed opening");
+      expect(row.opening).toMatchObject({
+        committed: true,
+        intent: { revision: 3, kind: "chat-committed" },
+      });
+
+      // Another tab, signed in as the same person, with its own copy of the stores.
+      vi.resetModules();
+      const auth = await import("@/stores/auth/auth-store");
+      const { profile, contextMetadata } = useAuthStore.getState();
+      auth.useAuthStore.setState({
+        status: "signed-in",
+        profile,
+        contextMetadata,
+      });
+      const drafts = await import("@/stores/composer/composer-draft-store");
+      await drafts.useComposerDraftStore.persist.rehydrate();
+      const other =
+        await import("@/components/epic-canvas/renderers/chat-tile-opening");
+      const queue = (): Promise<boolean> | boolean =>
+        other.queueOpeningFollowUp(
+          {
+            userId: row.userId,
+            hostId: TEST_HOST_ID,
+            epicId: ids.epicId,
+            chatId: ids.chatId,
+          },
+          {
+            content: jsonContentForPrompt("from the other tab"),
+            contentText: "from the other tab",
+            attachments: [],
+            settings: row.settings,
+            deliveryPolicy: "auto",
+            restore: {
+              content: jsonContentForPrompt("from the other tab"),
+              browserAnnotations: [],
+            },
+            restartConfirmed: false,
+          },
+        );
+      const delivered = (): void => {
+        act(() => {
+          session.emit(
+            {
+              kind: "transition",
+              hasBinaryPayload: false,
+              intent: {
+                ...answer.intent,
+                revision: 4,
+                step: {
+                  kind: "delivered",
+                  chatKind: "bot",
+                  turnId: "turn-1",
+                  assistantMessageId: "assistant-1",
+                  task: taskFixture(ids.epicId),
+                },
+              },
+            },
+            null,
+          );
+        });
+      };
+
+      const hold = locks.hold();
+      let saved: Promise<boolean> | boolean = false;
+      try {
+        if (order === "frame first") delivered();
+        saved = queue();
+        if (order !== "frame first") delivered();
+        if (order === "stream closed") view.unmount();
+        // Neither the frame nor the queue is applied while the lock is held.
+        expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
+          revision: 3,
+          kind: "chat-committed",
+        });
+      } finally {
+        hold.release();
+      }
+
+      await act(async () => {
+        expect(await saved).toBe(true);
+        await locks.idle();
+      });
+      // The frame-first tab learns about a later append on its next read.
+      await act(() => useInitialChatHandoffStore.persist.rehydrate());
+      expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject(
+        order === "stream closed"
+          ? { revision: 3, kind: "chat-committed" }
+          : { revision: 4, kind: "delivered" },
+      );
+      expect(handoffOf(ids.epicId)?.followUps?.map(({ text }) => text)).toEqual(
+        ["from the other tab"],
+      );
+    },
+  );
+
+  it("keeps the draft without dispatch when the browser has no lock manager", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "no-locks";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result, runtime } = setupActionsHarness(draftId);
+    removeComposerWebLocks();
+    try {
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+      await waitFor(() =>
+        expect(runtime.store.getState().isSubmitting).toBe(false),
+      );
+      expect(epicCreateCalls()).toHaveLength(0);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toContain(draftId);
+    } finally {
+      locks = installComposerWebLocks();
+    }
+  });
 
   it("keeps the draft and sends nothing when the create cannot be saved before dispatch", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

@@ -1,3 +1,5 @@
+import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -26,6 +28,7 @@ import {
   type FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  refreshInitialHandoff,
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
   taskFollowUpBlocks,
@@ -216,10 +219,10 @@ export function useInitialChatHandoffDriver(
       step.kind === "consume" &&
       handoff?.opensNewTask === true &&
       !taskReady &&
-      delivery?.state.phase !== "withdrawn"
+      !withdrawn
     )
       return;
-    applyInitialChatHandoffStep({
+    const input: ApplyInitialChatHandoffStepInput = {
       draftAddress,
       handoff,
       isQueueEditOpen,
@@ -232,7 +235,14 @@ export function useInitialChatHandoffDriver(
       state,
       readState: handle.store.getState,
       step,
-    });
+    };
+    if (
+      step.kind === "consume" &&
+      handoff?.opening &&
+      !desktopUndeliveredSends()
+    )
+      return consumeBrowserOpening(input, handoff);
+    applyInitialChatHandoffStep(input);
   }, [
     acceptedActions,
     canAct,
@@ -254,6 +264,7 @@ export function useInitialChatHandoffDriver(
     sender,
     snapshotLoaded,
     taskReady,
+    withdrawn,
   ]);
   // Legacy openings return the queue first. A saved create is restored with
   // its queue by the delivery driver under one claim.
@@ -702,6 +713,30 @@ function openingSettled(
     delivery?.messageId === handoff.messageId ? delivery.state.phase : null;
   if (phase === "withdrawn" || handoff.opening?.withdrawn) return false;
   return phase === "started" || handoff.opening?.intent?.kind === "delivered";
+}
+
+function consumeBrowserOpening(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+): (() => void) | undefined {
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (!browser.locks || !openingSettled(input, handoff)) return undefined;
+  let active = true;
+  void browserComposerLocked(() => {
+    // A sibling's append needs a fresh render to prepare its own image bytes.
+    if (
+      !active ||
+      !sendsAsQueueOwner(input.sender, handoff.userId) ||
+      refreshInitialHandoff(input.scope, false) !== handoff
+    )
+      return;
+    consumeOpening(input, null);
+  }).catch(() => {
+    // Keep the queue for a later delivery pass if storage is unavailable.
+  });
+  return () => {
+    active = false;
+  };
 }
 
 function consumeOpening(

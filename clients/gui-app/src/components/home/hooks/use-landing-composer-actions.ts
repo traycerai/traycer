@@ -106,11 +106,13 @@ import { pendingTaskStores } from "@/stores/home/pending-task-stores";
 import {
   failPendingInitialChatHandoffByAction,
   registerInitialChatHandoff,
+  refreshInitialHandoff,
   selectDraftOpening,
   selectInitialChatHandoff,
   taskFollowUpBlocks,
   type TaskOpening,
   type InitialChatHandoff,
+  type InitialChatHandoffScope,
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -158,6 +160,7 @@ import {
   landingImagePartition,
   sessionImageBytes,
 } from "@/lib/composer/landing-image-store";
+import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
@@ -703,20 +706,78 @@ function returnUncommittedOpening(
     ?.pendingTask.settleOpening(row.epicId, unsent);
 }
 
+function openingCanSettle(): boolean {
+  const browser: { readonly locks?: LockManager } = navigator;
+  return desktopUndeliveredSends() || browser.locks !== undefined;
+}
+
+/** Apply the answer and its dependent effects in the same turn as the
+ * durable queue read. The create RPC has already finished before we wait. */
+async function applyOpeningAnswer(input: {
+  readonly scope: InitialChatHandoffScope;
+  readonly actionId: string;
+  readonly response: CreateEpicResponseV17;
+  readonly current: () => boolean;
+  readonly settle: (row: InitialChatHandoff) => void;
+}): Promise<boolean> {
+  const { scope, actionId, response, current, settle } = input;
+  const desktop = desktopUndeliveredSends();
+  const commit = (): boolean => {
+    if (!desktop && !current()) return false;
+    const store = useInitialChatHandoffStore.getState();
+    const row = desktop
+      ? selectInitialChatHandoff(store, scope)
+      : refreshInitialHandoff(scope, false);
+    if (
+      !row?.opening ||
+      row.hostId !== scope.hostId ||
+      row.clientActionId !== actionId ||
+      row.status === "failed" ||
+      row.opening.withdrawn ||
+      (!desktop && !current())
+    )
+      return false;
+    if (
+      response.refusal
+        ? row.opening.committed
+        : !store.recordOpeningAnswer(scope, actionId, response)
+    )
+      return false;
+    settle(row);
+    return true;
+  };
+  if (desktop) return commit();
+  let applied = false;
+  await browserComposerLocked(() => {
+    applied = commit();
+  });
+  return applied;
+}
+
 /** Both a deliberate Retry and a subscribed transition can answer an earlier press. */
 export function settleOpeningAnswer(
   row: InitialChatHandoff,
   response: CreateEpicResponseV17,
+  current: () => boolean,
+): Promise<boolean> {
+  const actionId = row.clientActionId;
+  if (!actionId) return Promise.resolve(false);
+  return applyOpeningAnswer({
+    scope: row,
+    actionId,
+    response,
+    current,
+    settle: (live) => settleConfirmedOpening(live, response),
+  });
+}
+
+function settleConfirmedOpening(
+  row: InitialChatHandoff,
+  response: CreateEpicResponseV17,
 ): void {
-  const { opening, hostId, userId, epicId, chatId, clientActionId } = row;
-  if (!opening || !hostId || !userId || !chatId || !clientActionId) return;
-  const store = useInitialChatHandoffStore.getState();
+  const { opening, hostId, userId, epicId, chatId } = row;
+  if (!opening || !hostId || !userId || !chatId) return;
   const step = response.intent?.step;
-  if (
-    !response.refusal &&
-    !store.recordOpeningAnswer(row, clientActionId, response)
-  )
-    return;
   if (opening.committed) return;
   if (epicCreateResponseUncommitted(response)) {
     if (step && isEpicCreatePendingIntentStep(step)) return;
@@ -1882,11 +1943,6 @@ export function useLandingComposerActions(
             taskEnvironmentAtDispatch = taskEnvironment;
             intentOpening =
               initialMessage !== null && supportsOpeningIntent(activeHostId);
-            if (
-              !intentOpening &&
-              !savedInitialChatHandoff(taskEnvironment, undefined)
-            )
-              return;
             const stopUnissued = (notify: (() => void) | null): void => {
               const ownsOutcome = finish();
               try {
@@ -1906,6 +1962,14 @@ export function useLandingComposerActions(
                 draftRuntimeRegistry.complete(attempt);
               }
             };
+            const prepareHandoff = (): boolean => {
+              if (!intentOpening)
+                return savedInitialChatHandoff(taskEnvironment, undefined);
+              if (openingCanSettle()) return true;
+              stopUnissued(reportMessageNotSaved);
+              return false;
+            };
+            if (!prepareHandoff()) return;
             if (!stagedSubmissionCurrent(args)) {
               stopUnissued(null);
               return;
@@ -2154,26 +2218,96 @@ export function useLandingComposerActions(
             // its late open.
             createDispatched = true;
             void created.then(launchIds.close, launchIds.close);
+            const acceptCreate = (response: LandingEpicCreateResult): void => {
+              if (!finish()) return;
+              const settlement = draftRuntimeRegistry.settlement(attempt);
+              if (
+                clearPassed() ||
+                !sameSendingAccount() ||
+                settlement.kind === "retired"
+              ) {
+                settleRetiredCreateResponse({
+                  response,
+                  runtime,
+                  attempt,
+                  epicId,
+                  chatId,
+                  clearPassed: clearPassed(),
+                  recordConfirmedDelivery,
+                });
+                return;
+              }
+              if (
+                settleUncommittedLiveCreateResponse({
+                  response,
+                  runtime,
+                  attempt,
+                  press: input.press,
+                  activeHostId,
+                  userId,
+                  epicId,
+                  chatId,
+                  clientActionId,
+                })
+              ) {
+                return;
+              }
+              // The server accepted the exact staged worktree intent. Failed
+              // preparation and rejected create paths leave it intact for retry.
+              useFirstTaskGuideStore.getState().dismiss();
+              clearConsumedLandingWorktreeIntent(workspaceContext);
+              // Re-anchor the create-race window on COMPLETION - see the terminal
+              // flow's copy for why. This flow needs it most: the tab is opened
+              // below, INSIDE this handler, so a create slower than the window
+              // would hand the session an already-expired seed and open it on the
+              // effective host - the exact race this marker exists to prevent.
+              markEpicCreatedThisSession(epicId, activeHostId);
+              // The host committed the chat before answering, so its tile may
+              // subscribe without waiting for the epic projection to list it.
+              markInitialChatLanded(activeHostId, epicId, chatId);
+              // This window made the new task's first chat, which its host
+              // makes the task's bot: it opens as the conversation, and takes
+              // the person's messages, before its record arrives. A host on an
+              // older Traycer labels no chat, so there it waits for the record.
+              if (!hostRunsOlderTraycer(activeHostId)) {
+                noteNewTaskBot(activeHostId, epicId, chatId);
+              }
+              if (!intentOpening)
+                syncLandedHandoffFromCreateResponse({
+                  response,
+                  activeHostId,
+                  userId,
+                  epicId,
+                  chatId,
+                });
+              try {
+                placeLandedEpic(settlement);
+              } finally {
+                draftRuntimeRegistry.complete(attempt);
+              }
+            };
             void created
-              .then((response) => {
+              .then(async (response) => {
                 if (finished) return;
-                if (
-                  intentOpening &&
-                  response.refusal === undefined &&
-                  !useInitialChatHandoffStore
-                    .getState()
-                    .recordOpeningAnswer(scope, clientActionId, response)
-                ) {
-                  keepUnanswered();
-                  return;
-                }
-                if (!finish()) return;
-                const settlement = draftRuntimeRegistry.settlement(attempt);
-                if (
-                  clearPassed() ||
-                  !sameSendingAccount() ||
-                  settlement.kind === "retired"
-                ) {
+                if (!intentOpening) return acceptCreate(response);
+                // Placement chooses where to issue. Its selection can move
+                // while this host answers the already issued request.
+                const current = () =>
+                  !finished &&
+                  sameSendingAccount() &&
+                  !writePressEnded(input.press) &&
+                  !clearPassed() &&
+                  runtime.ownsAttempt(attempt);
+                const accepted = await applyOpeningAnswer({
+                  scope,
+                  actionId: clientActionId,
+                  response,
+                  current,
+                  settle: () => acceptCreate(response),
+                });
+                if (accepted) return;
+                if (current()) keepUnanswered();
+                else if (finish())
                   settleRetiredCreateResponse({
                     response,
                     runtime,
@@ -2183,56 +2317,6 @@ export function useLandingComposerActions(
                     clearPassed: clearPassed(),
                     recordConfirmedDelivery,
                   });
-                  return;
-                }
-                if (
-                  settleUncommittedLiveCreateResponse({
-                    response,
-                    runtime,
-                    attempt,
-                    press: input.press,
-                    activeHostId,
-                    userId,
-                    epicId,
-                    chatId,
-                    clientActionId,
-                  })
-                ) {
-                  return;
-                }
-                // The server accepted the exact staged worktree intent. Failed
-                // preparation and rejected create paths leave it intact for retry.
-                useFirstTaskGuideStore.getState().dismiss();
-                clearConsumedLandingWorktreeIntent(workspaceContext);
-                // Re-anchor the create-race window on COMPLETION - see the terminal
-                // flow's copy for why. This flow needs it most: the tab is opened
-                // below, INSIDE this handler, so a create slower than the window
-                // would hand the session an already-expired seed and open it on the
-                // effective host - the exact race this marker exists to prevent.
-                markEpicCreatedThisSession(epicId, activeHostId);
-                // The host committed the chat before answering, so its tile may
-                // subscribe without waiting for the epic projection to list it.
-                markInitialChatLanded(activeHostId, epicId, chatId);
-                // This window made the new task's first chat, which its host
-                // makes the task's bot: it opens as the conversation, and takes
-                // the person's messages, before its record arrives. A host on an
-                // older Traycer labels no chat, so there it waits for the record.
-                if (!hostRunsOlderTraycer(activeHostId)) {
-                  noteNewTaskBot(activeHostId, epicId, chatId);
-                }
-                if (!intentOpening)
-                  syncLandedHandoffFromCreateResponse({
-                    response,
-                    activeHostId,
-                    userId,
-                    epicId,
-                    chatId,
-                  });
-                try {
-                  placeLandedEpic(settlement);
-                } finally {
-                  draftRuntimeRegistry.complete(attempt);
-                }
               })
               .catch((error: unknown) => {
                 if (finished) return;
@@ -3591,17 +3675,17 @@ export function useLandingComposerActions(
       )
         return;
       const press = takeWritePress();
-      const current = (): InitialChatHandoff | null => {
-        if (
-          writePressEnded(press) ||
-          !sendsAsQueueOwner(submitClient, userId) ||
-          submitClient?.getActiveHostId() !== hostId ||
-          !supportsOpeningIntent(hostId) ||
-          useAuthStore.getState().profile?.userId !== userId
-        )
-          return null;
-        return currentRetryOpening(row, opening);
-      };
+      const held = (): InitialChatHandoff | null =>
+        !writePressEnded(press) &&
+        sendsAsQueueOwner(submitClient, userId) &&
+        useAuthStore.getState().profile?.userId === userId
+          ? currentRetryOpening(row, opening)
+          : null;
+      const current = (): boolean =>
+        submitClient?.getActiveHostId() === hostId &&
+        supportsOpeningIntent(hostId) &&
+        openingCanSettle() &&
+        held() !== null;
       if (!current()) {
         toast.error("Reconnect to the computer where you started the task.");
         return;
@@ -3614,14 +3698,11 @@ export function useLandingComposerActions(
           const response = await createEpicMutateAsync({
             ...request,
             openingIntent: true,
-            issueCurrent: createIssueCheck(
-              submitClient,
-              hostId,
-              () => current() !== null,
-            ),
+            issueCurrent: createIssueCheck(submitClient, hostId, current),
           });
-          const live = current();
-          if (live) settleOpeningAnswer(live, response);
+          const live = held();
+          if (live)
+            await settleOpeningAnswer(live, response, () => held() !== null);
         })
         .catch(() => {
           if (current())
