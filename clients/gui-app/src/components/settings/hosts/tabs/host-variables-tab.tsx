@@ -105,7 +105,7 @@ function omitRecordKey<T>(
 
 function readTextValue(value: unknown): string {
   const parsed = configurationTextValueSchema.safeParse(value);
-  return parsed.success ? parsed.data.value : "";
+  return parsed.success ? (parsed.data.value ?? "") : "";
 }
 
 function readShell(value: unknown) {
@@ -169,7 +169,13 @@ function HostInheritedVariableRow(props: {
           value={currentValue}
           disabled={pending}
           readOnly={!canEdit}
-          placeholder="value"
+          placeholder={
+            overrideRow === null &&
+            configurationTextValueSchema.safeParse(item.value).data?.value ===
+              null
+              ? "Unset"
+              : "value"
+          }
           aria-label={`Value for ${item.key} on ${props.hostDisplayName}`}
           font="mono"
           size="xs"

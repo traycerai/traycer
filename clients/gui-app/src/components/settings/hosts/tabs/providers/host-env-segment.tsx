@@ -367,7 +367,7 @@ function omitRecordKey<T>(
 
 function readTextValue(value: unknown): string {
   const parsed = configurationTextValueSchema.safeParse(value);
-  return parsed.success ? parsed.data.value : "";
+  return parsed.success ? (parsed.data.value ?? "") : "";
 }
 
 function stripPrefix(key: string, prefix: string): string {

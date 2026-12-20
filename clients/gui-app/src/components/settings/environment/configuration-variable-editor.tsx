@@ -158,7 +158,7 @@ export function ConfigurationVariableEditor(
   const makeWrite = (
     entry: EnvOverrideValue | null,
     key: string,
-    value: string,
+    value: string | null,
     action: "put" | "remove",
   ): ConfigurationItemWrite => {
     const original = findItem(entry);
@@ -187,6 +187,7 @@ export function ConfigurationVariableEditor(
       staleRefusal={null}
       service={{
         canEdit,
+        allowUnset: props.kind === "variable",
         scopeKey: JSON.stringify([
           props.kind,
           props.os,
@@ -198,7 +199,7 @@ export function ConfigurationVariableEditor(
           return item === null ? null : props.renderDetails(item);
         },
         onCommit: (original, key, value) => {
-          const write = makeWrite(original, key, value ?? "", "put");
+          const write = makeWrite(original, key, value, "put");
           const item = findItem(original);
           if (item === null) selectNewDraft(write);
           const draft =
@@ -211,7 +212,7 @@ export function ConfigurationVariableEditor(
         },
         onDelete: (original) => {
           void props.writes.write(
-            makeWrite(original, original.key, original.value ?? "", "remove"),
+            makeWrite(original, original.key, original.value, "remove"),
           );
         },
         newDraft:
