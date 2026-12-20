@@ -1,3 +1,4 @@
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { useEffect, useId, useRef, useState } from "react";
 import { normalizeConnectorReturnCode } from "@traycer-clients/shared/environment/configuration-connector-returns";
 import { Button } from "@/components/ui/button";
@@ -5,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   returnActions,
+  returnView,
   type ConnectorPreview,
   type ReturnView,
 } from "./connector-return-broker";
@@ -210,6 +212,44 @@ function PhaseControls({ view }: { view: ReturnView }) {
     );
   }
   if (state.kind === "failed") return null;
+  if (state.kind === "choose-github") {
+    return (
+      <>
+        <h4 className="w-full font-medium">{GITHUB_ACCOUNT_COPY.choose}</h4>
+        {state.candidates.map(({ installationId, accountLogin }) => (
+          <Button
+            key={installationId}
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={view.busy}
+            onClick={() => actions.submit({ kind: "github", installationId })}
+          >
+            {accountLogin}
+          </Button>
+        ))}
+        {state.allowAnother ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={view.busy}
+            onClick={() => actions.submit({ kind: "github-another" })}
+          >
+            {GITHUB_ACCOUNT_COPY.another}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={actions.cancel}
+        >
+          Cancel
+        </Button>
+      </>
+    );
+  }
   if (state.kind === "sites") {
     return (
       <>
@@ -242,7 +282,20 @@ function PhaseControls({ view }: { view: ReturnView }) {
   const entering = state.kind === "waiting" && typing && !view.exhausted;
   return (
     <>
-      <span role="status">Waiting for {view.name}</span>
+      <span role="status">
+        {view.github ? GITHUB_ACCOUNT_COPY.waiting : `Waiting for ${view.name}`}
+      </span>
+      {view.github && state.kind === "waiting" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={view.busy}
+          onClick={actions.refresh}
+        >
+          Refresh
+        </Button>
+      ) : null}
       {entering ? (
         <CodeEntry
           key={view.busy ? "sending" : "editing"}
@@ -256,6 +309,30 @@ function PhaseControls({ view }: { view: ReturnView }) {
   );
 }
 
+export function ConnectorReturnCancel({
+  view,
+  label,
+  isViewAllowed,
+}: {
+  readonly view: ReturnView;
+  readonly label: string;
+  readonly isViewAllowed: () => boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        if (isViewAllowed() && returnView(view.key) === view)
+          returnActions(view).cancel();
+      }}
+    >
+      {label}
+    </Button>
+  );
+}
+
 export function ConnectorReturnControls({ view }: { view: ReturnView }) {
   return (
     <div
@@ -264,7 +341,7 @@ export function ConnectorReturnControls({ view }: { view: ReturnView }) {
     >
       <PhaseControls key={view.phase} view={view} />
       {view.line !== null ? (
-        <span role="alert" className="w-full text-destructive-foreground">
+        <span role="alert" className="w-full text-destructive">
           {view.line}
         </span>
       ) : null}

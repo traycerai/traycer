@@ -255,6 +255,15 @@ const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
   carriesComposerDraft: true,
 };
 
+/**
+ * The parent a fork of this chat is created under. A thread's is its bot,
+ * never the chat it was started from; until the tile knows the bot of a chat
+ * its host says is a thread, the fork waits (`awaiting-bot`).
+ */
+export type ChatForkParent =
+  | { readonly kind: "known"; readonly parentId: string | null }
+  | { readonly kind: "awaiting-bot" };
+
 export interface ChatMessageActionsInput {
   readonly dispatchUi: (action: ChatTileUiAction) => void;
   readonly activeInlineEdit: InlineEditState | null;
@@ -295,7 +304,7 @@ export interface ChatMessageActionsInput {
   readonly currentEpicId: string;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
-  readonly chatParentId: string | null;
+  readonly forkParent: ChatForkParent;
   readonly messages: ChatSessionState["messages"];
   readonly events: ChatSessionState["events"];
   /**
@@ -521,7 +530,7 @@ export function useChatMessageActions(
     currentEpicId,
     node,
     chatTitle,
-    chatParentId,
+    forkParent,
     messages: storedMessages,
     events,
     transcriptWindow,
@@ -1207,6 +1216,9 @@ export function useChatMessageActions(
       ) {
         return;
       }
+      // Every fork entry point lands here, so none can send a thread's origin
+      // as its parent while the bot is unknown.
+      if (forkParent.kind === "awaiting-bot") return;
       const workspaceSeed =
         mode === "ab-worktree"
           ? buildAbForkWorkspaceSeed(seedInput)
@@ -1228,7 +1240,7 @@ export function useChatMessageActions(
         sourceChatTitle: chatTitle ?? node.name,
         assistantMessageId,
         interviewBlockId,
-        parentId: chatParentId,
+        parentId: forkParent.parentId,
         settingsSeed: currentComposerSettings,
         workspaceSeed,
         seedIntentOverride: mode === "ab-worktree" ? "worktree-carry" : null,
@@ -1245,7 +1257,7 @@ export function useChatMessageActions(
       });
     },
     [
-      chatParentId,
+      forkParent,
       chatTitle,
       tabHostId,
       currentComposerSettings,
@@ -1287,8 +1299,8 @@ export function useChatMessageActions(
         return {
           type: "assistant",
           fork: {
-            enabled: true,
-            pending: false,
+            enabled: forkParent.kind === "known",
+            pending: forkParent.kind === "awaiting-bot",
             onFork: (mode, interviewBlockId) =>
               forkAtAssistantMessage(
                 assistantMessageId,
@@ -1398,6 +1410,7 @@ export function useChatMessageActions(
       editableMessageIds,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
+      forkParent.kind,
       isActive,
       interviewDeliveryRetryProtocolSupported,
       mentionRoots,

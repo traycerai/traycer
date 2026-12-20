@@ -16,6 +16,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/migration-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const HOST = "host-test";
 
@@ -28,7 +29,6 @@ const migrationClient = vi.hoisted((): MigrationClientHarness => ({
   callbacks: null,
   close: vi.fn(),
 }));
-const invalidateQueries = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const toastSuccess = vi.hoisted(() =>
   vi.fn<(message: ReactNode, options: ExternalToast | undefined) => string>(
     () => "success-toast",
@@ -54,10 +54,6 @@ vi.mock(
     },
   }),
 );
-
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries }),
-}));
 
 vi.mock("sonner", () => ({
   toast: {
@@ -116,7 +112,6 @@ const START_TARGET: MigrationRunTarget = {
 beforeEach(() => {
   migrationClient.callbacks = null;
   migrationClient.close.mockClear();
-  invalidateQueries.mockClear();
   toastSuccess.mockClear();
   toastWarning.mockClear();
   setMigrationStartHandle(null);
@@ -144,7 +139,7 @@ afterEach(() => {
 describe("<MigrationRunController />", () => {
   it("keeps incomplete migration results as privacy-safe reportable warnings", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    render(<MigrationRunController />);
+    render(<MigrationRunController />, { wrapper: WithTestQueryClient });
 
     completeMigration(false);
 
@@ -168,7 +163,7 @@ describe("<MigrationRunController />", () => {
   });
 
   it("omits the report action when reporting is unavailable", () => {
-    render(<MigrationRunController />);
+    render(<MigrationRunController />, { wrapper: WithTestQueryClient });
 
     completeMigration(false);
 
@@ -179,7 +174,7 @@ describe("<MigrationRunController />", () => {
 
   it("leaves successful migration notifications unchanged", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    render(<MigrationRunController />);
+    render(<MigrationRunController />, { wrapper: WithTestQueryClient });
 
     completeMigration(true);
 

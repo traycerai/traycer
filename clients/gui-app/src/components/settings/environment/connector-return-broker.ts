@@ -36,18 +36,30 @@ import {
   EnvironmentCloudError,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  EnvironmentConnectorSummary,
-  ConnectorServiceActionSnapshot,
+import {
+  GITHUB_CONNECT_COPY,
+  type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
+  type ConnectorServiceActionSnapshot,
 } from "@traycer/protocol/environment/connector-installs";
 import type {
   ConnectorReturnEnvelope,
+  ConnectorReturnPurpose,
   ConnectorReturnResult,
   ConnectorReturnSelection,
 } from "@traycer/protocol/environment/connector-returns";
-import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
+import {
+  CONNECT_FAILED,
+  connectRefusalLine,
+  githubRefusalLine,
+  isAccessDenial,
+} from "./connector-refusal";
+import { isGithubMcpUrl } from "./mcp-server-form";
 import {
   createToolsRow,
+  githubChoiceMatches,
+  githubSelection,
+  type GithubChoice,
   readService,
   sameActionSnapshot,
   sameOffer,
@@ -67,13 +79,20 @@ export interface ConnectorRuntime {
     current: () => boolean,
   ) => Promise<boolean>;
   readonly copyLaunch: (nonce: Promise<string | null>) => Promise<void>;
-  readonly openGithubTeam: (environmentId: string) => Promise<void>;
   readonly stillCurrent: (cloud: EnvironmentCloud) => boolean;
   readonly refresh: (
     environmentId: string,
     connected: boolean,
+    githubChanged: boolean,
   ) => Promise<void>;
   readonly handOver: (environmentId: string) => Promise<unknown>;
+}
+
+interface GithubTarget {
+  readonly kind: "github";
+  readonly row: GithubConnectorSummary;
+  readonly purpose: "install" | "person-link";
+  readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
 export interface ConnectorPress {
@@ -89,12 +108,14 @@ export interface ConnectorPress {
   ) => void;
   readonly read: ConnectorServicesFencedRead | null;
   readonly target:
+    | GithubTarget
     | { kind: "service"; row: EnvironmentConnectorSummary }
     | { kind: "custom"; serverId: string; updatedAt: string };
 }
 
 type Sites = Extract<ConnectorReturnResult, { kind: "choose-site" }>["sites"];
 type State =
+  | Extract<ConnectorReturnResult, { kind: "choose-github" }>
   | { kind: "starting" }
   | { kind: "cancel-retry" }
   | { kind: "waiting"; copied: boolean }
@@ -103,6 +124,7 @@ type State =
   | { kind: "failed" };
 
 export interface ReturnView {
+  readonly github: boolean;
   readonly key: string;
   readonly name: string;
   readonly phase: number;
@@ -128,6 +150,28 @@ export function connectorKey(
   ]);
 }
 
+export function githubPersonKey(environmentId: string): string {
+  return JSON.stringify([environmentId, "github", "person"]);
+}
+
+function genericServer(server: ConfigurationConnectorServer): boolean {
+  return !server.managedGithub && !isGithubMcpUrl(server.url);
+}
+
+async function restoredServerName(
+  cloud: EnvironmentCloud,
+  record: Attempt,
+): Promise<string | null> {
+  const listed = await listConfigurationMcpServers(
+    cloud,
+    record.environmentId,
+  ).catch(() => null);
+  const server = listed?.servers.find(
+    (item) => item.serverId === record.selection.serverId,
+  );
+  return server && genericServer(server) ? server.name : null;
+}
+
 // This module lives in one renderer. Only the presentation crosses into React.
 const owners = new Map<string, Connection>();
 export async function restoreConnectorReturns(
@@ -142,58 +186,63 @@ export async function restoreConnectorReturns(
     } catch {
       return;
     }
-    for (const record of records) {
-      if (!app.stillCurrent(cloud)) return;
-      const { environmentId, selection } = record;
-      const key = connectorKey(
-        environmentId,
-        selection.catalogueId,
-        selection.serverId,
-      );
-      if (owners.has(key)) continue;
-      if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
-        await app.store
-          .remove(app.scope, record.attemptId)
-          .catch(() => undefined);
-        continue;
-      }
-      let name =
-        selection.catalogueId === null
-          ? null
-          : connectorCatalogueName(selection.catalogueId);
-      if (selection.catalogueId === null) {
-        const listed = await listConfigurationMcpServers(
-          cloud,
-          environmentId,
-        ).catch(() => null);
-        name =
-          listed?.servers.find(
-            (server) => server.serverId === selection.serverId,
-          )?.name ?? null;
-      }
-      if (!name || !app.stillCurrent(cloud) || owners.has(key)) continue;
-      const current = () => app.stillCurrent(cloud);
-      const owner = new Connection(
-        key,
-        {
-          cloud,
-          environmentId,
-          name,
-          current,
-          lifetime: current,
-          read: null,
-          refused: () => {},
-        },
-        app,
-      );
-      owners.set(key, owner);
-      await owner.restore(record);
+    // Reconcile each stored owner before admitting a later record for its key.
+    const remaining = records.values();
+    async function restoreNext(): Promise<void> {
+      const next = remaining.next();
+      if (next.done || !app.stillCurrent(cloud)) return;
+      await restoreRecord(app, cloud, next.value);
+      return restoreNext();
     }
+    await restoreNext();
   });
 }
+
+async function restoreRecord(
+  app: ConnectorRuntime,
+  cloud: EnvironmentCloud,
+  record: Attempt,
+): Promise<void> {
+  const { environmentId, selection } = record;
+  const key =
+    selection.part === "person"
+      ? githubPersonKey(environmentId)
+      : connectorKey(environmentId, selection.catalogueId, selection.serverId);
+  if (owners.has(key)) return;
+  if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
+    await app.store.remove(app.scope, record.attemptId).catch(() => undefined);
+    return;
+  }
+  const name =
+    selection.catalogueId === null
+      ? await restoredServerName(cloud, record)
+      : connectorCatalogueName(selection.catalogueId);
+  if (!name || !app.stillCurrent(cloud) || owners.has(key)) return;
+  const current = () => app.stillCurrent(cloud);
+  const owner = new Connection(
+    key,
+    {
+      cloud,
+      environmentId,
+      name,
+      current,
+      lifetime: current,
+      read: null,
+      refused: () => {},
+    },
+    app,
+    record.provider === "github" ? { connected: null } : null,
+  );
+  owners.set(key, owner);
+  await owner.restore(record);
+}
+
 const listeners = new Set<() => void>();
 let sequence = 0;
+// The settings error gate needs a stable snapshot while its rows are unmounted.
+const cancellationViews = new Map<string, readonly ReturnView[]>();
 function publish(): void {
+  cancellationViews.clear();
   for (const listener of listeners) listener();
 }
 export function subscribeReturns(listener: () => void): () => void {
@@ -206,6 +255,35 @@ export function returnView(key: string): ReturnView | null {
   const owner = owners.get(key);
   return owner?.live() ? owner.view : null;
 }
+export function canCancelReturn(view: ReturnView): boolean {
+  const { kind } = view.state;
+  return (
+    kind === "waiting" ||
+    kind === "sites" ||
+    kind === "choose-github" ||
+    kind === "cancel-retry"
+  );
+}
+
+export function settingsCancellations(
+  environmentId: string,
+): readonly ReturnView[] {
+  const cached = cancellationViews.get(environmentId);
+  if (cached) return cached;
+  const views: ReturnView[] = [];
+  for (const owner of owners.values()) {
+    if (
+      owner.environmentId === environmentId &&
+      !owner.view.github &&
+      owner.live() &&
+      canCancelReturn(owner.view)
+    )
+      views.push(owner.view);
+  }
+  cancellationViews.set(environmentId, views);
+  return views;
+}
+
 export function dismissFailedReturn(view: ReturnView): void {
   const owner = owners.get(view.key);
   if (view.state.kind === "failed" && owner?.view === view && owner.live())
@@ -278,6 +356,16 @@ function refuseCapability(error: unknown): never {
   throw new SetupRefusal("connector_return_unavailable", null);
 }
 
+const purposeByPart: Record<
+  ConnectorReturnSelection["part"],
+  ConnectorReturnPurpose
+> = {
+  person: "person-link",
+  events: "install",
+  combined: "install",
+  tools: "tools",
+};
+
 type ReturnSource = "start" | "status" | "claim" | "cancel" | CopyRequest;
 
 function requireCurrentOffer(
@@ -289,8 +377,24 @@ function requireCurrentOffer(
     throw new SetupRefusal("revision_conflict", null);
 }
 
+function requireCustomServer(
+  servers: readonly ConfigurationConnectorServer[],
+  target: Extract<ConnectorPress["target"], { kind: "custom" }>,
+  current: () => boolean,
+): void {
+  const server = servers.find((item) => item.serverId === target.serverId);
+  if (
+    !current() ||
+    !server ||
+    server.updatedAt !== Date.parse(target.updatedAt)
+  )
+    throw new SetupRefusal("revision_conflict", null);
+  if (!genericServer(server))
+    throw new SetupRefusal("github_connect_required", null);
+}
+
 async function selectStart(
-  target: ConnectorPress["target"],
+  target: Exclude<ConnectorPress["target"], GithubTarget>,
   admission: ConnectorReturnAdmission,
   current: () => boolean,
 ): Promise<ConnectorReturnSelection> {
@@ -387,6 +491,7 @@ function matchesCommittedServer(
   const server = servers.find((item) => item.serverId === expected.serverId);
   if (
     !server?.oauthConnected ||
+    !genericServer(server) ||
     !server.item ||
     server.updatedAt === undefined ||
     server.updatedAt < Date.parse(expected.updatedAt)
@@ -401,6 +506,15 @@ function claimAllowed(
   copies: number,
 ): boolean {
   const { state } = view;
+  if (action.kind === "github" || action.kind === "github-another")
+    return (
+      state.kind === "choose-github" &&
+      (action.kind === "github-another"
+        ? state.allowAnother
+        : state.candidates.some(
+            (candidate) => candidate.installationId === action.installationId,
+          ))
+    );
   if (action.kind === "jira")
     return (
       state.kind === "sites" &&
@@ -409,6 +523,20 @@ function claimAllowed(
   if (state.kind !== "waiting") return false;
   if (action.kind === "code" && view.exhausted) return false;
   return action.kind !== "copy" || copies < 5;
+}
+
+function githubOutcomeMatches(
+  part: ConnectorReturnSelection["part"],
+  kind: ConnectorReturnResult["kind"],
+): boolean {
+  if (kind === "linked") return part === "person";
+  if (
+    kind === "choose-github" ||
+    kind === "connected" ||
+    kind === "awaiting_approval"
+  )
+    return part === "events";
+  return true;
 }
 
 class Connection {
@@ -424,18 +552,20 @@ class Connection {
   private restored = false;
   private previewing: number | null = null;
   private readonly cloud: EnvironmentCloud;
-  private readonly environmentId: string;
+  readonly environmentId: string;
 
   constructor(
     readonly key: string,
     private readonly press: Omit<ConnectorPress, "target">,
     private readonly app: ConnectorRuntime,
+    private readonly github: Pick<GithubTarget, "connected"> | null,
   ) {
     this.cloud = press.cloud;
     this.environmentId = press.environmentId;
     this.view = {
       key,
       name: press.name,
+      github: github !== null,
       phase: ++sequence,
       exhausted: false,
       copyLimit: false,
@@ -492,26 +622,65 @@ class Connection {
     owners.delete(this.key);
     publish();
   }
-  private fail(code: string, serverId: string | null): void {
+  private fail(
+    failure: string | Extract<ConnectorReturnResult, { kind: "refused" }>,
+    serverId: string | null,
+  ): void {
+    const code = typeof failure === "string" ? failure : failure.code;
     if (!this.live()) return;
     this.forget();
     this.queuedReceipt = null;
-    const line =
-      code === "connector_app_update_required"
-        ? `Update Traycer to connect ${this.press.name}.`
-        : connectRefusalLine(code);
+    let line: string;
+    if (this.github)
+      line = githubRefusalLine(
+        code,
+        typeof failure === "string" ? null : failure,
+      );
+    else if (code === "connector_app_update_required")
+      line = `Update Traycer to connect ${this.press.name}.`;
+    else line = connectRefusalLine(code);
     this.update({ kind: "failed" }, false, line);
     if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
     const read = this.press.read;
-    void this.app.refresh(this.environmentId, false).then(async () => {
-      if (read) await retireUnreplacedConnectorRead(read);
+    void this.app.refresh(this.environmentId, false, false).then(async () => {
+      if (!read) return;
+      // Inactive reads are not refetched. Only a denial revokes their cached access.
+      if (this.github && !read.query.isActive() && !isAccessDenial(code))
+        return;
+      await retireUnreplacedConnectorRead(read);
     });
   }
+  private async admitGithub(target: GithubTarget, current: () => boolean) {
+    const { environmentId, cloud } = this;
+    const fresh = await readService(cloud, environmentId, "github");
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
+    const selection = githubSelection(target.row, fresh, target.purpose);
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      environmentId,
+      "github",
+      true,
+      "github",
+    ).catch(refuseCapability);
+    return { admission, selection };
+  }
+
   private async admitStart(
     target: ConnectorPress["target"],
     current: () => boolean,
-  ): Promise<ConnectorReturnAdmission | null> {
+  ): Promise<{
+    admission: ConnectorReturnAdmission;
+    selection: ConnectorReturnSelection;
+  } | null> {
     const { environmentId, cloud } = this;
+    if (target.kind === "github") return this.admitGithub(target, current);
+    if (target.kind === "custom") {
+      const { servers } = await listConfigurationMcpServers(
+        cloud,
+        environmentId,
+      );
+      requireCustomServer(servers, target, current);
+    }
     const row = target.kind === "service" ? target.row : null;
     const step = row === null ? null : unifiedConnectStep(row);
     if (step?.kind === "done") {
@@ -524,18 +693,16 @@ class Connection {
       const read = await readService(cloud, environmentId, row.catalogueId);
       requireCurrentOffer(row, read, current);
     }
-    if (step?.kind === "github-team") {
-      await this.app.openGithubTeam(environmentId);
-      this.remove();
-      return null;
-    }
-    return requireConnectorReturnCapability(
+    const admission = await requireConnectorReturnCapability(
       cloud,
       environmentId,
       step?.kind === "start" ? step.provider : "mcp",
       false,
       row?.catalogueId ?? null,
     ).catch(refuseCapability);
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
+    const selection = await selectStart(target, admission, current);
+    return { admission, selection };
   }
 
   private async prepareStart(input: {
@@ -576,7 +743,7 @@ class Connection {
       attemptId,
       challenge,
       scheme: this.app.scheme,
-      purpose: provider === "mcp" ? "tools" : "install",
+      purpose: purposeByPart[selection.part],
       selection,
     });
     return { attempt, expiresAtMs: draft.expiresAtMs };
@@ -597,10 +764,10 @@ class Connection {
         this.remove();
         return;
       }
-      const admission = await this.admitStart(target, current);
-      if (!admission) return;
-      if (!current()) throw new SetupRefusal("revision_conflict", null);
-      selection = await selectStart(target, admission, current);
+      const admitted = await this.admitStart(target, current);
+      if (!admitted) return;
+      const { admission } = admitted;
+      selection = admitted.selection;
       const prepared = await this.prepareStart({
         admission,
         selection,
@@ -659,6 +826,41 @@ class Connection {
     return undefined;
   }
 
+  private async verifyGithub(
+    attempt: Attempt,
+    result: Extract<ConnectorReturnResult, { kind: "connected" | "linked" }>,
+  ): Promise<void> {
+    const epoch = this.epoch;
+    const current = () =>
+      this.live() && this.attempt === attempt && epoch === this.epoch;
+    const { selection } = attempt;
+    const row = await readService(this.cloud, this.environmentId, "github");
+    if (!current()) return;
+    const choice: GithubChoice | null =
+      result.kind === "connected" && result.githubLink
+        ? { kind: "connected", ...result.githubLink }
+        : null;
+    if (
+      !row ||
+      !("github" in row) ||
+      (choice
+        ? !githubChoiceMatches(row, choice)
+        : !row.github.personLinked ||
+          row.github.selectionVersion === selection.selectionVersion)
+    ) {
+      this.fail("revision_conflict", null);
+      return;
+    }
+    await this.app.refresh(this.environmentId, true, true);
+    if (!current()) return;
+    const notify =
+      choice && !this.cancelling && this.press.lifetime()
+        ? this.github?.connected
+        : null;
+    this.remove();
+    if (choice) notify?.(choice);
+  }
+
   private async connected(
     attempt: Attempt,
     result: Extract<ConnectorReturnResult, { kind: "connected" }>,
@@ -699,12 +901,12 @@ class Connection {
       await this.app.handOver(environmentId);
       if (!current()) return;
     }
-    await this.app.refresh(environmentId, true);
+    await this.app.refresh(environmentId, true, false);
     if (!current()) return;
     const continuation = this.eventsContinuation(selection, row);
     if (continuation) {
       const next = unifiedConnectStep(continuation);
-      if (next.kind === "start" || next.kind === "github-team") {
+      if (next.kind === "start") {
         this.forget();
         this.queuedReceipt = null;
         this.update({ kind: "starting" }, true, null);
@@ -725,7 +927,9 @@ class Connection {
     // initial launch can be cancelled again but must never be replayed.
     if (
       source === "status" &&
-      (result.kind === "waiting" || result.kind === "choose-site") &&
+      (result.kind === "waiting" ||
+        result.kind === "choose-site" ||
+        result.kind === "choose-github") &&
       expiresAtMs > Date.now()
     ) {
       const cancelled = this.cancelling;
@@ -765,8 +969,17 @@ class Connection {
       (result.kind === "authorize" ||
         result.kind === "waiting" ||
         result.kind === "choose-site" ||
+        result.kind === "choose-github" ||
         result.kind === "pending");
     return { samePhase, save };
+  }
+
+  private launchFailure(source: ReturnSource): string {
+    if (typeof source === "object")
+      return this.github ? GITHUB_CONNECT_COPY.failed : CONNECT_FAILED;
+    return this.github
+      ? GITHUB_CONNECT_COPY.browserFailed
+      : "Couldn't open your browser. Try again.";
   }
 
   private async authorize(
@@ -811,7 +1024,11 @@ class Connection {
         );
     } catch {
       if (owned())
-        this.update({ kind: "waiting", copied: false }, false, CONNECT_FAILED);
+        this.update(
+          { kind: "waiting", copied: false },
+          false,
+          this.launchFailure(source),
+        );
     }
     this.drainReceipt();
   }
@@ -850,18 +1067,43 @@ class Connection {
         return;
     }
     const { result } = envelope;
+    if (this.github) {
+      if (!githubOutcomeMatches(attempt.selection.part, result.kind)) {
+        this.fail("connector_not_ready", null);
+        return;
+      }
+      if (result.kind === "linked" || result.kind === "connected") {
+        this.update({ kind: "pending" }, true, null);
+        await this.verifyGithub(attempt, result);
+        return;
+      }
+    }
+    await this.applyResult(attempt, envelope, source, samePhase);
+  }
+
+  private async applyResult(
+    attempt: Attempt,
+    envelope: ConnectorReturnEnvelope,
+    source: ReturnSource,
+    samePhase: boolean,
+  ): Promise<void> {
+    const { result } = envelope;
     switch (result.kind) {
+      case "choose-github":
+        this.queuedReceipt = null;
+        this.update(result, false, null);
+        return;
       case "connected":
         this.update({ kind: "pending" }, true, null);
         await this.connected(attempt, result);
         return;
       case "refused":
-        this.fail(result.code, attempt.selection.serverId);
+        this.fail(result, attempt.selection.serverId);
         return;
       case "cancelled":
       case "awaiting_approval":
         this.remove();
-        await this.app.refresh(this.environmentId, false);
+        await this.app.refresh(this.environmentId, false, false);
         return;
       case "choose-site":
         this.update({ kind: "sites", sites: result.sites }, false, null);
@@ -905,6 +1147,7 @@ class Connection {
         [
           "connector_callback_forbidden",
           "connector_app_update_required",
+          "github_connect_required",
         ].includes(error.code)
       ) {
         this.fail(error.code, null);
@@ -1075,7 +1318,9 @@ class Connection {
     else
       report({
         kind: "error",
-        line: connectRefusalLine(refusalCode(error)),
+        line: this.github
+          ? githubRefusalLine(refusalCode(error), null)
+          : connectRefusalLine(refusalCode(error)),
       });
   }
 
@@ -1094,6 +1339,35 @@ class Connection {
   private exhaust(): void {
     this.view = { ...this.view, exhausted: true };
     this.update({ kind: "waiting", copied: false }, false, EXHAUSTED);
+  }
+
+  private dispatchClaim(
+    attempt: Attempt,
+    phaseId: string,
+    action: Claim,
+  ): Promise<ConnectorReturnEnvelope> {
+    const { verifier } = attempt;
+    switch (action.kind) {
+      case "copy":
+        return relaunchConnectorReturn(this.cloud, attempt, {
+          verifier,
+          phaseId,
+        });
+      case "jira":
+      case "github":
+      case "github-another":
+        return chooseConnectorReturn(this.cloud, attempt, {
+          verifier,
+          phaseId,
+          choice: action,
+        });
+      case "code":
+      case "receipt":
+        return redeemConnectorReturn(this.cloud, attempt, {
+          verifier,
+          proof: action.kind === "code" ? { ...action, phaseId } : action,
+        });
+    }
   }
 
   submit(action: Claim): void {
@@ -1120,31 +1394,20 @@ class Connection {
     void runConnectorOperation(this.app.client, async () => {
       const current = () =>
         this.live() && epoch === this.epoch && this.attempt === attempt;
-      const { verifier } = attempt;
       try {
         if (!current()) return;
-        let answer: ConnectorReturnEnvelope;
-        if (action.kind === "copy") {
-          answer = await relaunchConnectorReturn(this.cloud, attempt, {
-            verifier,
-            phaseId,
-          });
-        } else if (action.kind === "jira") {
-          answer = await chooseConnectorReturn(this.cloud, attempt, {
-            verifier,
-            phaseId,
-            choice: action,
-          });
-        } else {
-          answer = await redeemConnectorReturn(this.cloud, attempt, {
-            verifier,
-            proof: action.kind === "code" ? { ...action, phaseId } : action,
-          });
-        }
+        const answer = await this.dispatchClaim(attempt, phaseId, action);
         if (current()) await this.accept(attempt, answer, copy ?? "claim");
       } catch (error) {
         if (!current()) return;
         if (error instanceof ConnectorReturnRefusal) {
+          if (
+            error.code === "connector_app_update_required" ||
+            error.code === "github_connect_required"
+          ) {
+            this.fail(error.code, null);
+            return;
+          }
           if (error.reason === "code_exhausted") {
             this.exhaust();
             return;
@@ -1197,6 +1460,8 @@ type Claim =
   | { kind: "copy" }
   | { kind: "receipt"; receipt: string }
   | { kind: "jira"; cloudId: string }
+  | { kind: "github"; installationId: string }
+  | { kind: "github-another" }
   | { kind: "code"; code: string };
 
 export function returnActions(view: ReturnView) {
@@ -1225,18 +1490,22 @@ export async function beginConnector(
 ): Promise<void> {
   if (!press.current() || !press.lifetime() || !app.stillCurrent(press.cloud))
     return;
-  const row = press.target.kind === "service" ? press.target.row : null;
-  const key = connectorKey(
-    press.environmentId,
-    row?.catalogueId ?? null,
-    press.target.kind === "custom" ? press.target.serverId : null,
-  );
+  const { target, environmentId } = press;
+  const github = target.kind === "github" ? target : null;
+  const key =
+    github?.purpose === "person-link"
+      ? githubPersonKey(environmentId)
+      : connectorKey(
+          environmentId,
+          target.kind === "custom" ? null : target.row.catalogueId,
+          target.kind === "custom" ? target.serverId : null,
+        );
   const prior = owners.get(key);
   if (prior?.live() && prior.view.state.kind !== "failed") {
     prior.refresh();
     return;
   }
-  const owner = new Connection(key, press, app);
+  const owner = new Connection(key, press, app, github);
   owners.set(key, owner);
   publish();
   await runConnectorOperation(app.client, () =>

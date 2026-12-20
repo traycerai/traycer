@@ -5,6 +5,7 @@ import {
   browserJarCookies,
   cookieKeyId,
   captureBrowserPrimaryProfile,
+  clearBrowserSite,
   mergeObservedProfileCookies,
   type BrowserPrimaryProfileCaptureDependencies,
   type BrowserPrimaryProfileOriginSnapshot,
@@ -1154,5 +1155,63 @@ describe("cookieKeyId canonicalisation", () => {
     expect(
       cookieKeyId({ domain: "example.com", name: "sid", path: "/" }),
     ).not.toBe(cookieKeyId({ domain: ".example.com", name: "sid", path: "/" }));
+  });
+});
+
+describe("a site clear and the connector-return binding", () => {
+  const RESERVED = "__Host-connector-return-state";
+  const jarCookies = [
+    makeCookie({ name: RESERVED, domain: "example.test" }),
+    makeCookie({ name: "__Host-session", domain: "example.test" }),
+    makeCookie({ name: RESERVED, domain: "other.test" }),
+  ];
+
+  function jarWith(cookies: readonly Cookie[]) {
+    const removed: Array<{ readonly url: string; readonly name: string }> = [];
+    const events: string[] = [];
+    const cookieApi = {
+      get: () => Promise.resolve([...cookies]),
+      remove: (url: string, name: string) => {
+        removed.push({ url, name });
+        events.push(`remove ${name}`);
+        return Promise.resolve();
+      },
+      flushStore: () => {
+        events.push("flush");
+        return Promise.resolve();
+      },
+    };
+    return {
+      removed,
+      events,
+      cookieApi,
+      session: {
+        cookies: cookieApi,
+        clearStorageData: () => Promise.resolve(),
+      },
+    };
+  }
+
+  it("removes the binding with the site's other cookies, flushes last, and leaves another site's binding alone", async () => {
+    const jar = jarWith(jarCookies);
+
+    await clearBrowserSite("example.test", jar.session, () => []);
+
+    expect(jar.removed).toHaveLength(2);
+    expect(jar.removed).toEqual(
+      expect.arrayContaining([
+        { url: "https://example.test/", name: RESERVED },
+        { url: "https://example.test/", name: "__Host-session" },
+      ]),
+    );
+    expect(jar.events.at(-1)).toBe("flush");
+  });
+
+  it("never lists the binding as a guest cookie of the site", async () => {
+    const jar = jarWith(jarCookies);
+
+    const listed = await browserJarCookies("example.test", jar.cookieApi);
+
+    expect(listed.map((cookie) => cookie.name)).toEqual(["__Host-session"]);
   });
 });

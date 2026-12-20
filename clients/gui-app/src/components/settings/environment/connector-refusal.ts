@@ -1,3 +1,9 @@
+import {
+  GITHUB_ACCOUNT_COPY,
+  GITHUB_CONNECT_COPY,
+} from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
+
 export const CONNECT_FAILED = "Couldn't connect. Try again.";
 
 const CONNECT_SIGN_IN_REQUIRED = "Sign in to Traycer again to connect.";
@@ -8,6 +14,7 @@ const CONNECT_UNAVAILABLE =
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
 const connectRefusals = new Map([
+  ["github_connect_required", GITHUB_ACCOUNT_COPY.reserved],
   ["connector_return_unavailable", CONNECT_UNAVAILABLE],
   [
     "connector_state_expired",
@@ -90,4 +97,44 @@ const connectRefusals = new Map([
 
 export function connectRefusalLine(code: string): string {
   return connectRefusals.get(code) ?? CONNECT_FAILED;
+}
+
+const accessDenials = new Set([
+  "connector_authority_changed",
+  "environment_action_forbidden",
+  "connector_callback_forbidden",
+  "environment_not_found",
+  "forbidden",
+  "unauthorized",
+]);
+
+export function isAccessDenial(code: string): boolean {
+  return accessDenials.has(code);
+}
+
+export function githubRefusalLine(
+  code: string,
+  refusal: Extract<ConnectorReturnResult, { kind: "refused" }> | null,
+): string {
+  switch (code) {
+    case "connector_app_update_required":
+      return GITHUB_CONNECT_COPY.update;
+    case "connector_access_denied":
+      return GITHUB_CONNECT_COPY.denied;
+    case "connector_state_expired":
+      return GITHUB_CONNECT_COPY.expired;
+    case "github_identity_mismatch":
+      return refusal?.linkedLogin
+        ? GITHUB_CONNECT_COPY.mismatch(refusal.linkedLogin)
+        : GITHUB_CONNECT_COPY.failed;
+    case "github_owner_required":
+      return GITHUB_CONNECT_COPY.ownerRequired(refusal?.accountLogin);
+    case "revision_conflict":
+      return GITHUB_CONNECT_COPY.changed;
+    case "github_connect_required":
+      return GITHUB_ACCOUNT_COPY.reserved;
+  }
+  if (code === "connector_return_unavailable" || isAccessDenial(code))
+    return connectRefusalLine(code);
+  return GITHUB_CONNECT_COPY.failed;
 }

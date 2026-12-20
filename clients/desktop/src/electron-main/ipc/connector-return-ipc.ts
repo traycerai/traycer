@@ -66,7 +66,7 @@ export class ConnectorReturnInbox {
       .update(delivery.receipt)
       .digest("hex");
     if (this.seen.has(key)) {
-      if (!this.pending.has(key)) this.wake?.(delivery.attemptId);
+      this.wake?.(this.pending.has(key) ? null : delivery.attemptId);
       return;
     }
     if (this.pending.size >= MAX_PENDING) return;

@@ -1,14 +1,25 @@
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { use } from "react";
-import {
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { use, useCallback } from "react";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+
+const UNAVAILABLE = "The desktop link opener is unavailable.";
+
+// An authorization URL can carry state. Give each call its own one-use
+// handoff before TanStack yields, leaving the cached variables empty.
+function handoff(url: string) {
+  let held: string | null = url;
+  return () => {
+    const value = held;
+    held = null;
+    if (value === null) throw new Error(UNAVAILABLE);
+    return value;
+  };
+}
 
 /**
  * The desktop bridge - the only door out of the app (A2, A5, A6).
@@ -19,20 +30,41 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
  * what a link surface disables on while an OS handoff is outstanding - the job
  * the hand-rolled `useLinkOpenInFlight` guard used to do.
  */
-export function useOpenExternalLink(): UseMutationResult<void, Error, string> {
+export function useOpenExternalLink() {
   const runnerHost = use(RunnerHostContext);
-  return useMutation<void, Error, string>({
-    mutationKey: runnerMutationKeys.openExternalLink(),
-    mutationFn: async (url: string): Promise<void> => {
-      if (runnerHost === null) {
-        throw new Error("The desktop link opener is unavailable.");
-      }
-      await runnerHost.openExternalLink(url);
+  const { set, read } = useSubmittedSecretInput<() => string>(UNAVAILABLE);
+  const mutation = usePressCapturedMutation<void, Error, void, () => string>(
+    read,
+    {
+      mutationKey: runnerMutationKeys.openExternalLink(),
+      retry: false,
+      mutationFn: async (_input, take) => {
+        const url = take();
+        if (runnerHost === null) {
+          throw new Error(UNAVAILABLE);
+        }
+        await runnerHost.openExternalLink(url);
+      },
+      onError: (error) => {
+        toastFromRunnerError(error, "Couldn't open link");
+      },
     },
-    onError: (error) => {
-      toastFromRunnerError(error, "Couldn't open link");
+  );
+  const { mutateAsync: send } = mutation;
+  const mutateAsync = useCallback(
+    (url: string) => {
+      set(handoff(url));
+      return send();
     },
-  });
+    [send, set],
+  );
+  const mutate = useCallback(
+    (url: string) => {
+      void mutateAsync(url).catch(() => undefined);
+    },
+    [mutateAsync],
+  );
+  return { ...mutation, mutate, mutateAsync };
 }
 
 /** A launcher is a capability. Neither its URL nor bridge errors enter Query state. */
@@ -47,7 +79,7 @@ function createConnectorLauncher(
   client: QueryClient,
 ) {
   function launchUrl(nonce: string): string {
-    if (!runner) throw new Error("Couldn't open link");
+    if (!runner) throw new Error("Couldn't open your browser. Try again.");
     const base = new URL(runner.authnBaseUrl);
     if (
       base.protocol !== "https:" &&
@@ -56,7 +88,7 @@ function createConnectorLauncher(
         ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)
       )
     )
-      throw new Error("Couldn't open link");
+      throw new Error("Couldn't open your browser. Try again.");
     base.pathname =
       base.pathname.replace(/\/$/, "") + "/api/connector-returns/launch";
     base.search = "";
@@ -73,7 +105,8 @@ function createConnectorLauncher(
         // WebKit needs the write itself inside the press. Only the one-use
         // launcher produced after that press can supply the bytes.
         const text = nonce.then((value) => {
-          if (value === null) throw new Error("Couldn't open link");
+          if (value === null)
+            throw new Error("Couldn't open your browser. Try again.");
           return new Blob([launchUrl(value)], { type: "text/plain" });
         });
         // Construction or write can fail before the browser observes the item.
@@ -105,7 +138,7 @@ function createConnectorLauncher(
               dispatched = true;
               await runner.openExternalLink(url);
             } catch {
-              throw new Error("Couldn't open link");
+              throw new Error("Couldn't open your browser. Try again.");
             }
           },
         });

@@ -97,7 +97,10 @@ interface RecordingConnectorRunner {
   readonly firstOwners: Promise<void>;
 }
 
-function recordingConnectorRunner(base: IRunnerHost): RecordingConnectorRunner {
+function recordingConnectorRunner(
+  base: IRunnerHost,
+  launch: ConnectorReturnWireOptions["launch"],
+): RecordingConnectorRunner {
   const store = new ScopedReturnStore();
   const opened: string[] = [];
   const launchPaths: string[] = [];
@@ -109,9 +112,11 @@ function recordingConnectorRunner(base: IRunnerHost): RecordingConnectorRunner {
       if (property === "setConnectorReturnOwners") return () => first.resolve();
       if (property === "openExternalLink")
         return (url: string): Promise<void> => {
-          const launch = new URL(url);
-          launchPaths.push(launch.pathname);
-          opened.push(launch.hash.slice(1));
+          if (launch === "rejects")
+            return Promise.reject(new Error("The browser did not open."));
+          const launched = new URL(url);
+          launchPaths.push(launched.pathname);
+          opened.push(launched.hash.slice(1));
           return Promise.resolve();
         };
       const value: unknown = Reflect.get(target, property, receiver);
@@ -142,6 +147,7 @@ afterEach(() => {
  */
 async function mountConnectorReturnRuntime(
   harness: TeamPageHarness,
+  launch: ConnectorReturnWireOptions["launch"],
 ): Promise<ConnectorRuntimeFixture> {
   await teamPageSignedIn();
   const { profile, contextMetadata } = useAuthStore.getState();
@@ -153,7 +159,7 @@ async function mountConnectorReturnRuntime(
     signedOutCause: null,
   });
   expect(harness.auth.chosenSignIn().sessionFamily).toBe(TEST_SESSION_FAMILY);
-  const recording = recordingConnectorRunner(harness.runnerHost);
+  const recording = recordingConnectorRunner(harness.runnerHost, launch);
   const view = render(
     createElement(
       RunnerHostContext.Provider,
@@ -197,8 +203,10 @@ export interface ConnectorReturnWireOptions {
   readonly prepare: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a start; null opens the provider's own authorization page. */
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
-  /** Answers a status read or a cancel; null reports waiting, or cancelled. */
+  /** Answers a status read, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
+  /** Whether the system browser opens the launcher or the open is rejected. */
+  readonly launch: "opens" | "rejects";
 }
 
 const WIRE_PROVIDERS = [
@@ -223,6 +231,7 @@ const WIRE_DEFAULTS: ConnectorReturnWireOptions = {
   prepare: null,
   start: null,
   attempt: null,
+  launch: "opens",
 };
 
 const AUTHORIZATION = new Map<string, { url: string; endpoint: string | null }>(
@@ -366,19 +375,19 @@ export interface ConnectorReturnWire {
   readonly capabilityReads: () => number;
   readonly prepares: () => readonly WireCall[];
   readonly starts: () => readonly WireCall[];
-  /** Status reads and cancels of an attempt, in order. */
+  /** Status reads, cancels, redeems and chooses of an attempt, in order. */
   readonly attemptCalls: () => ReadonlyArray<{
     readonly operation: string;
     readonly body: Record<string, unknown>;
   }>;
 }
 
-const ATTEMPT_OPERATIONS = ["status", "cancel"] as const;
+const ATTEMPT_OPERATIONS = ["status", "cancel", "redeem", "choose"] as const;
 
 /**
  * Serves the authenticated connect-return wire from the harness's cloud: the
  * capability read, a prepare and a start per provider, and each prepared
- * attempt's status and cancel. No legacy connect route is served.
+ * attempt's status, cancel, redeem and choose. No legacy connect route is served.
  */
 function installConnectorReturnWire(
   harness: TeamPageHarness,
@@ -471,11 +480,12 @@ export async function mountConnectorReturns(
   readonly wire: ConnectorReturnWire;
   readonly runtime: ConnectorRuntimeFixture;
 }> {
-  const wire = installConnectorReturnWire(harness, {
-    ...WIRE_DEFAULTS,
-    ...overrides,
-  });
-  return { wire, runtime: await mountConnectorReturnRuntime(harness) };
+  const options = { ...WIRE_DEFAULTS, ...overrides };
+  const wire = installConnectorReturnWire(harness, options);
+  return {
+    wire,
+    runtime: await mountConnectorReturnRuntime(harness, options.launch),
+  };
 }
 
 /**

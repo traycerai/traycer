@@ -41,7 +41,15 @@ export async function connectUnifiedConnectorService(
       environmentId: input.environmentId,
       cloud: input.captured.cloud,
       read: input.captured,
-      target: { kind: "service", row: input.row },
+      target:
+        "github" in input.row
+          ? {
+              kind: "github",
+              row: input.row,
+              purpose: "install",
+              connected: input.githubConnected ?? null,
+            }
+          : { kind: "service", row: input.row },
       name,
       current: input.current,
       lifetime: input.lifetime,

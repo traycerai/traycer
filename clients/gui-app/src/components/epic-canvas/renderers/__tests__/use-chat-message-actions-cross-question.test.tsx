@@ -58,7 +58,7 @@ function inputFor(
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "instance-1", name: "Chat" },
     chatTitle: null,
-    chatParentId: null,
+    forkParent: { kind: "known", parentId: null },
     messages: [],
     events: [],
     transcriptWindow: null,

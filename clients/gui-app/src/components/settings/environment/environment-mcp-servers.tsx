@@ -1,3 +1,13 @@
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import {
+  useGithubConnect,
+  type GithubChoice,
+  type GithubConnection,
+} from "@/hooks/environment/use-github-connect";
+import {
+  GithubAccountsStatus,
+  GithubConnectorRow,
+} from "./github-connector-row";
 import {
   type ConnectorUsageRead,
   useConnectorUsageQuery,
@@ -29,6 +39,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Trash2 } from "lucide-react";
@@ -45,12 +56,17 @@ import {
 } from "./connector-selection";
 import { connectFromSettings } from "./unified-connector-connect";
 import { useConnectorReturn } from "./use-connector-return";
-import { ConnectorReturnControls } from "./connector-return-controls";
+import {
+  ConnectorReturnCancel,
+  ConnectorReturnControls,
+} from "./connector-return-controls";
 import {
   type ConnectorPress,
   type ReturnView,
   dismissFailedReturn,
   returnView,
+  settingsCancellations,
+  subscribeReturns,
 } from "./connector-return-broker";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -70,7 +86,10 @@ import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_ACCOUNT_COPY,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
@@ -106,6 +125,7 @@ import {
 } from "@/lib/provider-ordering";
 import {
   useCanEditConfiguration,
+  useCanEditConfigurationNow,
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
@@ -119,12 +139,14 @@ import { McpServerDialog } from "./mcp-server-dialog";
 import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   initialMcpServerForm,
+  isGithubMcpUrl,
   mcpServerSave,
   mcpServerReady,
   type McpServerForm,
 } from "./mcp-server-form";
 import {
   mcpItemValue,
+  type McpToolToggles,
   providersUsing,
   useConfigurationName,
   useMcpProviders,
@@ -154,7 +176,10 @@ interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
   readonly onReturn: (connected: boolean) => void;
-  readonly onConnected?: (eventsInstallKey: string | null) => void;
+  readonly onConnected?: (
+    eventsInstallKey: string | null,
+    github: GithubChoice | null,
+  ) => void;
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -165,12 +190,69 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
+  if (props.visit?.catalogueId === "github") {
+    return (
+      <GithubVisit
+        key={configurationKey}
+        services={services}
+        visit={props.visit}
+        matches={
+          source.kind === "pool" &&
+          source.environmentId === props.visit.environmentId
+        }
+      />
+    );
+  }
   return (
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
       visit={props.visit}
     />
+  );
+}
+
+function GithubVisit({
+  services,
+  visit,
+  matches,
+}: {
+  readonly services: ConnectorServicesResult;
+  readonly visit: ConnectorVisit;
+  readonly matches: boolean;
+}) {
+  const ready = useVisitReady(services, matches);
+  const canEdit = useCanEditConfiguration();
+  const connection = useGithubConnect(
+    services,
+    canEdit && matches,
+    visit.environmentId,
+    (choice) => {
+      if (visit.onConnected) visit.onConnected(choice.installKey, choice);
+      else visit.onReturn(true);
+    },
+  );
+  return (
+    <McpPage>
+      {matches && (ready || connection.busy || connection.message !== null) ? (
+        <GithubConnectorRow
+          connection={connection}
+          canEdit={canEdit ? ready || connection.busy : false}
+          focused
+        />
+      ) : (
+        <GithubAccountsStatus fetching={services.isFetching} />
+      )}
+      {!connection.busy && (!ready || !connection.row) ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => void services.refetch()}
+        >
+          Refresh
+        </Button>
+      ) : null}
+    </McpPage>
   );
 }
 
@@ -189,13 +271,6 @@ function McpPage(props: {
       {props.children}
     </SettingsPanelShell>
   );
-}
-
-function servicesReadMissing(
-  environmentId: string | null,
-  data: unknown,
-): boolean {
-  return environmentId !== null && data === undefined;
 }
 
 interface SavedConnectRefusal {
@@ -261,9 +336,46 @@ function connectRefusalFeedback(
   ) : null;
 }
 
+function transientServerRead(error: HostRpcError): boolean {
+  if (
+    error.code === "UNAUTHORIZED" ||
+    error.code === "E_ROLE_FORBIDDEN" ||
+    error.code === "E_ENVIRONMENT_NOT_A_MEMBER"
+  )
+    return false;
+  return error.code === "RPC_ERROR" || isHostTransportFailure(error);
+}
+
+function SettingsReturnCancellations({
+  environmentId,
+  isViewAllowed,
+}: {
+  readonly environmentId: string;
+  readonly isViewAllowed: () => boolean;
+}) {
+  const mayEdit = useCanEditConfigurationNow();
+  const views = useSyncExternalStore(subscribeReturns, () =>
+    settingsCancellations(environmentId),
+  );
+  return (
+    <>
+      {views.map((view) => (
+        <ConnectorReturnCancel
+          key={view.phase}
+          view={view}
+          label={views.length === 1 ? "Cancel" : `Cancel ${view.name}`}
+          isViewAllowed={() => mayEdit() && isViewAllowed()}
+        />
+      ))}
+    </>
+  );
+}
+
 function connectorServicesGate(props: {
   readonly queryPending: boolean;
-  readonly queryError: boolean;
+  readonly queryError: HostRpcError | null;
+  readonly canEdit: boolean;
+  readonly isViewAllowed: () => boolean;
   readonly name: string;
   readonly refusal: SavedConnectRefusal | null;
   readonly onRetryQuery: () => void;
@@ -288,6 +400,16 @@ function connectorServicesGate(props: {
           message={mcpReadFailed(props.name)}
           onRetry={props.onRetryQuery}
         />
+        {props.environmentId !== null &&
+        props.canEdit &&
+        props.viewAllowed &&
+        !props.accessRefused &&
+        transientServerRead(props.queryError) ? (
+          <SettingsReturnCancellations
+            environmentId={props.environmentId}
+            isViewAllowed={props.isViewAllowed}
+          />
+        ) : null}
       </McpPage>
     );
   }
@@ -489,6 +611,7 @@ function ListedConnectorButtons(props: {
   readonly onClearCredential: () => void;
 }): ReactNode {
   const show =
+    !isGithubMcpUrl(props.server.url) &&
     (props.server.authType === "OAUTH" || hasEvents(props.service)) &&
     props.canEdit &&
     props.pool;
@@ -595,26 +718,8 @@ function ListedConnectorRow(props: {
           connected={row.connected}
         />
       }
-      differsLink={
-        difference !== undefined ? (
-          <DiffersOnLink
-            hosts={props.overrideHosts}
-            diffingHostIds={[...difference.keys()]}
-            filteredProviderTargets={difference}
-            tab="providers"
-            providerId={null}
-            segment="connectors"
-            focusKey={props.server.serverId}
-            returnTo={{
-              section: "mcp-servers",
-              label: "Connectors",
-              providerId: null,
-            }}
-            hostFilterLabel={displayName}
-            className={undefined}
-          />
-        ) : null
-      }
+      overrideHosts={props.overrideHosts}
+      difference={difference}
       actions={
         <>
           {row.controls ? (
@@ -668,10 +773,14 @@ function visibleConnectorDialogs(
   fallback: NewTokenConnector | null,
   editing: ExistingTokenConnector | null,
   combinedUnavailable: boolean,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
-  const visibleFallback = combinedUnavailable ? null : fallback;
+  const visibleFallback =
+    combinedUnavailable || fallback?.entry.id === "github" ? null : fallback;
   const visibleEditor =
     editing !== null &&
+    listed.some((server) => server.serverId === editing.server.serverId) &&
+    !isGithubMcpUrl(editing.server.url) &&
     (!combinedUnavailable || catalogueEntry(editing.server.url) === undefined)
       ? editing
       : null;
@@ -796,6 +905,7 @@ function filterEnvironmentConnectors(
       ),
   ).filter((entry) => {
     const service = serviceRows.find((row) => row.catalogueId === entry.id);
+    if (entry.id === "github") return false;
     if (environmentId !== null) {
       return (
         service !== undefined &&
@@ -825,6 +935,77 @@ function isServiceGateClosed(
   viewAllowed: boolean,
 ): boolean {
   return environmentId !== null && !viewAllowed;
+}
+
+function githubServerRows(
+  rows: RenderedConnectorRows["rows"],
+  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+) {
+  const listed = query.isSuccess ? query.data : [];
+  const githubService = rows.find((row) => row.catalogueId === "github");
+  const githubIds = new Set(
+    githubService && "github" in githubService
+      ? githubService.github.accounts.map((account) => account.toolsServerId)
+      : [],
+  );
+  const managed: ConfigurationConnectorServer[] = [];
+  const legacy: ConfigurationConnectorServer[] = [];
+  const genericServers: ConfigurationConnectorServer[] = [];
+  for (const server of listed) {
+    if (server.managedGithub !== undefined) managed.push(server);
+    else if (!githubIds.has(server.serverId)) {
+      if (isGithubMcpUrl(server.url)) legacy.push(server);
+      else if (server.serverId !== githubService?.tools?.serverId)
+        genericServers.push(server);
+    }
+  }
+  const toolBackedConnectors = new Map(
+    genericServers.map((server) => [
+      server.serverId,
+      connectorDisplayName(server),
+    ]),
+  );
+  for (const server of legacy) {
+    toolBackedConnectors.set(server.serverId, server.name);
+  }
+  return {
+    genericServers,
+    toolBackedConnectors,
+    githubServers: { hasService: githubService !== undefined, managed, legacy },
+  };
+}
+
+function matchesGithub(
+  github: GithubConnection,
+  {
+    hasService,
+    managed,
+    legacy,
+  }: {
+    readonly hasService: boolean;
+    readonly managed: readonly ConfigurationConnectorServer[];
+    readonly legacy: readonly ConfigurationConnectorServer[];
+  },
+  matches: (text: string) => boolean,
+) {
+  return (
+    (managed.length > 0 ||
+      legacy.length > 0 ||
+      hasService ||
+      github.waiting ||
+      github.message !== null) &&
+    (matches("GitHub") ||
+      legacy.some(
+        (server) =>
+          matches(server.name) || (server.url !== null && matches(server.url)),
+      ) ||
+      managed.some((server) =>
+        matches(server.managedGithub?.accountLogin ?? ""),
+      ) ||
+      github.row?.github.accounts.some((account) =>
+        matches(account.accountLogin ?? ""),
+      ))
+  );
 }
 
 function EnvironmentMcpServers({
@@ -927,14 +1108,40 @@ function EnvironmentMcpServers({
     environmentId,
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const github = useGithubConnect(
+    services,
+    canEdit,
+    "settings",
+    () => undefined,
+  );
+  const rows = connectorServiceRows(services);
+  const { genericServers, githubServers, toolBackedConnectors } =
+    githubServerRows(rows, query);
+  const members = firstByHostId(overrideHosts);
+  const differences = connectorDifferencesByServer(
+    overrideSummary.data,
+    members,
+  );
+  const githubRow = githubSettingsRow(github, providers, {
+    managed: githubServers.managed,
+    legacy: githubServers.legacy,
+    overrideHosts: members,
+    differences,
+    toolsPending,
+    usage,
+    canEdit,
+    onIssue: setIssue,
+  });
   if (
     query.isPending ||
     query.isError ||
     isServiceGateClosed(environmentId, viewAllowed)
   ) {
-    return connectorServicesGate({
+    const gate = connectorServicesGate({
       queryPending: query.isPending,
-      queryError: query.isError,
+      queryError: query.error,
+      canEdit,
+      isViewAllowed: serviceViewAllowed,
       name,
       refusal,
       onRetryQuery: () => void query.refetch(),
@@ -943,25 +1150,34 @@ function EnvironmentMcpServers({
       accessRefused: services.accessRefused,
       onRetryServices: () => void refetchConnectorServices(),
     });
+    return canShowGithubDuringGate(visit, viewAllowed, github) ? (
+      <>
+        {gate}
+        {githubRow}
+      </>
+    ) : (
+      gate
+    );
   }
-  const servicesNotice = connectorServicesNotice(environmentId, services, name);
-  const combinedUnavailable = servicesReadMissing(environmentId, services.data);
-  const loadingServices = combinedUnavailable && services.isFetching;
+  const { combinedUnavailable, loadingServices, servicesNotice } =
+    connectorServicesReadState(environmentId, services, name);
+  const combined: RenderedConnectorRows = {
+    rows,
+    read: renderedRead,
+  };
   const dialogs = visibleConnectorDialogs(
     fallback,
     editingToken,
     combinedUnavailable,
+    genericServers,
   );
-  const combined: RenderedConnectorRows = {
-    rows: connectorServiceRows(services),
-    read: renderedRead,
-  };
   const { servers, available, matches } = filterEnvironmentConnectors(
-    query.data,
+    genericServers,
     combined.rows,
     environmentId,
     search,
   );
+  const showGithub = matchesGithub(github, githubServers, matches);
   const editCreatedToken = (
     serverId: string,
     origin: EnvironmentCloud,
@@ -1011,7 +1227,7 @@ function EnvironmentMcpServers({
     action.mutate(next, { onSuccess: () => void refetchConnectorServices() });
   };
   const begin = (
-    target: ConnectorPress["target"],
+    target: Exclude<ConnectorPress["target"], { kind: "github" }>,
     label: string,
     entry: ConnectorCatalogueEntry | undefined,
   ): void => {
@@ -1132,7 +1348,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     entry: ConnectorCatalogueEntry | undefined,
   ): void => {
-    if (environmentId === null) return;
+    if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
       disconnectService(service, environmentId);
@@ -1276,7 +1492,7 @@ function EnvironmentMcpServers({
           environmentId={environmentId}
           services={services}
           rows={combined.rows}
-          listed={query.data}
+          listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
           onRetry={() => {
@@ -1291,14 +1507,6 @@ function EnvironmentMcpServers({
       </McpPage>
     );
   }
-  const members = firstByHostId(overrideHosts);
-  const differences = connectorDifferencesByServer(
-    overrideSummary.data,
-    members,
-  );
-  const toolBackedConnectors = new Map(
-    query.data.map((server) => [server.serverId, connectorDisplayName(server)]),
-  );
   return (
     <McpPage
       headerAction={
@@ -1383,6 +1591,15 @@ function EnvironmentMcpServers({
                 ),
               };
             }),
+            ...(showGithub
+              ? [
+                  {
+                    key: "github",
+                    connected: isGithubConnected(github, githubServers.legacy),
+                    content: githubRow,
+                  },
+                ]
+              : []),
             ...available.map((entry) => {
               const service = combined.rows.find(
                 (row) => row.catalogueId === entry.id,
@@ -1526,17 +1743,7 @@ function serviceActionUnavailable(
     return true;
   if (service.events === null) return false;
   if (unifiedConnectStep(service).kind === "unavailable") return true;
-  if (isManagedElsewhere(service.events)) {
-    return (
-      service.catalogueId !== "github" ||
-      (connectorServiceConnected(service) && service.tools === null)
-    );
-  }
-  return (
-    service.catalogueId === "github" &&
-    service.events.status !== "connected" &&
-    service.tools?.status === "connected"
-  );
+  return isManagedElsewhere(service.events);
 }
 
 function EmptyConnectorHostLine(props: {
@@ -1560,19 +1767,31 @@ function connectorServiceRows(
   return services.data?.connectors ?? [];
 }
 
-function connectorServicesNotice(
+function connectorServicesReadState(
   environmentId: string | null,
   services: ConnectorServicesResult,
   name: string,
-): ReactNode {
-  if (environmentId === null || services.data !== undefined) return null;
-  if (!services.isError) return <MutedAgentSpinner />;
-  return (
+) {
+  if (environmentId === null || services.data !== undefined) {
+    return {
+      combinedUnavailable: false,
+      loadingServices: false,
+      servicesNotice: null,
+    };
+  }
+  const servicesNotice = services.isError ? (
     <TeamReadFailed
       message={mcpReadFailed(name)}
       onRetry={() => void services.refetch()}
     />
+  ) : (
+    <MutedAgentSpinner />
   );
+  return {
+    combinedUnavailable: true,
+    loadingServices: services.isFetching,
+    servicesNotice,
+  };
 }
 
 function serviceActionLabel(
@@ -1713,7 +1932,8 @@ function switchIssue(
 
 function McpServerRow(props: {
   readonly statusBadge: ReactNode;
-  readonly differsLink?: ReactNode;
+  readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
+  readonly difference: ConnectorDifference | undefined;
   readonly actions: ReactNode;
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
@@ -1724,6 +1944,7 @@ function McpServerRow(props: {
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server } = props;
+  const legacyGithub = isGithubMcpUrl(server.url);
   const catalogueId =
     props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
   const source = useConfigurationSource();
@@ -1736,11 +1957,9 @@ function McpServerRow(props: {
   const [confirming, setConfirming] = useState(false);
   const using = providersUsing(server, props.providers);
   const enabled = server.item !== null;
-  const pending =
-    setEnabled.isPending ||
-    fencedSetEnabled.isPending ||
-    remove.isPending ||
-    fencedRemove.isPending;
+  const pending = [setEnabled, fencedSetEnabled, remove, fencedRemove].some(
+    (write) => write.isPending,
+  );
   const removeOpen = props.canEdit && confirming;
   const status =
     open && detail !== null
@@ -1752,7 +1971,8 @@ function McpServerRow(props: {
         <button
           type="button"
           className="flex min-w-0 grow items-center gap-3 text-left"
-          aria-expanded={open}
+          aria-expanded={legacyGithub ? undefined : open}
+          disabled={legacyGithub}
           onClick={() => {
             setDetail(null);
             setOpen((current) => !current);
@@ -1769,7 +1989,24 @@ function McpServerRow(props: {
             </span>
           </span>
         </button>
-        {props.differsLink}
+        {props.difference !== undefined ? (
+          <DiffersOnLink
+            hosts={props.overrideHosts}
+            diffingHostIds={[...props.difference.keys()]}
+            filteredProviderTargets={props.difference}
+            tab="providers"
+            providerId={null}
+            segment="connectors"
+            focusKey={server.serverId}
+            returnTo={{
+              section: "mcp-servers",
+              label: "Connectors",
+              providerId: null,
+            }}
+            hostFilterLabel={props.displayName}
+            className={undefined}
+          />
+        ) : null}
         {props.actions}
         <div className="flex shrink-0 items-center gap-2">
           {props.canEdit ? (
@@ -1864,7 +2101,7 @@ function McpServerRow(props: {
           );
         }}
       />
-      {open ? (
+      {open && !legacyGithub ? (
         <McpServerCardBody
           server={server}
           using={using}
@@ -1947,26 +2184,135 @@ function RemoveServerDialog(props: {
   );
 }
 
+// Keep the native item under its account even when the connectors read is
+// unavailable. The only editable fields here are toolToggles and offFor.
+function GithubTools(props: {
+  readonly server: ConfigurationConnectorServer;
+  readonly providers: readonly ProviderId[];
+  readonly canEdit: boolean;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+}): ReactNode {
+  const { server, providers, onIssue } = props;
+  const source = useConfigurationSource();
+  const { putItem } = useConfigurationMcpServerMutations();
+  const slot = useWriteSlot<string>();
+  const mayEdit = useCanEditConfigurationNow();
+  const [expanded, setExpanded] = useState(false);
+  const { item, managedGithub } = server;
+  if (!item || !managedGithub || item.key !== managedGithub.nativeKey)
+    return null;
+  const canEdit = props.canEdit && slot.holder === null;
+  const disabledProviders = new Set(item.offFor);
+  const save = (
+    control: string,
+    toggles: McpToolToggles,
+    offFor: readonly string[],
+  ) => {
+    if (!canEdit || !mayEdit() || source.kind !== "pool") return;
+    const release = slot.take(control);
+    if (!release) return;
+    void putItem
+      .mutateAsync({
+        environmentId: source.environmentId,
+        kind: "mcp_server",
+        key: item.key,
+        os: null,
+        value: mcpItemValue(server, toggles, offFor),
+        revision: item.revision,
+        from: null,
+      })
+      .then((result) => {
+        if (mayEdit()) onIssue(configurationWriteIssue(result));
+      })
+      .catch(() => undefined)
+      .finally(release);
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <button
+        type="button"
+        className="text-left text-ui-xs underline"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {GITHUB_ACCOUNT_COPY.tools(managedGithub.accountLogin)}
+      </button>
+      {expanded
+        ? providers.map((providerId) => {
+            const harness = providerIdToGuiHarnessId(providerId);
+            const enabled = !disabledProviders.has(harness);
+            const label = providerDisplayName(providerId);
+            return (
+              <div key={providerId} className="flex flex-col gap-2">
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="inline-flex items-center gap-1">
+                    {label}
+                    {slot.holder === providerId ? <MutedAgentSpinner /> : null}
+                  </span>
+                  <Switch
+                    checked={enabled}
+                    aria-label={GITHUB_ACCOUNT_COPY.toolsSwitch(
+                      managedGithub.accountLogin,
+                      label,
+                    )}
+                    disabled={!canEdit}
+                    onCheckedChange={(next) => {
+                      if (
+                        !canEdit ||
+                        source.kind !== "pool" ||
+                        next === enabled
+                      )
+                        return;
+                      const offFor = next
+                        ? item.offFor.filter((id) => id !== harness)
+                        : [...item.offFor, harness];
+                      save(providerId, item.toolToggles, offFor);
+                    }}
+                  />
+                </div>
+                {enabled ? (
+                  <TeamViewingHostBinding unavailable={null}>
+                    <McpServerTools
+                      server={server}
+                      providerId={providerId}
+                      pending={slot.holder}
+                      saveToggles={save}
+                      canEdit={canEdit}
+                    />
+                  </TeamViewingHostBinding>
+                ) : null}
+              </div>
+            );
+          })
+        : null}
+    </div>
+  );
+}
+
 /**
  * One provider's tools of a server, each with its switch, as the viewing host
  * reports them. A tool's switch writes the server's item.
  */
-export function McpServerTools(props: {
+function McpServerTools(props: {
   readonly server: EnvironmentMcpServer;
   readonly providerId: ProviderId;
   readonly canEdit: boolean;
-  readonly showProvider: boolean;
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+  readonly pending: string | null;
+  readonly saveToggles: (
+    control: string,
+    toggles: McpToolToggles,
+    offFor: readonly string[],
+  ) => void;
 }): ReactNode {
   const source = useConfigurationSource();
-  const { putItem } = useConfigurationMcpServerMutations();
   const item = props.server.item;
   const hostId = useAddressableHostId();
+  const listEnabled = item !== null && props.providerId !== "antigravity";
   const list = useProvidersMcpList({
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: item !== null && props.providerId !== "antigravity",
+    enabled: listEnabled,
     pollWhilePending: false,
   });
   if (item === null) return null;
@@ -1976,10 +2322,7 @@ export function McpServerTools(props: {
   const label = providerDisplayName(props.providerId);
   return (
     <div className="flex flex-col gap-2">
-      {props.showProvider ? (
-        <h4 className="text-ui-xs font-medium">{label}</h4>
-      ) : null}
-      {list.isPending ? <MutedAgentSpinner /> : null}
+      {listEnabled && list.isPending ? <MutedAgentSpinner /> : null}
       {/* The tools are the host's read, not the page's: say where it is. */}
       {list.isError && !list.isFetching ? (
         <TeamReadFailed
@@ -1993,6 +2336,7 @@ export function McpServerTools(props: {
         </p>
       ) : null}
       {tools.map((tool) => {
+        const control = `${props.providerId}:${tool.name}`;
         const enabled = item.toolToggles[harness]?.[tool.name] ?? tool.enabled;
         return (
           <div
@@ -2001,38 +2345,27 @@ export function McpServerTools(props: {
           >
             <span className="min-w-0 wrap-anywhere text-ui-sm">
               {tool.name}
+              {props.pending === control ? <MutedAgentSpinner /> : null}
             </span>
             <Switch
               aria-label={`${connectorDisplayName(props.server)} ${label} ${tool.name}`}
               checked={enabled}
-              disabled={!props.canEdit || putItem.isPending}
+              disabled={!props.canEdit}
               onCheckedChange={(next) => {
-                if (source.kind !== "pool") return;
-                putItem.mutate(
-                  {
-                    environmentId: source.environmentId,
-                    kind: "mcp_server",
-                    key: item.key,
-                    os: null,
-                    value: mcpItemValue(
-                      props.server,
-                      {
-                        ...item.toolToggles,
-                        [harness]: {
-                          ...item.toolToggles[harness],
-                          [tool.name]: next,
-                        },
-                      },
-                      item.offFor,
-                    ),
-                    revision: item.revision,
-                    from: null,
+                if (
+                  source.kind !== "pool" ||
+                  !props.canEdit ||
+                  next === enabled
+                )
+                  return;
+                const toggles = {
+                  ...item.toolToggles,
+                  [harness]: {
+                    ...item.toolToggles[harness],
+                    [tool.name]: next,
                   },
-                  {
-                    onSuccess: (result) =>
-                      props.onIssue(configurationWriteIssue(result)),
-                  },
-                );
+                };
+                props.saveToggles(control, toggles, item.offFor);
               }}
             />
           </div>
@@ -2877,7 +3210,7 @@ function ConnectorVisitStep(props: {
       // service read may restart this effect with a different account.
       const completed = completion.current;
       if (completed.visit.onConnected !== undefined) {
-        completed.visit.onConnected(completed.key);
+        completed.visit.onConnected(completed.key, null);
         return;
       }
       let current = true;
@@ -2941,5 +3274,76 @@ function ConnectorVisitStep(props: {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function canShowGithubDuringGate(
+  visit: ConnectorVisit | undefined,
+  allowed: boolean,
+  github: GithubConnection,
+) {
+  return visit === undefined && allowed && github.row !== undefined;
+}
+
+function isGithubConnected(
+  github: GithubConnection,
+  legacy: readonly ConfigurationConnectorServer[],
+) {
+  return (
+    github.row?.events.status === "connected" ||
+    legacy.some(connectorConfigured)
+  );
+}
+
+function githubSettingsRow(
+  github: GithubConnection,
+  providers: readonly ProviderId[],
+  props: {
+    readonly managed: readonly ConfigurationConnectorServer[];
+    readonly legacy: readonly ConfigurationConnectorServer[];
+    readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
+    readonly differences: ReadonlyMap<string, ConnectorDifference>;
+    readonly toolsPending: boolean;
+    readonly usage: ConnectorUsageRead;
+    readonly canEdit: boolean;
+    readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+  },
+) {
+  return (
+    <GithubConnectorRow
+      connection={github}
+      canEdit={props.canEdit}
+      focused={false}
+    >
+      <ConnectorUsage service={github.row} usage={props.usage} />
+      {props.legacy.map((server) => (
+        <McpServerRow
+          key={server.serverId}
+          server={server}
+          displayName={server.name}
+          overrideHosts={props.overrideHosts}
+          difference={props.differences.get(server.serverId)}
+          providers={providers}
+          canEdit={props.canEdit}
+          canToggle={canToggleConnector(
+            server,
+            props.toolsPending || github.busy,
+          )}
+          statusBadge={null}
+          actions={null}
+          fence={null}
+          onIssue={props.onIssue}
+        />
+      ))}
+      {props.managed.map((server) => (
+        <GithubTools
+          key={server.serverId}
+          server={server}
+          providers={providers}
+          canEdit={props.canEdit ? !github.busy : false}
+          onIssue={props.onIssue}
+        />
+      ))}
+    </GithubConnectorRow>
   );
 }

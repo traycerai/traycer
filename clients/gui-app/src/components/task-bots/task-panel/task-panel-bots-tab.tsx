@@ -125,7 +125,6 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotTab } from "./task-panel-open";
 import {
-  flatThreadRows,
   threadDisplayRows,
   type ThreadDisplayRow,
   type ThreadLine,
@@ -155,6 +154,7 @@ import {
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { BotStateMarks } from "./bot-state-marks";
 import { TeammateBotRow } from "./task-panel-teammate-rows";
+import { teammateThreadRows } from "./teammate-task-chats";
 import { BotsListFilter } from "./task-panel-bots-filter";
 import {
   useArchivedTaskBots,
@@ -331,8 +331,10 @@ function TaskBotsList(
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
   });
-  // The phone's drawer lists every thread directly under its bot.
-  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const levels =
+    useTaskPanelDrawerClose() === null
+      ? DESKTOP_THREAD_LEVELS
+      : DRAWER_THREAD_LEVELS;
   const live = liveBotSection({
     epicId,
     tabId,
@@ -341,7 +343,7 @@ function TaskBotsList(
     viewerId,
     threadFilter,
     showArchived,
-    levels: inDrawer ? 1 : DESKTOP_THREAD_LEVELS,
+    levels,
   });
   const removed = showArchived
     ? archivedBotSection({
@@ -368,11 +370,14 @@ function TaskBotsList(
   );
   const empty = props.bots.length === 0 && !loaded;
   // A teammate's threads are listed under All threads only: the person
-  // started none of them.
+  // started none of them. Each of their bots is its own tree, as an own bot
+  // is (`liveBotSection`).
   const teammateBlocks = useMemo(
     () =>
       teammateBots.map((bot): BotRowBlock => {
-        const threads = threadFilter === "all" ? bot.threads : [];
+        const shown = threadFilter === "all" ? bot.threads : [];
+        const threads = teammateThreadRows(shown);
+        const inTree = threads.some((row) => row.depth > 1);
         return {
           rank: {
             rankKey: teammateBotRankKey(bot.chat.identity.chatId),
@@ -393,31 +398,35 @@ function TaskBotsList(
                 />
               ),
             },
-            ...threads.map((thread, index): PanelVirtualRow => ({
-              key: `teammate-thread:${bot.key}:${thread.identity.chatId}`,
-              nodeId: null,
-              estimate: 29,
-              content: (
-                <div
-                  className={cn(
-                    "ms-5.5 me-1.5",
-                    index > 0 && "pt-px",
-                    index === threads.length - 1 && "mb-1",
-                  )}
-                >
-                  <TeammateBotThreadRow
-                    epicId={epicId}
-                    chat={thread}
-                    first={index === 0}
-                    open={open}
-                  />
-                </div>
-              ),
-            })),
+            ...threads.map((row, index): PanelVirtualRow => {
+              const line = drawnAt(row, levels);
+              return {
+                key: `teammate-thread:${bot.key}:${row.thread.identity.chatId}`,
+                nodeId: null,
+                estimate: 29,
+                content: (
+                  <ThreadRowPlace
+                    line={line}
+                    className={cn(
+                      "ms-5.5 me-1.5",
+                      index > 0 && "pt-px",
+                      index === threads.length - 1 && "mb-1",
+                    )}
+                  >
+                    <TeammateBotThreadRow
+                      epicId={epicId}
+                      chat={row.thread}
+                      elbow={threadElbowClass(line.startsAtParent, inTree)}
+                      open={open}
+                    />
+                  </ThreadRowPlace>
+                ),
+              };
+            }),
           ],
         };
       }),
-    [epicId, open, tabId, teammateBots, threadFilter],
+    [epicId, levels, open, tabId, teammateBots, threadFilter],
   );
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
@@ -712,11 +721,9 @@ function pushArchivedThreads(
 /**
  * The task's bots, each with its threads under it: those the person started
  * under My threads, every one under All threads. Every bot is listed either
- * way, since its row is where a thread is started. With more than one of
- * `levels`, a thread is drawn under the thread it was started from while that
- * one is listed too (`threadDisplayRows`), indented at most `levels - 1`
- * levels; with one, every thread is directly under its bot, newest started
- * first.
+ * way, since its row is where a thread is started. A thread is drawn under the
+ * thread it was started from while that one is listed too
+ * (`threadDisplayRows`), indented at most `levels - 1` levels.
  */
 function liveBotSection(
   input: RowPlace & {
@@ -754,8 +761,7 @@ function liveBotSection(
         const shown = threads.map((thread) =>
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
-        const displayRows =
-          levels > 1 ? threadDisplayRows(threads) : flatThreadRows(threads);
+        const displayRows = threadDisplayRows(threads);
         const inTree = displayRows.some((row) => row.depth > 1);
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         rows.push({
@@ -849,12 +855,18 @@ function liveBotSection(
 const DESKTOP_THREAD_LEVELS = 4;
 
 /**
+ * The same for the phone's drawer, whose column is narrower: a thread at level
+ * 3 or deeper keeps about 120px of title at 320px wide.
+ */
+const DRAWER_THREAD_LEVELS = 2;
+
+/**
  * `row` as a list drawing `levels` levels draws it. A deeper thread stays in
  * its place but is drawn at the last level, as one more row there: its elbow
  * runs on from the row above, which is drawn at that level too, and it carries
  * no line at or past that level.
  */
-function drawnAt(row: ThreadDisplayRow, levels: number): ThreadDisplayRow {
+function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
   if (row.depth <= levels) return row;
   return {
     ...row,
@@ -1179,7 +1191,7 @@ function TaskBotFlatRow(props: {
   /** The threads listed under the bot, as their rows stand for them. */
   readonly threads: ReadonlyArray<ChatIdentity>;
   /** The thread this row draws, with its place in the bot's tree; `null` on the bot's own row. */
-  readonly row: ThreadDisplayRow | null;
+  readonly row: ThreadDisplayRow<TaskThreadSummary> | null;
   /** Whether any thread of the bot is drawn under another. */
   readonly inTree: boolean;
   readonly first: boolean;
@@ -1226,7 +1238,14 @@ function TaskBotFlatRow(props: {
   }
   return (
     <div className={cn(props.last && !props.hasArchived && "mb-px")}>
-      <ThreadRowPlace line={row} first={props.first} last={props.last}>
+      <ThreadRowPlace
+        line={row}
+        className={cn(
+          "ms-5.5 me-1.5 flex flex-col",
+          !props.first && "pt-px",
+          props.last && "pb-1",
+        )}
+      >
         <TaskThreadRow
           epicId={props.epicId}
           tabId={props.tabId}
@@ -1245,21 +1264,19 @@ function TaskBotFlatRow(props: {
 /**
  * A thread row's box under its bot: indented one level per thread above it,
  * with the lines of its ancestors that run on past it (`ThreadLine.rails`).
- * `first` and `last` are its place among all the bot's thread rows.
+ * `className` places the box among the bot's thread rows; a row after the
+ * first carries a `pt-px`, under which the rails start.
  */
 function ThreadRowPlace(props: {
   readonly line: ThreadLine;
-  readonly first: boolean;
-  readonly last: boolean;
+  readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
   const { line } = props;
   return (
     <div
       className={cn(
-        "ms-5.5 me-1.5 flex flex-col",
-        !props.first && "pt-px",
-        props.last && "pb-1",
+        props.className,
         line.depth > 1 && "ps-(--thread-indent)",
         line.rails.length > 0 && "relative",
       )}
@@ -1774,7 +1791,8 @@ function ThreadRowStateMarks(props: {
 function TeammateBotThreadRow(props: {
   readonly epicId: string;
   readonly chat: CloudChatSummaryV13;
-  readonly first: boolean;
+  /** Its elbow and place under its parent ({@link threadElbowClass}). */
+  readonly elbow: string;
   readonly open: (
     chat: CloudChatSummaryV13,
     name: string,
@@ -1798,8 +1816,7 @@ function TeammateBotThreadRow(props: {
       data-testid="task-panel-teammate-thread-row"
       data-chat-id={chat.identity.chatId}
       className={cn(
-        THREAD_ROW_ELBOW_CLASS,
-        props.first && THREAD_FIRST_CLASS,
+        props.elbow,
         THREAD_ROW_BODY_CLASS,
         "w-full text-foreground/75 hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
         inFront && "bg-foreground/6",
@@ -1939,24 +1956,24 @@ const THREAD_ROW_ELBOW_CLASS =
 const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
 
 /**
- * A later row's elbow in a bot with nested threads, on a touch-sized row: it
- * reaches up past the 1px gap to the middle of the 44px row above, as the
- * rails beside it do, so the lines that run past a branch stay unbroken.
+ * A later row's elbow in a bot with nested threads: it reaches up past the
+ * middle of the row above (28px, or 44px on a touch-sized row) onto the
+ * straight part of the line there, above the rounded corner where that line
+ * turns, as the rails beside it do, so the lines that run past a branch are
+ * painted unbroken.
  */
-const THREAD_TREE_TOUCH_REACH_CLASS =
-  "pointer-coarse:before:-top-6 pointer-coarse:before:h-[calc(50%+1.5rem)]";
+const THREAD_TREE_REACH_CLASS =
+  "before:-top-6 before:h-[calc(50%+1.5rem)] pointer-coarse:before:-top-8 pointer-coarse:before:h-[calc(50%+2rem)]";
 
 /**
  * A live thread row's elbow: the first under its parent starts at the parent's
- * row, a later one runs on from the row above, across a touch-sized row too
- * when the bot's threads are nested (`inTree`).
+ * row, a later one runs on from the row above, past that line's rounded
+ * corner when the bot's threads are nested (`inTree`).
  */
 function threadElbowClass(startsAtParent: boolean, inTree: boolean): string {
   return cn(
     THREAD_ROW_ELBOW_CLASS,
-    startsAtParent
-      ? THREAD_FIRST_CLASS
-      : inTree && THREAD_TREE_TOUCH_REACH_CLASS,
+    startsAtParent ? THREAD_FIRST_CLASS : inTree && THREAD_TREE_REACH_CLASS,
   );
 }
 
@@ -1968,12 +1985,13 @@ const THREAD_LEVEL_SPACING = 6.75;
 
 /**
  * An ancestor's line carried past a row to that ancestor's later sibling: the
- * upright of an elbow at the ancestor's level, without the turn, from the row
- * above's middle to this row's, a touch-sized row's too. On the row's wrapper,
- * below the `pt-px` every row after the first carries.
+ * upright of an elbow at the ancestor's level, without the turn, from above the
+ * rounded corner of the line it joins in the row above (as
+ * `THREAD_TREE_REACH_CLASS`) to this row's middle. On the row's wrapper, below
+ * the `pt-px` every row after the first carries.
  */
 const THREAD_RAIL_CLASS =
-  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1rem)] h-[calc(50%+1rem-0.5px)] pointer-coarse:top-[calc(1px-1.5rem)] pointer-coarse:h-[calc(50%+1.5rem-0.5px)] border-s-[1.5px] border-border";
+  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1.5rem)] h-[calc(50%+1.5rem-0.5px)] pointer-coarse:top-[calc(1px-2rem)] pointer-coarse:h-[calc(50%+2rem-0.5px)] border-s-[1.5px] border-border";
 
 /** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =

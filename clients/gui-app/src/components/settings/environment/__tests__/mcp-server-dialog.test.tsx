@@ -102,6 +102,72 @@ describe("The MCP server dialog", () => {
     });
   });
 
+  it.each([
+    "https://api.githubcopilot.com/mcp",
+    "https://api.githubcopilot.com/mcp/",
+    "https://api.githubcopilot.com/mcp/readonly",
+    "https://API.GITHUBCOPILOT.COM./mcp",
+    "https://api.githubcopilot.com//mcp",
+    "https://api.githubcopilot.com/%6dcp/x",
+    "https://api.githubcopilot.com/%256dcp",
+    "https://api.githubcopilot.com:443/mcp?tools=all#top",
+    "https://user:secret@api.githubcopilot.com/mcp",
+    "http://api.githubcopilot.com/mcp",
+  ])(
+    "keeps the reserved GitHub endpoint out of a custom connector: %s",
+    async (address) => {
+      negotiate(PUT_1_1);
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers({ servers: [], secrets: [], answer: SAVED }),
+      );
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const dialog = await openAdd();
+
+      await userEvent.type(within(dialog).getByLabelText("Name"), "gh");
+      await userEvent.type(
+        within(dialog).getByLabelText("Web address"),
+        address,
+      );
+
+      expect(
+        within(dialog).getByText("Connect GitHub in Connectors."),
+      ).toBeTruthy();
+      expect(within(dialog).queryByLabelText("Credential")).toBeNull();
+      expect(
+        within(dialog).getByRole("button", { name: "Add" }),
+      ).toHaveProperty("disabled", true);
+      expect(
+        harness.paramsOf("environment.configuration.mcpServers.put"),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    "https://api.githubcopilot.com/other",
+    "https://api.githubcopilot.com.example.test/mcp",
+    "https://api.githubcopilot.example.test/mcp",
+  ])("still adds a custom connector at %s", async (address) => {
+    negotiate(PUT_1_1);
+    const harness = mountTeamPage(
+      poolSource("editor"),
+      handlers({ servers: [], secrets: [], answer: SAVED }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const dialog = await openAdd();
+
+    await userEvent.type(within(dialog).getByLabelText("Name"), "gh");
+    await userEvent.type(within(dialog).getByLabelText("Web address"), address);
+
+    expect(
+      within(dialog).queryByText("Connect GitHub in Connectors."),
+    ).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Add" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
   it("tells the next account nothing, and sends nothing as them, when the window switched while the save was held", async () => {
     negotiate(PUT_1_1);
     const harness = mountTeamPage(

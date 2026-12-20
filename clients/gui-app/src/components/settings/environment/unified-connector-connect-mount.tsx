@@ -8,17 +8,17 @@ import { registerUnifiedConnectorConnect } from "@/components/chat/segments/conn
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
-import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  connectorServicesScopeKey,
+  connectorServicesViewerFilter,
+} from "@/hooks/environment/use-connector-services";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding } from "@/lib/host";
 import {
   subscribeSignInLifetime,
   verifiedSessionKey,
 } from "@/lib/auth/sign-in-lifetime";
-import { useOpenLink } from "@/lib/links/open-link";
 import { useConnectorLauncher } from "@/lib/links/open-external-link";
-import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
@@ -46,8 +46,6 @@ export function UnifiedConnectorConnectMount(): null {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const environments = useEnvironmentListQuery(authorized);
-  const openLink = useOpenLink();
   const launch = useConnectorLauncher();
   const handOver = useEnvironmentHandOver();
   const runtime = useEffectEvent((): ConnectorRuntime | null => {
@@ -74,26 +72,21 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
-      openGithubTeam: async (environmentId) => {
-        const team = environments.data?.environments.find(
-          (row) => row.environmentId === environmentId && row.kind === "team",
-        );
-        if (!team?.providerHandle)
-          throw new Error("Couldn't connect. Try again.");
-        await openLink(
-          teamGithubDashboardUrl(runner.signInUrl, team.providerHandle),
-          "account",
-          null,
-        );
-      },
-      refresh: async (environmentId, connected) => {
+      refresh: async (environmentId, connected, githubChanged) => {
+        if (githubChanged) {
+          const grants = { queryKey: ["auth", "sandbox-grants"] };
+          await client.cancelQueries(grants);
+          await client.invalidateQueries(grants);
+        }
         invalidateConfigurationReads(client, environmentId, [
           "environment.configuration.mcpServers.list",
           "environment.configuration.items",
         ]);
-        await client.invalidateQueries({
-          queryKey: connectorServicesScopeKey(environmentId, viewerId),
-        });
+        const services = githubChanged
+          ? connectorServicesViewerFilter(viewerId)
+          : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
+        if (githubChanged) await client.cancelQueries(services);
+        await client.invalidateQueries(services);
         if (connected) await invalidateBotConnectorSettings(client);
       },
     };

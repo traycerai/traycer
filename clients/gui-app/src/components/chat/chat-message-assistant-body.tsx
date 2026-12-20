@@ -17,10 +17,9 @@ import { ReplyNextSteps } from "./segments/reply-next-steps";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
 import {
-  RequestShell,
+  ProposalRequestShell,
   type RenderProposalRequest,
 } from "./segments/request-shell";
-import { outcomeLook } from "./segments/request-look";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -739,54 +738,15 @@ function courierRequestItem(
     segment.request === undefined &&
     segment.agentMessageSend === null
   ) {
-    const renderRequest: RenderProposalRequest = ({
-      kind,
-      readOnly,
-      subject,
-      verdict,
-      body,
-      footer,
-    }) => {
-      const muted =
-        verdict === "Dismissed" ||
-        verdict === "Removed" ||
-        verdict === "Disconnected" ||
-        verdict === "Paused";
-      return (
-        <CourierRequestBubble
-          blockId={blockId}
-          quotedBlockId={segment.id}
-          text={subject}
-        >
-          <RequestShell
-            readOnly={readOnly}
-            label={
-              kind === "Trigger" ? "Proposed trigger" : "Proposed connector"
-            }
-            kind={kind}
-            askedAt={segment.startedAt}
-            aside={null}
-            footer={footer}
-            settled={
-              verdict === null
-                ? null
-                : {
-                    ...outcomeLook(muted ? "skipped" : "answered"),
-                    verdict,
-                    subject,
-                    mono: false,
-                    at: null,
-                    answerLink: null,
-                    notice: null,
-                    facts: null,
-                  }
-            }
-          >
-            {body}
-          </RequestShell>
-        </CourierRequestBubble>
-      );
-    };
+    const renderRequest: RenderProposalRequest = (request) => (
+      <CourierRequestBubble
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={request.subject}
+      >
+        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+      </CourierRequestBubble>
+    );
     if (segment.triggerProposal !== undefined) {
       return (
         <TriggerProposalLive

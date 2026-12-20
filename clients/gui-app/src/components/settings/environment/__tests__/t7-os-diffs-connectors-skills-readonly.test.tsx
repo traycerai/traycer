@@ -46,7 +46,7 @@ import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runn
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
-  GITHUB_ACTION_SNAPSHOT,
+  TOOLS_ACTION_SNAPSHOT,
   SELECTED_TOOLS_SERVER_ID,
 } from "./environment-connectors-support";
 import {
@@ -390,7 +390,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     openConnectorAuthorization.mockResolvedValue(undefined);
     const toolsServer = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
-      name: "github",
+      name: "notion",
     });
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...mcpHandlers({ servers: () => [toolsServer], hostServers: [] }),
@@ -423,10 +423,10 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
+            catalogueId: "notion",
             tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
             events: null,
-            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
           },
           {
             catalogueId: "slack",
@@ -489,7 +489,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     await screen.findByTestId("set-for-one-host-button");
     await screen.findByText("Slack");
     await waitFor(() => {
-      // Only the tools server ("github") gets Differs on … ›; Slack (tools === null) renders in the catalogue without it.
+      // Only the tools server ("notion") gets Differs on … ›; Slack (tools === null) renders in the catalogue without it.
       expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
     });
     const links = screen.getAllByTestId("differs-on-link");
@@ -512,13 +512,13 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       },
     });
 
-    // Picker menu shows "Claude Code · GitHub" (never service-only srv-slack-only) and opens Claude Code + focusKey.
+    // Picker menu shows "Claude Code · Notion" (never service-only srv-slack-only) and opens Claude Code + focusKey.
     openHostCalls.calls.length = 0;
     await user.click(screen.getByTestId("set-for-one-host-button"));
     const macMenu = await within(document.body).findByRole("menuitem", {
       name: /Mac/,
     });
-    expect(macMenu.textContent).toContain("Claude Code · github");
+    expect(macMenu.textContent).toContain("Claude Code · notion");
     expect(macMenu.textContent).not.toContain("srv-slack-only");
     await user.click(macMenu);
     expect(openHostCalls.calls[0]).toMatchObject({
@@ -545,7 +545,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     render(
       <ConnectorSettingsVisit
         intent={{
-          catalogueId: "github",
+          catalogueId: "notion",
           returnTo: {
             kind: "chat",
             environmentId: "env-a",
@@ -609,15 +609,15 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     cleanup();
     openHostCalls.calls.length = 0;
     let offlineHostRpcCalls = 0;
-    const githubCatalogueServer = declaredServer({
+    const notionCatalogueServer = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
-      name: "github",
+      name: "notion",
       transport: "http",
-      url: "https://api.githubcopilot.com/mcp/",
+      url: "https://mcp.notion.com/mcp",
     });
     const multiHarness = mountSignedInTeamPage(poolSource("editor"), {
       ...mcpHandlers({
-        servers: () => [githubCatalogueServer],
+        servers: () => [notionCatalogueServer],
         hostServers: [],
       }),
       "environment.configuration.items": () => ({
@@ -676,10 +676,10 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
+            catalogueId: "notion",
             tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
             events: null,
-            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
           },
           {
             catalogueId: "slack",
@@ -748,7 +748,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       segment: "connectors",
       focusKey: SELECTED_TOOLS_SERVER_ID,
       hostFilter: ["host-repeated"],
-      hostFilterLabel: "GitHub",
+      hostFilterLabel: "Notion",
       returnTo: {
         section: "mcp-servers",
         label: "Connectors",
@@ -768,7 +768,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       name: /Repeated Linux/,
     });
     expect(repeatedMenu.textContent).toContain(
-      "Claude Code · GitHub, OpenCode · GitHub",
+      "Claude Code · Notion, OpenCode · Notion",
     );
     const customMenu = within(document.body).getByRole("menuitem", {
       name: /Custom Linux/,
@@ -810,7 +810,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     });
     const delayedConnectors = mountSignedInTeamPage(poolSource("editor"), {
       ...mcpHandlers({
-        servers: () => [githubCatalogueServer],
+        servers: () => [notionCatalogueServer],
         hostServers: [],
       }),
       "environment.host.list": async () => {
@@ -836,13 +836,13 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
         text: JSON.stringify({
           connectors: [
             {
-              catalogueId: "github",
+              catalogueId: "notion",
               tools: {
                 status: "connected",
                 serverId: SELECTED_TOOLS_SERVER_ID,
               },
               events: null,
-              actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+              actionSnapshot: TOOLS_ACTION_SNAPSHOT,
             },
           ],
         }),
@@ -891,7 +891,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1);
       });
-      expect(screen.getByText("GitHub")).toBeTruthy();
+      expect(screen.getByText("Notion")).toBeTruthy();
       expect(
         delayedConnectors.queryClient.getQueryData(summaryKey),
       ).toMatchObject([
@@ -917,7 +917,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       segment: "connectors",
       focusKey: SELECTED_TOOLS_SERVER_ID,
       hostFilter: ["host-offline-linux"],
-      hostFilterLabel: "GitHub",
+      hostFilterLabel: "Notion",
       confirmedPlacement: {
         configuration: { kind: "team", environmentId: "env-a" },
         hostName: "Offline Linux",
@@ -1075,7 +1075,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
+            catalogueId: "notion",
             tools: { status: "disconnected", serverId: null },
             events: null,
             actionSnapshot: EMPTY_ACTION_SNAPSHOT,
@@ -1112,7 +1112,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
 
     cleanup();
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    for (const name of ["GitHub", "Discord"]) {
+    for (const name of ["Notion", "Discord"]) {
       const row = (await screen.findByText(name)).closest("li");
       if (row === null) throw new Error(`Missing ${name} connector row`);
       expect(within(row).getByText("Not connected")).toBeTruthy();

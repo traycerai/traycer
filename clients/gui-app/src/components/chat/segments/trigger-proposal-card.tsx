@@ -10,6 +10,20 @@ function filterName(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+function renderTriggerStatus(status: string | null, name: string) {
+  if (status === null) return null;
+  return (
+    <span
+      role="status"
+      className="mr-auto text-ui-xs text-muted-foreground wrap-anywhere"
+    >
+      {status === "Disconnected"
+        ? `${name} is disconnected. Reconnect it in Connectors.`
+        : status}
+    </span>
+  );
+}
+
 export function TriggerProposalCard(props: {
   readonly verdict?: string | null;
   readonly renderRequest?: RenderProposalRequest | undefined;
@@ -50,15 +64,7 @@ export function TriggerProposalCard(props: {
       </div>
     </>
   );
-  const statusLine =
-    status === null ? null : (
-      <span
-        role="status"
-        className="mr-auto text-ui-xs text-muted-foreground wrap-anywhere"
-      >
-        {status}
-      </span>
-    );
+  const statusLine = renderTriggerStatus(status, name);
   if (props.renderRequest !== undefined) {
     const verdict = proposal.dismissed ? "Dismissed" : (props.verdict ?? null);
     return props.renderRequest({
@@ -66,6 +72,7 @@ export function TriggerProposalCard(props: {
       readOnly: actions === null,
       subject: [name, proposal.scopeLabel, eventLabel].join(" · "),
       verdict,
+      verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (
         <div
           data-testid="trigger-proposal"

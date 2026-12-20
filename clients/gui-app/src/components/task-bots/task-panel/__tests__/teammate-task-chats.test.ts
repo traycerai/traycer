@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
+import {
+  cloudThreadOriginOf,
+  teammateTaskBots,
+  type TeammateTaskBot,
+} from "../teammate-task-chats";
 
 const STATED = { artifactIds: [] } as const;
 
@@ -70,6 +74,67 @@ function row(input: {
 
 const ids = (rows: ReadonlyArray<{ chat: CloudChatSummaryV14 }>): string[] =>
   rows.map((entry) => entry.chat.identity.chatId);
+
+describe("cloudThreadOriginOf", () => {
+  it("returns the parent thread when a thread was started under it", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({
+          chatId: "child",
+          kind: "thread",
+          threadOf: "bot",
+          parentId: "source-thread",
+        }),
+      ),
+    ).toBe("source-thread");
+  });
+
+  it("returns null when the thread was started under its bot", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({
+          chatId: "thread",
+          kind: "thread",
+          threadOf: "bot",
+          parentId: "bot",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null for a worker", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({
+          chatId: "worker",
+          kind: "agent",
+          threadOf: "bot",
+          parentId: "source-thread",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null for a legacy row whose kind is missing", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({
+          chatId: "legacy-worker",
+          threadOf: "bot",
+          parentId: "source-thread",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null when the bot id is missing", () => {
+    expect(
+      cloudThreadOriginOf(
+        row({ chatId: "thread", kind: "thread", parentId: "source-thread" }),
+      ),
+    ).toBeNull();
+  });
+});
 
 describe("teammateTaskBots", () => {
   it("lists a teammate's bot", () => {

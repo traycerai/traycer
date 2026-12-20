@@ -1,3 +1,10 @@
+import {
+  useCanEditConfiguration,
+  useConfigurationEnvironmentId,
+} from "@/components/settings/environment/configuration-source";
+import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
+import { useGithubConnect } from "@/hooks/environment/use-github-connect";
+import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Folder, GitBranch, Upload } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -20,8 +27,6 @@ import {
   useSkillRepositoryImport,
   useSkillRepositoryScan,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useOpenLink } from "@/lib/links/open-link";
-import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import {
   appliesToPick,
   type AppliesTo,
@@ -47,7 +52,6 @@ import type {
   SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { AppliesToPopover } from "./applies-to-panel";
 import { NAME_ALREADY_HERE, notASkillLine } from "./skill-dialog-words";
@@ -81,17 +85,6 @@ function toggleRepositorySkillSelection(
   return next;
 }
 
-function githubConnectUrl(
-  signInUrl: string,
-  personal: boolean,
-  teamHandle: string | null,
-): string | null {
-  if (!personal && teamHandle !== null) {
-    return teamGithubDashboardUrl(signInUrl, teamHandle);
-  }
-  return null;
-}
-
 function unreadableRepositoryMessage(
   canShowConnect: boolean,
   canConnect: boolean,
@@ -113,7 +106,6 @@ function unreadableRepositoryMessage(
  */
 export function AddSkillDialog(props: {
   readonly pick: SkillsPick;
-  readonly teamHandle: string | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { environment } = props.pick;
@@ -146,8 +138,6 @@ export function AddSkillDialog(props: {
   const scan = useSkillRepositoryScan(environment.environmentId);
   const repoImport = useSkillRepositoryImport(environment.environmentId);
   const names = useEnvironmentSkillNames(environment.environmentId);
-  const runner = useRunnerHostOrNull();
-  const openLink = useOpenLink();
 
   const busy = add.isPending || repoImport.isPending;
 
@@ -188,17 +178,14 @@ export function AddSkillDialog(props: {
     });
   };
 
-  const connectUrl = githubConnectUrl(
-    runner?.signInUrl ?? "",
-    environment.personal,
-    props.teamHandle,
-  );
-  const handleConnectGithub =
-    connectUrl === null
-      ? null
-      : () => {
-          void openLink(connectUrl, "account", null);
-        };
+  const { github, handleConnectGithub } = useSkillGithub({
+    environmentId: environment.environmentId,
+    repoInput,
+    scanResult,
+    blocked: busy || scan.isPending || drop !== null,
+    latestRead,
+    rescan: handleFindSkills,
+  });
 
   const handleAddSkill = (skill: DroppedSkill): void => {
     latestRead.current += 1;
@@ -305,6 +292,7 @@ export function AddSkillDialog(props: {
             if (scanError !== null) setScanError(null);
           }}
           onFindSkills={handleFindSkills}
+          githubBusy={github.busy}
           onConnectGithub={handleConnectGithub}
           onToggleSkill={(name) =>
             setSelectedNames((current) =>
@@ -321,6 +309,7 @@ export function AddSkillDialog(props: {
           onImportSkills={handleImportSkills}
           onCancel={props.onClose}
         />
+        <GithubFeedback connection={github} />
       </DialogContent>
     </Dialog>
   );
@@ -347,6 +336,7 @@ function AddSkillDialogBody(props: {
   readonly onAddSkill: (skill: DroppedSkill) => void;
   readonly onRepoInputChange: (next: string) => void;
   readonly onFindSkills: () => void;
+  readonly githubBusy: boolean;
   readonly onConnectGithub: (() => void) | null;
   readonly onToggleSkill: (name: string) => void;
   readonly onRepoAppliesTo: (appliesTo: AppliesTo) => void;
@@ -417,6 +407,7 @@ function AddSkillDialogBody(props: {
         personal={props.environment.personal}
         onChange={props.onRepoInputChange}
         onSubmit={props.onFindSkills}
+        githubBusy={props.githubBusy}
         onConnectGithub={props.onConnectGithub}
       />
     </div>
@@ -551,6 +542,7 @@ function RepositoryInputSection(props: {
   readonly personal: boolean;
   readonly onChange: (value: string) => void;
   readonly onSubmit: () => void;
+  readonly githubBusy: boolean;
   readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   const inputId = useId();
@@ -594,6 +586,7 @@ function RepositoryInputSection(props: {
         scanError={props.scanError}
         scanResult={props.scanResult}
         personal={props.personal}
+        githubBusy={props.githubBusy}
         onConnectGithub={props.onConnectGithub}
       />
     </form>
@@ -604,6 +597,7 @@ function RepositoryScanFeedback(props: {
   readonly scanError: string | null;
   readonly scanResult: SkillRepositoryScanAnswer | null;
   readonly personal: boolean;
+  readonly githubBusy: boolean;
   readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   if (props.scanError !== null) {
@@ -633,8 +627,10 @@ function RepositoryScanFeedback(props: {
             type="button"
             size="sm"
             className="shrink-0"
+            disabled={props.githubBusy}
             onClick={connectHandler}
           >
+            {props.githubBusy ? <MutedAgentSpinner /> : null}
             Connect GitHub
           </Button>
         ) : null}
@@ -1092,4 +1088,44 @@ function isFolder(entry: FileSystemEntry): entry is FileSystemDirectoryEntry {
 
 function isFile(entry: FileSystemEntry): entry is FileSystemFileEntry {
   return entry.isFile;
+}
+
+function useSkillGithub({
+  environmentId,
+  repoInput,
+  scanResult,
+  blocked,
+  latestRead,
+  rescan,
+}: {
+  readonly environmentId: string;
+  readonly repoInput: string;
+  readonly scanResult: SkillRepositoryScanAnswer | null;
+  readonly blocked: boolean;
+  readonly latestRead: { readonly current: number };
+  readonly rescan: () => void;
+}) {
+  const target = useConfigurationEnvironmentId();
+  const canEdit = useCanEditConfiguration();
+  const mayConnect =
+    canEdit &&
+    target === environmentId &&
+    scanResult?.outcome === "unreadable" &&
+    scanResult.canConnect &&
+    !blocked;
+  const services = useConnectorServices(mayConnect ? target : null);
+  const connectRead = useRef<number | null>(null);
+  const github = useGithubConnect(services, mayConnect, repoInput, () => {
+    if (connectRead.current === latestRead.current) rescan();
+  });
+  const handleConnectGithub =
+    mayConnect && (github.row || github.busy)
+      ? () => {
+          if (github.busy) return;
+          connectRead.current = latestRead.current;
+          github.connect();
+        }
+      : null;
+
+  return { github, handleConnectGithub };
 }

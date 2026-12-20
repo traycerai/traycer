@@ -35,6 +35,7 @@ import {
   seed,
   mount,
   mountInTileBoundToWithBillingRuntime,
+  mountInChat,
   mountInChatWithBillingRuntime,
   waitForCreateChats,
   createChatCalls,
@@ -60,11 +61,20 @@ import {
 
 import {
   nextListRead,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
   recordSetupRead,
+  setupFor,
   useSetupAfter,
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -163,6 +173,7 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import * as pendingDispatch from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
 
@@ -2777,39 +2788,299 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
       expect(mocks.wake).not.toHaveBeenCalled();
     },
   );
-  it("keeps an unplaced terminal send pending and completes it after placement succeeds", async () => {
-    seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
-    const row = sandboxSummaryFixture({
-      id: SANDBOX_ID,
-      hostId: SANDBOX_HOST,
-      state: "awake",
-      guestConfigured: true,
-      phase: "ready",
-    });
-    answerSandboxRows([row], FRESH);
-    answerHost(SANDBOX_HOST, CODEX_READY);
-    mocks.terminalPlaced = false;
-    onTestFinished(() => {
+  describe("rejected terminal placement", () => {
+    function prepare(registration: "cold" | "warm") {
+      const hostId =
+        registration === "cold"
+          ? "sbx-placement-first-registration"
+          : SANDBOX_HOST;
+      seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
+      if (registration === "cold") {
+        expect(readHostRegistrationEpoch(hostId)).toBe(0);
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { createdHostId: hostId });
+      } else {
+        const entry = mocks.findById(hostId);
+        if (entry === null) throw new Error("Expected a registered sandbox");
+        observeHostRegistration(hostId, entry);
+      }
+      answerHost(hostId, CODEX_READY);
+      mocks.terminalPlaced = false;
+      onTestFinished(() => {
+        mocks.terminalPlaced = true;
+      });
+      return sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId,
+        state: "awake",
+        guestConfigured: true,
+        phase: "ready",
+      });
+    }
+
+    function expectRejected() {
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    }
+
+    async function rejectOnce(row: SandboxSummary) {
+      const view = mount();
+      await settleAsyncWork();
+      expectRejected();
+      expect(mocks.openTile.mock.calls).toMatchObject([
+        [
+          {
+            node: { type: "terminal", authority: "host", hostId: row.hostId },
+            target: { tabId: "tab-1" },
+            gesture: "explicit",
+            source: "direct_ui",
+          },
+          "automatic",
+        ],
+      ]);
       mocks.terminalPlaced = true;
+      return view;
+    }
+
+    function expectRecovered(hostId: string) {
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile.mock.calls[1]).toEqual(
+        mocks.openTile.mock.calls[0],
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined();
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId }, status: "accepted" },
+      ]);
+    }
+
+    it.each(["cold", "warm"] as const)(
+      "keeps an unplaced terminal send pending and completes it after placement succeeds (%s registration)",
+      async (registration) => {
+        const row = prepare(registration);
+        const before = readHostRegistrationEpoch(row.hostId);
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        expect(readHostRegistrationEpoch(row.hostId)).toBe(
+          registration === "cold" ? before + 1 : before,
+        );
+
+        // Placement would now succeed, but no new read has arrived.
+        notifyAnswerListeners();
+        expectRejected();
+        answerSandboxRows([row], FRESH + 1);
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
+
+    function currentSequence(): number {
+      const response = mocks.setupAnswer;
+      if (response === null) throw new Error("Expected a list response");
+      const sequence = sandboxListReadSequence(response);
+      if (sequence === null) throw new Error("Expected a dispatched list read");
+      return sequence;
+    }
+
+    it("allows a distinct list read in the same millisecond on the same admission", async () => {
+      const row = prepare("warm");
+      const answer = setupAnswers();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(FRESH);
+      try {
+        await answer(row, FRESH);
+        const first = currentSequence();
+        const stamp = setupFor(row.hostId)?.stamp;
+        expect(stamp).toBeDefined();
+        await rejectOnce(row);
+        notifyAnswerListeners();
+        expectRejected();
+        await answer(row, FRESH);
+        expect(currentSequence()).toBeGreaterThan(first);
+        expect(setupFor(row.hostId)?.stamp).toBe(stamp);
+        expectRecovered(row.hostId);
+      } finally {
+        clock.mockRestore();
+      }
     });
-    mount();
-    await settleAsyncWork();
 
-    expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    it.each(["admission", "registration"] as const)(
+      "requires ready settings after replacement of the %s with the displayed list unchanged",
+      async (replacement) => {
+        const row = prepare("warm");
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        mocks.settingsReady = false;
+        if (replacement === "admission") {
+          const stamp = setupFor(row.hostId)?.stamp;
+          expect(stamp).toBeDefined();
+          act(() => {
+            recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+            recordSetupRead([row], nextListRead());
+          });
+          expect(setupFor(row.hostId)?.stamp).toBeGreaterThan(stamp ?? 0);
+        } else {
+          const epoch = readHostRegistrationEpoch(row.hostId);
+          const find = mocks.findById.getMockImplementation();
+          if (!find) throw new Error("Expected the host directory");
+          mocks.findById.mockImplementation((id) => {
+            const entry = find(id);
+            return id === row.hostId && entry !== null
+              ? { ...entry, websocketUrl: "ws://replacement.test" }
+              : entry;
+          });
+          notifyAnswerListeners();
+          expect(readHostRegistrationEpoch(row.hostId)).toBeGreaterThan(epoch);
+        }
+        expectRejected();
+        answerReadySettings();
+        notifyAnswerListeners();
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
 
-    mocks.terminalPlaced = true;
-    answerSandboxRows([row], FRESH + 1);
-    await settleAsyncWork();
+    it("ignores a stale read and a fresh read withdrawn before the open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      answerSandboxRows([row], 0);
+      expectRejected();
+      mocks.afterSettingsRender = () => {
+        mocks.settingsReady = false;
+      };
+      answerSandboxRows([row], FRESH + 1);
+      expectRejected();
+      answerReadySettings();
+      notifyAnswerListeners();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(2);
-    expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID],
-    ).toBeUndefined();
-    expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
-      { request: { hostId: SANDBOX_HOST }, status: "accepted" },
-    ]);
+    it("allows the remounted strip to recover the same saved request", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      const view = await rejectOnce(row);
+      view.unmount();
+      await settleAsyncWork();
+      expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
+      expectRejected();
+      mount();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
+
+    function openManually() {
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+      fireEvent.click(
+        screen.getByTestId("sandbox-setup-booting-open-terminal"),
+      );
+    }
+
+    it("allows a manual open on the rejected read without repeating the automatic open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      openManually();
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile).toHaveBeenLastCalledWith(
+        mocks.openTile.mock.calls[0][0],
+        "user",
+      );
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId: row.hostId }, status: "accepted" },
+      ]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined();
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+
+      answerSandboxRows([row], FRESH + 1);
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["chat", "message"] as const)(
+      "keeps the pending %s when a manual terminal opens alongside it",
+      async (kind) => {
+        if (kind === "chat") seed(SEEDED);
+        else
+          seed({
+            ...SEEDED,
+            send: { request: { kind, chatId: "existing-chat" } },
+          });
+        answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+        if (kind === "chat") mount();
+        else mountInChat();
+        openManually();
+        await settleAsyncWork();
+        expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+          { request: { hostId: SANDBOX_HOST }, status: "accepted" },
+        ]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          request: { kind },
+          delivery: null,
+        });
+        expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(SANDBOX_HOST);
+      },
+    );
+
+    it("keeps the terminal request if manual placement also declines", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      mocks.terminalPlaced = false;
+      openManually();
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(row.hostId);
+    });
+
+    it("keeps a replacement target installed during manual placement", async () => {
+      const row = prepare("warm");
+      const rows = [
+        row,
+        sandboxSummaryFixture({
+          id: "newer-sandbox-id",
+          hostId: TASK_PIN_HOST,
+          state: "awake",
+          guestConfigured: false,
+          environmentId: PERSONAL_ENVIRONMENT_ID,
+        }),
+      ];
+      mocks.listSandboxes.mockResolvedValue(listAnswers(rows));
+      answerSandboxRows(rows, FRESH);
+      await rejectOnce(row);
+      mocks.openTile.mockImplementationOnce(() => {
+        useStagedSandboxStore.getState().report(SURFACE, {
+          createdSandboxId: "newer-sandbox-id",
+          createdHostId: TASK_PIN_HOST,
+        });
+      });
+      openManually();
+      await settleAsyncWork();
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId: row.hostId }, status: "accepted" },
+      ]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(readStagedSandbox(SURFACE)?.createdSandboxId).toBe(
+        "newer-sandbox-id",
+      );
+      expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(TASK_PIN_HOST);
+    });
   });
 
   it("does not open a ready terminal target after this send's stage is replaced post-render", async () => {
@@ -3761,6 +4032,248 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
     ).toMatchObject({ status: "uncertain" });
+  });
+
+  it.each(["current", "withdrawn settings", "lost answer"] as const)(
+    "checks the first queued frame after its own observation boundary (%s)",
+    async (outcome) => {
+      const input = claimInput("chat");
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id: SEND_ID,
+          observationRequestedAt: 2_000,
+          dispatch: {
+            input,
+            status: "sending",
+            delivery: {
+              chatId: input.chatId,
+              hostId: SANDBOX_HOST,
+              sandboxId: SANDBOX_ID,
+              readySeconds: 24,
+            },
+          },
+        }),
+      );
+      // Newer than the claim, older than the boundary written by dispatch.
+      answerSandboxRows([rowIn("awake")], 3_000);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const issue = deferred<void>();
+      const queued = vi.fn(() => issue.promise);
+      mocks.beforeCreateIssue = queued;
+      onTestFinished(() => issue.resolve());
+      mount();
+      await waitFor(() => {
+        expect(queued).toHaveBeenCalledTimes(1);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+            ?.blocker,
+        ).toBe("host");
+      });
+      expect(createChatCalls()).toEqual([]);
+      if (outcome === "withdrawn settings") mocks.settingsReady = false;
+      if (outcome === "lost answer")
+        mocks.createChatError = new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Disconnected after issue",
+          requestId: "issued",
+          method: "epic.createChat",
+          fatalDetails: null,
+        });
+      await act(async () => {
+        issue.resolve();
+        await issue.promise;
+      });
+      if (outcome === "current")
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+          ).toMatchObject({
+            chatId: input.chatId,
+            hostId: SANDBOX_HOST,
+          });
+        });
+      else
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+              ?.status,
+          ).toBe("uncertain");
+        });
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        outcome === "withdrawn settings" ? [] : [input],
+      );
+    },
+  );
+
+  async function pauseClaim(
+    phase: "first frame" | "attachment retry" | "answer",
+  ) {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    const gate = Promise.withResolvers<void>();
+    const queued = vi.fn(() => gate.promise);
+    const run = vi.spyOn(pendingDispatch, "runPendingDispatch");
+    onTestFinished(() => {
+      gate.resolve();
+      run.mockRestore();
+    });
+    if (phase === "first frame") mocks.beforeCreateIssue = queued;
+    else if (phase === "attachment retry")
+      mocks.createChatMissingAttachmentRetry = gate.promise;
+    else mocks.createChatGate = gate.promise;
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    if (phase === "first frame") {
+      await waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+      expect(createChatCalls()).toEqual([]);
+    } else await waitForCreateChats(1);
+
+    const result = run.mock.results.at(-1);
+    if (result?.type !== "return") throw new Error("Expected a dispatch run");
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const raw = localStorage.getItem(key);
+    if (raw === null) throw new Error("Expected a saved send");
+    const stored = sendOf(raw);
+    const { dispatch, observationRequestedAt } =
+      usePendingSandboxSendStore.getState().sends[SEND_ID];
+    if (dispatch?.status !== "sending" || observationRequestedAt === undefined)
+      throw new Error("Expected a sending claim with an observation boundary");
+    expect(stored.observationRequestedAt).toBe(observationRequestedAt);
+    expect(stored.dispatch).toEqual(dispatch);
+    return {
+      input,
+      key,
+      stored,
+      dispatch,
+      observationRequestedAt,
+      async loseReply() {
+        await act(async () => {
+          gate.reject(
+            new HostRequestAbortedError({
+              message: "Disconnected after issue",
+              requestId: "issued",
+              method: "epic.createChat",
+              mayHaveDispatched: true,
+            }),
+          );
+          await result.value;
+        });
+      },
+      async release() {
+        await act(async () => {
+          gate.resolve();
+          await result.value;
+        });
+      },
+    };
+  }
+
+  it.each([
+    ["first frame", "boundary"],
+    ["first frame", "uncertain"],
+    ["first frame", "delivery"],
+    ["first frame", "input"],
+    ["attachment retry", "boundary"],
+    ["attachment retry", "uncertain"],
+  ] as const)(
+    "blocks the %s after a persisted-only change to %s without touching the replacement",
+    async (phase, change) => {
+      const held = await pauseClaim(phase);
+      const { dispatch, stored, observationRequestedAt, key } = held;
+      const replacement = { ...stored, dispatch, observationRequestedAt };
+      switch (change) {
+        case "boundary":
+          replacement.observationRequestedAt += 1;
+          break;
+        case "uncertain":
+          replacement.dispatch = { ...dispatch, status: "uncertain" };
+          break;
+        case "delivery":
+          replacement.dispatch = {
+            ...dispatch,
+            delivery: { ...dispatch.delivery, sandboxId: "replacement" },
+          };
+          break;
+        case "input":
+          replacement.dispatch = {
+            ...dispatch,
+            input: { ...dispatch.input, title: "Another claim" },
+          };
+          break;
+      }
+      // Simulate another window's write before its storage event arrives.
+      const bytes = JSON.stringify(replacement);
+      localStorage.setItem(key, bytes);
+      await held.release();
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        phase === "first frame" ? [] : [held.input],
+      );
+      expect(localStorage.getItem(key)).toBe(bytes);
+    },
+  );
+
+  it("issues the saved frame once across a persisted blocker-only change", async () => {
+    const held = await pauseClaim("first frame");
+    const blocker = held.dispatch.blocker === "host" ? "none" : "host";
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        dispatch: { ...held.dispatch, blocker },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+    ).toEqual(held.dispatch.delivery);
+  });
+
+  it("preserves a newer sending boundary when the issued create loses its reply", async () => {
+    const held = await pauseClaim("answer");
+    const bytes = JSON.stringify({
+      ...held.stored,
+      observationRequestedAt: held.observationRequestedAt + 1,
+    });
+    localStorage.setItem(held.key, bytes);
+    await held.loseReply();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    expect(localStorage.getItem(held.key)).toBe(bytes);
+  });
+
+  it("persists uncertainty when the current issued create loses its reply", async () => {
+    const held = await pauseClaim("answer");
+    await held.loseReply();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    const raw = localStorage.getItem(held.key);
+    if (raw === null) throw new Error("Expected the saved claim");
+    expect(sendOf(raw)).toMatchObject({
+      observationRequestedAt: held.observationRequestedAt,
+      dispatch: { status: "uncertain", input: held.input },
+    });
+  });
+
+  it("records a real late acceptance after the persisted claim became uncertain", async () => {
+    const held = await pauseClaim("answer");
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        observationRequestedAt: held.observationRequestedAt + 1,
+        dispatch: { ...held.dispatch, status: "uncertain" },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    const raw = localStorage.getItem(held.key);
+    if (raw === null) throw new Error("Expected the saved receipt");
+    expect(sendOf(raw)).toMatchObject({
+      dispatch: null,
+      delivery: held.dispatch.delivery,
+    });
   });
 
   it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {

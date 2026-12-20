@@ -42,7 +42,7 @@ type DirectConnectorAction = DirectConnectorScope & {
    * that answer may be retired when the reload leaves it in place.
    */
   readonly read: ConnectorServicesFencedRead | null;
-  readonly catalogueId: DirectDisconnectCatalogue;
+  readonly catalogueId: Exclude<DirectDisconnectCatalogue, "github">;
 };
 
 function actionStillCurrent(

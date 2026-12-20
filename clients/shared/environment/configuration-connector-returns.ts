@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorReturnAttemptIdSchema,
   connectorReturnCancelBodySchema,
@@ -33,6 +34,7 @@ import {
   EnvironmentCloudError,
   environmentPath,
   isSuccess,
+  postSettingsWithCapabilities,
   sendSettings,
   settingsRefusal,
   type EnvironmentAnswer,
@@ -87,15 +89,15 @@ async function request<T>(
   path: string,
   body: unknown,
   reader: z.ZodType<T>,
+  githubAdmission: boolean,
 ): Promise<T> {
   let answer: EnvironmentAnswer;
   try {
-    answer = await sendSettings(
-      cloud,
-      body === null ? "GET" : "POST",
-      path,
-      body,
-    );
+    answer = githubAdmission
+      ? await postSettingsWithCapabilities(cloud, path, body, [
+          GITHUB_CONNECT_CAPABILITY,
+        ])
+      : await sendSettings(cloud, body === null ? "GET" : "POST", path, body);
   } catch {
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
   }
@@ -103,6 +105,8 @@ async function request<T>(
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
   if (!isSuccess(answer)) {
     const refusal = settingsRefusal(answer);
+    // A server failure can hide a committed start even when it carries a code.
+    if (githubAdmission && answer.status >= 500) throw refusal;
     const parsed = connectorReturnErrorReaderSchema.safeParse(answer.body);
     if (parsed.success && parsed.data.statusCode === answer.status)
       throw new ConnectorReturnRefusal(
@@ -129,11 +133,14 @@ export async function requireConnectorReturnCapability(
   catalogueId: string | null,
 ): Promise<ConnectorReturnAdmission> {
   checked(connectorReturnProviderSchema, provider);
+  if (provider === "mcp" && catalogueId === "github")
+    throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
   const capabilities = await request(
     cloud,
     `${basePath(environmentId)}/capabilities`,
     null,
     connectorReturnCapabilitiesReaderSchema,
+    false,
   );
   if (
     !capabilities.providers.includes(provider) ||
@@ -174,6 +181,7 @@ export async function prepareConnectorReturn(
     `${basePath(environmentId)}/${provider}/prepare`,
     input,
     connectorReturnPrepareResponseReaderSchema,
+    provider === "github",
   );
   if (response.attemptId !== input.attemptId)
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
@@ -202,6 +210,7 @@ async function readEnvelope(
     `${basePath(environmentId)}/${key}/${operation}`,
     body,
     connectorReturnEnvelopeReaderSchema,
+    provider === "github" && operation === "start",
   );
   const { result } = envelope;
   if (
@@ -223,6 +232,14 @@ async function readEnvelope(
           result.actionSnapshot.install === null)))
   )
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
+  if (
+    result.kind === "refused" &&
+    (provider !== "github" ||
+      (operation !== "redeem" && operation !== "choose"))
+  ) {
+    const { kind, code, reason } = result;
+    return { ...envelope, result: { kind, code, reason } };
+  }
   return envelope;
 }
 

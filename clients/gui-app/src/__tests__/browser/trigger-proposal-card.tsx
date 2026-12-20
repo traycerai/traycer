@@ -3,8 +3,14 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorProposalCard } from "@/components/chat/segments/connector-proposal-card";
+import {
+  NEW_PROPOSAL_NEEDED,
+  SCOPE_UNAVAILABLE,
+} from "@/components/chat/segments/trigger-proposal-policy";
+import { REQUEST_END_TARGET } from "@/components/chat/segments/request-look";
 import { InterviewQuestionPager } from "@/components/chat/segments/interview-visuals";
 import {
+  ProposalRequestShell,
   RequestShell,
   type RequestKindLabel,
 } from "@/components/chat/segments/request-shell";
@@ -101,6 +107,61 @@ const CONNECTOR = {
   onDismiss: () => undefined,
 } as const;
 
+// Transcript widths: a phone with the sidebar open, a split tablet, a desktop.
+const TRANSCRIPT =
+  "ml-auto flex w-[234px] flex-col gap-2 px-[15px] md:w-[141px] xl:w-full xl:max-w-3xl";
+
+const TRIGGER_STATUSES = [
+  { key: "scope", status: SCOPE_UNAVAILABLE, verdict: null },
+  { key: "new", status: NEW_PROPOSAL_NEEDED, verdict: null },
+  { key: "disconnected", status: "Disconnected", verdict: "Disconnected" },
+] as const;
+
+function TriggerStatusesFixture() {
+  const askedAt = new Date().setHours(0, 1, 0, 0);
+  return (
+    <main className={TRANSCRIPT}>
+      {TRIGGER_STATUSES.flatMap(({ key, status, verdict }) =>
+        (["focused", "detailed"] as const).map((view) => (
+          <div key={`${view}-${key}`} data-testid={`${view}-${key}`}>
+            <TriggerProposalCard
+              proposal={PROPOSAL}
+              eventLabel="Issue created"
+              disconnected={false}
+              status={status}
+              verdict={verdict}
+              renderRequest={
+                view === "focused"
+                  ? (request) => (
+                      <ProposalRequestShell
+                        request={request}
+                        askedAt={askedAt}
+                      />
+                    )
+                  : undefined
+              }
+              actions={
+                verdict === null ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      view === "focused" ? REQUEST_END_TARGET : undefined
+                    }
+                  >
+                    {view === "focused" ? "Dismiss" : "Not now"}
+                  </Button>
+                ) : null
+              }
+            />
+          </div>
+        )),
+      )}
+    </main>
+  );
+}
+
 function PendingRequestsFixture() {
   const kinds: readonly RequestKindLabel[] = [
     "Permission",
@@ -111,8 +172,7 @@ function PendingRequestsFixture() {
   const askedAt = new Date().setHours(0, 1, 0, 0);
   const priorYear = new Date(2025, 8, 18, 0, 1).getTime();
   return (
-    // Transcript widths with the sidebar open on a phone and a split tablet.
-    <main className="ml-auto flex w-[234px] flex-col gap-2 px-[15px] md:w-[141px]">
+    <main className={TRANSCRIPT}>
       {kinds.map((kind) => (
         <RequestShell
           key={kind}
@@ -138,17 +198,8 @@ function PendingRequestsFixture() {
       ))}
       <ConnectorProposalCard
         {...CONNECTOR}
-        renderRequest={({ kind, body, footer }) => (
-          <RequestShell
-            label="Proposed connector"
-            kind={kind}
-            askedAt={askedAt}
-            aside={null}
-            footer={footer}
-            settled={null}
-          >
-            {body}
-          </RequestShell>
+        renderRequest={(request) => (
+          <ProposalRequestShell request={request} askedAt={askedAt} />
         )}
       />
       <ConnectorProposalCard {...CONNECTOR} renderRequest={undefined} />
@@ -158,10 +209,11 @@ function PendingRequestsFixture() {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root was not found");
-createRoot(root).render(
-  new URLSearchParams(window.location.search).has("pending-requests") ? (
-    <PendingRequestsFixture />
-  ) : (
-    <TriggerProposalCardFixture />
-  ),
-);
+const scene = new URLSearchParams(window.location.search);
+
+function Fixture() {
+  if (scene.has("trigger-statuses")) return <TriggerStatusesFixture />;
+  if (scene.has("pending-requests")) return <PendingRequestsFixture />;
+  return <TriggerProposalCardFixture />;
+}
+createRoot(root).render(<Fixture />);

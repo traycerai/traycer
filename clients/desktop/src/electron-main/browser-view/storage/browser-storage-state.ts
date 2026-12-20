@@ -472,12 +472,16 @@ export function browserStorageCookies(
  * good. Failing loudly is the safe direction on that path and the wrong one
  * here.
  */
-export function safeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
+function normalizeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
   try {
-    return isGuestCookie(cookie) ? toStorageCookie(cookie) : null;
+    return toStorageCookie(cookie);
   } catch {
     return null;
   }
+}
+
+export function safeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
+  return isGuestCookie(cookie) ? normalizeStorageCookie(cookie) : null;
 }
 
 /** What one host observation did to the jar it was merged into. */
@@ -750,7 +754,8 @@ export async function removeBrowserSiteCookies(
   domain: string,
   cookies: BrowserSiteCookieRemover,
 ): Promise<number> {
-  const inScope = await listBrowserSiteCookies(domain, cookies);
+  // Site clear includes local bindings deliberately excluded from guest transport.
+  const inScope = await siteCookies(domain, cookies, normalizeStorageCookie);
   for (const cookie of inScope) {
     await removeBrowserCookie(cookie, cookies);
   }
@@ -769,14 +774,22 @@ export async function removeBrowserSiteCookies(
  * request to that one host would carry, and misses every cookie set on a host
  * under the site (`www.`, `accounts.`).
  */
-export async function listBrowserSiteCookies(
+async function siteCookies(
   domain: string,
   cookies: Pick<BrowserSiteCookieRemover, "get">,
+  normalize: (cookie: Cookie) => DesktopStorageCookie | null,
 ): Promise<readonly DesktopStorageCookie[]> {
   return (await cookies.get({}))
     .filter((cookie) => cookieDomainInScope(cookie.domain ?? "", domain))
-    .map((cookie) => safeStorageCookie(cookie))
+    .map(normalize)
     .filter((cookie) => cookie !== null);
+}
+
+export function listBrowserSiteCookies(
+  domain: string,
+  cookies: Pick<BrowserSiteCookieRemover, "get">,
+): Promise<readonly DesktopStorageCookie[]> {
+  return siteCookies(domain, cookies, safeStorageCookie);
 }
 
 /**

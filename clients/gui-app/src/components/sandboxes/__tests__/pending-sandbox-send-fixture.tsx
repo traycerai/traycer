@@ -410,6 +410,7 @@ const mocks = vi.hoisted(() => ({
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
   createChatGate: null as Promise<void> | null,
+  beforeCreateIssue: null as (() => Promise<void>) | null,
   /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
   createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
@@ -820,6 +821,28 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       request: input,
       issueCurrent,
     }: PendingChatMutationInput) => {
+      const recordIssue = () => {
+        if (issueCurrent?.(client as never) === false) {
+          throw new HostRequestAbortedError({
+            message: "This send is no longer current.",
+            requestId: "client-cancelled",
+            method: "epic.createChat",
+            mayHaveDispatched: false,
+          });
+        }
+        mocks.wire.push("epic.createChat");
+        mocks.createChatCalls.push({
+          clientHostId: client === null ? null : client.hostId,
+          input,
+          issueGuarded: issueCurrent !== null,
+        });
+      };
+      if (mocks.beforeCreateIssue !== null)
+        return mocks.beforeCreateIssue().then(() => {
+          recordIssue();
+          if (mocks.createChatError !== null) throw mocks.createChatError;
+          return { chatId: input.chatId, initialTurnStarted: true };
+        });
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
@@ -834,20 +857,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
         const retryGate = mocks.createChatMissingAttachmentRetry;
         mocks.createChatMissingAttachmentRetry = null;
         return retryGate.then(() => {
-          if (issueCurrent?.(client as never) === false) {
-            throw new HostRequestAbortedError({
-              message: "This send is no longer current.",
-              requestId: "client-cancelled",
-              method: "epic.createChat",
-              mayHaveDispatched: false,
-            });
-          }
-          mocks.wire.push("epic.createChat");
-          mocks.createChatCalls.push({
-            clientHostId: client === null ? null : client.hostId,
-            input,
-            issueGuarded: issueCurrent !== null,
-          });
+          recordIssue();
           return {
             chatId: input.chatId,
             initialTurnStarted: true,
@@ -1195,6 +1205,7 @@ vi.mock(
       ) {
         return "pending";
       }
+      if (hostId === null) return "pending";
       if (mocks.settingsUnsupported) return "ready";
       if (mocks.settingsStatus === undefined) return "pending";
       return mocks.settingsReady &&
@@ -1887,6 +1898,7 @@ beforeEach(() => {
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
+  mocks.beforeCreateIssue = null;
   mocks.createChatMissingAttachmentRetry = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();

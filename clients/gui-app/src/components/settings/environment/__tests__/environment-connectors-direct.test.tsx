@@ -21,15 +21,25 @@ import {
   CONNECTOR_CATALOGUE,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { environmentMutationKeys } from "@/lib/query-keys";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   connectorKey,
   refreshConnectorReturns,
   returnView,
 } from "../connector-return-broker";
-import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
+import {
+  declaredServer,
+  negotiateMethods,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -39,8 +49,13 @@ import {
   serviceOnlyCases,
   SELECTED_TOOLS_SERVER_ID,
   CONNECTOR_SERVICES_PATH,
-  GITHUB_ACTION_SNAPSHOT,
+  TOOLS_ACTION_SNAPSHOT,
   EMPTY_ACTION_SNAPSHOT,
+  GITHUB_PATHS,
+  MCP_SERVERS_PATH,
+  githubAccount,
+  githubRow,
+  releasedGithubRow,
 } from "./environment-connectors-support";
 import {
   LAUNCH_PATH,
@@ -52,6 +67,7 @@ import {
   wireJson,
   wireRefusal,
   type ConnectorReturnWire,
+  type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
 
 const BASE = "/api/v3/environments/env-a";
@@ -1343,10 +1359,10 @@ describe("environment-scoped service-only connector rows", () => {
   it("hides absent event providers while keeping a connected tools row", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     const declaration = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
       name: entry.id,
@@ -1373,20 +1389,20 @@ describe("environment-scoped service-only connector rows", () => {
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
+            catalogueId: "notion",
             tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
             events: null,
-            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
           },
         ],
       }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove GitHub" });
+    await screen.findByRole("button", { name: "Remove Notion" });
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
     expect(screen.queryByText("Teams", { exact: true })).toBeNull();
     expect(
-      within(serverRow("GitHub")).getByRole("button", { name: "Disconnect" }),
+      within(serverRow("Notion")).getByRole("button", { name: "Disconnect" }),
     ).toBeTruthy();
     expect(legacyStartRequests(harness)).toEqual([]);
   });
@@ -2499,4 +2515,491 @@ describe("direct provider continuation after tools OAuth", () => {
       expect(legacyStartRequests(harness)).toEqual([]);
     },
   );
+});
+
+describe("GitHub beside the generic direct connectors", () => {
+  /** The page over one GitHub row of the combined read, with the connect-return wire served. */
+  async function mountGithubRead(connector: unknown) {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () => [],
+        hostServers: [],
+        providers: ["codex"],
+      }),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+    });
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ connectors: [connector] }),
+    }));
+    harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [] }),
+    }));
+    const { wire } = await mountConnectorReturns(harness, {});
+    return { harness, wire };
+  }
+
+  /** The GitHub list item, found as the GitHub test finds it. */
+  async function githubItem(): Promise<HTMLElement> {
+    return waitFor(() => {
+      const item = screen.getByText("GitHub", { exact: true }).closest("li");
+      if (!item) throw new Error("Waiting for the GitHub list item.");
+      return item;
+    });
+  }
+
+  function servicesReads(harness: TeamPageHarness): number {
+    return harness.cloudRequests.filter(
+      (request) =>
+        request.method === "GET" &&
+        new URL(request.url).pathname === CONNECTOR_SERVICES_PATH,
+    ).length;
+  }
+
+  it("offers the released GitHub row no generic Connect and sends nothing to the connect-return wire", async () => {
+    const { harness, wire } = await mountGithubRead(releasedGithubRow());
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const github = await githubItem();
+
+    // The row rendered as unavailable, so the absent buttons are not vacuous.
+    expect(
+      await within(github).findByText(GITHUB_ACCOUNT_COPY.unavailable),
+    ).toBeTruthy();
+    for (const name of [
+      GITHUB_ACCOUNT_COPY.connect,
+      GITHUB_ACCOUNT_COPY.add,
+      GITHUB_ACCOUNT_COPY.link,
+    ]) {
+      expect(within(github).queryByRole("button", { name })).toBeNull();
+    }
+    expect(servicesReads(harness)).toBeGreaterThan(0);
+    expect(wire.capabilityReads()).toBe(0);
+    expect(wire.prepares()).toEqual([]);
+    expect(wire.starts()).toEqual([]);
+    expect(connectorReturnSteps(harness, 0)).toEqual([]);
+    expect(legacyStartRequests(harness)).toEqual([]);
+  });
+
+  it("disconnects a GitHub account through its own link route and never through the generic service route", async () => {
+    const account = githubAccount(1, {});
+    const { harness, wire } = await mountGithubRead(
+      githubRow([account], false),
+    );
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
+      () => ({ status: 200, text: JSON.stringify({ status: "disconnected" }) }),
+    );
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const github = await githubItem();
+    await userEvent.click(
+      within(github).getByRole("button", { name: "Disconnect octo-1" }),
+    );
+
+    const posts = () =>
+      harness.cloudRequests.filter((request) => request.method === "POST");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const [disconnect] = posts();
+    expect(new URL(disconnect.url).pathname).toBe(
+      GITHUB_PATHS.disconnect(account.linkId),
+    );
+    expect(disconnect.body).toEqual({
+      ownershipGeneration: account.ownershipGeneration,
+      revision: account.revision,
+    });
+    expect(wire.prepares()).toEqual([]);
+    expect(wire.starts()).toEqual([]);
+  });
+});
+
+describe("Settings gate while a connection attempt is active", () => {
+  const LIST_PATH = `${BASE}/mcp-servers`;
+  const FAILED_READ = /Couldn't read .*MCP servers\./u;
+  const SIGN_IN_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/u;
+
+  function SettingsAs(props: { readonly source: ConfigurationSource }) {
+    return (
+      <ConfigurationSourceContext.Provider value={props.source}>
+        <EnvironmentMcpServersPage />
+      </ConfigurationSourceContext.Provider>
+    );
+  }
+
+  /** The list answers as the page's first read did until a test fails it. */
+  interface ListRead {
+    failing: { readonly status: number; readonly body: unknown } | null;
+    /** The reads the failing answer served. */
+    failed: number;
+  }
+
+  /** A Linear row whose press is waiting, over a list read the test can fail. */
+  async function pressedLinear(overrides: Partial<ConnectorReturnWireOptions>) {
+    const { harness, name } = mountDirectRow("linear");
+    const served = harness.cloudResponses.get(`GET ${LIST_PATH}`);
+    if (served === undefined)
+      throw new Error("The list answer was not served.");
+    const read: ListRead = { failing: null, failed: 0 };
+    harness.cloudResponses.set(`GET ${LIST_PATH}`, (request) => {
+      if (read.failing === null) return served(request);
+      read.failed += 1;
+      return {
+        status: read.failing.status,
+        text: JSON.stringify(read.failing.body),
+      };
+    });
+    const { wire, runtime } = await mountConnectorReturns(harness, overrides);
+    const view = render(<SettingsAs source={poolSource("editor")} />, {
+      wrapper: harness.Wrapper,
+    });
+    const row = await rowFor(name);
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    await waitForReturnIdle(row);
+    return { harness, wire, read, view, name };
+  }
+
+  async function failList(
+    harness: TeamPageHarness,
+    read: ListRead,
+    failing: NonNullable<ListRead["failing"]>,
+  ): Promise<void> {
+    read.failing = failing;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.mcpServers.list"),
+      });
+    });
+    await waitFor(() => expect(read.failed).toBeGreaterThan(0));
+  }
+
+  const SERVER_ERROR = { status: 500, body: { code: "RPC_ERROR" } } as const;
+
+  function cancelPosts(harness: TeamPageHarness): string[] {
+    return harness.cloudRequests.flatMap((request) => {
+      const path = new URL(request.url).pathname;
+      return request.method === "POST" &&
+        /\/connector-returns\/[^/]+\/cancel$/u.test(path)
+        ? [path]
+        : [];
+    });
+  }
+
+  function expectGateWithoutAttemptDetails(): void {
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/^Waiting for /u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(SIGN_IN_CODE);
+    expect(screen.queryByText("Linear", { exact: true })).toBeNull();
+  }
+
+  it("keeps one Cancel for the active owner when the list read fails, and cancels once", async () => {
+    const { harness, wire, read } = await pressedLinear({});
+
+    await failList(harness, read, SERVER_ERROR);
+
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    expectGateWithoutAttemptDetails();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    fireEvent.click(cancel);
+    await waitFor(() => expect(cancelPosts(harness)).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+    );
+    // The pressed button is gone from the page; pressing it again sends nothing.
+    fireEvent.click(cancel);
+    expect(
+      wire.attemptCalls().filter((call) => call.operation === "cancel"),
+    ).toHaveLength(1);
+    expect(cancelPosts(harness)).toHaveLength(1);
+    expect(screen.getByText(FAILED_READ)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("shows the normal waiting controls once Retry recovers the list", async () => {
+    const { harness, wire, read, name } = await pressedLinear({});
+    await failList(harness, read, SERVER_ERROR);
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+
+    read.failing = null;
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    const row = await rowFor(name);
+    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.queryByText(FAILED_READ)).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    expect(
+      wire.attemptCalls().filter((call) => call.operation === "cancel"),
+    ).toEqual([]);
+  });
+
+  it("offers no Cancel once the editor loses the role, and sends no cancel", async () => {
+    const { harness, wire, read, view } = await pressedLinear({});
+    await failList(harness, read, SERVER_ERROR);
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+
+    view.rerender(<SettingsAs source={poolSource("viewer")} />);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+    );
+    expectGateWithoutAttemptDetails();
+    expect(
+      wire.attemptCalls().filter((call) => call.operation === "cancel"),
+    ).toEqual([]);
+    expect(cancelPosts(harness)).toEqual([]);
+  });
+
+  it("offers no Cancel for another environment's failed list, and sends no cancel", async () => {
+    const { harness, wire, read, view } = await pressedLinear({});
+    await failList(harness, read, SERVER_ERROR);
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    const other = { reads: 0 };
+    const otherBase = "/api/v3/environments/env-b";
+    for (const path of ["mcp-servers", "connector-services"]) {
+      harness.cloudResponses.set(`GET ${otherBase}/${path}`, () => {
+        other.reads += 1;
+        return { status: 500, text: JSON.stringify(SERVER_ERROR.body) };
+      });
+    }
+
+    const team = poolSource("editor");
+    if (team.kind !== "pool")
+      throw new Error("The team configuration is a pool source.");
+    const otherEnvironment: ConfigurationSource = {
+      ...team,
+      environmentId: "env-b",
+      roomId: "room-b",
+    };
+    view.rerender(<SettingsAs source={otherEnvironment} />);
+
+    await waitFor(() => expect(other.reads).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+    );
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    expectGateWithoutAttemptDetails();
+    expect(
+      wire.attemptCalls().filter((call) => call.operation === "cancel"),
+    ).toEqual([]);
+    expect(cancelPosts(harness)).toEqual([]);
+  });
+
+  it.each([
+    { status: 403, code: "E_ROLE_FORBIDDEN" },
+    { status: 403, code: "E_ENVIRONMENT_NOT_A_MEMBER" },
+    { status: 401, code: "UNAUTHORIZED" },
+  ] as const)(
+    "offers no Cancel when the list read is refused with $code, and sends no cancel",
+    async ({ status, code }) => {
+      const { harness, wire, read } = await pressedLinear({});
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+      await failList(harness, read, { status, body: { code } });
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+      );
+      expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByText(/^Waiting for /u)).toBeNull();
+      expect(
+        wire.attemptCalls().filter((call) => call.operation === "cancel"),
+      ).toEqual([]);
+      expect(cancelPosts(harness)).toEqual([]);
+    },
+  );
+
+  it("drops the Cancel when its request fails during the outage, and restores the controls once the list recovers", async () => {
+    const outage = { on: false };
+    const { harness, wire, read, name } = await pressedLinear({
+      attempt: () =>
+        outage.on ? wireRefusal(503, "broker_unavailable", null) : null,
+    });
+    await failList(harness, read, SERVER_ERROR);
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+
+    const statusReads = () =>
+      wire.attemptCalls().filter((call) => call.operation === "status").length;
+    const statusBefore = statusReads();
+    outage.on = true;
+    fireEvent.click(cancel);
+    await waitFor(() => expect(cancelPosts(harness)).toHaveLength(1));
+    // The cancel and its reconcile run in one mutation; settle on its idle edge.
+    await waitFor(() =>
+      expect(
+        harness.queryClient.isMutating({
+          mutationKey: environmentMutationKeys.connectorReturn(),
+        }),
+      ).toBe(0),
+    );
+    expect(statusReads() - statusBefore).toBe(1);
+
+    // A dead button is the bug: no Cancel remains, the failure and Retry stay.
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.getByText(FAILED_READ)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.click(cancel);
+    expect(cancelPosts(harness)).toHaveLength(1);
+
+    outage.on = false;
+    read.failing = null;
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    // The cancel never answered, so the row is not waiting yet: it checks.
+    const row = await rowFor(name);
+    expect(
+      await within(row).findByText(/^We.re checking whether .+ connected\./u),
+    ).toBeTruthy();
+    expect(screen.queryByText(FAILED_READ)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Refresh" }));
+    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(
+      wire.attemptCalls().filter((call) => call.operation === "cancel"),
+    ).toHaveLength(1);
+  });
+
+  it("names each Cancel while two attempts are active, and cancels only the pressed one", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entries = [
+      {
+        catalogueId: "linear",
+        provider: "linear",
+        serverId: SELECTED_TOOLS_SERVER_ID,
+      },
+      {
+        catalogueId: "atlassian",
+        provider: "jira",
+        serverId: "880e8400-e29b-41d4-a716-446655440008",
+      },
+    ].map((row) => {
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === row.catalogueId,
+      );
+      if (entry === undefined)
+        throw new Error(`${row.catalogueId} is missing from the catalogue.`);
+      const declaration = declaredServer({
+        serverId: row.serverId,
+        name: entry.id,
+        url: entry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      return { ...row, entry, declaration };
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => entries.map((row) => row.declaration),
+        hostServers: [],
+      }),
+    );
+    const read: ListRead = { failing: null, failed: 0 };
+    harness.cloudResponses.set(`GET ${LIST_PATH}`, () => {
+      if (read.failing !== null) {
+        read.failed += 1;
+        return { status: 500, text: JSON.stringify(read.failing.body) };
+      }
+      return {
+        status: 200,
+        text: JSON.stringify({
+          servers: entries.map((row) =>
+            oauthAuthnServer(row.declaration, "CONNECTED", true),
+          ),
+        }),
+      };
+    });
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: entries.map((row) => ({
+          catalogueId: row.catalogueId,
+          tools: { status: "connected", serverId: row.serverId },
+          events: { status: "disconnected", installs: [] },
+          actionSnapshot: {
+            tools: {
+              serverId: row.serverId,
+              updatedAt: "2026-12-12T09:10:00.000Z",
+            },
+            install: null,
+          },
+        })),
+      }),
+    }));
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    render(<SettingsAs source={poolSource("editor")} />, {
+      wrapper: harness.Wrapper,
+    });
+    for (const [index, row] of entries.entries()) {
+      const item = await rowFor(row.entry.name);
+      await userEvent.click(
+        within(item).getByRole("button", { name: "Connect" }),
+      );
+      await waitFor(() => expect(runtime.opened).toHaveLength(index + 1));
+      expect(await within(item).findByText(/^Waiting for /u)).toBeTruthy();
+      await waitForReturnIdle(item);
+    }
+
+    await failList(harness, read, SERVER_ERROR);
+    expect(await screen.findByText(FAILED_READ)).toBeTruthy();
+    const [first, second] = entries;
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    const firstCancel = screen.getByRole("button", {
+      name: `Cancel ${first.entry.name}`,
+    });
+    expect(
+      screen.getByRole("button", { name: `Cancel ${second.entry.name}` }),
+    ).toBeTruthy();
+
+    fireEvent.click(firstCancel);
+
+    const attemptOf = (provider: string): string => {
+      const attempt = wire
+        .prepares()
+        .find((call) => call.provider === provider)?.attemptId;
+      if (attempt === undefined || attempt === null)
+        throw new Error(`${provider} never prepared an attempt.`);
+      return attempt;
+    };
+    await waitFor(() =>
+      expect(cancelPosts(harness)).toEqual([
+        `${BASE}/connector-returns/${attemptOf(first.provider)}/cancel`,
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: `Cancel ${first.entry.name}` }),
+      ).toBeNull(),
+    );
+    // With one owner left the button is the plain "Cancel" again.
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: `Cancel ${second.entry.name}` }),
+    ).toBeNull();
+    expect(cancelPosts(harness)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(cancelPosts(harness)).toEqual([
+        `${BASE}/connector-returns/${attemptOf(first.provider)}/cancel`,
+        `${BASE}/connector-returns/${attemptOf(second.provider)}/cancel`,
+      ]),
+    );
+  });
 });

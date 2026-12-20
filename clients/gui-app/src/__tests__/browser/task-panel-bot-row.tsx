@@ -60,6 +60,10 @@ import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
+import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -340,11 +344,13 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
  * - `archived`: as `tree`, with the billing question archived;
  * - `mine`: as `tree`, with the rollback steps started by a teammate, so My
  *   threads hides it;
- * - `deep`: as `tree`, with a chain of seven older threads started one from
- *   the next under who signs off, "Sign-off follow-up at depth 4" to "… 10".
+ * - `deep`: as `tree`, with a chain of older threads started one from the
+ *   next under who signs off, "Sign-off follow-up at depth 4" down to
+ *   `&depth=<n>` (10 when absent).
  */
 const NESTED = PARAMS.get("nested");
 const NESTED_BOT_ID = "bot-nested";
+const DEEPEST = Number(PARAMS.get("depth") ?? "10");
 
 interface NestedThread {
   readonly id: string;
@@ -355,7 +361,7 @@ interface NestedThread {
 
 const DEEP_THREADS: ReadonlyArray<NestedThread> =
   NESTED === "deep"
-    ? Array.from({ length: 7 }, (_, index) => ({
+    ? Array.from({ length: Math.max(0, DEEPEST - 3) }, (_, index) => ({
         id: `thread-depth-${String(index + 4)}`,
         title: `Sign-off follow-up at depth ${String(index + 4)}`,
         from:
@@ -445,6 +451,88 @@ function fixtureBots(): ReadonlyArray<TaskBotSummary> {
 }
 
 const BOTS = fixtureBots();
+
+/**
+ * `&teammates=tree` adds a teammate's bot, "Roadmap helper", from the task's
+ * cloud rows, and shows All threads, where a teammate's threads are listed.
+ * Its threads nest four levels deep: "Which quarter first?", then "Q3 scope",
+ * "Q3 staffing" and "Hiring plan", each started from the one before; and
+ * "Launch notes" is started from the bot.
+ */
+const TEAMMATES = PARAMS.get("teammates");
+const TEAMMATE_BOT_ID = "teammate-roadmap-bot";
+
+function teammateCloudRow(
+  chatId: string,
+  title: string,
+  parentChatId: string | null,
+  minutesAgo: number,
+): CloudChatSummaryV13 {
+  const kind: Pick<CloudChatSummaryV13, "chatKind" | "threadOf"> =
+    parentChatId === null
+      ? { chatKind: "bot" }
+      : { chatKind: "thread", threadOf: TEAMMATE_BOT_ID };
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: "bot-row-teammate" },
+    ownerHostId: "bot-row-teammate-host",
+    createdAt: NOW - minutesAgo * 60_000,
+    visibility: "task",
+    title,
+    isTitleEditedByUser: false,
+    parentChatId,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: NOW - minutesAgo * 60_000,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...kind,
+  };
+}
+
+const TEAMMATE_BOTS =
+  TEAMMATES === "tree"
+    ? teammateTaskBots(
+        [
+          teammateCloudRow(TEAMMATE_BOT_ID, "Roadmap helper", null, 90),
+          teammateCloudRow(
+            "teammate-quarter",
+            "Which quarter first?",
+            TEAMMATE_BOT_ID,
+            80,
+          ),
+          teammateCloudRow(
+            "teammate-scope",
+            "Q3 scope",
+            "teammate-quarter",
+            50,
+          ),
+          teammateCloudRow(
+            "teammate-staffing",
+            "Q3 staffing",
+            "teammate-scope",
+            40,
+          ),
+          teammateCloudRow(
+            "teammate-hiring",
+            "Hiring plan",
+            "teammate-staffing",
+            30,
+          ),
+          teammateCloudRow(
+            "teammate-launch",
+            "Launch notes",
+            TEAMMATE_BOT_ID,
+            60,
+          ),
+        ],
+        { artifactIds: [] },
+      )
+    : [];
+if (TEAMMATES !== null) {
+  useTaskPanelStore.getState().setThreadFilter(VIEW_TAB_ID, "all");
+}
 
 const clickedControls: string[] = [];
 document.addEventListener(
@@ -1271,7 +1359,13 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              <SurfaceBody />
+              {TEAMMATES === null ? (
+                <SurfaceBody />
+              ) : (
+                <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+                  <SurfaceBody />
+                </TeammateTaskBotsContext>
+              )}
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (

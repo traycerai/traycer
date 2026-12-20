@@ -41,6 +41,50 @@ const selection = {
   serverId: null,
 } as const;
 
+const GITHUB_LINK = {
+  linkId: "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3",
+  ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+  revision: 7,
+  installKey: `github:${"b".repeat(64)}`,
+} as const;
+function coded(statusCode: number, code: string, reason: string | undefined) {
+  return {
+    statusCode,
+    error: "private remote copy",
+    code,
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+const CAPABILITIES_HEADER = "x-traycer-host-capabilities";
+const githubTarget = { ...target, provider: "github" } as const;
+const githubSelection = {
+  catalogueId: "github",
+  part: "events",
+  offer: { tools: null, events: "disconnected" },
+  actionSnapshot: { tools: null, install: null },
+  serverId: null,
+  selectionVersion: "a".repeat(64),
+} as const;
+const githubSelectionWithoutVersion = {
+  catalogueId: "github",
+  part: "events",
+  offer: { tools: null, events: "disconnected" },
+  actionSnapshot: { tools: null, install: null },
+  serverId: null,
+} as const;
+const githubPrepare = {
+  attemptId: ATTEMPT_ID,
+  challenge: PROOF,
+  scheme: null,
+  purpose: "install",
+  selection: githubSelection,
+} as const;
+const githubAuthorize = {
+  kind: "authorize",
+  url: "https://github.com/apps/traycer/installations/new",
+  launchNonce: PROOF,
+} as const;
+
 function envelope(result: unknown, phaseId: string) {
   return {
     attemptId: ATTEMPT_ID,
@@ -75,7 +119,7 @@ describe("connector return capability and admission", () => {
     const { cloud, requests } = fakeCloud(() => ({
       version: 1,
       providers: ["github", "mcp"],
-      fixedMcpCatalogueIds: ["github"],
+      fixedMcpCatalogueIds: [],
     }));
     await expect(
       requireConnectorReturnCapability(
@@ -95,12 +139,46 @@ describe("connector return capability and admission", () => {
       requireConnectorReturnCapability(
         cloud,
         ENVIRONMENT_ID,
+        "github",
+        true,
+        null,
+      ),
+    ).resolves.toMatchObject({ provider: "github" });
+    expect(requests).toHaveLength(2);
+
+    const absent = fakeCloud(() => ({
+      version: 1,
+      providers: ["mcp"],
+      fixedMcpCatalogueIds: [],
+    }));
+    await expect(
+      requireConnectorReturnCapability(
+        absent.cloud,
+        ENVIRONMENT_ID,
+        "github",
+        true,
+        null,
+      ),
+    ).rejects.toMatchObject({ kind: "unavailable" });
+    expect(absent.requests).toHaveLength(1);
+  });
+
+  it("never admits GitHub through the generic MCP route, even when advertised", async () => {
+    const { cloud, requests } = fakeCloud(() => ({
+      version: 1,
+      providers: ["github", "mcp"],
+      fixedMcpCatalogueIds: ["github"],
+    }));
+    await expect(
+      requireConnectorReturnCapability(
+        cloud,
+        ENVIRONMENT_ID,
         "mcp",
-        false,
+        true,
         "github",
       ),
-    ).resolves.toMatchObject({ provider: "mcp" });
-    expect(requests).toHaveLength(2);
+    ).rejects.toMatchObject({ kind: "unavailable" });
+    expect(requests).toHaveLength(0);
   });
 
   it("posts the exact prepare and start path and body after capability admission", async () => {
@@ -178,7 +256,7 @@ describe("connector return capability and admission", () => {
       ENVIRONMENT_ID,
       "mcp",
       false,
-      "github",
+      "asana",
     ).then(
       () => null,
       (error: unknown) => error,
@@ -196,7 +274,7 @@ describe("connector return capability and admission", () => {
         ? {
             version: 1,
             providers: ["mcp"],
-            fixedMcpCatalogueIds: ["github"],
+            fixedMcpCatalogueIds: ["asana"],
           }
         : { attemptId: ATTEMPT_ID, expiresAtMs: 1_800_000_000_000 },
     );
@@ -205,7 +283,7 @@ describe("connector return capability and admission", () => {
       ENVIRONMENT_ID,
       "mcp",
       false,
-      "github",
+      "asana",
     );
     await prepareConnectorReturn(admission, {
       attemptId: ATTEMPT_ID,
@@ -213,7 +291,7 @@ describe("connector return capability and admission", () => {
       scheme: null,
       purpose: "tools",
       selection: {
-        catalogueId: "github",
+        catalogueId: "asana",
         part: "tools",
         offer: { tools: "disconnected", events: null },
         actionSnapshot: {
@@ -454,6 +532,24 @@ describe("connector return recovery requests", () => {
           githubLink: null,
         },
       },
+      {
+        provider: "linear",
+        operation: "status",
+        result: {
+          kind: "connected",
+          actionSnapshot: noStamps,
+          githubLink: GITHUB_LINK,
+        },
+      },
+      {
+        provider: "mcp",
+        operation: "status",
+        result: {
+          kind: "connected",
+          actionSnapshot: noStamps,
+          githubLink: GITHUB_LINK,
+        },
+      },
     ] as const;
 
     for (const { provider, operation, result } of negativeCases) {
@@ -681,19 +777,14 @@ describe("connector return recovery requests", () => {
     expect(lost.requests).toHaveLength(1);
   });
 
-  it("projects GitHub's committed ownership stamp separately from direct snapshots", async () => {
+  it("projects GitHub's committed link separately from direct snapshots", async () => {
     const actionSnapshot = { tools: null, install: null };
-    const githubLink = {
-      linkId: "link-1",
-      ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
-      revision: 7,
-    };
     const { cloud, requests } = fakeCloud(() =>
       envelope(
         {
           kind: "connected",
           actionSnapshot,
-          githubLink,
+          githubLink: { ...GITHUB_LINK, vendorAccountId: "private" },
         },
         PHASE_ID,
       ),
@@ -706,9 +797,37 @@ describe("connector return recovery requests", () => {
     expect(result.result).toEqual({
       kind: "connected",
       actionSnapshot,
-      githubLink,
+      githubLink: GITHUB_LINK,
     });
     expect(requests).toHaveLength(1);
+  });
+
+  it("refuses a GitHub link that is not a committed stamp", async () => {
+    for (const githubLink of [
+      { ...GITHUB_LINK, linkId: "link-1" },
+      { ...GITHUB_LINK, revision: 0 },
+      { ...GITHUB_LINK, installKey: "00000000-0000-4000-8000-000000000001" },
+      { ownershipGeneration: GITHUB_LINK.ownershipGeneration, revision: 7 },
+    ]) {
+      const { cloud, requests } = fakeCloud(() =>
+        envelope(
+          {
+            kind: "connected",
+            actionSnapshot: { tools: null, install: null },
+            githubLink,
+          },
+          PHASE_ID,
+        ),
+      );
+      await expect(
+        readConnectorReturnStatus(
+          cloud,
+          { ...target, provider: "github" },
+          { verifier: PROOF },
+        ),
+      ).rejects.toMatchObject({ kind: "unavailable" });
+      expect(requests).toHaveLength(1);
+    }
   });
 
   it("retains the verified Authn timestamp on the MCP server read", async () => {
@@ -728,5 +847,570 @@ describe("connector return recovery requests", () => {
     expect(requests.map((request) => new URL(request.url).pathname)).toContain(
       "/api/v3/environments/team%20%2F%20one/mcp-servers",
     );
+  });
+});
+
+describe("GitHub connector return requests", () => {
+  function githubResponder(request: EnvironmentTransportRequest): unknown {
+    const operation = new URL(request.url).pathname.split("/").pop();
+    switch (operation) {
+      case "capabilities":
+        return {
+          version: 1,
+          providers: ["github", "linear"],
+          fixedMcpCatalogueIds: [],
+        };
+      case "prepare":
+        return { attemptId: ATTEMPT_ID, expiresAtMs: 1_800_000_000_000 };
+      case "start":
+        return request.url.includes("/linear/")
+          ? envelope(
+              {
+                kind: "authorize",
+                url: "https://linear.app/oauth/authorize",
+                launchNonce: PROOF,
+              },
+              PHASE_ID,
+            )
+          : envelope(githubAuthorize, PHASE_ID);
+      case "relaunch":
+        return envelope(githubAuthorize, NEXT_PHASE_ID);
+      case "preview":
+        return envelope({ kind: "preview", workspaceLabel: "Team" }, PHASE_ID);
+      default:
+        return envelope({ kind: "waiting" }, PHASE_ID);
+    }
+  }
+
+  it("sends the GitHub capability header on prepare and start only", async () => {
+    const { cloud, requests } = fakeCloud(githubResponder);
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      ENVIRONMENT_ID,
+      "github",
+      true,
+      null,
+    );
+    await prepareConnectorReturn(admission, githubPrepare);
+    await startConnectorReturn(admission, {
+      attemptId: ATTEMPT_ID,
+      verifier: PROOF,
+    });
+    await readConnectorReturnStatus(cloud, githubTarget, { verifier: PROOF });
+    await cancelConnectorReturn(cloud, githubTarget, { verifier: PROOF });
+    await redeemConnectorReturn(cloud, githubTarget, {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    });
+    await chooseConnectorReturn(cloud, githubTarget, {
+      verifier: PROOF,
+      phaseId: PHASE_ID,
+      choice: { kind: "github-another" },
+    });
+    await relaunchConnectorReturn(cloud, githubTarget, {
+      verifier: PROOF,
+      phaseId: PHASE_ID,
+    });
+    await previewConnectorReturn(cloud, githubTarget, {
+      verifier: PROOF,
+      phaseId: PHASE_ID,
+      code: "AB3D5FGH",
+    });
+
+    const headerByOperation = requests.map((request) => [
+      new URL(request.url).pathname.split("/").pop(),
+      request.headers[CAPABILITIES_HEADER],
+    ]);
+    expect(headerByOperation).toEqual([
+      ["capabilities", undefined],
+      ["prepare", "github-connect"],
+      ["start", "github-connect"],
+      ["status", undefined],
+      ["cancel", undefined],
+      ["redeem", undefined],
+      ["choose", undefined],
+      ["relaunch", undefined],
+      ["preview", undefined],
+    ]);
+    expect(requests[1]?.body).toEqual(githubPrepare);
+  });
+
+  it("sends no capability header on another provider's prepare or start", async () => {
+    const { cloud, requests } = fakeCloud(githubResponder);
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      ENVIRONMENT_ID,
+      "linear",
+      false,
+      null,
+    );
+    await prepareConnectorReturn(admission, {
+      ...githubPrepare,
+      selection: {
+        catalogueId: "linear",
+        part: "events",
+        offer: { tools: null, events: "disconnected" },
+        actionSnapshot: { tools: null, install: null },
+        serverId: null,
+      },
+    });
+    await startConnectorReturn(admission, {
+      attemptId: ATTEMPT_ID,
+      verifier: PROOF,
+    });
+    expect(requests).toHaveLength(3);
+    for (const request of requests) {
+      expect(request.headers[CAPABILITIES_HEADER]).toBeUndefined();
+    }
+  });
+
+  it("refuses any GitHub selection but events or person before a second request", async () => {
+    const { cloud, requests } = fakeCloud(githubResponder);
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      ENVIRONMENT_ID,
+      "github",
+      true,
+      null,
+    );
+    const serverId = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
+    const refused = [
+      {
+        ...githubPrepare,
+        purpose: "tools",
+        selection: {
+          catalogueId: "github",
+          part: "tools",
+          offer: { tools: "disconnected", events: null },
+          actionSnapshot: {
+            tools: { serverId, updatedAt: "2026-12-20T00:00:00.000Z" },
+            install: null,
+          },
+          serverId,
+        },
+      },
+      {
+        ...githubPrepare,
+        selection: { ...githubSelection, catalogueId: "linear" },
+      },
+      {
+        ...githubPrepare,
+        selection: githubSelectionWithoutVersion,
+      },
+    ] as const;
+    for (const body of refused) {
+      await expect(
+        prepareConnectorReturn(admission, body),
+      ).rejects.toMatchObject({ kind: "invalid" });
+    }
+    expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    { loss: "a thrown transport", kind: "no_response" },
+    { loss: "an HTTP 401", kind: "unauthorized" },
+  ] as const)(
+    "dispatches GitHub prepare and start exactly once after $loss",
+    async ({ loss, kind }) => {
+      for (const operation of ["prepare", "start"] as const) {
+        const requests: EnvironmentTransportRequest[] = [];
+        const cloud: EnvironmentCloud = {
+          ...createEnvironmentCloud("fixture token"),
+          transport: async (request) => {
+            requests.push(request);
+            if (request.url.endsWith("/capabilities"))
+              return {
+                status: 200,
+                text: JSON.stringify(githubResponder(request)),
+              };
+            if (loss === "a thrown transport")
+              throw new Error("opaque transport failure");
+            return { status: 401, text: "" };
+          },
+        };
+        const admission = await requireConnectorReturnCapability(
+          cloud,
+          ENVIRONMENT_ID,
+          "github",
+          true,
+          null,
+        );
+        await expect(
+          operation === "prepare"
+            ? prepareConnectorReturn(admission, githubPrepare)
+            : startConnectorReturn(admission, {
+                attemptId: ATTEMPT_ID,
+                verifier: PROOF,
+              }),
+        ).rejects.toMatchObject({ kind });
+        expect(requests.map((request) => request.method)).toEqual([
+          "GET",
+          "POST",
+        ]);
+        expect(requests[1]?.url.endsWith(`/github/${operation}`)).toBe(true);
+      }
+    },
+  );
+
+  it("does not offer GitHub's installation page to a non-GitHub start", async () => {
+    const { cloud, requests } = fakeCloud((request) =>
+      request.url.endsWith("/capabilities")
+        ? { version: 1, providers: ["linear"], fixedMcpCatalogueIds: [] }
+        : envelope(githubAuthorize, PHASE_ID),
+    );
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      ENVIRONMENT_ID,
+      "linear",
+      false,
+      null,
+    );
+    await expect(
+      startConnectorReturn(admission, {
+        attemptId: ATTEMPT_ID,
+        verifier: PROOF,
+      }),
+    ).rejects.toMatchObject({ kind: "unavailable" });
+    expect(requests).toHaveLength(2);
+  });
+
+  it("accepts a choose-github answer only for GitHub and keeps the picker's own fields", async () => {
+    const choice = {
+      kind: "choose-github",
+      candidates: [
+        {
+          installationId: "42",
+          accountLogin: "traycerai",
+          accountType: "Organization",
+          token: "private",
+        },
+      ],
+      allowAnother: true,
+      future: true,
+    };
+    const github = fakeCloud(() => envelope(choice, PHASE_ID));
+    const answer = await redeemConnectorReturn(github.cloud, githubTarget, {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    });
+    expect(answer.result).toEqual({
+      kind: "choose-github",
+      candidates: [
+        {
+          installationId: "42",
+          accountLogin: "traycerai",
+          accountType: "Organization",
+        },
+      ],
+      allowAnother: true,
+    });
+    const linear = fakeCloud(() => envelope(choice, PHASE_ID));
+    await expect(
+      redeemConnectorReturn(linear.cloud, target, {
+        verifier: PROOF,
+        proof: { kind: "receipt", receipt: PROOF },
+      }),
+    ).rejects.toMatchObject({ kind: "unavailable" });
+  });
+
+  it("allows only a GitHub choice on a GitHub attempt, never a Jira one", async () => {
+    const { cloud, requests } = fakeCloud(() =>
+      envelope({ kind: "waiting" }, PHASE_ID),
+    );
+    await expect(
+      chooseConnectorReturn(cloud, githubTarget, {
+        verifier: PROOF,
+        phaseId: PHASE_ID,
+        choice: { kind: "jira", cloudId: "cloud" },
+      }),
+    ).rejects.toMatchObject({ kind: "invalid" });
+    await expect(
+      chooseConnectorReturn(
+        cloud,
+        { ...target, provider: "jira" },
+        {
+          verifier: PROOF,
+          phaseId: PHASE_ID,
+          choice: { kind: "github", installationId: "42" },
+        },
+      ),
+    ).rejects.toMatchObject({ kind: "invalid" });
+    expect(requests).toHaveLength(0);
+  });
+});
+
+describe("connector return server failures", () => {
+  function failingAfterCapabilities(
+    provider: "github" | "linear",
+    status: number,
+    body: unknown,
+  ): { cloud: EnvironmentCloud; requests: EnvironmentTransportRequest[] } {
+    const requests: EnvironmentTransportRequest[] = [];
+    return {
+      requests,
+      cloud: {
+        ...createEnvironmentCloud("fixture token"),
+        transport: async (request) => {
+          requests.push(request);
+          return request.url.endsWith("/capabilities")
+            ? {
+                status: 200,
+                text: JSON.stringify({
+                  version: 1,
+                  providers: [provider],
+                  fixedMcpCatalogueIds: [],
+                }),
+              }
+            : { status, text: JSON.stringify(body) };
+        },
+      },
+    };
+  }
+  const linearPrepare = {
+    ...githubPrepare,
+    selection: {
+      catalogueId: "linear",
+      part: "events",
+      offer: { tools: null, events: "disconnected" },
+      actionSnapshot: { tools: null, install: null },
+      serverId: null,
+    },
+  } as const;
+  const start = { attemptId: ATTEMPT_ID, verifier: PROOF };
+
+  it.each([
+    {
+      operation: "prepare",
+      status: 503,
+      body: coded(503, "internal_error", undefined),
+    },
+    {
+      operation: "start",
+      status: 503,
+      body: coded(503, "internal_error", undefined),
+    },
+    { operation: "prepare", status: 503, body: { code: "internal_error" } },
+    { operation: "start", status: 503, body: { code: "internal_error" } },
+    { operation: "prepare", status: 503, body: null },
+    { operation: "start", status: 503, body: null },
+    {
+      operation: "start",
+      status: 502,
+      body: coded(502, "bad_gateway", undefined),
+    },
+  ] as const)(
+    "reports a GitHub $operation answered $status as plain unavailable, not as a typed refusal",
+    async ({ operation, status, body }) => {
+      const { cloud, requests } = failingAfterCapabilities(
+        "github",
+        status,
+        body,
+      );
+      const admission = await requireConnectorReturnCapability(
+        cloud,
+        ENVIRONMENT_ID,
+        "github",
+        true,
+        null,
+      );
+      const failure = await (
+        operation === "prepare"
+          ? prepareConnectorReturn(admission, githubPrepare)
+          : startConnectorReturn(admission, start)
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).not.toBeInstanceOf(ConnectorReturnRefusal);
+      expect(failure).toMatchObject({ kind: "unavailable" });
+      expect(requests.map((request) => request.method)).toEqual([
+        "GET",
+        "POST",
+      ]);
+      expect(new URL(requests[1]?.url ?? "https://invalid").pathname).toBe(
+        `/api/v3/environments/team%20%2F%20one/connector-returns/github/${operation}`,
+      );
+    },
+  );
+
+  it.each(["prepare", "start"] as const)(
+    "keeps a coded GitHub %s refusal below 500 typed",
+    async (operation) => {
+      const { cloud, requests } = failingAfterCapabilities(
+        "github",
+        409,
+        coded(409, "revision_conflict", "selection_changed"),
+      );
+      const admission = await requireConnectorReturnCapability(
+        cloud,
+        ENVIRONMENT_ID,
+        "github",
+        true,
+        null,
+      );
+      const failure = await (
+        operation === "prepare"
+          ? prepareConnectorReturn(admission, githubPrepare)
+          : startConnectorReturn(admission, start)
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ConnectorReturnRefusal);
+      expect(failure).toMatchObject({
+        code: "revision_conflict",
+        reason: "selection_changed",
+      });
+      expect(requests).toHaveLength(2);
+    },
+  );
+
+  it.each(["prepare", "start"] as const)(
+    "keeps a coded non-GitHub %s 503 typed with its code",
+    async (operation) => {
+      const { cloud, requests } = failingAfterCapabilities(
+        "linear",
+        503,
+        coded(503, "internal_error", undefined),
+      );
+      const admission = await requireConnectorReturnCapability(
+        cloud,
+        ENVIRONMENT_ID,
+        "linear",
+        false,
+        null,
+      );
+      const failure = await (
+        operation === "prepare"
+          ? prepareConnectorReturn(admission, linearPrepare)
+          : startConnectorReturn(admission, start)
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ConnectorReturnRefusal);
+      expect(failure).toMatchObject({
+        kind: "unavailable",
+        code: "internal_error",
+        reason: null,
+      });
+      expect(requests).toHaveLength(2);
+    },
+  );
+
+  it("keeps a coded 503 on a GitHub status read typed", async () => {
+    const { cloud, requests } = failingAfterCapabilities(
+      "github",
+      503,
+      coded(503, "internal_error", undefined),
+    );
+    const failure = await readConnectorReturnStatus(cloud, githubTarget, {
+      verifier: PROOF,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ConnectorReturnRefusal);
+    expect(failure).toMatchObject({ code: "internal_error" });
+    expect(requests).toHaveLength(1);
+  });
+});
+
+describe("GitHub refusal labels", () => {
+  const mismatch = {
+    kind: "refused",
+    code: "github_identity_mismatch",
+    reason: null,
+    linkedLogin: "traycer-ai",
+  } as const;
+  const ownerRequired = {
+    kind: "refused",
+    code: "github_owner_required",
+    reason: null,
+    accountLogin: "traycerai",
+  } as const;
+  const bare = (result: { code: string; reason: string | null }) => ({
+    kind: "refused",
+    code: result.code,
+    reason: result.reason,
+  });
+
+  it.each([
+    { operation: "redeem", result: mismatch },
+    { operation: "redeem", result: ownerRequired },
+    { operation: "choose", result: mismatch },
+    { operation: "choose", result: ownerRequired },
+  ] as const)(
+    "keeps the $result.code label returned by GitHub $operation",
+    async ({ operation, result }) => {
+      const { cloud } = fakeCloud(() => envelope(result, PHASE_ID));
+      const answer =
+        operation === "redeem"
+          ? await redeemConnectorReturn(cloud, githubTarget, {
+              verifier: PROOF,
+              proof: { kind: "receipt", receipt: PROOF },
+            })
+          : await chooseConnectorReturn(cloud, githubTarget, {
+              verifier: PROOF,
+              phaseId: PHASE_ID,
+              choice: { kind: "github-another" },
+            });
+      expect(answer.result).toEqual(result);
+    },
+  );
+
+  it("drops the label from every other GitHub operation and keeps the refusal", async () => {
+    for (const result of [mismatch, ownerRequired]) {
+      const { cloud } = fakeCloud(() => envelope(result, PHASE_ID));
+      const answers = [
+        await readConnectorReturnStatus(cloud, githubTarget, {
+          verifier: PROOF,
+        }),
+        await cancelConnectorReturn(cloud, githubTarget, { verifier: PROOF }),
+        await previewConnectorReturn(cloud, githubTarget, {
+          verifier: PROOF,
+          phaseId: PHASE_ID,
+          code: "AB3D5FGH",
+        }),
+      ];
+      for (const answer of answers) {
+        expect(answer.result).toEqual(bare(result));
+        expect(JSON.stringify(answer)).not.toContain("traycer");
+      }
+    }
+  });
+
+  it("drops the label from a non-GitHub provider's refusal", async () => {
+    const { cloud } = fakeCloud(() => envelope(mismatch, PHASE_ID));
+    const answer = await redeemConnectorReturn(cloud, target, {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    });
+    expect(answer.result).toEqual(bare(mismatch));
+  });
+
+  it("keeps the refusal when the label is misplaced or not a GitHub login", async () => {
+    for (const result of [
+      { ...mismatch, accountLogin: "traycerai" },
+      { ...ownerRequired, linkedLogin: "traycerai" },
+      { ...mismatch, code: "github_owner_required", accountLogin: undefined },
+      { ...mismatch, code: "connector_access_denied" },
+      { ...mismatch, linkedLogin: "https://github.com/traycerai" },
+      { ...mismatch, linkedLogin: "-leading" },
+      { ...ownerRequired, accountLogin: "has space" },
+      { ...ownerRequired, accountLogin: "a".repeat(40) },
+    ]) {
+      const { cloud } = fakeCloud(() => envelope(result, PHASE_ID));
+      const answer = await redeemConnectorReturn(cloud, githubTarget, {
+        verifier: PROOF,
+        proof: { kind: "receipt", receipt: PROOF },
+      });
+      expect(answer.result.kind).toBe("refused");
+      expect(answer.result).toMatchObject({ code: result.code });
+      expect(JSON.stringify(answer.result)).not.toContain("github.com/");
+      expect(JSON.stringify(answer.result)).not.toContain("has space");
+      expect(JSON.stringify(answer.result)).not.toContain("leading");
+    }
   });
 });

@@ -1,5 +1,5 @@
 /** The projected chat table receives both list answers and stream deltas. */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatOldHistory,
   ChatRecordHeadStamp,
@@ -137,6 +137,7 @@ describe("chats.byId projects the host's listed records", () => {
       id: "swept",
       title: "Swept chat",
       parentId: "parent",
+      originThreadId: null,
       createdAt: 1,
       updatedAt: 2,
       userId: "user-a",
@@ -715,6 +716,47 @@ describe("pending chat creations", () => {
     expect(state.chats.byId["just-created"].title).toBe("Served title");
     expect(state.chats.byId["just-created"].hostId).toBe("served-host");
     expect(state.chats.byId["just-created"].parentId).toBeNull();
+    session.handle.dispose();
+  });
+
+  it("keeps the pending row reference when an identical unlabelled record takes over", () => {
+    signedInAs("user-a");
+    const createdAt = 123;
+    vi.spyOn(Date, "now").mockReturnValue(createdAt);
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store.getState().beginPendingChatCreation({
+      chatId: "just-created",
+      hostId: "submit-host",
+      parentChatId: null,
+      title: "",
+      ownerUserId: "user-a",
+    });
+    const pendingRow = store.getState().chats.byId["just-created"];
+    expect(pendingRow).toMatchObject({
+      createdAt,
+      updatedAt: createdAt,
+      title: "",
+      parentId: null,
+    });
+    expect(pendingRow.runSettingsSummary).toBeUndefined();
+
+    store.getState().applyChatRecords(
+      [
+        record({
+          chatId: "just-created",
+          title: "",
+          originHostId: "submit-host",
+          parentChatId: null,
+          createdAt,
+          updatedAt: createdAt,
+          runSettingsSummary: null,
+        }),
+      ],
+      null,
+    );
+
+    expect(store.getState().chats.byId["just-created"]).toBe(pendingRow);
     session.handle.dispose();
   });
 

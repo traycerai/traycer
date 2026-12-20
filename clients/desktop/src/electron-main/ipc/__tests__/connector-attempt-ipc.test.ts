@@ -1,11 +1,16 @@
 import { EventEmitter } from "node:events";
 import {
   chmod,
+  lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
+  readlink,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -249,6 +254,26 @@ async function storedAttemptPath(credentialsPath: string): Promise<string> {
   const filename = files[0];
   if (filename === undefined) throw new Error("missing fake attempt file");
   return join(directory, filename);
+}
+
+/** Every entry beside the attempt record, as it is on disk, without following a link. */
+async function snapshotDirectory(
+  directory: string,
+): Promise<Record<string, string>> {
+  const snapshot: Record<string, string> = {};
+  for (const name of (await readdir(directory)).sort()) {
+    const path = join(directory, name);
+    const entry = await lstat(path);
+    const mode = (entry.mode & 0o777).toString(8);
+    if (entry.isSymbolicLink()) {
+      snapshot[name] = `symlink ${await readlink(path)}`;
+    } else if (entry.isDirectory()) {
+      snapshot[name] = `directory ${mode} ${(await readdir(path)).join(",")}`;
+    } else {
+      snapshot[name] = `file ${mode} ${await readFile(path, "utf8")}`;
+    }
+  }
+  return snapshot;
 }
 
 const tempDirectories: string[] = [];
@@ -871,4 +896,106 @@ describe("connector attempt storage IPC", () => {
       invoke(bridge, RunnerHostInvoke.connectorAttemptRestore, owner, SCOPE),
     ).resolves.toEqual([freshRecord]);
   });
+
+  const unreadableRecordRows = [
+    {
+      label: "a group-readable record",
+      posixOnly: true,
+      replace: async (file: string) => {
+        await chmod(file, 0o644);
+      },
+    },
+    {
+      label: "a symlink to the private record",
+      posixOnly: true,
+      replace: async (file: string) => {
+        const target = `${file}.target`;
+        await rename(file, target);
+        await symlink(target, file);
+      },
+    },
+    {
+      label: "a directory in the record's place",
+      posixOnly: false,
+      replace: async (file: string) => {
+        await rm(file);
+        await mkdir(file, { mode: 0o700 });
+      },
+    },
+  ] as const;
+
+  for (const row of unreadableRecordRows) {
+    it.skipIf(row.posixOnly && process.platform === "win32")(
+      `refuses ${row.label} without reading, writing or replacing it`,
+      async () => {
+        const credentialsPath = await tempCredentialsPath();
+        const credentials = new FakeCredentials(
+          makeCredentials(SCOPE.familyId, "initial"),
+        );
+        const keyring = makeKeyring("gnome_libsecret");
+        const documents = makeDocuments(["owner"]);
+        const { bridge } = register(
+          credentialsPath,
+          credentials,
+          keyring,
+          "linux",
+          ["owner"],
+          documents,
+        );
+        const owner = documents.get("owner");
+        if (owner === undefined) throw new Error("missing owner fixture");
+        const initialRecord = makeRecord(
+          "550e8400-e29b-41d4-a716-446655440000",
+          Date.now() + 600_000,
+        );
+        await invoke(
+          bridge,
+          RunnerHostInvoke.connectorAttemptSave,
+          owner,
+          SCOPE,
+          initialRecord,
+        );
+        const file = await storedAttemptPath(credentialsPath);
+        await row.replace(file);
+        const directory = dirname(file);
+        const before = await snapshotDirectory(directory);
+        const encrypted = keyring.encryptString.mock.calls.length;
+        const decrypted = keyring.decryptString.mock.calls.length;
+
+        await expect(
+          invoke(
+            bridge,
+            RunnerHostInvoke.connectorAttemptRestore,
+            owner,
+            SCOPE,
+          ),
+        ).rejects.toThrow("Connector attempt storage unavailable");
+        await expect(
+          invoke(
+            bridge,
+            RunnerHostInvoke.connectorAttemptSave,
+            owner,
+            SCOPE,
+            makeRecord(
+              "2f1c7e10-6d75-4b83-b9f0-1e22a3c4d5e6",
+              Date.now() + 600_000,
+            ),
+          ),
+        ).rejects.toThrow("Connector attempt storage unavailable");
+        await expect(
+          invoke(
+            bridge,
+            RunnerHostInvoke.connectorAttemptRemove,
+            owner,
+            SCOPE,
+            initialRecord.attemptId,
+          ),
+        ).rejects.toThrow("Connector attempt storage unavailable");
+
+        expect(await snapshotDirectory(directory)).toEqual(before);
+        expect(keyring.encryptString).toHaveBeenCalledTimes(encrypted);
+        expect(keyring.decryptString).toHaveBeenCalledTimes(decrypted);
+      },
+    );
+  }
 });

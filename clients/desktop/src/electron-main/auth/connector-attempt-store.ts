@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rm } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { SafeStorage } from "electron";
 import { z } from "zod";
@@ -196,24 +197,59 @@ export class DesktopConnectorAttemptStore {
       throw unavailable();
   }
 
+  private checkRecord(entry: BigIntStats): void {
+    if (
+      !entry.isFile() ||
+      (this.options.platform !== "win32" && (entry.mode & 0o077n) !== 0n)
+    )
+      throw unavailable();
+  }
+
+  private async readRecord(before: BigIntStats): Promise<string> {
+    const flags =
+      constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0);
+    const handle = await open(this.path, flags);
+    try {
+      const actual = await handle.stat({ bigint: true });
+      this.checkRecord(actual);
+      if (actual.dev !== before.dev || actual.ino !== before.ino)
+        throw unavailable();
+      // Windows can follow a reparse point when opening a file.
+      if (process.platform === "win32") {
+        const current = await lstat(this.path, { bigint: true });
+        if (
+          !current.isFile() ||
+          current.isSymbolicLink() ||
+          current.dev !== actual.dev ||
+          current.ino !== actual.ino
+        )
+          throw unavailable();
+      }
+      return await handle.readFile({ encoding: "utf8" });
+    } finally {
+      await handle.close();
+    }
+  }
+
   private async readFile(): Promise<
     z.infer<typeof fileSchema> | "unreadable" | null
   > {
+    let before: BigIntStats;
     try {
       await this.privateDirectory();
-      const entry = await lstat(this.path);
-      if (
-        !entry.isFile() ||
-        (this.options.platform !== "win32" && (entry.mode & 0o077) !== 0)
-      )
-        throw unavailable();
+      before = await lstat(this.path, { bigint: true });
     } catch (error) {
       if (errorCode(error) === "ENOENT") return null;
       throw unavailable();
     }
-    // Once the file is known to exist, even a failed read reporting ENOENT
-    // must abort the operation. Only successfully read bytes can be replaced.
-    const raw = await readFile(this.path, "utf8");
+    this.checkRecord(before);
+    // Once the record exists, even ENOENT opening or reading the handle must
+    // abort the operation. Only successfully read bytes can be replaced.
+    const raw = await this.readRecord(before).catch(() => {
+      throw unavailable();
+    });
     const parsed = fileSchema.safeParse(parseStoredJson(raw));
     return parsed.success ? parsed.data : "unreadable";
   }

@@ -6,8 +6,12 @@ import {
 import type {
   ConnectorServiceActionSnapshot,
   EnvironmentConnectorSummary,
+  GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnSelection } from "@traycer/protocol/environment/connector-returns";
+import type {
+  ConnectorReturnResult,
+  ConnectorReturnSelection,
+} from "@traycer/protocol/environment/connector-returns";
 import {
   isDirectStartProvider,
   listConfigurationConnectors,
@@ -27,16 +31,14 @@ type UnifiedConnectStep =
   | { readonly kind: "done" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "start"; readonly provider: DirectProvider }
-  | { readonly kind: "github-team" }
   | { readonly kind: "tools" };
 
 export function ownedCatalogueId(
   catalogueId: string,
-): DirectDisconnectCatalogue | null {
+): Exclude<DirectDisconnectCatalogue, "github"> | null {
   if (
     catalogueId === "slack" ||
     catalogueId === "sentry" ||
-    catalogueId === "github" ||
     catalogueId === "linear" ||
     catalogueId === "gitlab" ||
     catalogueId === "atlassian" ||
@@ -76,6 +78,7 @@ function directProvider(
 export function unifiedConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
+  if (service.catalogueId === "github") return { kind: "unavailable" };
   if (
     CONNECTOR_SERVICE_ONLY_CATALOGUE.some(
       (entry) =>
@@ -98,12 +101,6 @@ export function unifiedConnectStep(
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools" };
   }
-  if (
-    service.catalogueId === "github" &&
-    service.events?.status === "disconnected" &&
-    isManagedElsewhere(service.events)
-  )
-    return { kind: "github-team" };
   if (provider !== null) return { kind: "start", provider };
   return { kind: "unavailable" };
 }
@@ -191,7 +188,12 @@ export async function createToolsRow(input: {
 }): Promise<EnvironmentConnectorSummary> {
   const { cloud, environmentId, row, current } = input;
   const entry = CONNECTOR_CATALOGUE.find((item) => item.id === row.catalogueId);
-  if (!entry || entry.signIn === "none" || entry.id === "square")
+  if (
+    !entry ||
+    entry.id === "github" ||
+    entry.signIn === "none" ||
+    entry.id === "square"
+  )
     throw new SetupRefusal("oauth_not_enabled", null);
   const { servers } = await listConfigurationMcpServers(cloud, environmentId);
   if (!current()) throw new SetupRefusal("revision_conflict", null);
@@ -220,4 +222,45 @@ export async function createToolsRow(input: {
   )
     throw new SetupRefusal("revision_conflict", created.serverId);
   return fresh;
+}
+
+export type GithubChoice = { kind: "connected" } & NonNullable<
+  Extract<ConnectorReturnResult, { kind: "connected" }>["githubLink"]
+>;
+
+export function githubChoiceMatches(
+  row: GithubConnectorSummary,
+  choice: GithubChoice,
+): boolean {
+  return row.github.accounts.some(
+    (account) =>
+      account.status === "connected" &&
+      account.linkId === choice.linkId &&
+      account.ownershipGeneration === choice.ownershipGeneration &&
+      account.revision >= choice.revision &&
+      account.installKey === choice.installKey,
+  );
+}
+
+export function githubSelection(
+  row: GithubConnectorSummary,
+  fresh: EnvironmentConnectorSummary | undefined,
+  purpose: "install" | "person-link",
+): ConnectorReturnSelection {
+  if (!fresh || !("github" in fresh))
+    throw new SetupRefusal("connector_return_unavailable", null);
+  if (
+    !sameOffer(row, fresh) ||
+    fresh.github.selectionVersion !== row.github.selectionVersion ||
+    (purpose === "person-link" && fresh.github.personLinked)
+  )
+    throw new SetupRefusal("revision_conflict", null);
+  return {
+    catalogueId: "github",
+    part: purpose === "install" ? "events" : "person",
+    selectionVersion: fresh.github.selectionVersion,
+    serverId: null,
+    offer: { tools: null, events: fresh.events.status },
+    actionSnapshot: fresh.actionSnapshot,
+  };
 }

@@ -1,6 +1,6 @@
 import { sameChatIdentity } from "@/components/task-bots/chat-authority";
 import { compareNewestStarted } from "@/components/task-bots/chat-rows";
-import type { TaskThreadSummary } from "./task-bots-model";
+import type { TaskChatRow } from "./task-bots-model";
 
 /** Where a thread row sits under its bot, and the lines that join it there. */
 export interface ThreadLine {
@@ -18,17 +18,29 @@ export interface ThreadLine {
   readonly rails: ReadonlyArray<number>;
 }
 
+/**
+ * A thread as the tree reads it: its chat's id, the host and owner that hold
+ * it (`null` where not known), when it was started, and the thread it was
+ * started from.
+ */
+export interface ThreadTreeNode {
+  readonly chat: Pick<
+    TaskChatRow,
+    "id" | "hostId" | "userId" | "createdAt" | "originThreadId"
+  >;
+}
+
 /** One of a bot's thread rows, in the order the Bots list draws them. */
-export interface ThreadDisplayRow extends ThreadLine {
-  readonly thread: TaskThreadSummary;
+export interface ThreadDisplayRow<T> extends ThreadLine {
+  readonly thread: T;
 }
 
 const BOT = -1;
 
 /** `threads`, in their order, each directly under the bot. */
-export function flatThreadRows(
-  threads: ReadonlyArray<TaskThreadSummary>,
-): ReadonlyArray<ThreadDisplayRow> {
+function flatThreadRows<T>(
+  threads: ReadonlyArray<T>,
+): ReadonlyArray<ThreadDisplayRow<T>> {
   return threads.map((thread, index) => ({
     thread,
     depth: 1,
@@ -38,7 +50,8 @@ export function flatThreadRows(
 }
 
 /**
- * A bot's shown threads (after the My threads filter) as a tree: each one
+ * A bot's shown threads (after the My threads filter), or one teammate's
+ * threads of one of their bots, as a tree: each one
  * under the thread it was started from when that thread is in `threads` and
  * can be the chat the child names (no known host or owner of the two differs),
  * else directly under the bot. A thread whose chain of sources runs into a
@@ -47,9 +60,9 @@ export function flatThreadRows(
  * follow it directly. Every thread is returned once. With no origin among
  * `threads`, that is their own order ({@link flatThreadRows}).
  */
-export function threadDisplayRows(
-  threads: ReadonlyArray<TaskThreadSummary>,
-): ReadonlyArray<ThreadDisplayRow> {
+export function threadDisplayRows<T extends ThreadTreeNode>(
+  threads: ReadonlyArray<T>,
+): ReadonlyArray<ThreadDisplayRow<T>> {
   if (threads.every(({ chat }) => (chat.originThreadId ?? null) === null)) {
     return flatThreadRows(threads);
   }
@@ -97,7 +110,7 @@ export function threadDisplayRows(
       compareNewestStarted(branchKey(left), branchKey(right)),
     );
   }
-  const rows: ThreadDisplayRow[] = [];
+  const rows: ThreadDisplayRow<T>[] = [];
   const stack: StackEntry[] = [];
   pushSiblings(stack, children.get(BOT) ?? [], 1, []);
   for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {

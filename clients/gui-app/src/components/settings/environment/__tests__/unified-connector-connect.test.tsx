@@ -1,5 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectorAttemptRecord,
@@ -15,10 +21,24 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { declaredServer } from "./mcp-skills-test-support";
 import {
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_AWAITING_RESULT,
+  GITHUB_CAPABILITY_HEADER,
+  GITHUB_LINKED_RESULT,
+  githubAccount,
+  githubCandidate,
+  githubChooseResult,
+  githubConnectedResult,
+  githubRow,
+  githubSelection,
+} from "./environment-connectors-support";
+import {
   beginConnector,
   connectorKey,
   deliverConnectorReturn,
+  githubPersonKey,
   refreshConnectorReturns,
+  restoreConnectorReturns,
   returnActions,
   ownedAttempts,
   retireSignedOutConnections,
@@ -27,6 +47,7 @@ import {
   type ConnectorRuntime,
 } from "../connector-return-broker";
 import { ConnectorReturnControls } from "../connector-return-controls";
+import type { GithubChoice } from "../connector-selection";
 import { useConnectorReturn } from "../use-connector-return";
 
 const ENVIRONMENT_ID = "env-connectors";
@@ -39,6 +60,11 @@ const LAUNCH_NONCE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const expiry = () => Date.now() + 60_000;
 const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize?client_id=1";
 
+const AUTHORIZE_URLS = new Map<string, string>([
+  ["jira", "https://auth.atlassian.com/authorize?client_id=1"],
+  ["github", GITHUB_AUTHORIZE_URL],
+]);
+
 /** The provider's own supported authorization page; MCP names its vetted endpoint. */
 function authorizeFor(provider: string) {
   if (provider === "mcp")
@@ -48,11 +74,11 @@ function authorizeFor(provider: string) {
       authorizationEndpoint: "https://mcp.example.test/authorize",
       launchNonce: LAUNCH_NONCE,
     };
-  const url =
-    provider === "jira"
-      ? "https://auth.atlassian.com/authorize?client_id=1"
-      : SLACK_AUTHORIZE_URL;
-  return { kind: "authorize", url, launchNonce: LAUNCH_NONCE };
+  return {
+    kind: "authorize",
+    url: AUTHORIZE_URLS.get(provider) ?? SLACK_AUTHORIZE_URL,
+    launchNonce: LAUNCH_NONCE,
+  };
 }
 const key = connectorKey(ENVIRONMENT_ID, "slack", null);
 const liveStates: Array<{ value: boolean }> = [];
@@ -68,6 +94,7 @@ interface RequestRecord {
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 class MemoryStore implements ConnectorReturnStore {
@@ -114,6 +141,30 @@ interface HarnessOptions {
     readonly updatedAt: number;
   };
   readonly onStart: () => void;
+  /** The start's response is lost: the transport never answers it. */
+  readonly lostStart: boolean;
+  /** The prepare's response is lost, or it answers this HTTP status and body. */
+  readonly lostPrepare: boolean;
+  readonly prepareAnswer: { readonly status: number; readonly body: unknown };
+  /** The start answers this HTTP status and body instead of an envelope. */
+  readonly startAnswer: { readonly status: number; readonly body: unknown };
+  /** A prepare answers once this settles. */
+  readonly prepareGate: Promise<void>;
+  /** What a redeem answers; null accepts it as pending. */
+  readonly redeemResult: unknown;
+  /** Further attempts whose status the wire answers, beside the prepared one. */
+  readonly otherAttemptIds: readonly string[];
+  /** A redeem the server refuses with this status and code. */
+  readonly redeemRefusal: {
+    readonly statusCode: number;
+    readonly code: string;
+  };
+  /** The one custom server the list reads return, with its read stamp. */
+  readonly customServer: {
+    readonly serverId: string;
+    readonly url: string;
+    readonly updatedAt: number;
+  };
 }
 
 interface WireState {
@@ -238,6 +289,18 @@ const routeConnectedServerList: WireRoute = (
 
 const routeServerList: WireRoute = ({ path, request }, { options }) => {
   if (!path.endsWith("/mcp-servers") || request.method !== "GET") return null;
+  const custom = options.customServer;
+  if (custom)
+    return answer({
+      servers: [
+        {
+          ...authnMcpServer(
+            oauthDeclaration(custom.serverId, "custom-mcp", custom.url),
+          ),
+          updatedAt: custom.updatedAt,
+        },
+      ],
+    });
   const name = options.mcpServerName;
   const servers =
     name === undefined
@@ -292,12 +355,27 @@ const routeSecrets: WireRoute = ({ path }) =>
 const routePrepare: WireRoute = ({ path, request }, state) => {
   if (!path.endsWith("/prepare")) return null;
   state.attemptId = bodyField(request.body, "attemptId") ?? state.attemptId;
-  return answer({ attemptId: state.attemptId, expiresAtMs: expiry() });
+  const prepared = () =>
+    answer({ attemptId: state.attemptId, expiresAtMs: expiry() });
+  const { prepareGate, lostPrepare, prepareAnswer } = state.options;
+  if (lostPrepare)
+    return Promise.reject(new Error("The transport did not answer."));
+  if (prepareAnswer)
+    return {
+      status: prepareAnswer.status,
+      text: JSON.stringify(prepareAnswer.body),
+    };
+  return prepareGate ? prepareGate.then(prepared) : prepared();
 };
 
 const routeStart: WireRoute = ({ path }, state) => {
   if (!path.endsWith("/start")) return null;
   state.options.onStart?.();
+  if (state.options.lostStart)
+    return Promise.reject(new Error("The transport did not answer."));
+  const unreadable = state.options.startAnswer;
+  if (unreadable)
+    return { status: unreadable.status, text: JSON.stringify(unreadable.body) };
   return envelope(
     state,
     state.options.startResult ?? authorizeFor(path.split("/").at(-2) ?? ""),
@@ -305,14 +383,18 @@ const routeStart: WireRoute = ({ path }, state) => {
   );
 };
 
-const routeStatus: WireRoute = ({ path }, state) =>
-  path.endsWith(`/${state.attemptId}/status`)
-    ? envelope(
-        state,
-        state.options.statusResult ?? { kind: "waiting" },
-        state.options.statusPhaseId ?? state.phaseId,
-      )
-    : null;
+const routeStatus: WireRoute = ({ path }, state) => {
+  const attemptId = [
+    state.attemptId,
+    ...(state.options.otherAttemptIds ?? []),
+  ].find((candidate) => path.endsWith(`/${candidate}/status`));
+  if (attemptId === undefined) return null;
+  return envelope(
+    { ...state, attemptId },
+    state.options.statusResult ?? { kind: "waiting" },
+    state.options.statusPhaseId ?? state.phaseId,
+  );
+};
 
 async function previewAnswer(state: WireState): Promise<WireAnswer> {
   const { previewGate, previewError, previewErrorCount, statusPhaseId } =
@@ -359,7 +441,17 @@ const routeChoose: WireRoute = ({ path }, state) =>
 
 async function redeemAnswer(state: WireState): Promise<WireAnswer> {
   if (state.options.redemptionGate) await state.options.redemptionGate;
-  return envelope(state, { kind: "pending" }, state.phaseId);
+  const refusal = state.options.redeemRefusal;
+  if (refusal)
+    return {
+      status: refusal.statusCode,
+      text: JSON.stringify({ ...refusal, error: "refused" }),
+    };
+  return envelope(
+    state,
+    state.options.redeemResult ?? { kind: "pending" },
+    state.phaseId,
+  );
 }
 
 const routeRedeem: WireRoute = ({ path }, state) =>
@@ -385,7 +477,17 @@ const ROUTES: readonly WireRoute[] = [
   routeRedeem,
 ];
 
-function harness(options: Partial<HarnessOptions>) {
+interface Harness {
+  readonly requests: RequestRecord[];
+  readonly writes: string[];
+  readonly store: MemoryStore;
+  readonly runtime: ConnectorRuntime;
+  readonly press: ConnectorPress;
+  readonly live: { value: boolean };
+  readonly previewCompletions: () => number;
+}
+
+function harness(options: Partial<HarnessOptions>): Harness {
   const requests: RequestRecord[] = [];
   const writes: string[] = [];
   const store = new MemoryStore();
@@ -408,7 +510,12 @@ function harness(options: Partial<HarnessOptions>) {
     onOriginSignIn: () => true,
     transport: (request: EnvironmentTransportRequest) => {
       const path = new URL(request.url).pathname;
-      requests.push({ method: request.method, path, body: request.body });
+      requests.push({
+        method: request.method,
+        path,
+        body: request.body,
+        headers: request.headers,
+      });
       for (const route of ROUTES) {
         const routed = route({ request, path }, state);
         if (routed !== null) return Promise.resolve(routed);
@@ -430,10 +537,10 @@ function harness(options: Partial<HarnessOptions>) {
       const value = await nonce;
       if (value !== null) writes.push(`copy:${value}`);
     },
-    openGithubTeam: () => Promise.resolve(undefined),
     stillCurrent: () => live.value,
-    refresh: (_environmentId, isConnected) => {
+    refresh: (_environmentId, isConnected, githubChanged) => {
       writes.push(`refresh:${isConnected}`);
+      if (githubChanged) writes.push("grants");
       return Promise.resolve();
     },
     handOver: () => {
@@ -611,7 +718,13 @@ describe("unified connector return broker", () => {
   });
 
   it("freezes the custom server revision in the tools selection", async () => {
-    const test = harness({});
+    const test = harness({
+      customServer: {
+        serverId: "33333333-3333-4333-8333-333333333333",
+        url: "https://mcp.example.test/mcp",
+        updatedAt: Date.parse("2026-12-19T00:00:00.000Z"),
+      },
+    });
     const press: ConnectorPress = {
       ...test.press,
       name: "Custom MCP",
@@ -690,8 +803,10 @@ describe("unified connector return broker", () => {
   });
 
   it("keeps the fixed-client token fallback when the capability omits the catalogue entry", async () => {
+    // Asana is a fixed client that is still on the generic path; GitHub's tools
+    // are managed by its own link and never take this route.
     const fixedToolsRow: EnvironmentConnectorSummary = {
-      catalogueId: "github",
+      catalogueId: "asana",
       tools: { status: "disconnected", serverId: SERVER_ID },
       events: null,
       actionSnapshot: {
@@ -707,8 +822,8 @@ describe("unified connector return broker", () => {
         fixedMcpCatalogueIds: [],
       },
     });
-    await beginConnector({ ...test.press, name: "GitHub" }, test.runtime);
-    expect(returnView(connectorKey(ENVIRONMENT_ID, "github", null))?.line).toBe(
+    await beginConnector({ ...test.press, name: "Asana" }, test.runtime);
+    expect(returnView(connectorKey(ENVIRONMENT_ID, "asana", null))?.line).toBe(
       "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.",
     );
     expect(
@@ -1340,4 +1455,488 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
   });
+});
+
+describe("GitHub through the unified return broker", () => {
+  const OWN_ROW = githubRow([githubAccount(1, {})], false);
+  const COMMITTED = githubAccount(2, { revision: 6 });
+  const INSTALL_KEY = connectorKey(ENVIRONMENT_ID, "github", null);
+  const PERSON_KEY = githubPersonKey(ENVIRONMENT_ID);
+  const GITHUB_CAPABILITIES = {
+    version: 1,
+    providers: ["github"],
+    fixedMcpCatalogueIds: [],
+  };
+
+  function githubPress(
+    test: Harness,
+    purpose: "install" | "person-link",
+    connected: (choice: GithubChoice) => void,
+  ): ConnectorPress {
+    return {
+      ...test.press,
+      name: "GitHub",
+      target: { kind: "github", row: OWN_ROW, purpose, connected },
+    };
+  }
+
+  function githubHarness(options: Partial<HarnessOptions>) {
+    return harness({
+      row: OWN_ROW,
+      capabilities: GITHUB_CAPABILITIES,
+      ...options,
+    });
+  }
+
+  const posts = (test: Harness, suffix: string) =>
+    test.requests.filter(
+      ({ method, path }) => method === "POST" && path.endsWith(suffix),
+    );
+
+  it.each([
+    { purpose: "install", part: "events", key: INSTALL_KEY },
+    { purpose: "person-link", part: "person", key: PERSON_KEY },
+  ] as const)(
+    "prepares one $purpose attempt from the fresh row with the github-connect capability, and saves only its own fields",
+    async ({ purpose, part, key: ownerKey }) => {
+      const test = githubHarness({});
+      await beginConnector(githubPress(test, purpose, vi.fn()), test.runtime);
+
+      expect(
+        test.requests.map(
+          ({ method, path }) => `${method} ${path.split("/").at(-1)}`,
+        ),
+      ).toEqual([
+        "GET connector-services",
+        "GET capabilities",
+        "POST prepare",
+        "POST start",
+      ]);
+      for (const sent of [
+        test.requests[0],
+        ...posts(test, "/prepare"),
+        ...posts(test, "/start"),
+      ])
+        expect(sent.headers[GITHUB_CAPABILITY_HEADER.name] ?? "").toContain(
+          GITHUB_CAPABILITY_HEADER.value,
+        );
+      expect(posts(test, "/prepare")[0].body).toMatchObject({
+        purpose,
+        selection: githubSelection(OWN_ROW, part),
+      });
+      expect(test.writes).toEqual([`open:${LAUNCH_NONCE}`]);
+      const saved = [...test.store.records.values()].at(0);
+      expect(saved).toMatchObject({ provider: "github", phaseId: PHASE_ID });
+      expect(saved?.selection).toEqual(githubSelection(OWN_ROW, part));
+      expect(Object.keys(saved ?? {}).sort()).toEqual([
+        "attemptId",
+        "copies",
+        "environmentId",
+        "expiresAtMs",
+        "phaseId",
+        "provider",
+        "selection",
+        "verifier",
+      ]);
+      expect(returnView(ownerKey)?.state).toEqual({
+        kind: "waiting",
+        copied: false,
+      });
+    },
+  );
+
+  it.each([
+    { title: "an unanswered start", options: { lostStart: true } },
+    {
+      title: "a bare HTTP 503",
+      options: { startAnswer: { status: 503, body: {} } },
+    },
+    {
+      title: "a coded internal_error 503",
+      options: {
+        startAnswer: { status: 503, body: { code: "internal_error" } },
+      },
+    },
+    {
+      title: "a fully typed internal_error 503",
+      options: {
+        startAnswer: {
+          status: 503,
+          body: {
+            statusCode: 503,
+            error: "unavailable",
+            code: "internal_error",
+          },
+        },
+      },
+    },
+  ] as const)(
+    "reads the attempt's status, cancels it, and never starts twice after $title",
+    async ({ options }) => {
+      const test = githubHarness(options);
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+
+      await vi.waitFor(() => expect(posts(test, "/cancel")).toHaveLength(1));
+      const steps = test.requests.map(
+        ({ method, path }) => `${method} ${path.split("/").at(-1)}`,
+      );
+      expect(steps.slice(-3)).toEqual([
+        "POST start",
+        "POST status",
+        "POST cancel",
+      ]);
+      act(() => {
+        refreshConnectorReturns();
+      });
+      expect(posts(test, "/prepare")).toHaveLength(1);
+      expect(posts(test, "/start")).toHaveLength(1);
+      // The status read and the cancel name the attempt that was prepared.
+      const attemptId = bodyField(posts(test, "/prepare")[0].body, "attemptId");
+      expect(
+        posts(test, "/status").map(({ path }) => path.split("/").at(-2)),
+      ).toEqual([attemptId]);
+      expect(
+        posts(test, "/cancel").map(({ path }) => path.split("/").at(-2)),
+      ).toEqual([attemptId]);
+      expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+        [],
+      );
+      expect(["failed", undefined]).toContain(
+        returnView(INSTALL_KEY)?.state.kind,
+      );
+      expect(test.store.records.size).toBe(0);
+    },
+  );
+
+  it.each([
+    { title: "an unanswered prepare", options: { lostPrepare: true } },
+    {
+      title: "a bare HTTP 503",
+      options: { prepareAnswer: { status: 503, body: {} } },
+    },
+    {
+      title: "a fully typed internal_error 503",
+      options: {
+        prepareAnswer: {
+          status: 503,
+          body: {
+            statusCode: 503,
+            error: "unavailable",
+            code: "internal_error",
+          },
+        },
+      },
+    },
+  ] as const)(
+    "sends no start, opens nothing and never prepares twice after $title",
+    async ({ options }) => {
+      const test = githubHarness(options);
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+
+      await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
+      act(() => {
+        refreshConnectorReturns();
+      });
+      expect(posts(test, "/prepare")).toHaveLength(1);
+      expect(posts(test, "/start")).toEqual([]);
+      expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("starts nothing and opens nothing when the person cancels while the prepare is held", async () => {
+    const gate = Promise.withResolvers<void>();
+    const test = githubHarness({ prepareGate: gate.promise });
+    const started = beginConnector(
+      githubPress(test, "install", vi.fn()),
+      test.runtime,
+    );
+    await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
+    const view = returnView(INSTALL_KEY);
+    if (view === null) throw new Error("The press owns no view yet.");
+
+    returnActions(view).cancel();
+    gate.resolve();
+    await started;
+
+    expect(posts(test, "/start")).toEqual([]);
+    expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+      [],
+    );
+    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+  });
+
+  it("restores a stored GitHub record under its own purpose with a status read and no start", async () => {
+    const PERSON_ATTEMPT_ID = "55555555-5555-4555-8555-555555555555";
+    const test = githubHarness({
+      statusResult: { kind: "waiting" },
+      otherAttemptIds: [PERSON_ATTEMPT_ID],
+    });
+    for (const [attemptId, part] of [
+      [ATTEMPT_ID, "events"],
+      [PERSON_ATTEMPT_ID, "person"],
+    ] as const) {
+      test.store.records.set(attemptId, {
+        environmentId: ENVIRONMENT_ID,
+        provider: "github",
+        attemptId,
+        verifier: "A".repeat(43),
+        selection: githubSelection(OWN_ROW, part),
+        phaseId: PHASE_ID,
+        expiresAtMs: expiry(),
+        copies: 0,
+      });
+    }
+
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+
+    expect(
+      test.requests.filter(({ path }) => /\/(prepare|start)$/u.test(path)),
+    ).toEqual([]);
+    // Each stored attempt is read back once, by its own id.
+    expect(
+      test.requests
+        .filter(({ path }) => path.endsWith("/status"))
+        .map(({ path }) => path.split("/").at(-2))
+        .sort(),
+    ).toEqual([ATTEMPT_ID, PERSON_ATTEMPT_ID].sort());
+    expect(returnView(INSTALL_KEY)?.state.kind).toBe("waiting");
+    expect(returnView(PERSON_KEY)?.state.kind).toBe("waiting");
+  });
+
+  it("keeps an install's wait while a person link starts under its own owner", async () => {
+    const test = githubHarness({});
+    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+    const installAttempt = ownedAttempts();
+
+    await beginConnector(
+      githubPress(test, "person-link", vi.fn()),
+      test.runtime,
+    );
+
+    expect(ownedAttempts()).toHaveLength(2);
+    expect(ownedAttempts()).toEqual(expect.arrayContaining(installAttempt));
+    expect(returnView(INSTALL_KEY)?.state).toEqual({
+      kind: "waiting",
+      copied: false,
+    });
+    expect(returnView(PERSON_KEY)?.state).toEqual({
+      kind: "waiting",
+      copied: false,
+    });
+    expect(
+      posts(test, "/prepare").map(({ body }) => bodyField(body, "purpose")),
+    ).toEqual(["install", "person-link"]);
+  });
+
+  it("accepts a connected result once, only when the read after it holds the link, then refreshes bot reads and sandbox grants", async () => {
+    const connected = vi.fn();
+    const test = githubHarness({
+      startResult: githubConnectedResult(COMMITTED),
+      readbackRow: githubRow(
+        [githubAccount(1, {}), { ...COMMITTED, revision: 7 }],
+        false,
+      ),
+    });
+
+    await beginConnector(githubPress(test, "install", connected), test.runtime);
+
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(connected).toHaveBeenCalledWith({
+      kind: "connected",
+      linkId: COMMITTED.linkId,
+      ownershipGeneration: COMMITTED.ownershipGeneration,
+      revision: COMMITTED.revision,
+      installKey: COMMITTED.installKey,
+    });
+    expect(test.writes).toContain("refresh:true");
+    expect(test.writes).toContain("grants");
+    expect(returnView(INSTALL_KEY)).toBeNull();
+    expect(test.store.records.size).toBe(0);
+  });
+
+  it("does not accept a connected result when the read after it lacks the link", async () => {
+    const connected = vi.fn();
+    const test = githubHarness({
+      startResult: githubConnectedResult(COMMITTED),
+      readbackRow: githubRow([githubAccount(1, {})], false),
+    });
+
+    await beginConnector(githubPress(test, "install", connected), test.runtime);
+
+    expect(connected).not.toHaveBeenCalled();
+    expect(test.writes).not.toContain("refresh:true");
+    expect(returnView(INSTALL_KEY)?.line).toBe(
+      "The GitHub connection changed. Try again.",
+    );
+  });
+
+  it.each([
+    {
+      title: "a connected result",
+      purpose: "person-link",
+      result: githubConnectedResult(COMMITTED),
+    },
+    {
+      title: "an awaiting result",
+      purpose: "person-link",
+      result: GITHUB_AWAITING_RESULT,
+    },
+    {
+      title: "a linked result",
+      purpose: "install",
+      result: GITHUB_LINKED_RESULT,
+    },
+  ] as const)(
+    "refuses $title for a $purpose attempt",
+    async ({ purpose, result }) => {
+      const connected = vi.fn();
+      const test = githubHarness({ startResult: result });
+
+      await beginConnector(githubPress(test, purpose, connected), test.runtime);
+
+      expect(connected).not.toHaveBeenCalled();
+      expect(
+        returnView(purpose === "install" ? INSTALL_KEY : PERSON_KEY)?.line,
+      ).toBe("Couldn't connect");
+    },
+  );
+
+  it("records a request awaiting approval without connecting it", async () => {
+    const connected = vi.fn();
+    const test = githubHarness({ startResult: GITHUB_AWAITING_RESULT });
+
+    await beginConnector(githubPress(test, "install", connected), test.runtime);
+
+    expect(connected).not.toHaveBeenCalled();
+    expect(test.writes).toContain("refresh:false");
+    expect(test.writes).not.toContain("refresh:true");
+    expect(returnView(INSTALL_KEY)).toBeNull();
+  });
+
+  it("offers only the candidates the phase names, and sends a choice with the current phase", async () => {
+    const candidates = [githubCandidate(1), githubCandidate(2)];
+    const test = githubHarness({
+      redeemResult: githubChooseResult(candidates, false),
+    });
+    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+    const attemptId = ownedAttempts().at(0) ?? "";
+    expect(deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) })).toBe(
+      true,
+    );
+    await vi.waitFor(() =>
+      expect(returnView(INSTALL_KEY)?.state.kind).toBe("choose-github"),
+    );
+    const view = returnView(INSTALL_KEY);
+    if (view === null) throw new Error("The press owns no view.");
+
+    returnActions(view).submit({
+      kind: "github",
+      installationId: "not-offered",
+    });
+    returnActions(view).submit({ kind: "github-another" });
+    expect(posts(test, "/choose")).toEqual([]);
+
+    returnActions(view).submit({
+      kind: "github",
+      installationId: candidates[1].installationId,
+    });
+    await vi.waitFor(() => expect(posts(test, "/choose")).toHaveLength(1));
+    expect(posts(test, "/choose")[0].body).toMatchObject({
+      phaseId: PHASE_ID,
+      choice: { kind: "github", installationId: candidates[1].installationId },
+    });
+  });
+
+  it("ends the attempt with the update line and reads no status after a redeem refused with 409 connector_app_update_required", async () => {
+    const test = githubHarness({
+      redeemRefusal: {
+        statusCode: 409,
+        code: "connector_app_update_required",
+      },
+    });
+    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+    const attemptId = ownedAttempts().at(0) ?? "";
+
+    expect(deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) })).toBe(
+      true,
+    );
+
+    await vi.waitFor(() =>
+      expect(returnView(INSTALL_KEY)?.line).toBe(
+        "Update Traycer to connect GitHub.",
+      ),
+    );
+    const reads = posts(test, "/status").length;
+    act(() => {
+      refreshConnectorReturns();
+    });
+    expect(posts(test, "/status")).toHaveLength(reads);
+    expect(posts(test, "/redeem")).toHaveLength(1);
+    expect(test.store.records.size).toBe(0);
+  });
+
+  it("never starts a native GitHub row through the generic service path", async () => {
+    const test = githubHarness({});
+
+    await beginConnector(
+      {
+        ...test.press,
+        name: "GitHub",
+        target: { kind: "service", row: OWN_ROW },
+      },
+      test.runtime,
+    );
+
+    expect(test.requests.filter(({ method }) => method === "POST")).toEqual([]);
+    expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+      [],
+    );
+  });
+
+  it.each([
+    {
+      title: "a GitHub toolset address",
+      url: "https://api.githubcopilot.com/mcp/",
+    },
+    {
+      title: "a custom toolset address",
+      url: "https://api.githubcopilot.com/mcp/x/repos/readonly",
+    },
+  ])(
+    "refuses a custom server on $title before it reads capabilities",
+    async ({ url }) => {
+      const test = harness({
+        customServer: {
+          serverId: SERVER_ID,
+          url,
+          updatedAt: Date.parse("2026-12-19T00:00:00.000Z"),
+        },
+      });
+
+      await beginConnector(
+        {
+          ...test.press,
+          name: "Custom MCP",
+          target: {
+            kind: "custom",
+            serverId: SERVER_ID,
+            updatedAt: "2026-12-19T00:00:00.000Z",
+          },
+        },
+        test.runtime,
+      );
+
+      expect(
+        test.requests.filter(({ path }) => path.endsWith("/capabilities")),
+      ).toEqual([]);
+      expect(test.requests.filter(({ method }) => method === "POST")).toEqual(
+        [],
+      );
+      expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+        [],
+      );
+    },
+  );
 });

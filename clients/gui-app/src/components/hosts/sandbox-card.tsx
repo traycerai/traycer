@@ -103,7 +103,7 @@ import {
   SANDBOX_STAND_IN_CLAUSE,
   sandboxHasBrokeredGrant,
   sandboxGrantViews,
-  sandboxGitHubLine,
+  sandboxGitHubReadLines,
   type SandboxGrantView,
 } from "@/lib/sandboxes/sandbox-grants-view";
 import { useSandboxRepairGuestConfiguration } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
@@ -900,7 +900,14 @@ function SandboxSecretsSection(props: {
     summary,
     props.hostState,
   );
+  // Query retains the last success on error. A previous list can include
+  // private names removed without a change to the grant set's version.
   const grantsSummary = grants.data ?? null;
+  const github = sandboxGitHubReadLines(
+    grantsSummary?.github ?? null,
+    grants.isError,
+    grants.fetchStatus === "paused",
+  );
   if (summary.phase === null && grantsSummary === null) return null;
   const configurationId = props.teamOwned
     ? summary.environmentId
@@ -942,6 +949,7 @@ function SandboxSecretsSection(props: {
           </div>
         ) : null}
         <SandboxGrantsList
+          github={github}
           summary={grantsSummary}
           routes={routes}
           readiness={readiness}
@@ -960,6 +968,7 @@ function SandboxSecretsSection(props: {
 }
 
 function SandboxGrantsList(props: {
+  readonly github: readonly string[];
   readonly summary: SandboxGrantsSummary | null;
   readonly readiness: SandboxSecretsReadiness | null;
   readonly routes: SandboxSummary["routes"];
@@ -968,7 +977,7 @@ function SandboxGrantsList(props: {
     props.summary === null
       ? []
       : sandboxGrantViews(props.summary, props.routes);
-  const github = props.summary?.github ?? null;
+  const { github } = props;
   return (
     <div
       className="flex min-w-0 flex-col gap-2"
@@ -1007,13 +1016,17 @@ function SandboxGrantsList(props: {
           ))}
         </ul>
       )}
-      {github === null ? null : (
-        <p
+      {github.length === 0 ? null : (
+        <div
           className="wrap-anywhere text-muted-foreground"
           data-testid="sandbox-card-github"
         >
-          {sandboxGitHubLine(github)}
-        </p>
+          <ul>
+            {github.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

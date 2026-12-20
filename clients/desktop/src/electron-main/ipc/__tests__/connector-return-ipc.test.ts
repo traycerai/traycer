@@ -179,6 +179,11 @@ describe("ConnectorReturnInbox", () => {
         channel: RunnerHostEvent.connectorReturnAvailable,
         payload: undefined,
       },
+      {
+        windowId: "owner",
+        channel: RunnerHostEvent.connectorReturnAvailable,
+        payload: undefined,
+      },
     ]);
     expect(
       bridge.sync(
@@ -205,7 +210,7 @@ describe("ConnectorReturnInbox", () => {
       ),
     ).toBeNull();
     inbox.receive(cold);
-    expect(bridge.sends).toHaveLength(2);
+    expect(bridge.sends).toHaveLength(3);
     expect(windows.focusById).toHaveBeenCalledTimes(3);
     expect(
       bridge.sync(
@@ -510,5 +515,86 @@ describe("ConnectorReturnInbox", () => {
         "doc-restored",
       ),
     ).toEqual(delivery(ATTEMPT_C, "fake-receipt-after-close"));
+  });
+
+  it("reopens for a duplicate that is still pending after the last window closed and hands it over once", () => {
+    const { inbox, bridge, windows, docs, reopen } = setup(["closing"]);
+    hydrate(bridge, docs, "closing", [ATTEMPT_A], "doc-closing");
+    const pending = delivery(ATTEMPT_A, "fake-receipt-pending-duplicate");
+    inbox.receive(pending);
+
+    windows.ids = [];
+    windows.changed();
+    expect(reopen).not.toHaveBeenCalled();
+    inbox.receive(pending);
+    expect(reopen).toHaveBeenCalledTimes(1);
+
+    const document = new FakeDocument(7);
+    docs.set("restored", document);
+    windows.attach("restored", document);
+    windows.ids = ["restored"];
+    windows.changed();
+    hydrate(bridge, docs, "restored", [ATTEMPT_A], "doc-restored");
+
+    expect(bridge.sends.filter((send) => send.windowId === "restored")).toEqual(
+      [
+        {
+          windowId: "restored",
+          channel: RunnerHostEvent.connectorReturnAvailable,
+          payload: undefined,
+        },
+      ],
+    );
+    expect(
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        document,
+        document.mainFrame,
+        "doc-restored",
+      ),
+    ).toEqual(pending);
+    expect(
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        document,
+        document.mainFrame,
+        "doc-restored",
+      ),
+    ).toBeNull();
+    expect(windows.focusById).toHaveBeenCalledExactlyOnceWith("restored");
+    expect(reopen).toHaveBeenCalledTimes(1);
+  });
+
+  it("only focuses the owning window for a duplicate of a return it already took", () => {
+    const { inbox, bridge, windows, docs, reopen } = setup(["owner"]);
+    const document = docs.get("owner");
+    if (document === undefined) throw new Error("missing owner fixture");
+    hydrate(bridge, docs, "owner", [ATTEMPT_A], "doc-owner");
+    const consumed = delivery(ATTEMPT_A, "fake-receipt-consumed-duplicate");
+    inbox.receive(consumed);
+    expect(
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        document,
+        document.mainFrame,
+        "doc-owner",
+      ),
+    ).toEqual(consumed);
+    windows.focusById.mockClear();
+    const sentBefore = bridge.sends.length;
+
+    inbox.receive(consumed);
+
+    expect(windows.focusById).toHaveBeenCalledExactlyOnceWith("owner");
+    expect(reopen).not.toHaveBeenCalled();
+    expect(bridge.sends).toHaveLength(sentBefore);
+    expect(
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        document,
+        document.mainFrame,
+        "doc-owner",
+      ),
+    ).toBeNull();
   });
 });

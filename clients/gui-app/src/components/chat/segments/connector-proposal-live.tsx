@@ -1,10 +1,26 @@
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import {
+  configurationRoleOf,
+  mayChangeConfiguration,
+  personalReadOnlyOnTeamComputer,
+} from "@/components/settings/environment/configuration-source";
+import {
+  githubChoiceMatches,
+  type GithubChoice,
+} from "@/components/settings/environment/connector-selection";
 import { useCanEditProposals } from "./trigger-proposal-context";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import {
+  canCancelReturn,
+  type ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
 import { connectRefusalLine } from "@/components/settings/environment/connector-refusal";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
-import { ConnectorReturnControls } from "@/components/settings/environment/connector-return-controls";
+import {
+  ConnectorReturnCancel,
+  ConnectorReturnControls,
+} from "@/components/settings/environment/connector-return-controls";
 import {
   queryOptions,
   useQuery,
@@ -247,6 +263,7 @@ interface CommittedProposal {
 }
 
 interface CapturedConnectPress {
+  readonly githubConnected: (choice: GithubChoice) => void;
   readonly continuation: ConnectorServicesRenderedContinuation;
   readonly catalogueId: string;
   readonly connect: UnifiedConnectorConnect;
@@ -289,6 +306,9 @@ async function runConnectPress(
         lifetime: captured.lifetime,
         captured: captured.continuation,
         row,
+        ...("github" in row
+          ? { githubConnected: captured.githubConnected }
+          : {}),
       }),
     );
     if (!captured.lifetime()) {
@@ -313,10 +333,17 @@ async function runConnectPress(
 function proposalWorkspace(
   data: EnvironmentConnectorsResponse | undefined,
   catalogueId: string,
+  github: GithubChoice | null,
 ) {
   const service = data?.connectors.find(
     (row) => row.catalogueId === catalogueId,
   );
+  if (service && "github" in service) {
+    if (!github || !githubChoiceMatches(service, github)) return null;
+    return service.github.accounts.find(
+      (account) => account.linkId === github.linkId,
+    )?.accountLogin;
+  }
   return service?.events?.installs.find(
     (install) =>
       install.id === service.actionSnapshot.install?.installKey &&
@@ -347,21 +374,34 @@ function proposalDestination(input: {
     HostRpcError
   >;
   readonly view: ProposalCardView;
-  readonly readOnly: boolean;
+  readonly proposalReadOnly: boolean;
+  readonly github: boolean;
+  readonly restrictPersonal: boolean;
 }) {
-  const { environmentId, environments, view, readOnly } = input;
-  const environmentLabel = environments.isSuccess
+  const { environmentId, environments, view } = input;
+  const descriptor = environments.isSuccess
     ? environments.data.environments.find(
         (item) => item.environmentId === environmentId,
-      )?.label
+      )
     : undefined;
+  const readOnly =
+    input.proposalReadOnly ||
+    (input.github &&
+      (!descriptor ||
+        personalReadOnlyOnTeamComputer(
+          descriptor.ownerKind === "user" ? "personal" : "team",
+          input.restrictPersonal,
+        ) ||
+        !mayChangeConfiguration(configurationRoleOf(descriptor))));
+  const environmentLabel = descriptor?.label;
   const missingLabel =
     !readOnly &&
     view.kind === "connect" &&
     !environmentLabel &&
     (environments.isError || environments.isSuccess);
-  if (!missingLabel) return { environmentLabel, labelRefusal: null };
+  if (!missingLabel) return { readOnly, environmentLabel, labelRefusal: null };
   return {
+    readOnly,
     environmentLabel,
     labelRefusal: environments.isError
       ? "connector_return_unavailable"
@@ -379,14 +419,50 @@ function proposalReturnPresentation(input: {
   const active = connection !== null && connection.state.kind !== "failed";
   return {
     active,
-    connected: !active && view.kind === "connected",
+    connected: !active && !connection?.github && view.kind === "connected",
     controls:
-      (active || view.kind !== "connected") &&
+      (active || connection?.github || view.kind !== "connected") &&
       !readOnly &&
       services.kind === "success"
         ? connection
         : null,
   };
+}
+
+function proposalReturnControls(input: {
+  readonly controls: ReturnView | null;
+  readonly connection: ReturnView | null;
+  readonly refusal: string | null;
+  readonly environmentLabel: string | undefined;
+  readonly services: ConnectorServicesResult;
+}) {
+  const { controls, connection, refusal, environmentLabel, services } = input;
+  if (controls) return <ConnectorReturnControls view={controls} />;
+  const { error } = services;
+  if (
+    connection &&
+    environmentLabel &&
+    canCancelReturn(connection) &&
+    services.isError &&
+    !services.accessRefused &&
+    services.isViewAllowed() &&
+    error instanceof EnvironmentCloudError &&
+    (error.kind === "unavailable" || error.kind === "no_response")
+  ) {
+    return (
+      <ConnectorReturnCancel
+        view={connection}
+        label="Cancel"
+        isViewAllowed={services.isViewAllowed}
+      />
+    );
+  }
+  if (!refusal) return null;
+  return (
+    <span role="alert" className="text-destructive">
+      {connectRefusalLine(refusal)}
+    </span>
+  );
 }
 
 function proposalActions(input: {
@@ -417,7 +493,7 @@ function proposalActions(input: {
   };
 }
 
-export function ConnectorProposalLive(props: {
+interface ProposalProps {
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly catalogueId: string;
@@ -427,10 +503,27 @@ export function ConnectorProposalLive(props: {
   readonly dismiss:
     | ((request: ChatConnectorProposalRequest) => void)
     | undefined;
-}) {
-  const session = useChatTileSession();
-  const readOnly = !useCanEditProposals() || session === null;
+}
+
+export function ConnectorProposalLive(props: ProposalProps) {
+  return props.catalogueId === "github" ? (
+    <GithubProposal {...props} />
+  ) : (
+    <LiveCard {...props} restrictPersonal={false} />
+  );
+}
+
+function GithubProposal(props: ProposalProps) {
+  const ownership = useWindowHostOwnership();
+  return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
+}
+
+function useProposalDismiss(
+  session: ChatTileSessionValue | null,
+  blockId: string,
+) {
   const binding = useHostBinding();
+  const environmentSubject = environmentSubjectOf(session);
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
     () =>
@@ -439,6 +532,37 @@ export function ConnectorProposalLive(props: {
         : resolveNamedHostClient(binding, sessionHostId),
     [binding, sessionHostId],
   );
+  // A host without the method is offered no Dismiss.
+  const dismissSupported = useHostSupportsMethod(
+    sessionHostId,
+    "chat.connectorProposal",
+  );
+  const dismissMutation = useHostMutation({
+    client,
+    method: "chat.connectorProposal",
+    mapVariables: (request: ChatConnectorProposalRequest) => request,
+    options: {
+      mutationKey: connectorProposalMutationKeys.dismiss({
+        hostId: sessionHostId ?? "",
+        epicId: environmentSubject.taskId,
+        chatId: environmentSubject.chatId,
+        blockId,
+      }),
+    },
+  });
+
+  return {
+    dismissMutation,
+    hostCanDismiss: client !== null && dismissSupported,
+  };
+}
+
+function LiveCard(
+  props: ProposalProps & { readonly restrictPersonal: boolean },
+) {
+  const session = useChatTileSession();
+  const proposalReadOnly = !useCanEditProposals() || session === null;
+  const binding = useHostBinding();
   const environmentCloud = useEnvironmentCloud();
   const auth = binding?.auth ?? null;
   const authorized = useAuthStore((state) =>
@@ -451,7 +575,6 @@ export function ConnectorProposalLive(props: {
     props.connect !== undefined ? props.connect : registeredConnect;
   const livePlacement = props.environmentResolver === undefined;
 
-  const environmentSubject = environmentSubjectOf(session);
   const placed = useTranscriptPlacement(
     props.dismissed,
     props.catalogueId,
@@ -470,7 +593,29 @@ export function ConnectorProposalLive(props: {
     authorized,
   });
   const environments = useEnvironmentListQuery(listEnabled);
-  const connection = useConnectorReturn(environmentId, props.catalogueId, null);
+  const connectorServices = useConnectorServices(environmentId);
+  const services = proposalServicesOf(environmentId, connectorServices);
+  const view = proposalCardView({
+    catalogueId: props.catalogueId,
+    dismissed: props.dismissed,
+    environment,
+    services,
+    connectReady: connect !== null,
+  });
+
+  const { readOnly, environmentLabel, labelRefusal } = proposalDestination({
+    environmentId,
+    environments,
+    view,
+    proposalReadOnly,
+    github: props.catalogueId === "github",
+    restrictPersonal: props.restrictPersonal,
+  });
+  const connection = useConnectorReturn(
+    readOnly ? null : environmentId,
+    props.catalogueId,
+    null,
+  );
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
   const committedRef = useRef<CommittedProposal | null>(null);
@@ -497,41 +642,22 @@ export function ConnectorProposalLive(props: {
     readOnly,
   ]);
   const queryClient = useQueryClient();
-  const connectorServices = useConnectorServices(environmentId);
-  const services = proposalServicesOf(environmentId, connectorServices);
-  const view = proposalCardView({
-    catalogueId: props.catalogueId,
-    dismissed: props.dismissed,
-    environment,
-    services,
-    connectReady: connect !== null,
-  });
-
-  // A host without the method is offered no Dismiss.
-  const dismissSupported = useHostSupportsMethod(
-    sessionHostId,
-    "chat.connectorProposal",
-  );
-  const dismissMutation = useHostMutation({
-    client,
-    method: "chat.connectorProposal",
-    mapVariables: (request: ChatConnectorProposalRequest) => request,
-    options: {
-      mutationKey: connectorProposalMutationKeys.dismiss({
-        hostId: sessionHostId ?? "",
-        epicId: environmentSubject.taskId,
-        chatId: environmentSubject.chatId,
-        blockId: props.blockId,
-      }),
-    },
-  });
-
-  const { environmentLabel, labelRefusal } = proposalDestination({
-    environmentId,
-    environments,
-    view,
+  const identity = JSON.stringify([
+    connectorServices.viewKey,
+    blockId,
+    catalogueId,
     readOnly,
-  });
+  ]);
+  const [owner, setOwner] = useState(identity);
+  const [github, setGithub] = useState<GithubChoice | null>(null);
+  if (identity !== owner) {
+    setOwner(identity);
+    setGithub(null);
+  }
+  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
+    session,
+    blockId,
+  );
   const presentation = proposalReturnPresentation({
     connection,
     view,
@@ -544,7 +670,7 @@ export function ConnectorProposalLive(props: {
     connecting,
     session,
     dismiss: props.dismiss,
-    hostCanDismiss: client !== null && dismissSupported,
+    hostCanDismiss,
     active: presentation.active,
     environmentLabel,
     view,
@@ -607,6 +733,7 @@ export function ConnectorProposalLive(props: {
     return {
       continuation,
       catalogueId: committed.catalogueId,
+      githubConnected: setGithub,
       connect,
       current,
       lifetime,
@@ -630,24 +757,20 @@ export function ConnectorProposalLive(props: {
       ? dismissedConnector(catalogueId, props.renderRequest)
       : null;
   }
-  let returnControls = null;
-  if (presentation.controls) {
-    returnControls = <ConnectorReturnControls view={presentation.controls} />;
-  } else if (labelRefusal) {
-    returnControls = (
-      <span role="alert" className="text-destructive-foreground">
-        {connectRefusalLine(labelRefusal)}
-      </span>
-    );
-  }
   return (
     <ConnectorProposalCard
       readOnly={readOnly}
       renderRequest={props.renderRequest}
       name={view.name}
       environmentLabel={environmentLabel}
-      returnControls={returnControls}
-      workspace={proposalWorkspace(connectorServices.data, catalogueId)}
+      returnControls={proposalReturnControls({
+        controls: presentation.controls,
+        connection,
+        refusal: labelRefusal,
+        environmentLabel,
+        services: connectorServices,
+      })}
+      workspace={proposalWorkspace(connectorServices.data, catalogueId, github)}
       waiting={presentation.active}
       connected={presentation.connected}
       dismissed={false}

@@ -1,3 +1,4 @@
+import type { GithubChoice } from "@/components/settings/environment/connector-selection";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
@@ -18,6 +19,7 @@ export interface UnifiedConnectorConnectInput {
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly row: EnvironmentConnectorSummary;
+  readonly githubConnected?: (choice: GithubChoice) => void;
 }
 
 export type UnifiedConnectorConnect = (

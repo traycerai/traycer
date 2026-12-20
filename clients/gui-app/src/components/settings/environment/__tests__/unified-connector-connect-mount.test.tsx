@@ -30,12 +30,11 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
 import { toast } from "sonner";
-
-// The mount only opens a link to take a team's GitHub page; no tile is needed.
-vi.mock("@/lib/links/open-link", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => () => Promise.resolve(),
-}));
+import {
+  githubAccount,
+  githubRow,
+  githubSelection,
+} from "./environment-connectors-support";
 
 const USER_ID = "user-1";
 const FAMILY_ID = "test-session-family";
@@ -333,6 +332,37 @@ function newClient(): QueryClient {
 }
 
 describe("UnifiedConnectorConnectMount return subscription", () => {
+  it("redeems the cold delivery for a stored GitHub person link once and publishes its owner", async () => {
+    if (signals === null) throw new Error("route signals were not created");
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), {
+      ...seededRecord(),
+      provider: "github",
+      selection: githubSelection(
+        githubRow([githubAccount(1, {})], false),
+        "person",
+      ),
+    });
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await signals.redeem.promise;
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    expect(runner.subscriptionCount()).toBe(1);
+    expect(requestsTo("/redeem")).toHaveLength(1);
+    // A restored attempt only reads its status: nothing is prepared or started.
+    expect(requestsTo("/prepare")).toEqual([]);
+    expect(requestsTo("/start")).toEqual([]);
+    mounted.unmount();
+    client.clear();
+  });
+
   it("subscribes once under StrictMode at a verified first mount and redeems the cold delivery once", async () => {
     if (signals === null) throw new Error("route signals were not created");
     const events = eventTrace;

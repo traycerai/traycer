@@ -3,7 +3,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
   connectorServiceActionSnapshotSchema,
-  environmentConnectorsResponseReaderSchema,
+  connectorServiceActionSnapshotReaderSchema,
+  githubCommittedLinkSchema,
 } from "./connector-installs";
 
 export const connectorReturnProviderSchema = lazySchema(() =>
@@ -25,6 +26,8 @@ export type ConnectorReturnProvider = z.infer<
 >;
 
 export function isFixedMcpCatalogueId(catalogueId: string): boolean {
+  // GitHub tools come from the managed App link even on older fixed-client catalogues.
+  if (catalogueId === "github") return false;
   return CONNECTOR_CATALOGUE.some(
     (entry) =>
       entry.id === catalogueId && entry.signIn === "browser_fixed_client",
@@ -89,8 +92,19 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
-      const github = catalogueId === "github" && part !== "tools";
-      if (github !== (selection.selectionVersion !== undefined)) return false;
+      if (catalogueId === "github") {
+        return (
+          (part === "events" || part === "person") &&
+          selection.selectionVersion !== undefined &&
+          serverId === null &&
+          offer.tools === null &&
+          offer.events !== null &&
+          actionSnapshot.tools === null &&
+          actionSnapshot.install === null
+        );
+      }
+      if (selection.selectionVersion !== undefined || part === "person")
+        return false;
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -104,7 +118,6 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
         );
       }
       if (serverId !== null || catalogueId === null) return false;
-      if (part === "person") return catalogueId === "github";
       return offer.events !== null;
     }),
 );
@@ -243,12 +256,19 @@ export const connectorReturnErrorReaderSchema = lazySchema(() =>
   connectorReturnErrorSchema.strip().omit({ error: true }),
 );
 
+const githubLogin = lazySchema(() =>
+  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/),
+);
+
 // Project at every depth. A future field in a picker entry must not
 // reach the app's stored view of the attempt.
 function resultSchema(reader: boolean) {
   function object<T extends z.ZodRawShape>(shape: T) {
     return reader ? z.object(shape) : z.strictObject(shape);
   }
+  const login = reader
+    ? githubLogin.optional().catch(undefined)
+    : githubLogin.optional();
   return z.discriminatedUnion("kind", [
     object({
       kind: z.literal("authorize"),
@@ -268,19 +288,30 @@ function resultSchema(reader: boolean) {
       kind: z.literal("refused"),
       code: refusalKey,
       reason: refusalKey.nullable(),
-    }),
+      linkedLogin: login,
+      accountLogin: login,
+    }).refine(
+      (value) =>
+        reader ||
+        ((value.linkedLogin === undefined ||
+          value.code === "github_identity_mismatch") &&
+          (value.accountLogin === undefined ||
+            value.code === "github_owner_required")),
+    ),
     object({
       kind: z.literal("connected"),
       actionSnapshot: reader
-        ? environmentConnectorsResponseReaderSchema.shape.connectors.element
-            .shape.actionSnapshot
+        ? connectorServiceActionSnapshotReaderSchema
         : connectorServiceActionSnapshotSchema,
-      githubLink: object({
-        linkId: z.string().min(1),
-        ownershipGeneration: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-      }).nullable(),
-    }),
+      githubLink: (reader
+        ? githubCommittedLinkSchema.strip()
+        : githubCommittedLinkSchema
+      ).nullable(),
+    }).refine(
+      ({ githubLink, actionSnapshot }) =>
+        githubLink === null ||
+        (actionSnapshot.install === null && actionSnapshot.tools === null),
+    ),
     object({ kind: z.literal("linked") }),
     object({
       kind: z.literal("choose-site"),
@@ -304,7 +335,9 @@ function resultSchema(reader: boolean) {
         }),
       ),
       allowAnother: z.boolean(),
-    }),
+    }).refine(
+      ({ candidates, allowAnother }) => candidates.length > 0 || allowAnother,
+    ),
   ]);
 }
 
@@ -321,7 +354,17 @@ export const connectorReturnEnvelopeSchema = lazySchema(() =>
   }),
 );
 export const connectorReturnEnvelopeReaderSchema = lazySchema(() =>
-  connectorReturnEnvelopeSchema.strip().extend({ result: resultSchema(true) }),
+  connectorReturnEnvelopeSchema.strip().extend({
+    result: resultSchema(true).transform((result) => {
+      if (result.kind !== "refused") return result;
+      const { linkedLogin, accountLogin, ...refusal } = result;
+      if (result.code === "github_identity_mismatch" && linkedLogin)
+        return { ...refusal, linkedLogin };
+      if (result.code === "github_owner_required" && accountLogin)
+        return { ...refusal, accountLogin };
+      return refusal;
+    }),
+  }),
 );
 export type ConnectorReturnEnvelope = z.infer<
   typeof connectorReturnEnvelopeSchema
