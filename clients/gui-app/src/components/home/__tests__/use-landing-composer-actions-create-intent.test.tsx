@@ -15,6 +15,7 @@ import {
   type LandingComposerActions,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -831,77 +832,106 @@ describe("useLandingComposerActions durable create intent", () => {
     ).toEqual(newer);
   });
 
-  it("applies only the subscribed stream's valid frames to the opening an intent holds", async () => {
-    recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "epic.create": { major: 1, minor: 7 },
-    });
-    onTestFinished(resetDoorbellHosts);
-    const draftId = "draft-stale-summary";
-    openDraftTab(draftId, SUBMITTED_PROMPT);
-    const { result } = setupActionsHarness(draftId);
-    const step = (): EpicCreateIntentStep => ({
-      kind: "creating-task",
-      backend: "records",
-      retry: {
-        reason: "service-unavailable",
-        message: "Records is temporarily unavailable.",
-      },
-    });
-    landingMocks.request.mockImplementation((method, payload) =>
-      method === "epic.create"
-        ? Promise.resolve(createIntentAnswer(payload, 2, step))
-        : Promise.resolve({}),
-    );
-
-    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
-    await waitFor(() => {
-      expect(result.current.actions.isPending).toBe(false);
-    });
-
-    const ids = sentIdsAt(0);
-    const held = handoffOf(ids.epicId)?.opening;
-    expect(held?.intent).toMatchObject({ intentId: "intent-1", revision: 2 });
-    const answer = createIntentAnswer(epicCreateCalls()[0][1], 2, step);
-    // The subscribed stream is the only way the host's later frames reach the
-    // handoff: a stale revision and another intent's frame change nothing, and
-    // the next valid commit lands.
-    render(<OpeningIntentStreams />);
-    const client = doorbellHosts.clients.get(TEST_HOST_ID);
-    const session = client?.sessions.at(-1);
-    expect(client?.subscribes.at(-1)).toMatchObject({
-      method: "epic.create.subscribe",
-    });
-    if (session === undefined) throw new Error("expected an open stream");
-    const emit = (intent: typeof answer.intent): void => {
-      act(() => {
-        session.emit(
-          { kind: "transition", hasBinaryPayload: false, intent },
-          null,
-        );
+  it.each(["stream frame", "Retry response"] as const)(
+    "applies only the subscribed stream's valid frames to the opening an intent holds, and a %s commits it",
+    async (commit) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
       });
-    };
-    emit({ ...answer.intent, revision: 1 });
-    emit({ ...answer.intent, intentId: "intent-other", revision: 3 });
-    expect(handoffOf(ids.epicId)?.opening).toEqual(held);
-
-    emit({
-      ...answer.intent,
-      revision: 3,
-      step: {
+      onTestFinished(resetDoorbellHosts);
+      const draftId = "draft-stale-summary";
+      useFirstTaskGuideStore.setState({ status: "active" });
+      onTestFinished(() =>
+        useFirstTaskGuideStore.setState({ status: "inactive" }),
+      );
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result } = setupActionsHarness(draftId);
+      const step = (): EpicCreateIntentStep => ({
+        kind: "creating-task",
+        backend: "records",
+        retry: {
+          reason: "service-unavailable",
+          message: "Records is temporarily unavailable.",
+        },
+      });
+      const committed = (epicId: string): EpicCreateIntentStep => ({
         kind: "chat-committed",
         chatKind: "bot",
-        task: taskFixture(ids.epicId),
+        task: taskFixture(epicId),
         permissionState: "verified",
         retry: null,
-      },
-    });
-    expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
-      intentId: "intent-1",
-      revision: 3,
-      kind: "chat-committed",
-    });
-  });
+      });
+      const retrySent = Promise.withResolvers<unknown>();
+      const retryAnswer = Promise.withResolvers<unknown>();
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        if (epicCreateCalls().length === 1)
+          return Promise.resolve(createIntentAnswer(payload, 2, step));
+        retrySent.resolve(payload);
+        return retryAnswer.promise;
+      });
+
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+      await waitFor(() => {
+        expect(result.current.actions.isPending).toBe(false);
+      });
+
+      const ids = sentIdsAt(0);
+      const held = handoffOf(ids.epicId)?.opening;
+      expect(held?.intent).toMatchObject({ intentId: "intent-1", revision: 2 });
+      const answer = createIntentAnswer(epicCreateCalls()[0][1], 2, step);
+      // The subscribed stream is the only way the host's later frames reach the
+      // handoff: a stale revision and another intent's frame change nothing.
+      render(<OpeningIntentStreams />);
+      const client = doorbellHosts.clients.get(TEST_HOST_ID);
+      const session = client?.sessions.at(-1);
+      expect(client?.subscribes.at(-1)).toMatchObject({
+        method: "epic.create.subscribe",
+      });
+      if (session === undefined) throw new Error("expected an open stream");
+      const emit = (intent: typeof answer.intent): void => {
+        act(() => {
+          session.emit(
+            { kind: "transition", hasBinaryPayload: false, intent },
+            null,
+          );
+        });
+      };
+      emit({ ...answer.intent, revision: 1 });
+      emit({ ...answer.intent, intentId: "intent-other", revision: 3 });
+      expect(handoffOf(ids.epicId)?.opening).toEqual(held);
+
+      const advancePending = () => {
+        emit({ ...answer.intent, revision: 3, step: step() });
+        expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
+          revision: 3,
+          kind: "creating-task",
+        });
+        expect(useFirstTaskGuideStore.getState().status).toBe("active");
+      };
+      if (commit === "stream frame") {
+        advancePending();
+        emit({ ...answer.intent, revision: 4, step: committed(ids.epicId) });
+      } else {
+        const row = handoffOf(ids.epicId);
+        if (!row) throw new Error("expected the saved opening");
+        await act(async () => {
+          const retry = result.current.actions.retryOpening(row);
+          const payload = await retrySent.promise;
+          advancePending();
+          retryAnswer.resolve(createIntentAnswer(payload, 4, committed));
+          await retry;
+        });
+      }
+      expect(handoffOf(ids.epicId)?.opening?.intent).toMatchObject({
+        intentId: "intent-1",
+        revision: 4,
+        kind: "chat-committed",
+      });
+      expect(useFirstTaskGuideStore.getState().status).toBe("finished");
+    },
+  );
 
   it("keeps the draft and sends nothing when the create cannot be saved before dispatch", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

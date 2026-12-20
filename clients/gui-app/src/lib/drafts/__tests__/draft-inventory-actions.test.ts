@@ -304,6 +304,40 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(log.deletes).toEqual([]);
   });
 
+  it("refuses a stale foreign delete without clearing the replacement draft", async () => {
+    const log = emptyLog();
+    const listedId = await publishChatDraft(log);
+    releaseDraftMirrorSession(HOST_ID);
+    // Another edit replaced the row's identity after the list was drawn.
+    useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("newer text"), null);
+    await locks.idle();
+    const replaced =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
+
+    const outcome = deleteComposerDraftRow(
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId: listedId,
+        ownerHostId: OTHER_HOST_ID,
+        foreign: true,
+      },
+      fakeClient(log) as never,
+    );
+    await locks.idle();
+
+    expect(outcome).toEqual({ deleted: false });
+    expect(log.retracts).toEqual([]);
+    expect(composerSubmittedDraftDeleteIsPending(listedId)).toBe(false);
+    expect(useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]).toBe(
+      replaced,
+    );
+    expect(replaced?.content).toEqual(typed("newer text"));
+  });
+
   it("Undo restores the buffer and bumps resetEpoch so every mounted sibling sees it", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);

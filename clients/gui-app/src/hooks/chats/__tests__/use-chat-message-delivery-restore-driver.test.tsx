@@ -2,7 +2,6 @@ import {
   act,
   cleanup,
   renderHook,
-  waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -251,6 +250,13 @@ function firstSentFrame(
 
 let handles: ChatSessionStoreHandle[] = [];
 
+/** Once the writer's lock has been released and its answer has reached the driver. */
+async function settleRestore(): Promise<void> {
+  await act(async () => {
+    await locks.idle();
+  });
+}
+
 beforeEach(async () => {
   window.localStorage.clear();
   locks = installComposerWebLocks();
@@ -281,10 +287,9 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    await waitFor(() =>
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-        appendBlocks(RESTORED, typedDraft("my typed draft").content ?? []),
-      ),
+    await settleRestore();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      appendBlocks(RESTORED, typedDraft("my typed draft").content ?? []),
     );
     const merged = readComposerDraftSnapshot(ADDRESS).content;
     // Order, asserted directly rather than only through the equality above:
@@ -307,10 +312,9 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    await waitFor(() =>
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-        appendBlocks(RESTORED, draft.content ?? []),
-      ),
+    await settleRestore();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      appendBlocks(RESTORED, draft.content ?? []),
     );
   });
 
@@ -324,9 +328,8 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    await waitFor(() =>
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED),
-    );
+    await settleRestore();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 
   it("replaces a whitespace-only draft with the restored prompt alone", async () => {
@@ -342,9 +345,8 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    await waitFor(() =>
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED),
-    );
+    await settleRestore();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 });
 
@@ -370,7 +372,8 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       harness.handle.store.setState({ connectionStatus: "open" });
     });
 
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 
@@ -396,7 +399,8 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       }));
     });
 
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 
@@ -418,7 +422,8 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       rerender({ profileUserId: OWNER_ID });
     });
 
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 });
@@ -465,15 +470,15 @@ describe("useChatMessageDeliveryRestoreDriver: one restoration per message, howe
     });
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
 
     // A second tile on the same chat - e.g. a split pane - mounts its own
     // driver instance against the SAME handle.
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
-    await locks.idle();
-
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 });
@@ -486,7 +491,8 @@ describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)"
       messageDelivery: withdrawnDelivery("message-1", 4, { restore: RESTORED }),
     });
     mountDriver(first.handle, CHAT_ID, OWNER_ID);
-    await waitFor(() => expect(first.sent).toHaveLength(1));
+    await settleRestore();
+    expect(first.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
     const firstFrame = firstSentFrame(first);
 
@@ -513,7 +519,8 @@ describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)"
       messageDelivery: withdrawnDelivery("message-1", 4, { restore: RESTORED }),
     });
     mountDriver(second.handle, CHAT_ID, OWNER_ID);
-    await waitFor(() => expect(second.sent).toHaveLength(1));
+    await settleRestore();
+    expect(second.sent).toHaveLength(1);
 
     // Not merged a second time: the composer holds exactly what it held
     // right before the reload.
@@ -566,7 +573,8 @@ describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes t
 
     view.rerender({ target: targetAt(ADDRESS) });
 
-    await waitFor(() => expect(harness.sent).toHaveLength(1));
+    await settleRestore();
+    expect(harness.sent).toHaveLength(1);
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
     expect(firstSentFrame(harness).messageId).toBe("message-1");
   });

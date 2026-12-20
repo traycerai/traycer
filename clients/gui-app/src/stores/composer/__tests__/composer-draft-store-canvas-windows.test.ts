@@ -90,6 +90,7 @@ async function relaunchAs(windowId: string): Promise<void> {
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
+  await locks.idle();
   window.localStorage.clear();
   for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
   await useComposerDraftStore.persist.rehydrate();

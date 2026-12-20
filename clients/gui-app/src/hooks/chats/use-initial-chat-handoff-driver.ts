@@ -28,6 +28,7 @@ import {
 import {
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
+  taskFollowUpBlocks,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
@@ -169,16 +170,14 @@ export function useInitialChatHandoffDriver(
   } = chatSnapshot;
   const hasFollowUps =
     handoff?.chatId === nodeId && Boolean(handoff.followUps?.length);
-  const withdrawing =
-    hasFollowUps &&
-    delivery?.state.phase === "withdrawn" &&
-    delivery.messageId === handoff.messageId;
+  const withdrawn = delivery?.state.phase === "withdrawn";
+  const watchEdits = hasFollowUps || withdrawn;
   // Closing the last edit publishes to the staging store even if no folder
   // was picked. Follow-ups still to settle listen for that change: none of
   // them goes back to the composer while an edit is open.
   const editing = useSyncExternalStore(
-    hasFollowUps ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
-    () => hasFollowUps && isQueueEditOpen(),
+    watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
+    () => watchEdits && isQueueEditOpen(),
   );
   const sendContent = useSeededSendContent(
     seededMessage(handoff),
@@ -256,7 +255,15 @@ export function useInitialChatHandoffDriver(
     snapshotLoaded,
     taskReady,
   ]);
-  return withdrawing && handoff.opening === undefined;
+  // Legacy openings return the queue first. A saved create is restored with
+  // its queue by the delivery driver under one claim.
+  return (
+    withdrawn &&
+    (editing ||
+      (handoff?.chatId === nodeId &&
+        delivery.messageId === handoff.messageId &&
+        (handoff.opening ? !handoff.opening.committed : hasFollowUps)))
+  );
 }
 
 function seededMessage(handoff: InitialChatHandoff | null) {
@@ -693,7 +700,7 @@ function openingSettled(
   const delivery = live.messageDelivery;
   const phase =
     delivery?.messageId === handoff.messageId ? delivery.state.phase : null;
-  if (phase === "withdrawn") return !handoff.followUps?.length;
+  if (phase === "withdrawn" || handoff.opening?.withdrawn) return false;
   return phase === "started" || handoff.opening?.intent?.kind === "delivered";
 }
 
@@ -924,7 +931,7 @@ function writeRefusedPrompt(back: {
           draftAddress,
           appendBlocks(
             readComposerDraftSnapshot(draftAddress).content,
-            queued.flatMap((item) => plainTextParagraphs(item.text)),
+            taskFollowUpBlocks(queued),
           ),
           null,
         );

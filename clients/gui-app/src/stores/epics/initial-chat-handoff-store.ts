@@ -5,6 +5,7 @@ import {
   type EpicCreateIntentStep,
   type EpicCreateIntentSummary,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -37,6 +38,7 @@ import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
@@ -77,6 +79,8 @@ export interface TaskOpening {
     readonly revision: number;
     readonly kind: EpicCreateIntentStep["kind"];
   } | null;
+  /** The delivery claim covers exactly this queue, even after a restart. */
+  readonly withdrawn?: true;
   readonly committed: boolean;
 }
 
@@ -483,7 +487,7 @@ const handoffState: StateCreator<
             )
           )
             return false;
-          if (!desktopUndeliveredSends()) return true;
+
           const stored = readStoredHandoff(scope);
           if (
             stored?.hostId === scope.hostId &&
@@ -508,13 +512,13 @@ const handoffState: StateCreator<
           previous.hostId !== scope.hostId ||
           previous.chatId !== chatId ||
           previous.messageId !== messageId ||
+          previous.opening?.withdrawn ||
           (previous.status === "failed" && followUps.length > 0)
         )
           return false;
         try {
           updateHandoff(set, scope, (row) => ({ ...row, followUps }));
-          if (!desktopUndeliveredSends() || previous.unsent === true)
-            return true;
+          if (previous.unsent === true) return true;
           const stored = readStoredHandoff(scope);
           if (
             stored?.chatId === chatId &&
@@ -639,6 +643,8 @@ const handoffState: StateCreator<
       },
       resetForTests: () => {
         set({ handoffs: {}, newTaskOpenings: new Map() });
+        if (!desktopUndeliveredSends())
+          useInitialChatHandoffStore.persist.clearStorage();
       },
     }),
     {
@@ -649,9 +655,7 @@ const handoffState: StateCreator<
       // adds `opensNewTask`. `migrateInitialChatHandoffState` handles all
       // four, and is idempotent for a blob already at any of them.
       version: 5,
-      // The desktop keeps one record per handoff in main, each written as a
-      // compare-and-set, so a window's stale map never drops another's
-      // handoff. The web and the phone keep the whole map in Local Storage.
+      // A window changing another task must never overwrite this task's queue.
       storage: createJSONStorage(() =>
         desktopUndeliveredSends()
           ? createDesktopRecordMapStorage(
@@ -659,7 +663,7 @@ const handoffState: StateCreator<
               () => [],
               () => true,
             )
-          : localStorage,
+          : createRecordMapStorage("handoffs", () => true),
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // A rehydrate (another window wrote a record) brings what storage
@@ -732,6 +736,46 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
   return [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
 }
 
+function browserSlotRetired(scope: InitialChatHandoffScope): boolean {
+  return (
+    !desktopUndeliveredSends() &&
+    localStorage.getItem(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(scope),
+      ),
+    ) === "null"
+  );
+}
+
+/** A different chat cannot take a protected queue. A sibling may already
+ * have consumed it; only a new press can reuse that retired slot. */
+function previousForRegistration(
+  input: RegisterInitialChatHandoffInput,
+): InitialChatHandoff | null | undefined {
+  const row = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  if (
+    row?.clientActionId !== input.clientActionId &&
+    browserSlotRetired(input)
+  ) {
+    const { persist } = useInitialChatHandoffStore;
+    void persist.rehydrate();
+    if (
+      !persist.hasHydrated() ||
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), input)
+    )
+      return undefined;
+    return null;
+  }
+  if (!row?.opening || row.status === "failed") return row;
+  return !row.opening.withdrawn && row.clientActionId === input.clientActionId
+    ? row
+    : undefined;
+}
+
 /**
  * Registers a handoff and answers whether it was saved; a caller sends no
  * create for one that was not, and keeps its draft. On the desktop main may
@@ -742,10 +786,8 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
 ): boolean {
-  const previous = selectInitialChatHandoff(
-    useInitialChatHandoffStore.getState(),
-    input,
-  );
+  const previous = previousForRegistration(input);
+  if (previous === undefined) return false;
   const desktop = desktopUndeliveredSends();
   try {
     useInitialChatHandoffStore.getState().register(input);
@@ -758,7 +800,7 @@ export function registerInitialChatHandoff(
     useInitialChatHandoffStore.getState(),
     input,
   );
-  if (desktop && saved?.unsent !== true) {
+  if (saved?.unsent !== true) {
     const stored = readStoredHandoff(input);
     if (
       stored?.chatId !== input.chatId ||
@@ -818,15 +860,21 @@ export function releaseRestoredFollowUps(
   }
 }
 
+export function taskFollowUpBlocks(
+  items: readonly TaskFollowUp[],
+): JsonContent[] {
+  return items.flatMap(
+    (item) => item.content?.content ?? plainTextParagraphs(item.text),
+  );
+}
+
 export function restoreTaskFollowUps(
   address: ChatDraftAddress,
   items: readonly TaskFollowUp[],
   opening: JsonContent | null,
 ): void {
   const prior = readComposerDraftSnapshot(address).content;
-  const paragraphs = items.flatMap(
-    (item) => item.content?.content ?? plainTextParagraphs(item.text),
-  );
+  const paragraphs = taskFollowUpBlocks(items);
   const restored =
     opening === null
       ? { type: "doc", content: paragraphs }
@@ -842,20 +890,136 @@ export function restoreTaskFollowUps(
     );
 }
 
+function canRefreshOpening(
+  held: InitialChatHandoff,
+  saved: InitialChatHandoff | null,
+  acceptRetirement: boolean,
+): boolean {
+  if (!saved) return acceptRetirement && browserSlotRetired(held);
+  return (
+    saved.clientActionId === held.clientActionId &&
+    saved.hostId === held.hostId &&
+    saved.chatId === held.chatId &&
+    saved.messageId === held.messageId &&
+    (!held.opening?.withdrawn || saved.opening?.withdrawn === true) &&
+    (held.followUps ?? []).every((item, index) =>
+      jsonValuesEqual(item, saved.followUps?.[index]),
+    )
+  );
+}
+
+/** A stale tab may adopt a longer queue but cannot forget a known entry.
+ * Refuse before hydration so a second attempt sees the same conflict. */
+export function refreshInitialHandoff(
+  scope: InitialChatHandoffScope,
+  acceptRetirement: boolean,
+): InitialChatHandoff | null | undefined {
+  const held = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  const saved = readStoredHandoff(scope);
+  if (saved === undefined) return undefined;
+  if (held?.opening && !canRefreshOpening(held, saved, acceptRetirement))
+    return undefined;
+  if (jsonValuesEqual(held, saved)) return held;
+  const { persist } = useInitialChatHandoffStore;
+  void persist.rehydrate();
+  if (!persist.hasHydrated()) return undefined;
+  const current = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  return jsonValuesEqual(current, saved) ? current : undefined;
+}
+
+/** The browser holds the composer lock shared with enqueue. Desktop main
+ * compares the update with the record this window just read. */
+export function freezeWithdrawnOpening(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  messageId: string,
+): InitialChatHandoff | null | undefined {
+  const row = refreshInitialHandoff(scope, false);
+  if (row === undefined) return undefined;
+  if (!row?.opening || row.chatId !== chatId || row.messageId !== messageId)
+    return null;
+  if (
+    row.hostId !== scope.hostId ||
+    !row.opening.committed ||
+    row.status !== "sending"
+  )
+    return undefined;
+  if (row.opening.withdrawn) return row;
+  const frozen = {
+    ...row,
+    opening: { ...row.opening, withdrawn: true as const },
+  };
+  try {
+    if (
+      !updateHandoff(
+        (update) => useInitialChatHandoffStore.setState(update),
+        scope,
+        (live) => (live === row ? frozen : null),
+      )
+    )
+      return undefined;
+    if (sameWithdrawnOpening(readStoredHandoff(scope), frozen)) return frozen;
+  } catch {
+    // Roll back the in-memory projection of a refused write.
+  }
+  updateHandoff(setHandoffMemory, scope, (live) =>
+    live === frozen ? row : null,
+  );
+  return undefined;
+}
+
+/** The composer claim already holds the complete draft. A failed cleanup
+ * keeps the handoff for the next pass, which finds the claim before merging. */
+export function consumeWithdrawnOpening(row: InitialChatHandoff): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  if (selectInitialChatHandoff(store, row) !== row) return false;
+  releaseRestoredFollowUps(row, row.followUps ?? []);
+  try {
+    store.consume(row);
+    if (readStoredHandoff(row) === null) return true;
+  } catch {
+    // The memory removal precedes the storage write.
+  }
+  void useInitialChatHandoffStore.persist.rehydrate();
+  return false;
+}
+
+export function sameWithdrawnOpening(
+  row: InitialChatHandoff | null | undefined,
+  frozen: InitialChatHandoff,
+): boolean {
+  return (
+    row?.opening?.withdrawn === true &&
+    row.hostId === frozen.hostId &&
+    row.chatId === frozen.chatId &&
+    row.messageId === frozen.messageId &&
+    row.clientActionId === frozen.clientActionId &&
+    jsonValuesEqual(row.followUps, frozen.followUps)
+  );
+}
+
 function readStoredHandoff(
   scope: InitialChatHandoffScope,
-): InitialChatHandoff | null {
+): InitialChatHandoff | null | undefined {
   try {
-    const raw = readUndeliveredSend(
-      recordMapStorageKey(
-        persistKey(STORE_KEYS.initialChatHandoff),
-        initialChatHandoffKey(scope),
-      ),
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      initialChatHandoffKey(scope),
     );
-    const stored: unknown = raw === null ? null : JSON.parse(raw);
-    return isPersistedHandoff(stored) ? stored : null;
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
+    if (raw === null || raw === "null") return null;
+    const stored: unknown = JSON.parse(raw);
+    return isPersistedHandoff(stored) ? stored : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 

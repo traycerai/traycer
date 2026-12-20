@@ -1,7 +1,13 @@
 import {
+  type ComposerWebLocks,
   installComposerWebLocks,
   removeComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { writePersistedDeliveryRestoreAck } from "@/lib/chats/delivery-restore-ack-persistence";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -396,11 +402,12 @@ async function dispatchedResendContent(
 }
 
 let handles: ChatSessionStoreHandle[] = [];
+let locks: ComposerWebLocks;
 
 beforeEach(async () => {
   installFreshIndexedDb();
   window.localStorage.clear();
-  const locks = installComposerWebLocks();
+  locks = installComposerWebLocks();
   await useComposerDraftStore.persist.rehydrate();
   await locks.idle();
   useInitialChatHandoffStore.getState().resetForTests();
@@ -1248,8 +1255,15 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
     return handle;
   }
 
-  it("puts the follow-ups after the prompt Main handed back into the shown slot, not ahead of it", async () => {
+  it("keeps rich follow-ups in order after the prompt Main handed back into the shown slot", () => {
     const handle = refuseOpeningWithFollowUps();
+    const [first, second] = selectFollowUps();
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        first,
+        { ...second, text: "look at readme.md", content: MENTION_FOLLOW_UP },
+      ]);
     useComposerDraftStore
       .getState()
       .replaceDraft(ADDRESS, textDoc("first message"), null);
@@ -1272,9 +1286,14 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
       handle.store.setState({ failedSendRestoration: REFUSED });
     });
 
-    await waitFor(() =>
-      expect(draftText()).toBe("first message\nfirst queued\nsecond queued"),
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content
+        .content,
+    ).toEqual([
+      ...(textDoc("first message").content ?? []),
+      ...(textDoc("first queued").content ?? []),
+      ...(MENTION_FOLLOW_UP.content ?? []),
+    ]);
     expect(handle.store.getState().failedSendRestoration).toBeNull();
     expect(selectFollowUps()).toEqual([]);
   });
@@ -1570,7 +1589,7 @@ const MENTION_FOLLOW_UP: JsonContent = {
 };
 
 /** What the opening chat's composer submits while the first message is on its way. */
-function queueFromComposer(content: JsonContent): boolean {
+function queueFromComposer(content: JsonContent): boolean | Promise<boolean> {
   return queueOpeningFollowUp(OPENING_CHAT, {
     content,
     contentText: extractPlainTextFromComposerJSONContent(content),
@@ -1668,10 +1687,10 @@ describe("an opening whose create answer was lost", () => {
 
     it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async () => {
       registerLostAnswerHandoff(true);
-      expect(queueFromComposer(textDoc("plain queued"))).toBe(true);
+      expect(await queueFromComposer(textDoc("plain queued"))).toBe(true);
       const hash = await putAndEnd(startImageWrite(), pngBytes());
-      expect(queueFromComposer(byHashImageDoc(hash))).toBe(true);
-      expect(queueFromComposer(MENTION_FOLLOW_UP)).toBe(true);
+      expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
+      expect(await queueFromComposer(MENTION_FOLLOW_UP)).toBe(true);
       const queued = selectFollowUps();
       const handle = buildHandle(false, CHAT_ID);
       handles.push(handle);
@@ -1718,37 +1737,122 @@ describe("an opening whose create answer was lost", () => {
       expect(handle.store.getState().pendingUserMessages).toHaveLength(3);
     });
 
-    it("restores only the opening on withdrawal and leaves the follow-ups paused on the handoff", async () => {
+    it("restores the opening, the ordered rich queue and newer typing to the draft in one write, sends nothing, and a restart writes nothing again", async () => {
       registerLostAnswerHandoff(true);
-      attachTwoFollowUps();
-      const handle = buildHandle(false, CHAT_ID);
-      handles.push(handle);
-      markSnapshotLoadedAndActable(handle, false);
-      handle.store.setState({
+      const emptyTab = useInitialChatHandoffStore.getState().handoffs;
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        Object.keys(emptyTab)[0],
+      );
+      expect(await queueFromComposer(textDoc("plain queued"))).toBe(true);
+      expect(await queueFromComposer(MENTION_FOLLOW_UP)).toBe(true);
+      const hash = await putAndEnd(startImageWrite(), pngBytes());
+      expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(ADDRESS, textDoc("newer typing"), null);
+      const withdrawn = openingDelivery(2, {
+        phase: "withdrawn",
+        code: "MESSAGE_START_INTERRUPTED",
+        reason: "Not started",
+        missingHashes: [],
+        restore: { content: textDoc("first message") },
+        restoreClaimed: false,
+      });
+      const first = buildHandle(false, CHAT_ID);
+      handles.push(first);
+      markSnapshotLoadedAndActable(first, false);
+      first.store.setState({
         messageDelivery: openingDelivery(1, { phase: "preparing" }),
       });
-      const mounted = mountReceiptDrivers(handle, USER_ID);
-      const queued = selectFollowUps();
-
-      act(() => {
-        handle.store.setState({
-          messageDelivery: openingDelivery(2, {
-            phase: "withdrawn",
-            code: "MESSAGE_START_INTERRUPTED",
-            reason: "Not started",
-            missingHashes: [],
-            restore: { content: textDoc("first message") },
-            restoreClaimed: false,
-          }),
+      await locks.idle();
+      // A sibling queued all three messages after this tab opened.
+      const saved = localStorage.getItem(key);
+      if (saved === null) throw new Error("expected the saved handoff");
+      useInitialChatHandoffStore.setState({ handoffs: emptyTab });
+      localStorage.setItem(key, saved);
+      const mounted = mountReceiptDrivers(first, USER_ID);
+      const write = localStorage.setItem.bind(localStorage);
+      const refusal = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === "traycer-composer:v1")
+            throw new DOMException("quota", "QuotaExceededError");
+          write(name, value);
         });
-      });
+      try {
+        act(() => {
+          first.store.setState({ messageDelivery: withdrawn });
+        });
+        await act(() => locks.idle());
+        expect(draftText()).toBe("newer typing");
+        expect(
+          first.store.getState().peekMessageDeliveryRestoration(),
+        ).not.toBeNull();
+        expect(selectFollowUps()).toHaveLength(3);
+      } finally {
+        refusal.mockRestore();
+      }
+      const restored = [
+        ...(textDoc("first message").content ?? []),
+        ...(textDoc("plain queued").content ?? []),
+        ...(MENTION_FOLLOW_UP.content ?? []),
+        ...(byHashImageDoc(hash).content ?? []),
+        ...(textDoc("newer typing").content ?? []),
+      ];
+      const draftBlocks = () =>
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content
+          .content;
+      mounted.unmount();
+      expect(await queueFromComposer(textDoc("later"))).toBe(false);
+      const tombstone = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === key && value === "null")
+            throw new DOMException("quota", "QuotaExceededError");
+          write(name, value);
+        });
+      try {
+        const remounted = mountReceiptDrivers(first, USER_ID);
+        await act(() => locks.idle());
+        expect(draftBlocks()).toEqual(restored);
+        expect(
+          first.store.getState().peekMessageDeliveryRestoration(),
+        ).not.toBeNull();
+        expect(selectFollowUps()).toHaveLength(3);
+        remounted.unmount();
+      } finally {
+        tombstone.mockRestore();
+      }
 
-      await waitFor(() => expect(draftText()).toBe("first message"));
-      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
-      expect(selectFollowUps()).toEqual(queued);
+      // The person clears the saved draft before the host hears about it.
+      useComposerDraftStore.getState().clearDraft(ADDRESS);
+      await locks.idle();
+      mountReceiptDrivers(first, USER_ID);
+      await act(() => locks.idle());
+      expect(draftText()).toBe("");
+      expect(
+        first.store.getState().peekMessageDeliveryRestoration(),
+      ).toBeNull();
+      expect(first.store.getState().pendingUserMessages).toHaveLength(0);
+      expect(localStorage.getItem(key)).toBe("null");
 
-      mounted.rerender({ profileUserId: USER_ID });
-      expect(draftText()).toBe("first message");
+      // A reload re-states the same unclaimed withdrawal to a fresh store.
+      cleanup();
+      first.dispose();
+      handles = [];
+      writePersistedDeliveryRestoreAck(ADDRESS, null);
+      await useComposerDraftStore.persist.rehydrate();
+      await useInitialChatHandoffStore.persist.rehydrate();
+      const second = buildHandle(false, CHAT_ID);
+      handles.push(second);
+      markSnapshotLoadedAndActable(second, false);
+      second.store.setState({ messageDelivery: withdrawn });
+      mountReceiptDrivers(second, USER_ID);
+      await act(() => locks.idle());
+
+      expect(draftText()).toBe("");
+      expect(second.store.getState().pendingUserMessages).toHaveLength(0);
     });
   });
 });

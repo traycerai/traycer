@@ -9,7 +9,11 @@ import {
   chatDraftRestoreClaimSchema,
   type ChatDraftRestoreClaim,
 } from "@traycer-clients/shared/landing-send-operations";
-import { preferenceBaseline } from "@/lib/persist/preference-storage";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  preferenceBaseline,
+  rehydrateRoutedStore,
+} from "@/lib/persist/preference-storage";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { initialBrowserComposer } from "./composer-draft-legacy-migration";
 
@@ -54,6 +58,8 @@ export async function clearBrowserComposer(): Promise<void> {
       claims: [],
       generation: crypto.randomUUID(),
     });
+    // Later Clear steps can fail before the reload. Only this tab advances.
+    rehydrateRoutedStore(persistKey(STORE_KEYS.composerDraftByTask));
   });
 }
 
@@ -61,8 +67,11 @@ export async function clearBrowserComposer(): Promise<void> {
 // and resets local counters, so the in-memory projection isn't a CAS token.
 let observed: BrowserComposer | null = null;
 // Only the latest save for each row can make that editor current again.
-const unsaved = new Map<string, symbol>();
-const unsavedDeletes = new Map<string, symbol>();
+interface ComposerSave {
+  readonly slot: string | undefined;
+}
+const unsaved = new Map<string, ComposerSave>();
+const unsavedDeletes = new Map<string, ComposerSave>();
 
 export function browserDeletePending(id: string): boolean {
   return unsavedDeletes.has(id);
@@ -118,17 +127,21 @@ export const browserComposerStorage = {
       }
       // An import can finish while an editor is already typing. A re-read
       // likewise cannot authorize a stale editor to replace a sibling edit.
-      if (unsaved.size) {
-        const previous = observed?.state.drafts;
-        const drafts = isFieldRecord(next.state.drafts)
-          ? { ...next.state.drafts }
-          : {};
-        for (const key of unsaved.keys()) {
+      for (const [field, pending] of [
+        ["drafts", unsaved],
+        ["pendingSubmittedDraftDeletes", unsavedDeletes],
+      ] as const) {
+        if (!pending.size) continue;
+        const previous = observed?.state[field];
+        const stored = next.state[field];
+        if (!isFieldRecord(stored)) continue;
+        const rows = { ...stored };
+        for (const key of pending.keys()) {
           if (isFieldRecord(previous) && Object.hasOwn(previous, key))
-            drafts[key] = previous[key];
-          else delete drafts[key];
+            rows[key] = previous[key];
+          else delete rows[key];
         }
-        next.state = { ...next.state, drafts };
+        next.state = { ...next.state, [field]: rows };
       }
       if (observed && observed.generation === next.generation)
         observed.state = next.state;
@@ -153,17 +166,28 @@ export const browserComposerStorage = {
   setItem(name: string, raw: string): void {
     const before = preferenceBaseline(name);
     if (before === null) return;
-    const edits = preferenceFieldEdits(
-      before,
-      decode(raw).state,
-      (path) => path.length < 2,
-    );
+    const state = decode(raw).state;
+    const edits = [
+      ...preferenceFieldEdits(before, state, (path) => path.length < 2),
+    ];
     if (edits.length === 0) return;
+    // A refused detach cannot become durable without its receipts on the
+    // next keystroke. Compare their original slots and fences together.
+    const slots = new Set(
+      edits
+        .filter((edit) => edit.path[0] === "drafts")
+        .map((edit) => edit.path[1]),
+    );
+    const retry = [...unsavedDeletes].filter(
+      ([, write]) => write.slot !== undefined && slots.has(write.slot),
+    );
     const changed = edits.map(({ path: [field, key] }) => ({
       pending: field === "drafts" ? unsaved : unsavedDeletes,
       key,
     }));
-    const token = Symbol();
+    const token = {
+      slot: slots.size === 1 ? slots.values().next().value : undefined,
+    };
     for (const { pending, key } of changed) pending.set(key, token);
     const browser: { readonly locks?: LockManager } = navigator;
     if (!browser.locks) {
@@ -172,6 +196,17 @@ export const browserComposerStorage = {
     }
     let saved = false;
     browserComposerSave = browserComposerLocked((live, seen) => {
+      const fences = state.pendingSubmittedDraftDeletes;
+      for (const [id, write] of retry) {
+        // The earlier write may have landed while this one waited.
+        if (unsavedDeletes.get(id) !== write) continue;
+        if (!isFieldRecord(fences) || !Object.hasOwn(fences, id)) return;
+        edits.push({
+          kind: "set",
+          path: ["pendingSubmittedDraftDeletes", id],
+          value: fences[id],
+        });
+      }
       if (
         edits.some(
           (edit) =>
@@ -182,6 +217,8 @@ export const browserComposerStorage = {
         return;
       commitBrowserComposer(live, seen, edits);
       saved = true;
+      for (const [id, write] of retry)
+        if (unsavedDeletes.get(id) === write) unsavedDeletes.delete(id);
       for (const { pending, key } of changed)
         if (pending.get(key) === token) pending.delete(key);
     }).then(

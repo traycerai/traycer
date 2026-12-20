@@ -297,8 +297,14 @@ function liveSubmitToolbar(store: ComposerToolbarStore): LandingSubmitToolbar {
 function useSendFailureNotice(
   actions: LandingComposerActions,
   runtime: DraftRuntime | null,
-  hostNotice: ComposerHostNoticeState | null,
-  dismissHostNotice: () => void,
+  isSubmitting: boolean,
+  {
+    notice: hostNotice,
+    dismiss: dismissHostNotice,
+  }: {
+    readonly notice: ComposerHostNoticeState | null;
+    readonly dismiss: () => void;
+  },
 ): {
   readonly shown: ComposerHostNoticeState | null;
   readonly dismiss: () => void;
@@ -311,12 +317,17 @@ function useSendFailureNotice(
       : selectDraftOpening(state, runtime.draftId, userId),
   );
   return useMemo(() => {
-    if (opening && actions.isPending)
+    if (
+      opening &&
+      isSubmitting &&
+      actions.retryingActionId !== opening.clientActionId
+    )
       return { shown: hostNotice, dismiss: dismissHostNotice };
     if (opening) {
       return {
         shown: {
           kind: "refused",
+          pending: actions.isPending,
           message:
             failure?.message ??
             "Couldn’t confirm task creation. Retry to check.",
@@ -348,7 +359,15 @@ function useSendFailureNotice(
         task.dismiss();
       },
     };
-  }, [dismissHostNotice, failure, hostNotice, runtime, opening, actions]);
+  }, [
+    dismissHostNotice,
+    failure,
+    hostNotice,
+    runtime,
+    opening,
+    actions,
+    isSubmitting,
+  ]);
 }
 
 /** Both preparation and the create itself hold this window's Send. */
@@ -1620,17 +1639,17 @@ function ComputerLandingComposer(
   // Submit-time refusal copy. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent — see the effect below.
+  const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
   const {
-    notice: hostNotice,
     raise: raiseHostNotice,
     raiseSendRefusal,
     dismiss: dismissHostNotice,
-  } = useComposerHostNotice(resolvedHostId, sendRefusal);
+  } = hostNotice;
   const notice = useSendFailureNotice(
     actions,
     runtime,
+    isSubmitting,
     hostNotice,
-    dismissHostNotice,
   );
   // G4: this composer FOLLOWS the effective host only when nothing else
   // answered its placement - no override, no pin IN FORCE - and only then

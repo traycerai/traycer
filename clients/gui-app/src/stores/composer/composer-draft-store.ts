@@ -263,16 +263,13 @@ interface ComposerDraftStore {
    * one and a fresh host row. The row is left CLEAN because it is empty and
    * its old id is on its way out; nothing is owed to the host.
    *
-   * `hostId` names the host the pending delete is routed to; `null` records
-   * no pending delete (a row the tab host does not own is retracted through
-   * the cloud by the caller instead of deleted on a host). `supersedes` is
-   * cleared with the id: an unacknowledged fork's ancestor is the caller's
-   * to retract, never the next identity's.
+   * The browser must save any retracts in the same write as detachment.
+   * Desktop keeps its existing separate retract operation.
    */
   readonly fenceAndDetachSubmittedDraft: (
     address: ChatDraftAddress,
     draftId: string,
-    hostId: string | null,
+    target: string | null | PendingSubmittedDraftDelete,
   ) => void;
   /**
    * Record a pending `drafts.retract` of `draftId` through `hostId`, retried
@@ -714,20 +711,28 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      fenceAndDetachSubmittedDraft: (address, draftId, hostId) => {
+      fenceAndDetachSubmittedDraft: (address, draftId, target) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           if (current.draftId !== draftId) return state;
+          const pendingSubmittedDraftDeletes = {
+            ...state.pendingSubmittedDraftDeletes,
+          };
+          const receipt =
+            typeof target === "string"
+              ? { hostId: target, retract: false }
+              : target;
+          if (receipt && (!receipt.retract || draftHome.kind === "local"))
+            pendingSubmittedDraftDeletes[draftId] ??= receipt;
+          if (receipt && draftHome.kind === "local" && current.supersedes)
+            pendingSubmittedDraftDeletes[current.supersedes] ??= {
+              hostId: receipt.hostId,
+              retract: true,
+            };
           return {
-            pendingSubmittedDraftDeletes:
-              hostId === null
-                ? state.pendingSubmittedDraftDeletes
-                : {
-                    ...state.pendingSubmittedDraftDeletes,
-                    [draftId]: { hostId, retract: false },
-                  },
+            pendingSubmittedDraftDeletes,
             drafts: {
               ...state.drafts,
               [key]: {
@@ -903,8 +908,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
-        const { pendingSubmittedDraftDeletes, movedFences } =
-          savedFences(persistedState);
+        const { pendingSubmittedDraftDeletes, movedFences } = savedFences(
+          persistedState,
+          currentState.pendingSubmittedDraftDeletes,
+        );
         sendFenceMoves(movedFences);
         if (
           readHoldsOnlyHeld(
@@ -1046,7 +1053,7 @@ export type ComposerDraftRestore =
  * send can consume the entire row while the acknowledgement is still owed. */
 export async function restoreBrowserComposerDraft(
   address: ChatDraftAddress,
-  merge: (content: JsonContent) => JsonContent,
+  merge: (content: JsonContent) => JsonContent | null,
   claim: ChatDraftRestoreClaim | null,
   current: () => boolean,
 ): Promise<ComposerDraftRestore> {
@@ -1099,7 +1106,7 @@ export async function restoreBrowserComposerDraft(
         )
           return;
         const content = merge(prior.content);
-        if (containsPendingInlineImageNode(content)) return;
+        if (content === null || containsPendingInlineImageNode(content)) return;
         const draftId = prior.draftId ?? mintSendableComposerDraftId();
         const row = {
           ...prior,
@@ -1405,7 +1412,10 @@ function rowsPreservedOverStaleOwnProjection(
  * key would otherwise outlive the fence's completion and come back on the
  * next read.
  */
-function savedFences(persistedState: unknown): {
+function savedFences(
+  persistedState: unknown,
+  held: ComposerDraftStore["pendingSubmittedDraftDeletes"],
+): {
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   >;
@@ -1414,6 +1424,8 @@ function savedFences(persistedState: unknown): {
   const pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   > = {};
+  for (const [id, receipt] of Object.entries(held))
+    if (browserDeletePending(id)) pendingSubmittedDraftDeletes[id] = receipt;
   const movedFences: FenceMove[] = [];
   if (
     !isRecord(persistedState) ||
@@ -1434,7 +1446,11 @@ function savedFences(persistedState: unknown): {
     if (fencedId !== draftId) {
       movedFences.push({ from: draftId, to: fencedId, fence });
     }
-    if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
+    if (
+      browserDeletePending(fencedId) ||
+      pendingSubmittedDraftDeletes[fencedId] !== undefined
+    )
+      continue;
     pendingSubmittedDraftDeletes[fencedId] = fence;
   }
   return { pendingSubmittedDraftDeletes, movedFences };

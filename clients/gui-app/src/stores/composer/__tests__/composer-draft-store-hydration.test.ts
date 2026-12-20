@@ -266,6 +266,7 @@ describe("composer draft store hydration", () => {
       drafts: {},
       pendingSubmittedDraftDeletes: {},
     });
+    await locks.idle();
     if (persisted !== null) window.localStorage.setItem(STORAGE_KEY, persisted);
     await useComposerDraftStore.persist.rehydrate();
 

@@ -2,6 +2,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   retireNewTaskOpening,
   selectInitialChatHandoff,
+  taskFollowUpBlocks,
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -18,7 +19,6 @@ import {
 import { browserComposerSave } from "@/stores/composer/browser-composer-storage";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
-import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
@@ -100,9 +100,7 @@ export const pendingTaskStores: TaskReservationStores = {
       }
     }
     const queued = queuedFollowUps(task);
-    const paragraphs = queued.flatMap(
-      (item) => item.content?.content ?? plainTextParagraphs(item.text),
-    );
+    const paragraphs = taskFollowUpBlocks(queued);
     try {
       // A task that may exist keeps its record, minus the queue.
       if (taskMayExist && queued.length > 0)

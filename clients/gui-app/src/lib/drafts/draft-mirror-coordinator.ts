@@ -2434,7 +2434,7 @@ export async function submitComposerDraft(
   store.fenceAndDetachSubmittedDraft(
     address,
     before.draftId,
-    foreign ? null : hostId,
+    foreign ? { hostId, retract: true } : hostId,
   );
   const current = captureDraftMirrorApplyLifetime();
   if (browserComposerSave && (!(await browserComposerSave) || !current()))
@@ -2447,15 +2447,13 @@ export async function submitComposerDraft(
   // row's ownership reads; a host that already retracted it (the ack raced
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
-    store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
-    if (browserComposerSave && (!(await browserComposerSave) || !current()))
-      return;
+    if (!browserComposerSave)
+      store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
     await retractDraftThroughHost(hostId, before.supersedes);
   }
   if (foreign) {
-    store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
-    if (browserComposerSave && (!(await browserComposerSave) || !current()))
-      return;
+    if (!browserComposerSave)
+      store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
     await retractDraftThroughHost(hostId, before.draftId);
     return;
   }

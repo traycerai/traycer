@@ -549,6 +549,7 @@ export function deleteComposerDraftRow(
 ): DraftRowDeleteOutcome {
   const address = { epicId: row.epicId, chatId: row.chatId };
   const before = readComposerDraftSnapshot(address);
+  if (before.draftId !== row.draftId) return { deleted: false };
   const store = useComposerDraftStore.getState();
   store.clearDraft(address);
   // Retire the id before any host round trip: `clearDraft` keeps it, so an
@@ -558,7 +559,9 @@ export function deleteComposerDraftRow(
   store.fenceAndDetachSubmittedDraft(
     address,
     row.draftId,
-    row.foreign ? null : row.ownerHostId,
+    row.foreign && row.ownerHostId
+      ? { hostId: row.ownerHostId, retract: true }
+      : row.ownerHostId,
   );
   // Undo may restore only this cleared buffer, never a later edit.
   const cleared = readComposerDraftSnapshot(address);
@@ -590,14 +593,10 @@ async function removeSavedComposer(
   )
     return;
   if (row.foreign) {
-    useComposerDraftStore
-      .getState()
-      .recordPendingSubmittedDraftRetract(row.draftId, hostId);
-    if (
-      browserComposerSave &&
-      (!(await browserComposerSave) || !draftMirrorWriteIsCurrent(signal))
-    )
-      return;
+    if (!browserComposerSave)
+      useComposerDraftStore
+        .getState()
+        .recordPendingSubmittedDraftRetract(row.draftId, hostId);
     if (client !== null) {
       settleComposerDelete(
         client.requestAsVersion(

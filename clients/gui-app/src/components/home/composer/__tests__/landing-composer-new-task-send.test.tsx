@@ -10,6 +10,7 @@ import {
   act,
   fireEvent,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import {
@@ -424,15 +425,8 @@ describe("an unanswered create", () => {
       await prepareComposerContent();
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-      createEpic.mockRejectedValueOnce(
-        new HostTransportFailureError({
-          code: "RPC_ERROR",
-          message: "connection closed before reply",
-          requestId: "lost-create",
-          method: "epic.create",
-          fatalDetails: null,
-        }),
-      );
+      const firstAnswer = Promise.withResolvers<unknown>();
+      createEpic.mockImplementationOnce(() => firstAnswer.promise);
       createEpic.mockImplementation(() => new Promise(() => undefined));
 
       press();
@@ -442,6 +436,17 @@ describe("an unanswered create", () => {
       expect(
         payloadAt(first, ["chat", "initialMessage", "accountContext"]),
       ).toEqual({ type: "PERSONAL" });
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      firstAnswer.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "connection closed before reply",
+          requestId: "lost-create",
+          method: "epic.create",
+          fatalDetails: null,
+        }),
+      );
+      await advance(0);
       await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
       act(() => {
@@ -457,7 +462,14 @@ describe("an unanswered create", () => {
       }
       await advance(0);
       expect(createEpic).toHaveBeenCalledTimes(2);
-      if (recovery === "intent retry") expect(lostAnswer.probes).toBe(0);
+      if (recovery === "intent retry") {
+        const pending = screen.getByRole("button", { name: "Retry" });
+        expect(pending.hasAttribute("disabled")).toBe(true);
+        expect(
+          within(pending).getByTestId("composer-host-notice-action-pending"),
+        ).toBeTruthy();
+        expect(lostAnswer.probes).toBe(0);
+      }
       const second = createEpic.mock.calls[1]?.[0];
       expect(payloadAt(second, ["epic"])).toEqual(payloadAt(first, ["epic"]));
       expect(payloadAt(second, ["chat"])).toEqual(payloadAt(first, ["chat"]));

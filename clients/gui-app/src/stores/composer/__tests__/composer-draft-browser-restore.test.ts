@@ -69,6 +69,22 @@ async function openTab() {
         .collectComposerDirtyWrites()
         .map(({ draft }) => textOf(draft.content)),
     clear: () => store.persist.clearStorage(),
+    // Clear's own browser step; a later step of Clear may still fail.
+    clearBrowser: () =>
+      import("../browser-composer-storage").then((m) =>
+        m.clearBrowserComposer(),
+      ),
+    reread: () => store.persist.rehydrate(),
+    seedFence: (draftId: string) =>
+      store.setState({
+        pendingSubmittedDraftDeletes: {
+          [draftId]: { hostId: "host-1", retract: true },
+        },
+      }),
+    record: (draftId: string) =>
+      store.getState().recordPendingSubmittedDraftRetract(draftId, "host-1"),
+    fenceIds: () =>
+      Object.keys(store.getState().pendingSubmittedDraftDeletes).sort(),
     seedPrevious: (text: string) =>
       window.localStorage.setItem(
         PREVIOUS_KEY,
@@ -273,5 +289,43 @@ describe("browser composer record cutover", () => {
     await expect(stale.restore(CLAIM, always)).resolves.toBe("refused");
     await locks.idle();
     expect((await openTab()).text(CHAT)).toBe("");
+  });
+
+  it("persists fresh typing without a reload after Clear's browser step succeeded and a later step failed, and resurrects no stale row", async () => {
+    const tab = await openTab();
+    tab.typeIn(OTHER, "stale other");
+    tab.type("stale");
+    await locks.idle();
+
+    await tab.clearBrowser();
+    tab.type("fresh");
+    await locks.idle();
+
+    const reloaded = await openTab();
+    expect([reloaded.text(CHAT), reloaded.text(OTHER)]).toEqual(["fresh", ""]);
+  });
+
+  it("keeps a retract recorded under a held lock through a rehydrate, offers it only after the locked commit, and keeps stored fences", async () => {
+    const tab = await openTab();
+    tab.seedFence("stored");
+    await locks.idle();
+
+    const storage = await import("../browser-composer-storage");
+    const sibling = locks.hold();
+    tab.record("recorded");
+    const committed = storage.browserComposerSave;
+    await tab.reread();
+    expect(tab.fenceIds()).toEqual(["recorded", "stored"]);
+    expect(tab.fences().map(({ draftId }) => draftId)).toEqual(["stored"]);
+
+    sibling.release();
+    await expect(committed).resolves.toBe(true);
+    expect(
+      tab
+        .fences()
+        .map(({ draftId }) => draftId)
+        .sort(),
+    ).toEqual(["recorded", "stored"]);
+    expect((await openTab()).fenceIds()).toEqual(["recorded", "stored"]);
   });
 });

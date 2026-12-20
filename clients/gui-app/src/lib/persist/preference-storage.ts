@@ -125,6 +125,10 @@ export function registerRoutedBaseline(
   routedBaselines.set(name, baseline);
 }
 
+export function rehydrateRoutedStore(key: string): void {
+  routedBaselines.get(key)?.rehydrate();
+}
+
 function rehydrateRoutedStores(): void {
   for (const baseline of [...routedBaselines.values()]) baseline.rehydrate();
 }
@@ -3042,7 +3046,7 @@ class DesktopPreferences implements PreferenceBackend {
     const previous = projectingDraftRecord;
     projectingDraftRecord = key;
     try {
-      routedBaselines.get(key)?.rehydrate();
+      rehydrateRoutedStore(key);
     } finally {
       projectingDraftRecord = previous;
     }

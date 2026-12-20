@@ -13,6 +13,9 @@ import type {
   WorktreeIntent,
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
@@ -38,8 +41,10 @@ import type {
 } from "@/stores/chats/rendered-messages";
 import {
   selectOpeningHandoff,
+  refreshInitialHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
+  type TaskFollowUp,
 } from "@/stores/epics/initial-chat-handoff-store";
 
 /** The chat a new task's first message was sent to, as its tile names it. */
@@ -263,7 +268,7 @@ export function useKeptOpeningFollowUps(
 export function queueOpeningFollowUp(
   chat: OpeningChat,
   input: ChatComposerSubmitInput,
-): boolean {
+): boolean | Promise<boolean> {
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
   if (handoff === null || handoff.messageId === null) return false;
@@ -292,6 +297,7 @@ export function queueOpeningFollowUp(
     clientActionId: uuidv4(),
     ...(hasDraft ? { desktopDraft: true as const } : {}),
   };
+  if (isBrowserOpening(handoff)) return appendBrowserFollowUp(handoff, item);
   if (
     !store.attachFollowUps(chat, chat.chatId, handoff.messageId, [
       ...previous,
@@ -326,6 +332,46 @@ export function queueOpeningFollowUp(
     return true;
   store.attachFollowUps(chat, chat.chatId, handoff.messageId, previous);
   return false;
+}
+
+function isBrowserOpening(handoff: InitialChatHandoff): boolean {
+  return handoff.opening !== undefined && !desktopUndeliveredSends();
+}
+
+async function appendBrowserFollowUp(
+  handoff: InitialChatHandoff,
+  item: TaskFollowUp,
+): Promise<boolean> {
+  let saved = false;
+  try {
+    await browserComposerLocked(() => {
+      if (
+        !handoff.userId ||
+        signedInUserId(useAuthStore.getState()) !== handoff.userId
+      )
+        return;
+      const row = refreshInitialHandoff(handoff, false);
+      if (
+        !row?.opening ||
+        !row.chatId ||
+        !row.messageId ||
+        row.clientActionId !== handoff.clientActionId ||
+        row.messageId !== handoff.messageId ||
+        row.chatId !== handoff.chatId ||
+        row.hostId !== handoff.hostId
+      )
+        return;
+      saved = useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(row, row.chatId, row.messageId, [
+          ...(row.followUps ?? []),
+          item,
+        ]);
+    });
+  } catch {
+    return false;
+  }
+  return saved;
 }
 
 function queuedContent(

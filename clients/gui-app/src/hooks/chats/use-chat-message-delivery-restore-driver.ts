@@ -6,6 +6,15 @@ import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
+import { queueEditOpenForChat } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  consumeWithdrawnOpening,
+  taskFollowUpBlocks,
+  freezeWithdrawnOpening,
+  refreshInitialHandoff,
+  sameWithdrawnOpening,
+  type InitialChatHandoff,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
@@ -13,6 +22,7 @@ import {
   restoreBrowserComposerDraft,
   restoreComposerDraft,
   useComposerDraftStore,
+  type ComposerDraftRestore,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
@@ -98,74 +108,92 @@ export function useChatMessageDeliveryRestoreDriver(
       "message-delivery",
       restoration.messageId,
     );
-    if (!desktopLandingSends()) {
-      if (claim === null || claim.accountId !== profileUserId) return;
-      let active = true;
-      const current = (): boolean => {
-        const live = handle.store.getState();
-        const target = draftTarget.resolve();
-        const delivery = live.messageDelivery;
-        return (
-          active &&
-          target?.epicId === address.epicId &&
-          target.chatId === address.chatId &&
-          live.connectionStatus === "open" &&
-          live.accessVerdictEpoch === live.connectionEpoch &&
-          live.access?.canAct === true &&
-          live.access.ownerUserId === profileUserId &&
-          delivery?.messageId === restoration.messageId &&
-          delivery.revision === restoration.revision &&
-          delivery.state.phase === "withdrawn"
-        );
-      };
-      void restoreBrowserComposerDraft(
-        address,
-        (draft) => mergedIntoDraft(restoration.content, draft),
-        claim,
-        current,
-      ).then((result) => {
+    if (claim === null || claim.accountId !== profileUserId) return;
+    const { hostId, epicId, chatId } = claim;
+    const scope = { hostId, epicId, userId: profileUserId };
+    const { messageId, revision } = restoration;
+    let active = true;
+    const current = (): boolean => {
+      const live = handle.store.getState();
+      const target = draftTarget.resolve();
+      const delivery = live.messageDelivery;
+      return (
+        active &&
+        target?.epicId === epicId &&
+        target.chatId === chatId &&
+        !queueEditOpenForChat(hostId, epicId, chatId) &&
+        live.connectionStatus === "open" &&
+        live.accessVerdictEpoch === live.connectionEpoch &&
+        live.access?.role === "owner" &&
+        live.access.canAct &&
+        live.access.ownerUserId === profileUserId &&
+        delivery?.messageId === messageId &&
+        delivery.revision === revision &&
+        delivery.state.phase === "withdrawn"
+      );
+    };
+    let frozen: InitialChatHandoff | null | undefined;
+    const merge = (draft: JsonContent): JsonContent | null => {
+      frozen = freezeWithdrawnOpening(scope, chatId, messageId);
+      if (frozen === undefined) return null;
+      const queued = frozen?.followUps;
+      const prompt = queued?.length
+        ? appendBlocks(restoration.content, taskFollowUpBlocks(queued))
+        : restoration.content;
+      return mergedIntoDraft(prompt, draft);
+    };
+    const settle = (result: ComposerDraftRestore): void => {
+      if (result === "refused" || !current()) return;
+      const row = refreshInitialHandoff(scope, true);
+      if (row === undefined) return;
+      if (
+        row?.opening &&
+        row.chatId === chatId &&
+        row.messageId === messageId
+      ) {
+        // A repeated claim skips merge. Only a queue frozen before the
+        // original claim belongs to it.
         if (
-          (result !== "restored" && result !== "unacknowledged") ||
-          !current()
+          row.hostId !== hostId ||
+          !row.opening.withdrawn ||
+          frozen === null ||
+          (frozen && !sameWithdrawnOpening(row, frozen))
         )
           return;
-        store.settleMessageDeliveryRestoration(
-          restoration,
-          result === "restored",
-        );
+        if (!consumeWithdrawnOpening(row)) return;
+      }
+      store.settleMessageDeliveryRestoration(
+        restoration,
+        result === "restored",
+      );
+      if (result !== "claimed")
         store.messageDeliveryRestored({
-          messageId: restoration.messageId,
-          expectedRevision: restoration.revision,
+          messageId,
+          expectedRevision: revision,
         });
-      });
+    };
+    if (!desktopLandingSends()) {
+      void restoreBrowserComposerDraft(address, merge, claim, current).then(
+        settle,
+      );
       return () => {
         active = false;
       };
     }
-    const restored = restoreComposerDraft(
-      address,
-      () => {
-        // Read live, never through a subscription: the draft that counts is
-        // the one in the composer at the moment the prompt lands in it.
-        const draft = readComposerDraftSnapshot(address).content;
-        replaceDraft(
-          address,
-          mergedIntoDraft(restoration.content, draft),
-          null,
-        );
-      },
-      claim,
+    if (!current()) return;
+    settle(
+      restoreComposerDraft(
+        address,
+        () => {
+          const draft = readComposerDraftSnapshot(address).content;
+          const content = merge(draft);
+          if (content === null) return false;
+          replaceDraft(address, content, null);
+          return true;
+        },
+        claim,
+      ),
     );
-    if (restored === "refused") return;
-    store.settleMessageDeliveryRestoration(
-      restoration,
-      restored === "restored",
-    );
-    if (restored !== "claimed")
-      store.messageDeliveryRestored({
-        messageId: restoration.messageId,
-        expectedRevision: restoration.revision,
-      });
   }, [
     canAct,
     connectionStatus,

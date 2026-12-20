@@ -29,7 +29,10 @@ import {
   pendingLandingDraftDeleteHostId,
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  pendingSubmittedDraftDeletesForHost,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 import {
   adoptLandingDraft,
@@ -118,6 +121,7 @@ function mountSession(log: HostLog) {
 let locks: ComposerWebLocks;
 
 beforeEach(async () => {
+  window.localStorage.removeItem("traycer-composer:v1");
   locks = installComposerWebLocks();
   await useComposerDraftStore.persist.rehydrate();
 });
@@ -607,6 +611,72 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       ],
     ).toBeUndefined();
   });
+
+  it.each([
+    { name: "a foreign row", fork: false },
+    { name: "an unacknowledged fork", fork: true },
+  ])(
+    "$name: a refused save keeps its retracts off the host until a later edit persists them",
+    async ({ fork }) => {
+      const log: ForeignSubmitLog = {
+        retracts: [],
+        deletes: [],
+        retractFailures: 0,
+      };
+      mountTabHostSession(TAB_HOST, log);
+      bindComposerDraftHost(ADDRESS, TAB_HOST);
+      await applyForeignComposerDocument({
+        draftId: "ancestor-row",
+        ownerHostId: "host-owner",
+        origin: "replica",
+      });
+      if (fork) useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
+      await locks.idle();
+      const write = Storage.prototype.setItem.bind(window.localStorage);
+      const quota = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key: string, value: string) => {
+          if (key === "traycer-composer:v1")
+            throw new DOMException("full", "QuotaExceededError");
+          write(key, value);
+        });
+
+      try {
+        await submitComposerDraft(ADDRESS);
+        await locks.idle();
+      } finally {
+        quota.mockRestore();
+      }
+      expect(
+        Object.keys(
+          useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
+        ),
+      ).toContain("ancestor-row");
+      // Nothing is durable, so nothing is offered to the host, even to a
+      // session that reconnects.
+      releaseDraftMirrorSession(TAB_HOST);
+      mountTabHostSession(TAB_HOST, log);
+      await locks.idle();
+      expect(pendingSubmittedDraftDeletesForHost(TAB_HOST)).toEqual([]);
+      expect([log.retracts, log.deletes]).toEqual([[], []]);
+
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, typed("typed after"), null);
+      await locks.idle();
+      expect(
+        pendingSubmittedDraftDeletesForHost(TAB_HOST).map(
+          ({ draftId }) => draftId,
+        ),
+      ).toContain("ancestor-row");
+
+      releaseDraftMirrorSession(TAB_HOST);
+      mountTabHostSession(TAB_HOST, log);
+      await vi.waitFor(() => {
+        expect(log.retracts).toContain("ancestor-row");
+      });
+    },
+  );
 
   it("a failed ancestor retract stays pending under the ancestor id", async () => {
     const log: ForeignSubmitLog = {
