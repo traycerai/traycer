@@ -31,6 +31,7 @@ import {
   captureConnectorServicesContinuation,
   captureRenderedConnectorServices,
   connectorServicesScopeKey,
+  connectorServicesViewerFilter,
   retireUnreplacedConnectorRead,
   useRenderedConnectorServicesRead,
   type ConnectorServicesRenderedContinuation,
@@ -107,14 +108,14 @@ interface Attempt {
 
 async function refresh(
   read: ConnectorServicesRenderedContinuation,
-  changed: boolean,
+  change: "unchanged" | "environment" | "viewer",
 ) {
   const { client, environmentId, viewerId } = read;
   invalidateConfigurationReads(client, environmentId, [
     "environment.configuration.mcpServers.list",
     "environment.configuration.items",
   ]);
-  if (changed) {
+  if (change !== "unchanged") {
     void invalidateBotConnectorSettings(client);
     // Unlink can change a person's effective reach across environments.
     const grants = { queryKey: ["auth", "sandbox-grants"] };
@@ -122,9 +123,12 @@ async function refresh(
       .cancelQueries(grants)
       .then(() => client.invalidateQueries(grants));
   }
-  const queryKey = connectorServicesScopeKey(environmentId, viewerId);
-  await client.cancelQueries({ queryKey });
-  await client.invalidateQueries({ queryKey });
+  const scope =
+    change === "viewer"
+      ? connectorServicesViewerFilter(viewerId)
+      : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
+  await client.cancelQueries(scope);
+  await client.invalidateQueries(scope);
   await retireUnreplacedConnectorRead(read);
 }
 
@@ -247,13 +251,13 @@ export function useGithubConnect(
           ? githubChoiceMatches(github, result)
           : github.github.personLinked &&
             github.github.selectionVersion !== attempt.selectionVersion);
-      void refresh(read, verified);
+      void refresh(read, verified ? "environment" : "unchanged");
       if (!current()) return;
       finish(attempt, verified ? null : COPY.changed);
       if (verified && result.kind === "connected") attempt.connected(result);
       return;
     }
-    void refresh(read, false);
+    void refresh(read, "unchanged");
     if (result.kind === "cancelled" && attempt.cancelled) finish(attempt, null);
     else
       finish(
@@ -352,11 +356,11 @@ export function useGithubConnect(
           action.account,
         );
       if (!attempt.current()) return;
-      await refresh(read, true);
+      await refresh(read, action.kind === "unlink" ? "viewer" : "environment");
       finish(attempt, null);
     } catch (error) {
       if (!attempt.current()) return;
-      void refresh(read, false);
+      void refresh(read, "unchanged");
       const failure =
         action.kind === "unlink" ? COPY.unlinkFailed : COPY.disconnectFailed;
       finish(
@@ -461,7 +465,7 @@ export function useGithubConnect(
           finish(attempt, message);
         } else if (error instanceof ConnectorRevisionConflictError) {
           attempt.startFailure = COPY.changed;
-          void refresh(read, false);
+          void refresh(read, "unchanged");
           check(attempt, "status");
         } else if (!uncertainStart(error)) {
           finish(attempt, COPY.failed);
