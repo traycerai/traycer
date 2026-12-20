@@ -148,6 +148,7 @@ export interface SandboxGitHubInstallation {
 export interface SandboxGitHubAccess {
   /** Absent on older hosts that report only the viewer’s installations. */
   readonly reach?: "available" | "no_grant" | "unknown" | undefined;
+  /** Whether the user's GitHub identity is linked at all. */
   readonly linked: boolean;
   readonly installations: readonly SandboxGitHubInstallation[];
 }
@@ -156,7 +157,10 @@ export const sandboxGitHubAccessSchema: z.ZodType<SandboxGitHubAccess> =
   lazySchema(() =>
     z.object({
       linked: z.boolean(),
-      reach: z.enum(["available", "no_grant", "unknown"]).optional(),
+      reach: z
+        .enum(["available", "no_grant", "unknown"])
+        .catch("unknown")
+        .optional(),
       installations: z
         .array(
           z.object({

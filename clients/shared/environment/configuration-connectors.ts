@@ -16,6 +16,7 @@ import {
   githubPressCancelBodySchema,
   githubPressIdSchema,
   githubPressResponseReaderSchema,
+  githubPressStatusBodySchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
@@ -37,6 +38,7 @@ import {
   postSettingsWithCapabilities,
   readSettings,
   sendSettings,
+  SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
   type EnvironmentAnswer,
   type EnvironmentCloud,
@@ -47,7 +49,6 @@ const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
 const DIRECT_AUTHORIZATION_ORIGINS = {
-  github: "https://github.com",
   slack: "https://slack.com",
   linear: "https://linear.app",
   gitlab: "https://gitlab.com",
@@ -141,10 +142,6 @@ export async function startConfigurationConnectorInstall(
   provider: DirectStartProvider,
   actionSnapshot: ConnectorServiceActionSnapshot,
 ): Promise<{ readonly url: string }> {
-  // A GitHub press always needs its own id and the rendered selection version.
-  if (provider === "github") {
-    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
-  }
   const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
@@ -230,7 +227,7 @@ export async function startConfigurationGithubConnect(
   const result = parseSettings(answer, githubAppStartResponseReaderSchema);
   if (
     result.pressId !== press.pressId ||
-    new URL(result.url).origin !== DIRECT_AUTHORIZATION_ORIGINS.github
+    new URL(result.url).origin !== "https://github.com"
   ) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   }
@@ -244,17 +241,17 @@ export async function configurationGithubPressResult(
   operation: "status" | "cancel",
 ): Promise<GithubPressResponse["result"]> {
   const id = githubPressIdSchema.safeParse(press.pressId);
-  const cancel =
+  const body =
     operation === "cancel"
       ? githubPressCancelBodySchema.safeParse({ purpose: press.purpose })
-      : null;
-  if (!id.success || cancel?.success === false)
+      : githubPressStatusBodySchema.safeParse({});
+  if (!id.success || !body.success)
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   const answer = await sendSettings(
     cloud,
     "POST",
     `${environmentPath(environmentId)}/connector-installs/github/presses/${id.data}/${operation}`,
-    cancel?.data ?? {},
+    body.data,
   );
   checkStartAnswer(cloud, answer);
   const result = parseSettings(answer, githubPressResponseReaderSchema);
@@ -271,11 +268,12 @@ export async function unlinkConfigurationGithubPerson(
 ): Promise<void> {
   const body = githubPersonUnlinkBodySchema.safeParse({ selectionVersion });
   if (!body.success)
-    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
-  const answer = await sendDisconnect(
+    throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
+  const answer = await sendRemoval(
     cloud,
     `${environmentPath(environmentId)}/connector-installs/github/person-link/unlink`,
     body.data,
+    "unlink",
   );
   parseSettings(answer, githubPersonUnlinkResponseReaderSchema);
 }
@@ -296,10 +294,11 @@ export async function disconnectConfigurationConnectorService(
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
   }
-  const answer = await sendDisconnect(
+  const answer = await sendRemoval(
     cloud,
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
+    "disconnect",
   );
   parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
 }
@@ -322,31 +321,37 @@ export async function disconnectConfigurationGithubAccount(
   if (!link.success || !body.success) {
     throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
   }
-  const answer = await sendDisconnect(
+  const answer = await sendRemoval(
     cloud,
     `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
     body.data,
+    "disconnect",
   );
   parseSettings(answer, githubConnectorDisconnectResponseReaderSchema);
 }
 
-async function sendDisconnect(
+async function sendRemoval(
   cloud: EnvironmentCloud,
   path: string,
   body: object,
+  action: "disconnect" | "unlink",
 ): Promise<EnvironmentAnswer> {
   const answer = await sendSettings(cloud, "POST", path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
-      "Could not disconnect this connector.",
+      action === "unlink"
+        ? SETTINGS_REFUSED_MESSAGE
+        : "Could not disconnect this connector.",
     );
   }
   if (
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
+    throw new ConnectorRevisionConflictError(
+      action === "unlink" ? SETTINGS_REFUSED_MESSAGE : DISCONNECT_FAILED,
+    );
   }
   return answer;
 }

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  deleteConfigurationItem,
   listConfigurationMcpServers,
+  putConfigurationItem,
   setConfigurationMcpServerEnabled,
   type RenderedMcpServerFence,
 } from "../configuration-settings";
+import { listMcpServerNames } from "../host-overrides";
 import type {
   EnvironmentCloud,
   EnvironmentTransport,
@@ -12,6 +15,7 @@ import type {
 } from "../environment-cloud";
 import {
   createEnvironmentCloud,
+  MANAGED_GITHUB_SERVER,
   MCP_SERVER_BODY,
 } from "./environment-cloud-test-support";
 
@@ -54,20 +58,9 @@ function mcpServerRow(revision: number): ItemRow {
   };
 }
 
-const MANAGED_GITHUB = {
-  linkId: "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3",
-  ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
-  revision: 4,
-  nativeKey: "github-account-a",
-  accountLogin: "traycerai",
-} as const;
-
-function serverWithManagedGithub() {
-  return { ...MCP_SERVER_BODY.server, managedGithub: MANAGED_GITHUB };
-}
-
 function serverListTransport(
   requests: EnvironmentTransportRequest[],
+  servers: readonly unknown[],
 ): EnvironmentTransport {
   return async (request) => {
     requests.push(request);
@@ -77,12 +70,7 @@ function serverListTransport(
       text: JSON.stringify(body),
     });
     if (path === SERVERS_PATH) {
-      return answer({
-        servers: [
-          serverWithManagedGithub(),
-          { ...MCP_SERVER_BODY.server, id: "legacy-server", name: "legacy" },
-        ],
-      });
+      return answer({ servers });
     }
     if (path === ITEMS_PATH) return answer({ items: [] });
     if (path === `/api/v3/environments/${ENVIRONMENT_ID}/secrets`)
@@ -96,12 +84,17 @@ describe("listConfigurationMcpServers GitHub ownership", () => {
     const requests: EnvironmentTransportRequest[] = [];
     const cloud: EnvironmentCloud = {
       ...createEnvironmentCloud("bearer"),
-      transport: serverListTransport(requests),
+      transport: serverListTransport(requests, [
+        MANAGED_GITHUB_SERVER,
+        { ...MCP_SERVER_BODY.server, id: "legacy-server", name: "legacy" },
+      ]),
     };
 
     const listed = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
 
-    expect(listed.servers[0]?.managedGithub).toEqual(MANAGED_GITHUB);
+    expect(listed.servers[0]?.managedGithub).toEqual(
+      MANAGED_GITHUB_SERVER.managedGithub,
+    );
     expect(listed.servers[1]?.managedGithub).toBeUndefined();
     expect(
       requests.find((request) => new URL(request.url).pathname === SERVERS_PATH)
@@ -114,25 +107,118 @@ describe("listConfigurationMcpServers GitHub ownership", () => {
     ).toBe(false);
   });
 
-  it("does not create a generic item for a managed GitHub row", async () => {
+  it.each([true, false])(
+    "refuses a managed GitHub row before the %s switch writes or reads items",
+    async (enabled) => {
+      const requests: EnvironmentTransportRequest[] = [];
+      const cloud: EnvironmentCloud = {
+        ...createEnvironmentCloud("bearer"),
+        transport: serverListTransport(requests, [MANAGED_GITHUB_SERVER]),
+      };
+
+      await expect(
+        setConfigurationMcpServerEnabled(
+          cloud,
+          { environmentId: ENVIRONMENT_ID, serverId: SERVER_ID, enabled },
+          null,
+        ),
+      ).resolves.toEqual({
+        outcome: "refused",
+        reason: "mcp_server_not_found",
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.url).toContain(SERVERS_PATH);
+      expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+        "github-connect",
+      );
+      expect(requests.some((request) => request.method !== "GET")).toBe(false);
+    },
+  );
+
+  it("projects server ids and names after a capability-qualified host override read", async () => {
     const requests: EnvironmentTransportRequest[] = [];
     const cloud: EnvironmentCloud = {
       ...createEnvironmentCloud("bearer"),
-      transport: serverListTransport(requests),
+      transport: async (request) => {
+        requests.push(request);
+        return {
+          status: 200,
+          text: JSON.stringify({ servers: [MANAGED_GITHUB_SERVER] }),
+        };
+      },
     };
 
-    await expect(
-      setConfigurationMcpServerEnabled(
-        cloud,
-        { environmentId: ENVIRONMENT_ID, serverId: SERVER_ID, enabled: true },
-        null,
-      ),
-    ).resolves.toEqual({ outcome: "refused", reason: "mcp_server_not_found" });
-    expect(
-      requests.find((request) => new URL(request.url).pathname === SERVERS_PATH)
-        ?.headers["x-traycer-host-capabilities"],
-    ).toBe("github-connect");
-    expect(requests.some((request) => request.method === "PUT")).toBe(false);
+    await expect(listMcpServerNames(cloud, ENVIRONMENT_ID)).resolves.toEqual([
+      { id: SERVER_ID, name: MCP_SERVER_BODY.server.name },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
+  });
+
+  it("refuses generic item writes targeting a managed server by id, name, or rename source", async () => {
+    const itemValue = {
+      mcpServerId: "generic-server",
+      toolToggles: {},
+    };
+    const writes: readonly {
+      readonly run: (cloud: EnvironmentCloud) => Promise<unknown>;
+    }[] = [
+      {
+        run: (cloud) =>
+          putConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: "generic-key",
+            os: null,
+            value: { ...itemValue, mcpServerId: SERVER_ID },
+            revision: null,
+            from: null,
+          }),
+      },
+      {
+        run: (cloud) =>
+          deleteConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: MCP_SERVER_BODY.server.name,
+            os: null,
+            revision: 1,
+          }),
+      },
+      {
+        run: (cloud) =>
+          putConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: "renamed-key",
+            os: null,
+            value: itemValue,
+            revision: null,
+            from: {
+              key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+              os: null,
+              revision: 1,
+            },
+          }),
+      },
+    ];
+
+    for (const write of writes) {
+      const requests: EnvironmentTransportRequest[] = [];
+      const cloud: EnvironmentCloud = {
+        ...createEnvironmentCloud("bearer"),
+        transport: serverListTransport(requests, [MANAGED_GITHUB_SERVER]),
+      };
+
+      await expect(write.run(cloud)).rejects.toMatchObject({ kind: "refused" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.method).toBe("GET");
+      expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+        "github-connect",
+      );
+    }
   });
 });
 
@@ -157,6 +243,9 @@ function authnHolding(
   });
   const transport = async (request: EnvironmentTransportRequest) => {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === SERVERS_PATH) {
+      return answer(200, { servers: [MCP_SERVER_BODY.server] });
+    }
     if (
       request.method === "GET" &&
       url.pathname === ITEMS_PATH &&
@@ -220,7 +309,11 @@ function fencedTransport(
     readonly body: unknown;
   }[];
 } {
-  const requests: { method: string; path: string; body: unknown }[] = [];
+  const requests: {
+    method: string;
+    path: string;
+    body: unknown;
+  }[] = [];
   const answer = (status: number, body: unknown) => ({
     status,
     text: JSON.stringify(body),
@@ -232,6 +325,9 @@ function fencedTransport(
       path: url.pathname,
       body: request.body,
     });
+    if (request.method === "GET" && url.pathname === SERVERS_PATH) {
+      return answer(200, { servers: [MCP_SERVER_BODY.server] });
+    }
     if (
       request.method === "GET" &&
       url.pathname === ITEMS_PATH &&

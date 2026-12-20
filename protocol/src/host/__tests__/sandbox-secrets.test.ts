@@ -72,6 +72,19 @@ describe("sandboxGrantsSummarySchema", () => {
     expect(current.github).toEqual(CURRENT_GITHUB_ACCESS);
   });
 
+  it("falls back to unknown reach for a future value and keeps the rest of the summary", () => {
+    const parsed = sandboxGrantsSummarySchema.parse({
+      ...SUMMARY,
+      github: { ...CURRENT_GITHUB_ACCESS, reach: "future_reach" },
+    });
+
+    expect(parsed).toMatchObject({
+      version: SUMMARY.version,
+      grants: SUMMARY.grants,
+      github: { ...CURRENT_GITHUB_ACCESS, reach: "unknown" },
+    });
+  });
+
   it("parses an empty grant set", () => {
     const parsed = sandboxGrantsSummarySchema.parse({
       version: 0,

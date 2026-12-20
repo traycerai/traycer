@@ -5,6 +5,7 @@ import {
   configurationGithubPressResult,
   disconnectConfigurationGithubAccount,
   disconnectConfigurationConnectorService,
+  isDirectStartProvider,
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
@@ -15,6 +16,7 @@ import {
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
+  SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentTransportRequest,
 } from "../environment-cloud";
@@ -553,6 +555,29 @@ describe("GitHub account actions", () => {
     );
   });
 
+  it("rejects a non-GitHub destination from the dedicated start route", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: "https://github.com.attacker.test/apps/install",
+      pressId: GITHUB_PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+    const failure = await startConfigurationGithubConnect(
+      cloud,
+      ENVIRONMENT_ID,
+      { pressId: GITHUB_PRESS_ID, purpose: "install" },
+      githubConnector,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "unavailable" });
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/start`,
+    );
+  });
+
   it("surfaces a stale selection version as the revision conflict code", async () => {
     const { cloud, requests } = cloudAnswering(409, {
       code: "revision_conflict",
@@ -785,6 +810,57 @@ describe("GitHub account actions", () => {
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/person-link/unlink`,
     );
     expect(requests[0]?.body).toEqual({ selectionVersion: SELECTION_VERSION });
+  });
+
+  it("uses the settings refusal message for a stale unlink", async () => {
+    const { cloud, requests } = cloudAnswering(409, {
+      code: "revision_conflict",
+    });
+    const failure = await unlinkConfigurationGithubPerson(
+      cloud,
+      ENVIRONMENT_ID,
+      SELECTION_VERSION,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
+    expect(failure).toMatchObject({ message: SETTINGS_REFUSED_MESSAGE });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("uses the settings refusal message when sign-in changes during unlink", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    let signedIn = true;
+    const origin = createEnvironmentCloud("fixture bearer");
+    const cloud: EnvironmentCloud = {
+      ...origin,
+      onOriginSignIn: () => signedIn,
+      transport: async (request) => {
+        requests.push(request);
+        signedIn = false;
+        return { status: 200, text: JSON.stringify({ status: "unlinked" }) };
+      },
+    };
+    const failure = await unlinkConfigurationGithubPerson(
+      cloud,
+      ENVIRONMENT_ID,
+      SELECTION_VERSION,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({
+      kind: "no_response",
+      message: SETTINGS_REFUSED_MESSAGE,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/github/person-link/unlink`,
+    );
   });
 });
 
@@ -1034,6 +1110,10 @@ const directStartCases = [
 ] as const;
 
 describe("direct connector starts", () => {
+  it("does not offer GitHub through the released generic direct-start path", () => {
+    expect(isDirectStartProvider("github")).toBe(false);
+  });
+
   it.each(directStartCases)(
     "posts the rendered snapshot to $provider and accepts its pinned origin",
     async ({ provider, url }) => {
