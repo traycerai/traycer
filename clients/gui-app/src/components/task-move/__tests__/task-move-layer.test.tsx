@@ -92,7 +92,11 @@ function moveIn(
     state,
     endReason: state === "cancelled" ? "cancelled" : null,
     chats: [
-      { chatId: "chat-1", state: state === "done" ? "rekeyed" : "pending" },
+      {
+        chatId: "chat-1",
+        state: state === "done" ? "rekeyed" : "pending",
+        sourceHostId: "host-laptop",
+      },
     ],
     folders: [],
     ...overrides,
@@ -683,7 +687,9 @@ describe("a move the server stops answering because moving was switched off", ()
     harness.move = moveIn("preparing", {});
     const rerender = mount();
     harness.move = moveIn("committed", {
-      chats: [{ chatId: "chat-1", state: "rekeyed" }],
+      chats: [
+        { chatId: "chat-1", state: "rekeyed", sourceHostId: "host-laptop" },
+      ],
     });
     harness.surroundings = surroundingsOf({
       agentHosts: new Map([["chat-1", "host-laptop"]]),

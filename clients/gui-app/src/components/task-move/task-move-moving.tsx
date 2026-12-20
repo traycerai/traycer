@@ -912,16 +912,14 @@ function useSwitchedOffEnd(
   return ended;
 }
 
-const NO_HOSTS: ReadonlyMap<string, string> = new Map();
-
 /**
  * On `done`, every open tab of a moved chat that still sits on a computer the
  * chat has left is swapped for one on the computer its record names, and the
  * task's lists are read again so nothing shows the old owner. It runs when the
  * move ends, when a moved chat's record host changes and when such a tab
  * opens later (a notification sent before the move, a reopened closed tab, a
- * restored layout), and never touches a tab on another computer. `ended` is a
- * move that ended without the app seeing `done`.
+ * restored layout), in any window, and never touches a tab on another
+ * computer. `ended` is a move that ended without the app seeing `done`.
  */
 function useMovedTabSwap(input: {
   readonly epicId: string;
@@ -934,32 +932,9 @@ function useMovedTabSwap(input: {
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const done = move?.state === "done" ? move : ended;
-  // The computer each chat's record named while the move ran: the source.
-  const [seen, setSeen] = useState<{
-    readonly moveId: string;
-    readonly hosts: ReadonlyMap<string, string>;
-  }>({ moveId: "", hosts: NO_HOSTS });
-  if (move !== null) {
-    const kept = seen.moveId === move.moveId ? seen.hosts : NO_HOSTS;
-    const added =
-      move.state === "done"
-        ? []
-        : [...agentHosts].filter(([chatId]) => !kept.has(chatId));
-    if (kept !== seen.hosts || added.length > 0) {
-      setSeen({
-        moveId: move.moveId,
-        hosts: new Map([...kept, ...added]),
-      });
-    }
-  }
-  const sourceHosts = seen.hosts;
-  const hosts = useMemo(
-    () => ({ record: agentHosts, source: sourceHosts }),
-    [agentHosts, sourceHosts],
-  );
   const offTarget = useEpicCanvasStore(
     (state) =>
-      done !== null && movedChatTileOffTarget(state, epicId, done, hosts),
+      done !== null && movedChatTileOffTarget(state, epicId, done, agentHosts),
   );
   // Where each moved chat's record names it: a change is a chat that moved on.
   const placed =
@@ -969,29 +944,17 @@ function useMovedTabSwap(input: {
           .filter((chat) => chat.state === "rekeyed")
           .map((chat) => `${chat.chatId}@${agentHosts.get(chat.chatId) ?? ""}`)
           .join("\n");
-  const judged = useRef("");
-  const swap = useEffectEvent((firstLook: boolean) => {
+  const swap = useEffectEvent(() => {
     if (done === null) return;
     if (
-      swapMovedTaskTabs({
-        epicId,
-        move: done,
-        titles,
-        hosts,
-        unseenSources: firstLook,
-      })
+      swapMovedTaskTabs({ epicId, move: done, titles, records: agentHosts })
     ) {
       rereadMovedTask(queryClient, epicId, userId);
     }
   });
   const doneId = done?.moveId ?? "";
   useEffect(() => {
-    // A chat whose source this window never saw is judged on the first look
-    // at the move and when its record moves, not when a tab opens.
-    const look = `${doneId}\n${placed}`;
-    const firstLook = judged.current !== look;
-    judged.current = look;
-    swap(firstLook);
+    swap();
     // `offTarget` is read only to run this again when such a tab opens.
   }, [doneId, placed, offTarget]);
 }

@@ -62,7 +62,7 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.result.current.computers).toEqual([
+    expect(view.result.current).toEqual([
       { hostId: "host-laptop", label: "MacBook Pro", state: "outdated" },
     ]);
     expect(harness.request).not.toHaveBeenCalled();
@@ -83,7 +83,7 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.result.current.computers[0]?.state).toBe("outdated");
+    expect(view.result.current[0]?.state).toBe("outdated");
   });
 
   it("calls a computer that misses two asks of 10 seconds off, and keeps an answer as ok", async () => {
@@ -93,10 +93,9 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(10_500);
-    expect(silent.result.current.computers[0]?.state).toBe("checking");
+    expect(silent.result.current[0]?.state).toBe("checking");
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(silent.result.current.computers[0]?.state).toBe("off");
-    expect(silent.result.current.failed).toBe(false);
+    expect(silent.result.current[0]?.state).toBe("off");
     expect(harness.request).toHaveBeenCalledTimes(2);
 
     queryClient.clear();
@@ -107,7 +106,7 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(answering.result.current.computers[0]).toEqual({
+    expect(answering.result.current[0]).toEqual({
       hostId: "host-laptop",
       label: "MacBook Pro",
       state: "ok",
@@ -124,17 +123,19 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(10_500);
-    expect(view.result.current.computers[0]?.state).toBe("ok");
+    expect(view.result.current[0]?.state).toBe("ok");
   });
 
-  it("does not call a computer that answers with an error switched off: it could not be checked", async () => {
+  it("shows a computer that answers twice with an error as off, so the person is never stuck", async () => {
     harness.request.mockRejectedValue(new Error("boom"));
     const view = renderHook(
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.result.current.failed).toBe(true);
+    expect(view.result.current).toEqual([
+      { hostId: "host-laptop", label: "MacBook Pro", state: "off" },
+    ]);
     expect(harness.request).toHaveBeenCalledTimes(2);
   });
 

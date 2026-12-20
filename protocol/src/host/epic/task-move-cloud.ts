@@ -400,6 +400,9 @@ export const taskMoveSchema = lazySchema(() =>
         z.object({
           chatId: idSchema,
           state: lenient(TASK_MOVE_CHAT_STATES, "unknown"),
+          // The computer the chat moved from; `null` for a chat taken from
+          // its cloud copy. Absent from an older server.
+          sourceHostId: idSchema.nullable().optional(),
         }),
       )
       .max(MAX_ITEMS),

@@ -1763,7 +1763,7 @@ export function buildMoveOverview(
       return {
         kind: "offline-agent",
         chatId: root.chatId,
-        question: `${root.title} is on ${label}, which is off.`,
+        question: `${root.title} is on ${label}, which can't be reached.`,
         computerLabel: label,
         leaveSub: `It stays on ${label} as your own agent. ${destination.name} won't see it.`,
         answer: choices.offline[root.chatId] ?? null,

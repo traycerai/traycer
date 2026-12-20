@@ -114,11 +114,7 @@ export function useTaskMoveReads(
     ]),
   );
   const asked = useTaskMoveSourceComputers(target.taskId, askedHostIds);
-  const sources = withUnreached(
-    asked.computers,
-    sourceLabels ?? NO_LABELS,
-    askedHostIds,
-  );
+  const sources = withUnreached(asked, sourceLabels ?? NO_LABELS, askedHostIds);
   const targets = useTaskMoveTargetComputers(
     teamHosts ?? EMPTY_HOSTS,
     reposOf(sources),
@@ -143,7 +139,7 @@ export function useTaskMoveReads(
     chatList.data === undefined || sourceLabels === null || !local.answered;
   return {
     inputs,
-    failed: owner.failed || asked.failed,
+    failed: owner.failed,
     outsideOwner: owner.outsideOwner,
     loading: (!owner.failed && waiting) || stillAsking(sources, targets),
   };

@@ -69,16 +69,13 @@ async function askSourceFacts(
  * What each of the person's computers that run the task's chats says about
  * them (`epic.move.sourceFacts`). A computer without the method is
  * `outdated`; one that does not answer twice is `off`; one that answers
- * twice with an error is `off` too, and `failed` says so: it could not be
- * checked, which is not the same as switched off. Read once per open dialog.
+ * twice with an error is `off` too: the person gets the same choices as for
+ * a switched-off one. Read once per open dialog.
  */
 export function useTaskMoveSourceComputers(
   taskId: string,
   hostIds: ReadonlyArray<string>,
-): {
-  readonly computers: ReadonlyArray<SourceComputer>;
-  readonly failed: boolean;
-} {
+): ReadonlyArray<SourceComputer> {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
   const labels = useHostLabels();
@@ -106,7 +103,7 @@ export function useTaskMoveSourceComputers(
       }),
     ),
   });
-  const computers = hostIds.map((hostId, index): SourceComputer => {
+  return hostIds.map((hostId, index): SourceComputer => {
     const label = labels.get(hostId) ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
@@ -119,10 +116,6 @@ export function useTaskMoveSourceComputers(
       state: answer.state === "outdated" ? "outdated" : "off",
     };
   });
-  return {
-    computers,
-    failed: answers.some((answer) => answer.data?.state === "failed"),
-  };
 }
 
 /**

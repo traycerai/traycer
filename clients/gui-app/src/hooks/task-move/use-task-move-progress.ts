@@ -215,49 +215,38 @@ export function useTaskMoveSurroundings(
   ]);
 }
 
-/**
- * Each moved chat's computer: `record` is what its record names now, `source`
- * what the record named while the move ran.
- */
-export interface MovedChatHosts {
-  readonly record: ReadonlyMap<string, string>;
-  readonly source: ReadonlyMap<string, string>;
-}
-
 /** Where a re-owned chat's open tabs belong, and which of them to swap. */
 interface MovedChatPlace {
   readonly ownerHostId: string;
-  /**
-   * Only tabs on these computers are swapped; `null` (the chat's source was
-   * not seen): every tab off the owner.
-   */
-  readonly fromHostIds: ReadonlyArray<string> | null;
+  /** Only tabs on these computers (the ones the chat has left) are swapped. */
+  readonly fromHostIds: ReadonlyArray<string>;
   /** The record still names the source: its sessions are not ended yet. */
   readonly behind: boolean;
 }
 
 /**
- * The chat's record names its computer, but it still names the source for a
- * while after the move ends (the target announces the adopted chat only when
- * its own pass learns `done`). A record host equal to the chat's source
- * (`sourceHosts`: the host the record named while the move ran) is therefore
- * not caught up: the chat is on the move's target, and only tabs still on the
- * source are swapped. A record host that differs from both is a later move:
- * it is followed, and only tabs on the source or on the move's target (the
- * computers the chat has left) are swapped, so a tab opened on purpose on
- * another computer stays. A chat whose record host is not known is left out.
+ * The chat's record (`records`: each chat's computer) names its computer, but
+ * it still names the source for a while after the move ends (the target
+ * announces the adopted chat only when its own pass learns `done`). A record
+ * host equal to the chat's `sourceHostId` (the move's own answer) is
+ * therefore not caught up: the chat is on the move's target, and only tabs
+ * still on the source are swapped. A record host that differs from both is a
+ * later move: it is followed, and only tabs on the source or on the move's
+ * target (the computers the chat has left) are swapped, so a tab opened on
+ * purpose on another computer stays. A chat whose record host is not known is
+ * left out.
  */
 function movedChatPlaces(
   move: TaskMove,
-  hosts: MovedChatHosts,
+  records: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, MovedChatPlace> {
   const places = new Map<string, MovedChatPlace>();
   for (const chat of move.chats) {
     if (chat.state !== "rekeyed") continue;
-    const recordHostId = hosts.record.get(chat.chatId);
+    const recordHostId = records.get(chat.chatId);
     if (recordHostId === undefined) continue;
     const { targetHostId } = move;
-    const sourceHostId = hosts.source.get(chat.chatId);
+    const sourceHostId = chat.sourceHostId ?? null;
     if (targetHostId !== null && recordHostId === sourceHostId) {
       places.set(chat.chatId, {
         ownerHostId: targetHostId,
@@ -266,14 +255,11 @@ function movedChatPlaces(
       });
       continue;
     }
-    const left =
-      sourceHostId === undefined
-        ? null
-        : [sourceHostId, ...(targetHostId === null ? [] : [targetHostId])];
     places.set(chat.chatId, {
       ownerHostId: recordHostId,
-      fromHostIds:
-        left === null ? null : left.filter((id) => id !== recordHostId),
+      fromHostIds: [sourceHostId, targetHostId].filter(
+        (id): id is string => id !== null && id !== recordHostId,
+      ),
       behind: false,
     });
   }
@@ -291,9 +277,9 @@ export function movedChatTileOffTarget(
   state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
   epicId: string,
   move: TaskMove,
-  hosts: MovedChatHosts,
+  records: ReadonlyMap<string, string>,
 ): boolean {
-  const places = movedChatPlaces(move, hosts);
+  const places = movedChatPlaces(move, records);
   for (const tab of Object.values(state.tabsById)) {
     if (tab?.epicId !== epicId) continue;
     const canvas = state.canvasByTabId[tab.tabId];
@@ -303,7 +289,7 @@ export function movedChatTileOffTarget(
         const tile = canvas.tilesByInstanceId[instanceId];
         if (tile?.type !== "chat") continue;
         const place = places.get(tile.id);
-        if (place?.fromHostIds?.includes(tile.hostId) === true) return true;
+        if (place?.fromHostIds.includes(tile.hostId) === true) return true;
       }
     }
   }
@@ -316,26 +302,21 @@ export function movedChatTileOffTarget(
  * move's target while the record has not caught up (not the target
  * otherwise: the chat may have continued elsewhere since), and ends their
  * sessions on any other computer once the record agrees. A tab opened on
- * purpose on another computer stays. A chat whose source was not seen is
- * swapped by `unseenSources` alone: with no source named, every tab off its
- * computer counts, which only the first look at the move may judge. A chat
- * whose record host is not known yet is left alone. Answers whether any tab
- * was swapped.
+ * purpose on another computer stays. A chat whose record host is not known
+ * yet is left alone. Answers whether any tab was swapped.
  */
 export function swapMovedTaskTabs(input: {
   readonly epicId: string;
   readonly move: TaskMove;
   readonly titles: ReadonlyMap<string, string>;
-  readonly hosts: MovedChatHosts;
-  readonly unseenSources: boolean;
+  readonly records: ReadonlyMap<string, string>;
 }): boolean {
-  const { epicId, move, titles, hosts, unseenSources } = input;
+  const { epicId, move, titles, records } = input;
   let swapped = false;
   const owners = new Map<string, string>();
-  for (const [chatId, place] of movedChatPlaces(move, hosts)) {
-    if (place.fromHostIds === null && !unseenSources) continue;
+  for (const [chatId, place] of movedChatPlaces(move, records)) {
     const name = titles.get(chatId) ?? displayTitle("", "chat");
-    for (const sourceHostId of place.fromHostIds ?? [null]) {
+    for (const sourceHostId of place.fromHostIds) {
       swapped =
         replaceMovedChatTabs({
           epicId,
