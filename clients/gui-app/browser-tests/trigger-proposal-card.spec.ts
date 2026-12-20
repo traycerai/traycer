@@ -127,3 +127,52 @@ test.describe("pending requests in narrow touch columns", () => {
     }
   });
 });
+
+test.describe("trigger status copy in transcript columns", () => {
+  test.use({ hasTouch: true, locale: "en-US" });
+
+  const STATUS_CASES = [
+    {
+      key: "scope",
+      text: "No longer available. Ask the bot to propose this trigger again.",
+    },
+    {
+      key: "new",
+      text: "Ask the bot to propose this trigger again.",
+    },
+    {
+      key: "disconnected",
+      text: "Sentry is disconnected. Reconnect it in Connectors.",
+    },
+  ] as const;
+
+  test("trigger recovery messages wrap within the card in both views", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("trigger-proposal-card")}?trigger-statuses`);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    for (const width of [390, 768, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await nextFrames(page, 2);
+      for (const view of ["focused", "detailed"] as const) {
+        for (const { key, text } of STATUS_CASES) {
+          const holder = page.getByTestId(`${view}-${key}`);
+          const card = holder.locator("[data-request-card], [role=group]");
+          await expectNoOverflow(card, width);
+          const status = card.getByRole("status");
+          await expect(status).toHaveText(text);
+          await expect(status).toBeVisible();
+          await expectNoOverflow(status, width);
+          if (view === "focused" && key === "disconnected") {
+            await expect(card.locator("[data-settled-toggle]")).toHaveAttribute(
+              "aria-expanded",
+              "false",
+            );
+          }
+        }
+      }
+    }
+  });
+});
