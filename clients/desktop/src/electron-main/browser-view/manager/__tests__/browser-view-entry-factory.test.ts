@@ -18,6 +18,7 @@ import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import { BrowserViewFind } from "../browser-view-find";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
+import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
@@ -73,7 +74,7 @@ interface HarnessClock {
 function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   const isRemoteDebuggingOn = (): boolean => remoteDebuggingOn;
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
-  const send = (): boolean => false;
+  const send = vi.fn((): boolean => false);
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
@@ -93,6 +94,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   );
   // `userActivated` of each status report, as the manager reads it.
   const reports: boolean[] = [];
+  const reportedRefusals: BrowserViewEntry[] = [];
   const report = (entry: BrowserViewEntry): void => {
     reports.push(userActivation.isReportingActivatedCommit(entry));
   };
@@ -112,6 +114,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
       },
       registerPopupWebContents: () => undefined,
       send,
+      reportConnectorRefusal: (entry) => reportedRefusals.push(entry),
     }),
     chords: new BrowserViewChords({
       getWindow: () => null,
@@ -134,6 +137,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     userActivation,
   });
   const contents = new FakeWebContents();
+  const setWindowOpenHandler = vi.spyOn(contents, "setWindowOpenHandler");
   const entry = factory.createFromWebContents(
     "https://example.test",
     identity("agent"),
@@ -142,8 +146,44 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     contents,
     null,
   );
-  return { agentFocus, contents, entry, observed, navigations, reports };
+  return {
+    agentFocus,
+    contents,
+    entry,
+    setWindowOpenHandler,
+    send,
+    observed,
+    navigations,
+    reports,
+    reportedRefusals,
+  };
 }
+
+describe("connector return popup refusal", () => {
+  it("denies a connector launcher popup and reports the live opener entry", () => {
+    const h = createHarness({ now: 0 }, false);
+    expect(h.setWindowOpenHandler).toHaveBeenCalledOnce();
+    const handler = h.setWindowOpenHandler.mock.calls.at(0)?.[0];
+    if (typeof handler !== "function")
+      throw new Error("expected a registered popup handler");
+
+    const result = handler({
+      url: "https://authn.dev.traycer.ai/api/connector-returns/launch#state=synthetic-test",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    });
+
+    expect(result).toEqual({ action: "deny" });
+    expect(h.reportedRefusals).toHaveLength(1);
+    expect(h.reportedRefusals[0]).toBe(h.entry);
+    expect(h.send).not.toHaveBeenCalledWith(
+      expect.anything(),
+      RunnerHostEvent.browserViewOpenTileRequest,
+      expect.anything(),
+    );
+  });
+});
 
 describe("BrowserViewEntryFactory", () => {
   it("passes each key on to the page as the person's, or a DevTools client's as an agent's", () => {
@@ -304,6 +344,7 @@ describe("BrowserViewEntryFactory", () => {
         },
         registerPopupWebContents: () => undefined,
         send,
+        reportConnectorRefusal: () => undefined,
       }),
       chords: new BrowserViewChords({
         getWindow: () => null,

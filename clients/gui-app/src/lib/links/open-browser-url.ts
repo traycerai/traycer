@@ -1,4 +1,9 @@
-import { useCallback } from "react";
+import { use, useCallback } from "react";
+import {
+  CONNECTOR_GUEST_REFUSAL,
+  refuseGuestTransport,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { toast } from "sonner";
 import type {
   BrowserOpenedTab,
@@ -76,6 +81,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   // Read at CLICK time, not subscribed: this hook is mounted by every link
   // surface in the app and the sessions context is a fresh object per stream
   // frame.
+  const runner = use(RunnerHostContext);
   const openSnapshot = useMaybeBrowserOpenSessionsSnapshot();
   const snapshot = useMaybeBrowserSessionsSnapshot();
   const { openTile } = useEpicTileNavigation();
@@ -84,6 +90,12 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
 
   return useCallback(
     (input: OpenBrowserUrlInput): void => {
+      // Same-page reuse bypasses openTab, and a normal failure offers
+      // to hand the URL to the OS. Neither may see a private return.
+      if (refuseGuestTransport(input.url, runner)) {
+        toast(CONNECTOR_GUEST_REFUSAL);
+        return;
+      }
       const loopback = isLoopbackUrl(input.url);
       const sessions = loopback
         ? sessionsOf(snapshot)
@@ -156,7 +168,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
           );
         });
     },
-    [isRemoteLoopback, openExternal, openTile, openSnapshot, snapshot],
+    [isRemoteLoopback, openExternal, openTile, openSnapshot, runner, snapshot],
   );
 }
 

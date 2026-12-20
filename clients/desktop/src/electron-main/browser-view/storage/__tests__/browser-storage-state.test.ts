@@ -476,6 +476,30 @@ describe("compare-before-set (ticket 03)", () => {
 });
 
 describe("captureBrowserPrimaryProfile", () => {
+  it("omits the connector-return binding from a whole-jar capture", async () => {
+    const captured = await captureBrowserPrimaryProfile(
+      [],
+      primaryCaptureDependencies(
+        true,
+        [],
+        [
+          makeCookie({
+            name: "__Host-connector-return-state",
+            domain: "traycer.ai",
+          }),
+          makeCookie({ name: "__Host-session", domain: "traycer.ai" }),
+        ],
+      ),
+    );
+
+    expect(captured.status).toBe("captured");
+    if (captured.storageState === null)
+      throw new Error("expected a captured storage state");
+    expect(captured.storageState.cookies.map((cookie) => cookie.name)).toEqual([
+      "__Host-session",
+    ]);
+  });
+
   it("preserves host-only and domain cookie scope", async () => {
     const cookieGetFilters: Array<{ readonly url?: string }> = [];
     const origins = [
@@ -572,6 +596,44 @@ describe("captureBrowserPrimaryProfile", () => {
       reason: "saved-logins-off",
     });
     expect(getSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("connector-return binding merge filter", () => {
+  it("never writes the connector-return binding from a host observation", async () => {
+    const written: CookiesSetDetails[] = [];
+    const storageCookie = (name: string) => ({
+      name,
+      value: "synthetic-test",
+      domain: "example.test",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    });
+    const result = await mergeObservedProfileCookies(
+      [
+        storageCookie("__Host-connector-return-state"),
+        storageCookie("__Host-session"),
+      ],
+      {
+        cookies: {
+          get: () => Promise.resolve([]),
+          set: (details) => {
+            written.push(details);
+            return Promise.resolve();
+          },
+          flushStore: () => Promise.resolve(),
+        },
+      },
+      [],
+      () => undefined,
+    );
+
+    expect(result).toEqual({ applied: 1, refused: [] });
+    expect(written.map((details) => details.name)).toEqual(["__Host-session"]);
   });
 });
 

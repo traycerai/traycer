@@ -1,3 +1,4 @@
+import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -433,6 +434,10 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         // incarnation's late report, never a settle this tile is waiting on.
         change.registrationId !== registrationId
       ) {
+        return;
+      }
+      if (change.reason === CONNECTOR_GUEST_REFUSAL) {
+        toast(CONNECTOR_GUEST_REFUSAL, { id: "browser-connector-refusal" });
         return;
       }
       const current = attemptedNavigationRef.current;
