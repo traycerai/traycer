@@ -847,6 +847,7 @@ export class TabNavigationController {
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
+  private stopHistoryClears: (() => void) | undefined;
   private readonly correctionKeys = new Set<string>();
   private readonly failureListeners = new Set<() => void>();
   private readonly hydrationListeners = new Set<() => void>();
@@ -1208,6 +1209,8 @@ export class TabNavigationController {
     this.queuedExternal = null;
     this.resolutionFailure = null;
     this.pending.clear();
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
     this.latestRouteByRef.clear();
     this.correctionKeys.clear();
     this.notifyFailureListeners();
@@ -2481,33 +2484,43 @@ export class TabNavigationController {
     committedSearch: Readonly<Record<string, unknown>> | undefined,
     historyLocation: { readonly state: unknown } | undefined,
   ): void {
-    if (
-      intent.kind === "history" &&
-      isStaleHistory(historyLocation, undefined)
-    ) {
-      this.latestRouteByRef.delete(tabRefKey(ref));
-      return;
-    }
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
-    const search = committedSearch && withOverlayCleared(committedSearch);
-    let history: { readonly state: unknown } | undefined;
-    if (intent.kind === "history") {
-      history = hasHistoryStamp(historyLocation)
-        ? historyLocation
-        : { state: historyStamp() };
+    let search = committedSearch && withOverlayCleared(committedSearch);
+    const key = tabRefKey(ref);
+    if (intent.kind !== "history") {
+      this.latestRouteByRef.set(key, { intent, committedSearch: search });
+      return;
     }
+
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
+    if (isStaleHistory(historyLocation, undefined)) {
+      this.latestRouteByRef.delete(key);
+      return;
+    }
+    const history = hasHistoryStamp(historyLocation)
+      ? historyLocation
+      : { state: historyStamp() };
     const clears = appliedClearCount();
-    this.latestRouteByRef.set(tabRefKey(ref), {
+    // A clear from another window can arrive while this tab is inactive.
+    // Apply it before sign-out resets the account's search memory.
+    this.stopHistoryClears = useHistorySearchStore.subscribe((memory) => {
+      if (
+        memory.hasMemory &&
+        memory.search.query === "" &&
+        search !== undefined &&
+        systemTabHeldAsTab("history") &&
+        !isStaleHistory(history, undefined)
+      )
+        search = { ...search, ...historySearchToParams(memory.search) };
+    });
+    this.latestRouteByRef.set(key, {
       intent,
       get committedSearch() {
         if (isStaleHistory(history, undefined)) return undefined;
         // Local-data Clear also covers a History tab that was inactive.
-        if (
-          history !== undefined &&
-          search !== undefined &&
-          clears !== appliedClearCount()
-        )
+        if (search !== undefined && clears !== appliedClearCount())
           return clearHistorySearchParams(search);
         return search;
       },

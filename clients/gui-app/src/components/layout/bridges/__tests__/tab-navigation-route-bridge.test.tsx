@@ -41,6 +41,7 @@ import {
   DEFAULT_HISTORY_SEARCH,
   parseHistorySearch,
 } from "@/lib/history-search";
+import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftPathname } from "@/lib/routes";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
@@ -1474,7 +1475,18 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
   });
 });
 
-it("keeps the query through same-account retirement with an inactive promoted History tab", async () => {
+it("keeps the query through same-account retirement with an inactive promoted History tab", () =>
+  verifyHistoryReturn("none"));
+
+it("honors a clear from another window before the first History activation after sign-in", () =>
+  verifyHistoryReturn("same"));
+
+it("keeps the retained History query when another account clears its search", () =>
+  verifyHistoryReturn("other"));
+
+async function verifyHistoryReturn(
+  clear: "none" | "same" | "other",
+): Promise<void> {
   const accountId = "history-inactive-signout-account";
   const email = "history-inactive@example.com";
   const committedQuery = "committed-history-query";
@@ -1485,11 +1497,11 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
   const main = await DesktopStateTestMain.create();
   let stopEdge: (() => void) | null = null;
 
-  const nextInstalled = (): Promise<void> => {
-    if (installedAccountPreferences() === accountId) return Promise.resolve();
+  const nextInstalled = (owner: string): Promise<void> => {
+    if (installedAccountPreferences() === owner) return Promise.resolve();
     return new Promise((resolve) => {
       const stop = subscribeAccountPreferences(() => {
-        if (installedAccountPreferences() === accountId) {
+        if (installedAccountPreferences() === owner) {
           stop();
           resolve();
         }
@@ -1497,22 +1509,53 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
     });
   };
 
-  const signIn = (): void => {
-    main.setSignedIn(accountId, email);
+  const signIn = (userId: string): void => {
+    main.setSignedIn(userId, email);
     useAuthStore
       .getState()
       .setSignedIn(
-        { userId: accountId, userName: "Alice", email },
-        { userId: accountId, username: "Alice" },
+        { userId, userName: "Alice", email },
+        { userId, username: "Alice" },
         [],
       );
   };
 
+  const clearInOtherWindow = async (owner: string): Promise<void> => {
+    const sibling = main.openWindow("window-2");
+    const { admissionId } = await sibling.admission();
+    await sibling.loadAccount({
+      requestId: "load-history",
+      admissionId,
+      accountId: owner,
+      appliedClearRevision: 0,
+      importReport: { kind: "complete", values: {} },
+      emailImport: null,
+    });
+    const delivered = Promise.withResolvers<void>();
+    const stop = useHistorySearchStore.subscribe(({ hasMemory, search }) => {
+      if (hasMemory && search.query === "") delivered.resolve();
+    });
+    try {
+      await sibling.setItem({
+        requestId: "clear-history",
+        id: { key: persistKey(STORE_KEYS.historySearch), accountId: owner },
+        admissionId,
+        value: {
+          version: CURRENT_PERSIST_VERSION,
+          state: { search: { query: "" } },
+        },
+      });
+      await delivered.promise;
+    } finally {
+      stop();
+    }
+  };
+
   try {
-    signIn();
+    signIn(accountId);
     await openDesktopPreferences(main.bridge);
     stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
-    await nextInstalled();
+    await nextInstalled(accountId);
 
     const draftId = useLandingDraftStore
       .getState()
@@ -1565,6 +1608,11 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
 
     activate(draft, undefined);
     await main.flush();
+    if (clear === "same") {
+      expect(useHistorySearchStore.getState().search.query).toBe(newerQuery);
+      await clearInOtherWindow(accountId);
+      expect(useHistorySearchStore.getState().search.query).toBe("");
+    }
     main.setSignedOut();
     useAuthStore.getState().setSignedOut();
     await main.service.retireAccount({
@@ -1572,14 +1620,24 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
       accountId,
       accepted: () => main.admissions.retire(accountId),
     });
-    signIn();
-    await nextInstalled();
+    if (clear === "other") {
+      const other = "history-other-account";
+      signIn(other);
+      await nextInstalled(other);
+      await clearInOtherWindow(other);
+    }
+    signIn(accountId);
+    await nextInstalled(accountId);
+    expect(useHistorySearchStore.getState().hasMemory).toBe(false);
     expect(useHistorySearchStore.getState().search).toEqual(
       DEFAULT_HISTORY_SEARCH,
     );
     expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
     expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(true);
-    expect(activate(history, undefined)).toBe(newerQuery);
+    expect(activate(history, undefined)).toBe(
+      clear === "same" ? "" : newerQuery,
+    );
+    if (clear !== "none") return;
 
     activate(draft, undefined);
     useHistorySearchStore.getState().clear();
@@ -1588,7 +1646,7 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
     activate(history, { search: { historyQuery: committedQuery } });
     activate(draft, undefined);
     applyDesktopClear(await requestDesktopClear());
-    await nextInstalled();
+    await nextInstalled(accountId);
     expect(activate(history, undefined)).toBe("");
   } finally {
     stopEdge?.();
@@ -1596,4 +1654,4 @@ it("keeps the query through same-account retirement with an inactive promoted Hi
     useAuthStore.setState(priorAuth, true);
     await main.close();
   }
-});
+}
