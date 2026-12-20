@@ -224,20 +224,23 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
   });
 
   it("the landing composer's inlining pass is unconditional BELOW epic.create@1.2, and what widens it is the UNARY capability - never the stream's", () => {
-    const source = readSource(
+    const whole = readSource(
       "src/components/home/hooks/use-landing-composer-actions.ts",
     );
+    // Retry restores only the bytes the original request sent inline.
+    const replayStart = whole.indexOf("async function openingReplay(");
+    const replayEnd = whole.indexOf("\nfunction openingSource(", replayStart);
+    expect(replayStart).toBeGreaterThan(-1);
+    expect(replayEnd).toBeGreaterThan(replayStart);
+    const replay = whole.slice(replayStart, replayEnd);
+    const source = whole.slice(0, replayStart) + whole.slice(replayEnd);
     // The landing twin of the modal case above, and it needs the same
     // treatment for the same reason: an assertion that the by-hash arm merely
     // EXISTS stays true whichever gate opens it, so it would keep passing if
     // this surface ever started reading the stream's flag. What is pinned here
     // is which gate, and that the unconditional path is still reachable.
     //
-    // Both byte paths are counted rather than asserted present. This surface
-    // has exactly two - the synchronous session read and the async resolve -
-    // and every one of them ends in the SHARED rewrite. A third appearing, or
-    // one of these being replaced by a private rewrite, is exactly the drift
-    // that put three copies of this logic in this file before.
+    // Initial creation rewrites the session, cold and mixed attachment paths.
     const rewrites = source.match(/inlineHashOnlyImageBytes\(/g);
     expect(rewrites).toHaveLength(3);
     const byteResolvers = source.match(
@@ -251,8 +254,10 @@ describe("the initial-create composer paths never reach T5's send gate", () => {
     expect(source).toContain(
       'createAttachmentsByHashSupported(hostId, "epic.create")',
     );
-    expect(source).not.toContain("draftBlobBridgeSupported");
-    expect(source).not.toContain("sendAttachmentsByHashSupported");
+    expect(whole).not.toContain("draftBlobBridgeSupported");
+    expect(whole).not.toContain("sendAttachmentsByHashSupported");
+    expect(replay.match(/inlineHashOnlyImageBytes\(/g)).toHaveLength(1);
+    expect(replay).toContain("resolveBase64ByHash(");
     // And the landing surface keeps its own refusal: a hash with no bytes
     // names nothing here, because no epic exists yet for the host to resolve
     // it against. Every other surface leaves such a node hash-only.

@@ -5,10 +5,8 @@ import {
   type PreferenceFieldEdit,
   type PreferenceFieldRecord,
 } from "@traycer-clients/shared/preference-field-edits";
-import {
-  chatDraftRestoreClaimSchema,
-  type ChatDraftRestoreClaim,
-} from "@traycer-clients/shared/landing-send-operations";
+import { chatDraftRestoreClaimSchema } from "@traycer-clients/shared/landing-send-operations";
+import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import {
   preferenceBaseline,
@@ -20,9 +18,19 @@ import { initialBrowserComposer } from "./composer-draft-legacy-migration";
 // Outside the prefix an older tab sweeps on Clear. Only this writer can
 // replace the initialized record, including when it becomes empty.
 const KEY = "traycer-composer:v1";
+// A pending message predating the chat host binding may have no host id.
+const sandboxReturnClaim = chatDraftRestoreClaimSchema.extend({
+  kind: z.literal("sandbox-return"),
+  hostId: chatDraftRestoreClaimSchema.shape.hostId.nullable(),
+});
+export type SandboxReturnClaim = z.infer<typeof sandboxReturnClaim>;
+const claims = z
+  .union([chatDraftRestoreClaimSchema, sandboxReturnClaim])
+  .array();
+
 interface BrowserComposer {
   state: PreferenceFieldRecord;
-  readonly claims: ChatDraftRestoreClaim[];
+  readonly claims: z.infer<typeof claims>;
   readonly generation: string;
 }
 
@@ -40,7 +48,7 @@ function decode(raw: string): BrowserComposer {
   }
   return {
     state: { pendingSubmittedDraftDeletes: {}, ...value.state },
-    claims: chatDraftRestoreClaimSchema.array().parse(value.claims ?? []),
+    claims: claims.parse(value.claims ?? []),
     generation: typeof value.generation === "string" ? value.generation : "",
   };
 }

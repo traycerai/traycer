@@ -7,7 +7,6 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
-  sameChatDraftRestoreClaim,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type ChatDraftRestoreClaim,
@@ -39,6 +38,7 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
@@ -72,6 +72,7 @@ import {
   desktopCanvasAnnotationImageHashes,
   nativeWindowId,
   persistWindowCanvasAnnotations,
+  stageWindowCanvasAnnotations,
   readWindowCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
   windowCanvasAnnotationsOf,
@@ -82,6 +83,7 @@ import {
   browserComposerStorage,
   browserComposerSave,
   storedBrowserComposerState,
+  type SandboxReturnClaim,
   browserComposerLocked,
   browserComposerPending,
   browserDeletePending,
@@ -416,7 +418,10 @@ interface FenceMove {
 function savedWindowAnnotations(
   persistedState: unknown,
 ): CanvasAnnotationsByDraft {
-  if (draftHome.kind === "local") return readWindowCanvasAnnotations();
+  if (draftHome.kind === "local")
+    return readWindowCanvasAnnotations(
+      hasDraftMap(persistedState) ? persistedState.drafts : {},
+    );
   if (draftHome.windowId === null || !isRecord(persistedState)) return {};
   return windowCanvasAnnotationsOf(
     persistedState.canvasByWindow,
@@ -1049,12 +1054,61 @@ export type ComposerDraftRestore =
   | "unacknowledged"
   | "refused";
 
+interface SandboxReturn {
+  readonly recoveryId: string;
+  readonly current: DraftState | undefined;
+  readonly qualified: JsonContent;
+  readonly annotations: readonly BrowserAnnotationRecord[];
+}
+
+type BrowserRestore =
+  | ((content: JsonContent) => JsonContent | null)
+  | SandboxReturn;
+
+function browserRestorationRow(
+  merge: BrowserRestore,
+  held: DraftState,
+  prior: DraftState,
+  unchanged: boolean,
+) {
+  // A sandbox return can only fill the slot that was free at Cancel.
+  // Other restores merge over the latest saved text.
+  if (
+    typeof merge !== "function" &&
+    (!unchanged || (merge.current ?? EMPTY_COMPOSER_DRAFT) !== held)
+  )
+    return null;
+  const content =
+    typeof merge === "function" ? merge(prior.content) : merge.qualified;
+  if (content === null || containsPendingInlineImageNode(content)) return null;
+  const draftId = prior.draftId ?? mintSendableComposerDraftId();
+  const row = {
+    ...prior,
+    content,
+    selection: null,
+    draftId,
+    lastTouchedAt: Date.now(),
+    generation: prior.generation + 1,
+    revision: Math.max(prior.revision, held.revision) + 1,
+    resetEpoch: Math.max(prior.resetEpoch, held.resetEpoch) + 1,
+  };
+  if (typeof merge !== "function") {
+    row.browserAnnotations = merge.annotations;
+    if (merge.annotations.some((a) => a.source.kind === "canvas")) {
+      // Retrying a failed shared write must reuse the same private slot.
+      row.draftEditId = merge.recoveryId;
+      if (!stageWindowCanvasAnnotations(row)) return null;
+    }
+  }
+  return row;
+}
+
 /** Save the scoped claim and the merged row in one replacement. A later
  * send can consume the entire row while the acknowledgement is still owed. */
 export async function restoreBrowserComposerDraft(
   address: ChatDraftAddress,
-  merge: (content: JsonContent) => JsonContent | null,
-  claim: ChatDraftRestoreClaim | null,
+  merge: BrowserRestore,
+  claim: ChatDraftRestoreClaim | SandboxReturnClaim | null,
   current: () => boolean,
 ): Promise<ComposerDraftRestore> {
   const key = writableChatDraftKey(address);
@@ -1073,9 +1127,7 @@ export async function restoreBrowserComposerDraft(
     try {
       await browserComposerLocked((live, seen) => {
         if (!current()) return;
-        if (
-          live.claims.some((saved) => sameChatDraftRestoreClaim(saved, claim))
-        ) {
+        if (live.claims.some((saved) => jsonValuesEqual(saved, claim))) {
           result = "unacknowledged";
           return;
         }
@@ -1105,19 +1157,8 @@ export async function restoreBrowserComposerDraft(
             held.browserAnnotations.some((a) => a.source.kind === "canvas"))
         )
           return;
-        const content = merge(prior.content);
-        if (content === null || containsPendingInlineImageNode(content)) return;
-        const draftId = prior.draftId ?? mintSendableComposerDraftId();
-        const row = {
-          ...prior,
-          content,
-          selection: null,
-          draftId,
-          lastTouchedAt: Date.now(),
-          generation: prior.generation + 1,
-          revision: Math.max(prior.revision, held.revision) + 1,
-          resetEpoch: Math.max(prior.resetEpoch, held.resetEpoch) + 1,
-        };
+        const row = browserRestorationRow(merge, held, prior, unchanged);
+        if (!row) return;
         const value: unknown = persistedDraftRow(row);
         if (!isFieldRecord(value)) return;
         live.claims.push(claim);
@@ -1126,7 +1167,7 @@ export async function restoreBrowserComposerDraft(
         ]);
         result = "restored";
         projectDraftRow(key, row);
-        notifyDraftLocalEdit(draftId);
+        notifyDraftLocalEdit(row.draftId);
       });
     } catch {
       break;

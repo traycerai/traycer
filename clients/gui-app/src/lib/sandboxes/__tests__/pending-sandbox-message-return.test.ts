@@ -11,6 +11,10 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -111,7 +115,6 @@ const INTENT: WorktreeIntent = {
 };
 
 const EMPTY_DOC = { type: "doc" as const, content: [] };
-const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
 async function ownedMessageSend(
   request: Parameters<typeof pendingSend>[0]["request"],
@@ -131,9 +134,11 @@ async function ownedMessageSend(
   return owner.release;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   handoff.mockReset();
   localStorage.clear();
+  const locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -141,24 +146,11 @@ beforeEach(() => {
   // would otherwise make this composer read as occupied.
   useComposerDraftStore.getState().clearDraft(ADDRESS);
   useComposerDraftStore.getState().replaceDraft(ADDRESS, EMPTY_DOC, null);
-  Object.defineProperty(navigator, "locks", {
-    configurable: true,
-    value: {
-      request: (
-        _name: string,
-        _options: LockOptions,
-        callback: () => Promise<void>,
-      ) => callback(),
-    },
-  });
+  await locks.idle();
 });
 
 afterEach(() => {
-  if (originalLocks === undefined) {
-    Reflect.deleteProperty(navigator, "locks");
-  } else {
-    Object.defineProperty(navigator, "locks", originalLocks);
-  }
+  removeComposerWebLocks();
 });
 
 describe("returnPendingSandboxMessage into a free chat composer", () => {

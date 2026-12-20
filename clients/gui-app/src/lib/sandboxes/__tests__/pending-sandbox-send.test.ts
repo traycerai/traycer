@@ -47,6 +47,10 @@ import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -1287,35 +1291,22 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
   }
 
   const EMPTY_DOC = { type: "doc" as const, content: [] };
-  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();
     useComposerDraftStore
       .getState()
       .replaceDraft(epic1Chat(CHAT_ID), EMPTY_DOC, null);
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => callback(),
-      },
-    });
   });
 
   afterEach(() => {
     // A case's overrides (the image byte resolver) end with it.
     vi.restoreAllMocks();
-    if (originalLocks === undefined) {
-      Reflect.deleteProperty(navigator, "locks");
-    } else {
-      Object.defineProperty(navigator, "locks", originalLocks);
-    }
+    removeComposerWebLocks();
   });
 
   it("gives the message back to that chat's composer, and opens no new-agent modal and saves no landing draft", async () => {

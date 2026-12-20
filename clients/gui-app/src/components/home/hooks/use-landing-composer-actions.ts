@@ -83,6 +83,7 @@ import {
 } from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
+  readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -653,6 +654,30 @@ function openingSource(draftId: string, hostId: string): TaskOpening["source"] {
   };
 }
 
+// The launch can capture the landing slot before a draft ID is minted.
+// Its revision is window-local, so check the original selection on reload.
+function releaseRecoveredPick(
+  pick: NonNullable<TaskOpening["source"]>["stagedPick"],
+  hostId: string,
+  userId: string,
+): boolean {
+  if (!pick) return true;
+  const key = { surface: "landing", hostId, draftId: pick.draftId } as const;
+  if (
+    stagedWorktreeIntentRevision(key) !== pick.revision ||
+    !jsonValuesEqual(readStagedWorktreeIntent(key), pick.intent)
+  )
+    return false;
+  const lifetime = captureAccountWriteLifetime();
+  if (lifetime.accountId !== null) {
+    if (lifetime.accountId !== userId) return false;
+    if (accountPreferencesServedByMainProcess()) return true;
+  }
+  return applyWorktreeStagingWrite(lifetime, (staging) => {
+    staging.releaseIntentForDispatch(key, pick.revision);
+  });
+}
+
 /** A late confirmation owns the original submission only, never a later edit. */
 function retireConfirmedOpening(
   row: InitialChatHandoff,
@@ -665,11 +690,17 @@ function retireConfirmedOpening(
   if (
     !source ||
     !live ||
-    source.generation !== live.generation ||
     source.epoch !== live.epoch ||
-    source.editId !== live.editId ||
-    source.stagedRevision !== live.stagedRevision ||
     !introDraftMarkedAs(draftId, source.intro)
+  )
+    return;
+  // Typing keeps the draft but the confirmed task used its pick. Compare
+  // against the snapshot above because releasing the pick bumps its revision.
+  if (
+    !releaseRecoveredPick(source.stagedPick, hostId, userId) ||
+    source.stagedRevision !== live.stagedRevision ||
+    source.generation !== live.generation ||
+    source.editId !== live.editId
   )
     return;
   const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
@@ -2145,9 +2176,20 @@ export function useLandingComposerActions(
                   const inlineHashes = hashOnlyImageHashes(
                     handoffContent,
                   ).filter((hash) => !bare.has(hash));
+                  const pick = workspaceContext.stagedPick;
                   return savedInitialChatHandoff(taskEnvironment, {
                     draftId: attempt.draftId,
-                    source,
+                    source:
+                      pick === null
+                        ? source
+                        : {
+                            ...source,
+                            stagedPick: {
+                              draftId: workspaceContext.draftId,
+                              revision: pick.revision,
+                              intent: pick.intent,
+                            },
+                          },
                     ...(confirmedSource === null ? {} : { confirmedSource }),
                     request: {
                       ...request,

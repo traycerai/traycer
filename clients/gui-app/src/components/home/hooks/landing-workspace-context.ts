@@ -45,6 +45,7 @@ export interface LandingWorkspaceContext {
   readonly stagedPick: {
     readonly key: WorktreeStagingKey;
     readonly revision: number;
+    readonly intent: WorktreeIntent;
   } | null;
   /** Whether every folder's cached summary has resolved on `hostId`. */
   readonly folderSummariesSettled: boolean;
@@ -81,6 +82,7 @@ export function readLandingWorkspaceContext(
       ? null
       : {
           key: landingStagingKey,
+          intent: stagedWorktreeIntent,
           revision: stagedWorktreeIntentRevision(landingStagingKey),
         };
   const worktreeIntentSuspended =

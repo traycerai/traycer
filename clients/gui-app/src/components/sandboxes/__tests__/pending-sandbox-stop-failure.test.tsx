@@ -27,6 +27,8 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 const SEND_ID = "pending-stop-credit";
 const SANDBOX_ID = "sandbox-pending-stop";
@@ -172,24 +174,6 @@ function seedPendingMessage(): void {
   });
 }
 
-function installExclusiveSendLock(): () => void {
-  const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(navigator, "locks", {
-    configurable: true,
-    value: {
-      request: (
-        _name: string,
-        _options: LockOptions,
-        callback: () => Promise<void>,
-      ) => callback(),
-    },
-  });
-  return () => {
-    if (originalLocks === undefined) Reflect.deleteProperty(navigator, "locks");
-    else Object.defineProperty(navigator, "locks", originalLocks);
-  };
-}
-
 function renderPendingMessage(): void {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -219,9 +203,10 @@ function teamAllowanceRefusal(): Extract<
   };
 }
 
-beforeEach(() => {
-  restoreLock = (): void => undefined;
+beforeEach(async () => {
+  restoreLock = installFakeWebLocks().restore;
   localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
   sessionStorage.clear();
   mocks.binding = createFakeSandboxBinding();
   mocks.refreshHostFleet.mockReset();
@@ -247,7 +232,6 @@ describe("pending chat Stop failures", () => {
     binding.auth.runSandboxVerb
       .mockResolvedValueOnce(teamAllowanceRefusal())
       .mockResolvedValueOnce({ kind: "ok", settled: true, state: "stopped" });
-    restoreLock = installExclusiveSendLock();
     seedPendingMessage();
     renderPendingMessage();
 

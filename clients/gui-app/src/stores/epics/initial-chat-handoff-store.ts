@@ -73,6 +73,11 @@ export interface TaskOpening {
     readonly editId: string | null;
     readonly intro: LandingDraftIntro | null;
     readonly stagedRevision: number;
+    readonly stagedPick?: {
+      readonly draftId: string | null;
+      readonly revision: number;
+      readonly intent: WorktreeIntent;
+    };
   };
   readonly intent: {
     readonly intentId: string;

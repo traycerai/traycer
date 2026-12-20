@@ -23,7 +23,7 @@ import {
   listAnswers,
   type Deferred,
   deferred,
-  installImmediateExclusiveLocks,
+  installLocksAndHydrateComposer,
   userSignedIn,
   settleAsyncWork,
   reloadPendingSandboxStores,
@@ -107,8 +107,8 @@ describe("choosing Stop on an unclaimed send", () => {
   const SAVED_DRAFT_RECEIPT =
     "Stopped api-refactor. Your message wasn't sent; it's saved in your drafts.";
   let restoreLocks: () => void = () => undefined;
-  beforeEach(() => {
-    restoreLocks = installImmediateExclusiveLocks();
+  beforeEach(async () => {
+    restoreLocks = await installLocksAndHydrateComposer();
   });
   afterEach(() => {
     restoreLocks();

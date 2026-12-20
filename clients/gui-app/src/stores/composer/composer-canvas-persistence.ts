@@ -143,12 +143,31 @@ function canvasAnnotationsOf(value: unknown): CanvasAnnotationsByDraft {
   );
 }
 
+/** Stage private evidence by edit before the shared row is committed.
+ * The previous edit remains readable if the shared write is refused. */
+export function stageWindowCanvasAnnotations(draft: {
+  readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+  readonly draftEditId?: string | undefined;
+}): boolean {
+  const annotations = canvasAnnotations(draft.browserAnnotations);
+  if (!annotations.length) return true;
+  const target = windowStorage();
+  if (!target || !draft.draftEditId) return false;
+  const entries = parseCanvasAnnotations(target.storage.getItem(target.key));
+  entries[":edit:" + draft.draftEditId] = annotations;
+  target.storage.setItem(target.key, JSON.stringify(entries));
+  return true;
+}
+
 /** Complete sidecars stay local to their native window, including across reload. */
 export function persistWindowCanvasAnnotations(
   drafts: Partial<
     Record<
       string,
-      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
+      {
+        readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+        readonly draftEditId?: string | undefined;
+      }
     >
   >,
 ): void {
@@ -157,7 +176,9 @@ export function persistWindowCanvasAnnotations(
   const entries = Object.entries(drafts).flatMap(([key, draft]) => {
     const records =
       draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    return records.length === 0 ? [] : [[key, records]];
+    return records.length === 0
+      ? []
+      : [[draft?.draftEditId ? ":edit:" + draft.draftEditId : key, records]];
   });
   try {
     if (entries.length === 0) target.storage.removeItem(target.key);
@@ -171,11 +192,19 @@ export function persistWindowCanvasAnnotations(
   }
 }
 
-export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
+export function readWindowCanvasAnnotations(
+  rows: Record<string, unknown>,
+): CanvasAnnotationsByDraft {
   const target = windowStorage();
   if (target === null) return {};
   try {
-    return parseCanvasAnnotations(target.storage.getItem(target.key));
+    const saved = parseCanvasAnnotations(target.storage.getItem(target.key));
+    for (const [key, row] of Object.entries(rows)) {
+      if (isRecord(row) && typeof row.draftEditId === "string") {
+        saved[key] = saved[":edit:" + row.draftEditId];
+      }
+    }
+    return saved;
   } catch {
     return {};
   }

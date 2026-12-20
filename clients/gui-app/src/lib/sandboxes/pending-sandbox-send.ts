@@ -22,9 +22,17 @@ import {
   stagedWorktreeIntentDiffersFrom,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  browserComposerLocked,
+  type SandboxReturnClaim,
+} from "@/stores/composer/browser-composer-storage";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { draftsServedByMainProcess } from "@/lib/persist/desktop-drafts";
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
   composerDraftTakeSource,
+  restoreBrowserComposerDraft,
+  readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -3044,8 +3052,10 @@ function planBoundComposerReturn(
       : appendPromptQualification(content, `Unsent — ${reason}`);
   const annotations = request.browserAnnotations ?? [];
   const current = selectComposerDraft(drafts.drafts, address);
-  // The composer may have reached disk before the take could retire.
+  // Only desktop takes use a content fingerprint. Browser replay checks
+  // the send claim, so identical text typed independently stays occupied.
   const alreadyRestored =
+    draftsServedByMainProcess() &&
     send.returnRequested?.saveInDrafts === false &&
     current !== undefined &&
     landingDraftContentFingerprint([
@@ -3057,7 +3067,38 @@ function planBoundComposerReturn(
     !alreadyRestored &&
     (contentIsSubmittable(current.content) ||
       current.browserAnnotations.length > 0);
-  return { address, qualified, annotations, alreadyRestored, occupied };
+  return {
+    address,
+    qualified,
+    annotations,
+    alreadyRestored,
+    occupied,
+    current,
+  };
+}
+
+/** A crashed retirement may leave a pending send after its restored row
+ * has already been edited or consumed. Check the receipt before deciding
+ * whether an occupied composer requires a separate saved draft. */
+async function browserReturnOwed(
+  send: PendingSandboxSend,
+  claim: SandboxReturnClaim,
+): Promise<boolean> {
+  let claimed: boolean | undefined;
+  try {
+    await browserComposerLocked((live) => {
+      claimed = live.claims.some((saved) => jsonValuesEqual(saved, claim));
+    });
+  } catch {
+    return false;
+  }
+  if (
+    usePendingSandboxSendStore.getState().sends[send.id] !== send ||
+    !boundReturnCurrent(send)
+  )
+    return false;
+  if (claimed) endPendingSandboxSend(send.id);
+  return claimed === false;
 }
 
 async function returnBoundMessage(
@@ -3070,6 +3111,40 @@ async function returnBoundMessage(
   const send = sends[id];
   const request = send.request;
   if (request.kind !== "message") return { kind: "none" };
+  const claim: SandboxReturnClaim | null =
+    draftsServedByMainProcess() || send.userId === null
+      ? null
+      : {
+          kind: "sandbox-return",
+          id,
+          accountId: send.userId,
+          hostId: request.hostId ?? null,
+          epicId: send.epicId,
+          chatId: request.chatId,
+        };
+  if (
+    claim &&
+    send.returnRequested?.saveInDrafts === false &&
+    !(await browserReturnOwed(send, claim))
+  )
+    return { kind: "none" };
+  return placeBoundMessage(send, request, { saveInDrafts, requested, claim });
+}
+
+async function placeBoundMessage(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "message" }>,
+  {
+    saveInDrafts,
+    requested,
+    claim,
+  }: {
+    readonly saveInDrafts: boolean;
+    readonly requested: ReturnedSandbox | null;
+    readonly claim: SandboxReturnClaim | null;
+  },
+): Promise<ReturnedPendingSandboxSend> {
+  const { id } = send;
   const reason = boundMessageReturnReason(send, request);
   const plan = planBoundComposerReturn(send, request, reason);
   const toDraft = boundMessageNeedsSavedDraft(
@@ -3094,11 +3169,28 @@ async function returnBoundMessage(
   if (toDraft) {
     const draftId = await stashPendingMessage(send, destination, {
       content: send.content,
-      browserAnnotations: request.browserAnnotations ?? [],
+      browserAnnotations: plan.annotations,
       reason,
     });
     if (draftId === null) return { kind: "none" };
     returned = { kind: "landing-draft", draftId };
+  } else if (!draftsServedByMainProcess()) {
+    const pending = usePendingSandboxSendStore.getState().sends[id];
+    const current = () =>
+      usePendingSandboxSendStore.getState().sends[id] === pending &&
+      boundReturnCurrent(send);
+    const result = await restoreBrowserComposerDraft(
+      plan.address,
+      { ...plan, recoveryId: pendingSandboxRecoveryDraftId(id) },
+      claim,
+      current,
+    );
+    if (result !== "restored" || !current()) return { kind: "none" };
+    returned = {
+      kind: "chat",
+      chatId: request.chatId,
+      revision: readComposerDraftSnapshot(plan.address).revision,
+    };
   } else {
     const { address, qualified, annotations, alreadyRestored } = plan;
     const drafts = useComposerDraftStore.getState();

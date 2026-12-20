@@ -45,6 +45,14 @@ import {
 } from "@/providers/__tests__/cloud-recovery-doorbell-test-support";
 import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  readStagedWorktreeIntent,
+  stagedWorktreeIntentRevision,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { toast } from "sonner";
 import {
@@ -244,7 +252,7 @@ function pressTask(
 
 function submitDraft(
   actions: LandingComposerActions,
-  draftId: string,
+  draftId: string | null,
   prompt: string,
 ): void {
   act(() => {
@@ -259,6 +267,66 @@ function submitDraft(
       }),
     ).toBeNull();
   });
+}
+
+function loseFirstAnswer() {
+  let savedAtDispatch: unknown = null;
+  landingMocks.request.mockImplementation((method, payload) => {
+    if (method !== "epic.create") return Promise.resolve({});
+    const parsed = createEpicRequestSchemaV15.parse(payload);
+    if (epicCreateCalls().length > 1) {
+      // The replay's answer names the task but no intent.
+      return Promise.resolve({
+        roomInfo: null,
+        task: taskFixture(parsed.epic.id),
+        initialTurnStarted: false,
+      });
+    }
+    savedAtDispatch = handoffOf(parsed.epic.id)?.opening ?? null;
+    return Promise.reject(
+      new HostRpcError({
+        code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+        message:
+          "The original keyed request is still unresolved; its outcome is unknown and it will not be re-executed",
+        requestId: "req-lost-answer",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+  });
+  return () => savedAtDispatch;
+}
+
+function pick(path: string): WorktreeIntent {
+  return {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: path,
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+}
+
+function stageSentPick(draftId: string): WorktreeStagingKey {
+  useLandingDraftStore.getState().addDraftResolvedFolders(
+    draftId,
+    ["/repo/sent", "/repo/newer"].map((path) => ({
+      path,
+      name: path.slice(1),
+      repoIdentifier: null,
+      hostId: TEST_HOST_ID,
+    })),
+  );
+  const slot: WorktreeStagingKey = {
+    surface: "landing",
+    hostId: TEST_HOST_ID,
+    draftId,
+  };
+  useWorktreeIntentStagingStore.getState().setIntent(slot, pick("/repo/sent"));
+  return slot;
 }
 
 describe("useLandingComposerActions durable create intent", () => {
@@ -736,126 +804,197 @@ describe("useLandingComposerActions durable create intent", () => {
     expect(secondIds.messageId).not.toBe(firstIds.messageId);
   });
 
-  it("saves the create before dispatch, and after a lost answer a cold replay refuses an ordinary Send and Retry replays the identical create", async () => {
+  it.each([
+    "the same pick",
+    "a later selection of the same pick",
+    "a changed pick at the same revision",
+  ] as const)(
+    "after a lost answer and newer typing, Retry replays the saved create and checks %s",
+    async (staged) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const draftId = "draft-lost-answer";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const slot = stageSentPick(draftId);
+      const sentRevision = stagedWorktreeIntentRevision(slot);
+      const first = setupActionsHarness(draftId);
+
+      const savedAtDispatch = loseFirstAnswer();
+      pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(first.result.current.actions, draftId, SUBMITTED_PROMPT);
+      await waitFor(() => {
+        expect(first.result.current.actions.isPending).toBe(false);
+      });
+
+      const firstCall = epicCreateCalls()[0];
+      const firstIds = sentIdsAt(0);
+      const unresolved = {
+        draftId,
+        request: firstCall[1],
+        intent: null,
+        committed: false,
+      };
+      expect(savedAtDispatch()).toMatchObject(unresolved);
+      expect(handoffOf(firstIds.epicId)).toMatchObject({
+        status: "pending",
+        failureReason: null,
+        opening: unresolved,
+      });
+      expect(landingMocks.navigate).not.toHaveBeenCalled();
+      const firstEvents = first.track.mock.calls.map(([event]) => event);
+      expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreationFailed);
+      expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreated);
+
+      // A restart: the attempt is settled, the window's runtime is gone, and the
+      // saved row comes back from storage a minute later.
+      first.unmount();
+      first.runtime.pendingTask.dismiss();
+      draftRuntimeRegistry.detachRuntime(first.runtime);
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(() => useInitialChatHandoffStore.persist.rehydrate());
+      const cold = setupActionsHarness(draftId);
+      expect(cold.runtime).not.toBe(first.runtime);
+      expect(handoffOf(firstIds.epicId)?.opening).toMatchObject(unresolved);
+
+      act(() => {
+        expect(
+          cold.result.current.actions.beginTask({
+            runtime: cold.runtime,
+            content: jsonContentForPrompt(SUBMITTED_PROMPT),
+            hostId: TEST_HOST_ID,
+            toolbar: defaultToolbar(),
+            slashCatalog: null,
+          }),
+        ).toBe(false);
+      });
+      expect(epicCreateCalls()).toHaveLength(1);
+
+      // The person kept typing after the restart; that newer document must outlive the receipt.
+      const newer = jsonContentForPrompt("newer words");
+      act(() => {
+        cold.runtime.setSnapshot(newer, null);
+        cold.runtime.flush();
+        const staging = useWorktreeIntentStagingStore.getState();
+        if (staged === "a changed pick at the same revision") {
+          staging.resetForTests();
+          staging.setIntent(slot, pick("/repo/newer"));
+        } else if (staged === "a later selection of the same pick") {
+          staging.clear(slot);
+          staging.setIntent(slot, pick("/repo/sent"));
+        }
+      });
+      if (staged === "a changed pick at the same revision")
+        expect(stagedWorktreeIntentRevision(slot)).toBe(sentRevision);
+      const row = handoffOf(firstIds.epicId);
+      if (row === null) throw new Error("expected the saved opening");
+
+      await act(async () => {
+        await cold.result.current.actions.retryOpening(row);
+      });
+      await waitFor(() => {
+        expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
+      });
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(sentIdsAt(1)).toEqual(firstIds);
+      expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
+      expect(handoffOf(firstIds.epicId)?.opening).toMatchObject({
+        ...unresolved,
+        committed: true,
+      });
+      // The task opens in the background; the person stays on the landing page.
+      expect(landingMocks.navigate).not.toHaveBeenCalled();
+      expect(
+        Object.values(useEpicCanvasStore.getState().tabsById).map(
+          (tab) => tab?.epicId,
+        ),
+      ).toContain(firstIds.epicId);
+      expect(cold.runtime.store.getState().content).toEqual(newer);
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+          ?.content,
+      ).toEqual(newer);
+      const replacement =
+        staged === "a changed pick at the same revision"
+          ? "/repo/newer"
+          : "/repo/sent";
+      expect(readStagedWorktreeIntent(slot)).toEqual(
+        staged === "the same pick" ? null : pick(replacement),
+      );
+    },
+  );
+
+  it("Retry releases the pick made before the draft existed and keeps newer typing", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 7 },
     });
-    vi.useFakeTimers({ toFake: ["Date"] });
+    // A launch with no draft: the pick sits in the global slot until Send mints one.
+    useWorkspaceFoldersStore.getState().addResolvedFolders(TEST_HOST_ID, [
+      {
+        path: "/repo/sent",
+        name: "repo/sent",
+        repoIdentifier: null,
+        hostId: TEST_HOST_ID,
+      },
+    ]);
     onTestFinished(() => {
-      vi.useRealTimers();
+      useWorkspaceFoldersStore.setState({ byHost: {} });
     });
-    const draftId = "draft-lost-answer";
-    openDraftTab(draftId, SUBMITTED_PROMPT);
-    const first = setupActionsHarness(draftId);
-
-    let savedAtDispatch: unknown = null;
-    landingMocks.request.mockImplementation((method, payload) => {
-      if (method !== "epic.create") return Promise.resolve({});
-      const parsed = createEpicRequestSchemaV15.parse(payload);
-      if (epicCreateCalls().length > 1) {
-        // The replay's answer names the task but no intent.
-        return Promise.resolve({
-          roomInfo: null,
-          task: taskFixture(parsed.epic.id),
-          initialTurnStarted: false,
-        });
-      }
-      savedAtDispatch = handoffOf(parsed.epic.id)?.opening ?? null;
-      return Promise.reject(
-        new HostRpcError({
-          code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
-          message:
-            "The original keyed request is still unresolved; its outcome is unknown and it will not be re-executed",
-          requestId: "req-lost-answer",
-          method: "epic.create",
-          fatalDetails: null,
-        }),
-      );
-    });
-
-    pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-    submitDraft(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-    await waitFor(() => {
-      expect(first.result.current.actions.isPending).toBe(false);
-    });
-
-    const firstCall = epicCreateCalls()[0];
-    const firstIds = sentIdsAt(0);
-    const unresolved = {
-      draftId,
-      request: firstCall[1],
-      intent: null,
-      committed: false,
+    const global: WorktreeStagingKey = {
+      surface: "landing",
+      hostId: TEST_HOST_ID,
+      draftId: null,
     };
-    expect(savedAtDispatch).toMatchObject(unresolved);
-    expect(handoffOf(firstIds.epicId)).toMatchObject({
-      status: "pending",
-      failureReason: null,
-      opening: unresolved,
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(global, pick("/repo/sent"));
+    loseFirstAnswer();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    expect(landingMocks.navigate).not.toHaveBeenCalled();
-    const firstEvents = first.track.mock.calls.map(([event]) => event);
-    expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreationFailed);
-    expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreated);
+    onTestFinished(() => queryClient.clear());
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
 
-    // A restart: the attempt is settled, the window's runtime is gone, and the
-    // saved row comes back from storage a minute later.
-    first.unmount();
-    first.runtime.pendingTask.dismiss();
-    draftRuntimeRegistry.detachRuntime(first.runtime);
-    vi.setSystemTime(Date.now() + 60_000);
-    await act(() => useInitialChatHandoffStore.persist.rehydrate());
-    const cold = setupActionsHarness(draftId);
-    expect(cold.runtime).not.toBe(first.runtime);
-    expect(handoffOf(firstIds.epicId)?.opening).toMatchObject(unresolved);
-
-    act(() => {
-      expect(
-        cold.result.current.actions.beginTask({
-          runtime: cold.runtime,
-          content: jsonContentForPrompt(SUBMITTED_PROMPT),
-          hostId: TEST_HOST_ID,
-          toolbar: defaultToolbar(),
-          slashCatalog: null,
-        }),
-      ).toBe(false);
+    submitDraft(result.current, null, SUBMITTED_PROMPT);
+    await waitFor(() => {
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(result.current.isPending).toBe(false);
     });
-    expect(epicCreateCalls()).toHaveLength(1);
+    const minted = useLandingDraftStore.getState().drafts.at(0);
+    if (minted === undefined) throw new Error("expected the minted draft");
+    const runtime = draftRuntimeRegistry.getOrHydrate(minted.id);
+    if (runtime === null)
+      throw new Error("expected the minted draft's runtime");
+    const row = handoffOf(sentIdsAt(0).epicId);
+    if (row === null) throw new Error("expected the saved opening");
+    expect(row.opening?.draftId).toBe(minted.id);
 
-    // The person kept typing after the restart; that newer document must outlive the receipt.
     const newer = jsonContentForPrompt("newer words");
     act(() => {
-      cold.runtime.setSnapshot(newer, null);
-      cold.runtime.flush();
+      runtime.setSnapshot(newer, null);
+      runtime.flush();
     });
-    const row = handoffOf(firstIds.epicId);
-    if (row === null) throw new Error("expected the saved opening");
-
     await act(async () => {
-      await cold.result.current.actions.retryOpening(row);
+      await result.current.retryOpening(row);
     });
     await waitFor(() => {
-      expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
+      expect(handoffOf(row.epicId)?.status).toBe("sending");
     });
-    expect(epicCreateCalls()).toHaveLength(2);
-    expect(sentIdsAt(1)).toEqual(firstIds);
-    expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
-    expect(handoffOf(firstIds.epicId)?.opening).toMatchObject({
-      ...unresolved,
-      committed: true,
-    });
-    // The task opens in the background; the person stays on the landing page.
-    expect(landingMocks.navigate).not.toHaveBeenCalled();
+
+    // The pick this Send consumed is released; the person's typing stays.
+    expect(readStagedWorktreeIntent(global)).toBeNull();
     expect(
-      Object.values(useEpicCanvasStore.getState().tabsById).map(
-        (tab) => tab?.epicId,
-      ),
-    ).toContain(firstIds.epicId);
-    expect(cold.runtime.store.getState().content).toEqual(newer);
-    expect(
-      useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === minted.id)
         ?.content,
     ).toEqual(newer);
+    expect(runtime.store.getState().content).toEqual(newer);
   });
 
   it.each(["stream frame", "Retry response"] as const)(
@@ -871,6 +1010,7 @@ describe("useLandingComposerActions durable create intent", () => {
         useFirstTaskGuideStore.setState({ status: "inactive" }),
       );
       openDraftTab(draftId, SUBMITTED_PROMPT);
+      const slot = stageSentPick(draftId);
       const { result } = setupActionsHarness(draftId);
       const step = (): EpicCreateIntentStep => ({
         kind: "creating-task",
@@ -958,6 +1098,8 @@ describe("useLandingComposerActions durable create intent", () => {
         kind: "chat-committed",
       });
       expect(useFirstTaskGuideStore.getState().status).toBe("finished");
+      // The commit releases the pick it was sent with.
+      expect(readStagedWorktreeIntent(slot)).toBeNull();
     },
   );
 
