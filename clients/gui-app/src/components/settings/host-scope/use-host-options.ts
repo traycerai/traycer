@@ -183,14 +183,6 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
-/** The list's latest read failed after the answer its cached rows came from. */
-function sandboxListReadFailed(state: {
-  readonly errorUpdatedAt: number;
-  readonly dataUpdatedAt: number;
-}): boolean {
-  return state.errorUpdatedAt > state.dataUpdatedAt;
-}
-
 export function useHostOptions(): HostOptions {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -324,7 +316,7 @@ export function useHostOptions(): HostOptions {
   // list that did not come back.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
-  const sandboxListFailed = sandboxListReadFailed(sandboxListQuery);
+  const sandboxListFailed = sandboxListQuery.isError;
 
   const hosts = useMemo(
     () =>
@@ -425,8 +417,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes: sandboxes?.sandboxes ?? null,
-        sandboxListFailed:
-          listState !== undefined && sandboxListReadFailed(listState),
+        sandboxListFailed: listState?.status === "error",
         nowMs,
       });
     },
