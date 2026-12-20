@@ -117,7 +117,7 @@ async function refresh(
   ]);
   if (change !== "unchanged") {
     void invalidateBotConnectorSettings(client);
-    // Unlink can change a person's effective reach across environments.
+    // Connect, Link and Unlink change the viewer's identity across environments.
     const grants = { queryKey: ["auth", "sandbox-grants"] };
     void client
       .cancelQueries(grants)
@@ -251,7 +251,7 @@ export function useGithubConnect(
           ? githubChoiceMatches(github, result)
           : github.github.personLinked &&
             github.github.selectionVersion !== attempt.selectionVersion);
-      void refresh(read, verified ? "environment" : "unchanged");
+      void refresh(read, verified ? "viewer" : "unchanged");
       if (!current()) return;
       finish(attempt, verified ? null : COPY.changed);
       if (verified && result.kind === "connected") attempt.connected(result);

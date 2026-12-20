@@ -188,6 +188,21 @@ function focusWindow(): void {
   });
 }
 
+function githubServicesAnswer(
+  accounts: readonly GithubConnectorAccount[],
+  world: World,
+): EnvironmentTransportAnswer {
+  const row = githubRow(accounts, world.personLinked);
+  return json(200, {
+    connectors: [
+      {
+        ...row,
+        github: { ...row.github, selectionVersion: world.selectionVersion },
+      },
+    ],
+  });
+}
+
 /** The page over a world of GitHub accounts, signed in as `role` of the team. */
 function mountGithub(
   world: World,
@@ -208,17 +223,9 @@ function mountGithub(
       return { outcome: "saved" as const, revision: 5 };
     },
   });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
-    const row = githubRow(world.accounts, world.personLinked);
-    return json(200, {
-      connectors: [
-        {
-          ...row,
-          github: { ...row.github, selectionVersion: world.selectionVersion },
-        },
-      ],
-    });
-  });
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    githubServicesAnswer(world.accounts, world),
+  );
   harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
     json(200, { servers: world.servers }),
   );
@@ -258,9 +265,10 @@ function EnvironmentBPerson() {
     (connector) => "github" in connector,
   );
   if (!github) return null;
+  const { personLinked, selectionVersion } = github.github;
   return (
     <p data-testid="env-b-person">
-      {github.github.personLinked ? "linked" : "unlinked"}
+      {personLinked ? "linked" : "unlinked"} {selectionVersion}
     </p>
   );
 }
@@ -2200,69 +2208,125 @@ describe("the person link and per-account actions", () => {
     expect(within(dialog).queryByText("Unlink GitHub?")).toBeNull();
   });
 
-  it("refetches a mounted read of another environment of the same viewer when Unlink succeeds, and leaves another viewer's cache fresh", async () => {
-    const world = newWorld([githubAccount(1, {})]);
-    world.personLinked = true;
-    let readsOfB = 0;
-    const harness = mountGithub(world, "editor", [], []);
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-b/connector-services",
-      () => {
-        readsOfB += 1;
-        return json(200, {
-          connectors: [githubRow(world.accounts, world.personLinked)],
+  it.each([
+    {
+      action: "Unlink",
+      before: `linked ${GITHUB_SELECTION_VERSION}`,
+      after: `unlinked ${GITHUB_SELECTION_VERSION}`,
+      prepare: (world: World, harness: TeamPageHarness) => {
+        world.personLinked = true;
+        harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
+          world.personLinked = false;
+          return json(200, { status: "unlinked" });
         });
       },
-    );
-    harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
-      world.personLinked = false;
-      return json(200, { status: "unlinked" });
-    });
-    render(
-      <>
-        <EnvironmentMcpServersPage />
-        <EnvironmentBPerson />
-      </>,
-      { wrapper: harness.Wrapper },
-    );
-    const github = await githubItem();
-    const person = await screen.findByTestId("env-b-person");
-    expect(person.textContent).toBe("linked");
-    expect(readsOfB).toBe(1);
-    const otherViewerInB = [
-      ...connectorServicesScopeKey("env-b", "another-viewer"),
-      1,
-      0,
-      0,
-      true,
-    ];
-    // The harness otherwise collects unobserved queries immediately.
-    harness.queryClient.setQueryDefaults(otherViewerInB, {
-      gcTime: Infinity,
-      staleTime: Infinity,
-    });
-    harness.queryClient.setQueryData(otherViewerInB, "another viewer's read");
+      press: async (github: HTMLElement) => {
+        fireEvent.click(within(github).getByRole("button", { name: "Unlink" }));
+        fireEvent.click(
+          within(await screen.findByRole("dialog")).getByRole("button", {
+            name: "Unlink",
+          }),
+        );
+      },
+      settled: (github: HTMLElement) =>
+        within(github).findByRole("button", { name: "Link my account" }),
+    },
+    {
+      action: "Link",
+      before: `unlinked ${GITHUB_SELECTION_VERSION}`,
+      after: `linked ${MOVED_SELECTION_VERSION}`,
+      prepare: (world: World) => {
+        world.press = (press) => {
+          world.personLinked = true;
+          world.selectionVersion = MOVED_SELECTION_VERSION;
+          return json(200, { ...press, result: { kind: "linked" } });
+        };
+      },
+      press: async (github: HTMLElement) => {
+        fireEvent.click(
+          within(github).getByRole("button", { name: "Link my account" }),
+        );
+        await waitFor(() =>
+          expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+        );
+        focusWindow();
+      },
+      settled: (github: HTMLElement) =>
+        within(github).findByRole("button", { name: "Unlink" }),
+    },
+    {
+      action: "Connect",
+      before: `linked ${GITHUB_SELECTION_VERSION}`,
+      after: `linked ${MOVED_SELECTION_VERSION}`,
+      prepare: (world: World) => {
+        const committed = githubAccount(2, { revision: 6 });
+        world.personLinked = true;
+        world.press = (press) => {
+          world.accounts = [githubAccount(1, {}), committed];
+          world.selectionVersion = MOVED_SELECTION_VERSION;
+          return json(200, committedInstall(press.pressId, committed));
+        };
+      },
+      press: async (github: HTMLElement) => {
+        await pressAdd(github);
+        focusWindow();
+      },
+      settled: (github: HTMLElement) =>
+        waitFor(() => expect(accountItem(github, "octo-2")).toBeTruthy()),
+    },
+  ])(
+    "refetches a mounted read of another environment of the same viewer when $action succeeds, and leaves another viewer's cache fresh",
+    async ({ before, after, prepare, press, settled }) => {
+      const world = newWorld([githubAccount(1, {})]);
+      let readsOfB = 0;
+      const harness = mountGithub(world, "editor", [], []);
+      prepare(world, harness);
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-b/connector-services",
+        () => {
+          readsOfB += 1;
+          return githubServicesAnswer([], world);
+        },
+      );
+      render(
+        <>
+          <EnvironmentMcpServersPage />
+          <EnvironmentBPerson />
+        </>,
+        { wrapper: harness.Wrapper },
+      );
+      const github = await githubItem();
+      const person = await screen.findByTestId("env-b-person");
+      expect(person.textContent).toBe(before);
+      expect(readsOfB).toBe(1);
+      const otherViewerInB = [
+        ...connectorServicesScopeKey("env-b", "another-viewer"),
+        1,
+        0,
+        0,
+        true,
+      ];
+      // The harness otherwise collects unobserved queries immediately.
+      harness.queryClient.setQueryDefaults(otherViewerInB, {
+        gcTime: Infinity,
+        staleTime: Infinity,
+      });
+      harness.queryClient.setQueryData(otherViewerInB, "another viewer's read");
 
-    fireEvent.click(within(github).getByRole("button", { name: "Unlink" }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Unlink",
-      }),
-    );
+      await press(github);
 
-    expect(
-      await within(github).findByRole("button", { name: "Link my account" }),
-    ).toBeTruthy();
-    await waitFor(() => expect(person.textContent).toBe("unlinked"));
-    expect(readsOfB).toBe(2);
-    expect(screen.getByTestId("env-b-person")).toBe(person);
-    expect(harness.queryClient.getQueryData(otherViewerInB)).toBe(
-      "another viewer's read",
-    );
-    expect(
-      harness.queryClient.getQueryState(otherViewerInB)?.isInvalidated,
-    ).toBe(false);
-  });
+      await settled(github);
+      await waitFor(() => expect(person.textContent).toBe(after));
+      expect(readsOfB).toBe(2);
+      expect(screen.getByTestId("env-b-person")).toBe(person);
+      expect(harness.queryClient.getQueryData(otherViewerInB)).toBe(
+        "another viewer's read",
+      );
+      expect(
+        harness.queryClient.getQueryState(otherViewerInB)?.isInvalidated,
+      ).toBe(false);
+    },
+  );
 
   it("says it couldn't unlink and keeps the link when the unlink fails", async () => {
     const world = newWorld([githubAccount(1, {})]);
