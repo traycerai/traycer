@@ -371,6 +371,22 @@ describe("SideStripNavRows", () => {
       ).not.toBe(0);
     });
 
+    it("gives the inbox drawer the viewport height fallback while keeping PopoverContent max-h", async () => {
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+
+      act(() => {
+        useNotificationsPopoverStore.getState().setOpen(true);
+      });
+      const drawer = await screen.findByTestId("side-strip-inbox-drawer");
+      expect(drawer.className).toContain(
+        "h-(--radix-popover-trigger-height,100dvh)",
+      );
+      expect(drawer.className).toContain(
+        "max-h-(--radix-popover-content-available-height)",
+      );
+    });
+
     it("Layered view: unread with nothing to count is a dot, and the neutral pill is the Needs you task count", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");

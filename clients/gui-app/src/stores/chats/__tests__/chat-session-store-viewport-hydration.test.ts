@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
@@ -3133,6 +3134,93 @@ describe("chat session viewport hydration: resnapshot after invalidation", () =>
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 5, toOrdinal: 10 });
       expect(harness.resnapshotCount()).toBe(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps a newer codexGoal across a refused same-epoch straggler snapshot while applying accepted snapshots including null", () => {
+    const olderGoal: CodexGoal = {
+      objective: "Initial goal",
+      status: "active",
+      tokenBudget: 50_000,
+      tokensUsed: 500,
+      timeUsedSeconds: 10,
+      updatedAt: 1_766_000_000,
+    };
+    const newerGoal: CodexGoal = {
+      ...olderGoal,
+      objective: "Newer goal from change frame",
+      status: "paused",
+      updatedAt: 1_766_000_100,
+    };
+    const acceptedGoal: CodexGoal = {
+      ...newerGoal,
+      objective: "Accepted revision 3 goal",
+      status: "complete",
+      updatedAt: 1_766_000_200,
+    };
+    const harness = createViewportHarness();
+    try {
+      hydrateTail(harness);
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 2,
+          rowCount: 40,
+          indexRevision: 1,
+          changes: [{ type: "reindexed" }],
+        }),
+      );
+      harness.callbacks().onIndexChanged(
+        indexChanged({
+          epoch: 2,
+          rowCount: 41,
+          indexRevision: 2,
+          changes: [{ type: "appended", entries: [skeletonEntry(40)] }],
+        }),
+      );
+
+      const base = snapshot({
+        rowCount: 41,
+        tailFromOrdinal: 20,
+        tailMessages: [userMessage("tail-goal", 20)],
+      });
+      const goalSnapshot = (
+        indexRevision: number,
+        codexGoal: CodexGoal | null,
+      ) => ({
+        ...base,
+        snapshot: {
+          ...base.snapshot,
+          transcriptEpoch: 2,
+          indexRevision,
+          codexGoal,
+        },
+      });
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(2, olderGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(olderGoal);
+
+      harness.callbacks().onCodexGoalChanged({
+        kind: "codexGoalChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        codexGoal: newerGoal,
+      });
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(1, olderGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(1, null));
+      expect(harness.handle.store.getState().codexGoal).toEqual(newerGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(3, acceptedGoal));
+      expect(harness.handle.store.getState().codexGoal).toEqual(acceptedGoal);
+
+      harness.callbacks().onWindowedSnapshot(goalSnapshot(4, null));
+      expect(harness.handle.store.getState().codexGoal).toBeNull();
     } finally {
       harness.handle.dispose();
     }

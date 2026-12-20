@@ -148,6 +148,13 @@ function destroyedHostLine(entry: DetailsHistoryEntry): string | null {
   return `${entry.actor.label} was destroyed, so its copy is gone.`;
 }
 
+/** The event and its outcome, or the event alone when it has no outcome to add. */
+function operationLine(entry: DetailsHistoryEntry): string {
+  return entry.outcome === ""
+    ? entry.operation
+    : `${entry.operation} · ${entry.outcome}`;
+}
+
 function History(props: {
   readonly history: DetailsHistory;
   readonly onRecover: (recovery: DetailsRecovery) => void;
@@ -174,7 +181,7 @@ function History(props: {
                 key={`${entry.at}:${entry.operation}:${entry.outcome}`}
                 className="py-3"
               >
-                <p>{destroyed ?? `${entry.operation} · ${entry.outcome}`}</p>
+                <p>{destroyed ?? operationLine(entry)}</p>
                 <p className="text-ui-xs text-muted-foreground">
                   {/* The destroyed host's name is the sentence's subject
                       already, so its line carries the time alone. */}

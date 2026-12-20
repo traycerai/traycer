@@ -303,6 +303,7 @@ function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,

@@ -21,7 +21,11 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  sandboxOperationShown,
+  sandboxRetryConfirmation,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   sandboxRowActions,
   type SandboxPageConfiguration,
@@ -118,6 +122,13 @@ export function SandboxFailedRowActions(props: {
     settingsFailed: false,
   });
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  // Failures follow a sandbox here from other surfaces. This row offers only
+  // its own Destroy, which a pod's row does not have.
+  const shown = sandboxOperationShown(
+    summary.kind,
+    operation,
+    (verb) => verb === "destroy" && actions.menu.includes("destroy"),
+  );
   const accountAndRow = useAuthStore((state) =>
     failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
   );
@@ -215,16 +226,22 @@ export function SandboxFailedRowActions(props: {
         name={summary.displayName}
         hostId={summary.hostId}
         configuration={credits ?? undefined}
-        operation={operation}
+        operation={shown}
         busy={busy}
         onRetry={
-          operation?.kind === "failed" && operation.verb === "destroy"
-            ? () => destroy.mutate(operation.destroyRequest)
+          shown?.kind === "failed" && shown.verb === "destroy"
+            ? () => {
+                if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
+                  setDestroyOpen(true);
+                else destroy.mutate(shown.destroyRequest);
+              }
             : null
         }
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        name={summary.displayName}
+        hostState={undefined}
         open={destroyOpen}
         onOpenChange={setDestroyOpen}
         onDestroyed={null}

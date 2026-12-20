@@ -17,7 +17,8 @@ export type ChatDockSection =
   | "activeAgents"
   | "background"
   | "sandboxes"
-  | "todo";
+  | "todo"
+  | "goal";
 
 /** Pull requests always have a compact control beside Files changed. */
 export type ChatDockPanel = ChatDockSection | "pullRequests";
@@ -40,6 +41,7 @@ const SECTION_BY_REGION: Readonly<Record<DockRegionId, ChatDockSection>> = {
   background: "background",
   sandboxes: "sandboxes",
   todo: "todo",
+  goal: "goal",
 };
 
 export function chatDockSection(regionId: DockRegionId): ChatDockSection {
@@ -61,4 +63,5 @@ export const CHAT_DOCK_SECTION_NAME: Readonly<Record<ChatDockPanel, string>> = {
   background: "Background",
   sandboxes: "Sandboxes",
   todo: "Todo",
+  goal: "Goal",
 };

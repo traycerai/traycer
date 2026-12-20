@@ -295,7 +295,7 @@ function InboxNavRow(props: {
         alignOffset={0}
         data-testid="side-strip-inbox-drawer"
         {...usePhoneShellTouchScope()}
-        className="h-[var(--radix-popover-trigger-height)] w-auto overflow-hidden"
+        className="h-(--radix-popover-trigger-height,100dvh) w-auto overflow-hidden"
         {...contentHandlers}
       >
         <NotificationsPopover

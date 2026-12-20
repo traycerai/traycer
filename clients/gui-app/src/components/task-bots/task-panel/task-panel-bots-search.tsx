@@ -37,6 +37,7 @@ import { openThread } from "@/lib/bots-in-tasks";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
+  omitsTeamMigrationLine,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -633,13 +634,21 @@ function OwnResultRow(
   const { subject } = props;
   const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
   const kindLine = ownKindLine(subject);
+  const omitMigration = omitsTeamMigrationLine(
+    powers,
+    subject.kind === "bot" && subject.ordinaryTeamChat === true,
+  );
   return (
     <ResultRowView
       {...props}
       lead={ownLead(subject, powers)}
       title={props.title}
       kindLabel={ownKindLabel(subject)}
-      line={powers === "full" ? kindLine : CHAT_POWERS_ROW_LINE[powers]}
+      line={
+        powers === "full" || omitMigration
+          ? kindLine
+          : CHAT_POWERS_ROW_LINE[powers]
+      }
       lineNamesKind={powers === "full"}
       openable={powers !== "set-aside"}
       notice={null}

@@ -1,4 +1,4 @@
-import { useCallback, useContext, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight } from "lucide-react";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -8,7 +8,6 @@ import type {
   AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { FallbackManualRungActions } from "@/components/chat/fallback/fallback-manual-rungs";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   RoutingSettledCard,
   type RoutingSettledNotice,
@@ -240,7 +239,6 @@ export function ErrorSegment({
   settledNotice,
   settledNoticeFindUnitId,
 }: ErrorSegmentProps) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   // While whose sandbox it is is unknown, no remedy is told as the reader's.
   const payer = useSandboxHostPayer(
     useMaybeChatTranscript()?.payerHostId ?? null,
@@ -295,7 +293,7 @@ export function ErrorSegment({
       ),
     [code, hostTimestamp, message, recoverable, reportTurnId, settledNotice],
   );
-  const reportAction = readOnly ? null : (
+  const reportAction = (
     <ReportIssueAction
       context={buildReportContext}
       presentation="icon"

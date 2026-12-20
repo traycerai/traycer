@@ -23,13 +23,22 @@ const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  return { useHostScope: () => hostScopeFixture(scopeOverrides.current) };
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
+    useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
+  };
 });
 
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     readonly findById: (hostId: string) => HostDirectoryEntry | null;
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
@@ -94,6 +103,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   buildOverviewHostFixture,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
   updateCheckManifest,
   type OverviewHostFixture,
@@ -120,8 +130,6 @@ import {
   HostOverviewUpdateAction,
   type HostOverviewVersionAnswer,
 } from "@/components/settings/panels/host-overview-updates";
-import { HostOverviewUpdatesTab } from "@/components/settings/panels/host-overview-updates-tab";
-import type { VersionPickerProps } from "@/components/settings/panels/host-overview-version-picker";
 import { describeCliFloorRemedy } from "@/components/settings/panels/host-overview-cli-floor-remedy";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
@@ -345,50 +353,6 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     return answerWith({});
   }
 
-  function pickerProps(): VersionPickerProps {
-    return {
-      rows: [],
-      storeFloorNotice: false,
-      totalCount: 0,
-      showAll: false,
-      onToggleShowAll: vi.fn(),
-      includePreReleases: false,
-      onIncludePreReleasesChange: vi.fn(),
-      includePreReleasesExplanation: null,
-      installingVersion: null,
-      disabled: false,
-      writable: true,
-      foregroundUpdateLine: null,
-      onInstall: vi.fn(),
-      awaitingFirstCheck: false,
-      checking: false,
-      onCheck: vi.fn(),
-      failureDescription: null,
-    };
-  }
-
-  /**
-   * The Updates tab as the panel composes it: the answer card and the version
-   * picker, both fed the SAME in-flight fact, which is what makes Update now
-   * (on the card) and Check now (on the picker's heading) go quiet together.
-   */
-  function renderTab(inFlight: boolean): void {
-    render(
-      <HostOverviewUpdatesTab
-        answerCard={{
-          version: "1.5.0",
-          answer: answerWithUpdatable(),
-          inFlight,
-        }}
-        updateRow={null}
-        autoUpdate={null}
-        versions={pickerProps()}
-        inFlight={inFlight}
-        versionFallback={null}
-      />,
-    );
-  }
-
   it.each([["latest"], ["checking"]] as const)(
     "draws nothing at all for the quiet %s answer",
     (answerKind) => {
@@ -585,10 +549,14 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     },
   );
 
-  it("keeps Check now in the Updates tab while nothing is in flight", () => {
-    renderTab(false);
-    expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-    expect(screen.getByTestId("host-overview-update-check")).not.toBeNull();
+  it("names the offered version with automatic updates off and preserves the disabled gate", () => {
+    const answer = answerWith({ busy: true });
+    render(<>{HostOverviewUpdateAction(answer, false, false)}</>);
+    expect(
+      screen
+        .getByRole("button", { name: "Update to 1.6.0" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("renders a due Update now once in the header and not in the answer card", () => {
@@ -600,7 +568,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false)}
+        {HostOverviewUpdateAction(answer, false, true)}
       </>,
     );
 
@@ -617,20 +585,11 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           answer={answer}
           inFlight={false}
         />
-        {HostOverviewUpdateAction(answer, false)}
+        {HostOverviewUpdateAction(answer, false, true)}
       </>,
     );
 
     expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-  });
-
-  it("hides both the moment inFlight is true, though the same updatable version is on offer", () => {
-    renderTab(true);
-    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-    expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
-    // The list itself is not part of what goes quiet.
-    expect(screen.getByTestId("host-overview-version-picker")).not.toBeNull();
   });
 
   it("keeps the command-line-tools fix on screen while an update is in flight, and still withholds Update now", () => {
@@ -919,6 +878,7 @@ describe("<HostAutoUpdateRow/> smoke (not the subject here, mounted only to prov
         }}
         mutation={policyMutationFixture()}
         writable
+        facts={null}
         className=""
       />,
     );
@@ -990,12 +950,7 @@ function scopeFrom(
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
-    directory: {
-      getLocalEntry: () => null,
-      findById: () => null,
-      list: () => Promise.resolve([]),
-      onChange: () => ({ dispose: () => undefined }),
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 
@@ -1418,7 +1373,7 @@ describe("the offline notice: gated on unreachable-for-a-reason-other-than-resta
     };
     renderPanel();
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByTestId("host-overview-offline-notice")).toBeNull();
   });
 
@@ -2044,7 +1999,7 @@ describe("regression: activation debt does not narrate 'restart host to finish' 
     await screen.findByTestId("host-overview-version-picker");
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
     expect(
-      screen.getByTestId("host-overview-tab-panel-updates").textContent,
+      screen.getByTestId("host-overview-tab-panel-overview").textContent,
     ).not.toContain("restart host to finish");
   });
 });
@@ -2060,7 +2015,7 @@ describe("at rest, the notices strip renders nothing at all", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture, {});
     renderPanel();
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByTestId("host-overview-notices")).toBeNull();
   });
 });
@@ -2156,7 +2111,7 @@ describe("a second computer that still holds the previous account's settings", (
     });
     renderPanelOver(queryClient);
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect(
       screen.queryByText(
@@ -2200,7 +2155,7 @@ describe("a second computer that still holds the previous account's settings", (
     });
     renderPanelOver(queryClient);
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect(
       screen.queryByText(

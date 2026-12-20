@@ -84,6 +84,7 @@ function resolveOverrides(
     background: sizedPatch(stored.background),
     sandboxes: sizedPatch(stored.sandboxes),
     todo: sizedPatch(stored.todo),
+    goal: sizedPatch(stored.goal),
     attachImage: shownPatch(stored.attachImage),
     access: accessPatch(stored.access),
     model: modelPatch(stored.model),

@@ -1,5 +1,8 @@
 import type { StreamDialCapture } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { observeOpenStreams } from "@traycer-clients/shared/host-transport/open-timing";
+import {
+  observeOpenStreams,
+  type OpenStreamMark,
+} from "@traycer-clients/shared/host-transport/open-timing";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import {
   isDocumentVisible,
@@ -39,6 +42,7 @@ interface Surface {
 
 interface ActiveOpen {
   destination: OpenDestination;
+  readonly requests: RequestTiming[];
   readonly finish: (outcome: Outcome) => void;
   readonly mark: (gate: Gate, at: number) => void;
   readonly storeMark: (store: object, gate: StoreGate, at: number) => void;
@@ -47,13 +51,20 @@ interface ActiveOpen {
   stopMount: (() => void) | undefined;
 }
 
+interface DisplayedChatReader {
+  readonly reader: object;
+  readonly at: number;
+}
+
 let active: ActiveOpen | null = null;
+let pendingOpen = false;
+const pendingRequests: RequestTiming[] = [];
 const surfaces = new Map<string, Surface>();
 // Session identities stay private. A prewarm, pool slot or replacement worker
 // may answer before the component commits the handle it actually consumes.
 const taskStreams = new WeakMap<object, object>();
 const taskStores = new Map<string, object>();
-const chatStores = new Map<string, object>();
+const chatStores = new Map<string, DisplayedChatReader>();
 
 export function bindTaskStreams(store: object, streams: object): void {
   taskStreams.set(store, streams);
@@ -74,10 +85,13 @@ export function displayChatStore(
   instanceId: string,
   reader: object,
 ): () => void {
-  chatStores.set(instanceId, reader);
+  const previous = chatStores.get(instanceId);
+  const entry =
+    previous?.reader === reader ? previous : { reader, at: performance.now() };
+  chatStores.set(instanceId, entry);
   if (active?.destination.instanceId === instanceId) active.checkFailure();
   return () => {
-    if (chatStores.get(instanceId) === reader) chatStores.delete(instanceId);
+    if (chatStores.get(instanceId) === entry) chatStores.delete(instanceId);
   };
 }
 
@@ -152,12 +166,27 @@ export function markTaskGate(
 }
 
 interface RequestTiming {
+  readonly epicId: string;
   readonly issuedAt: number;
   readonly chatId: string | null;
   readonly source: object;
   readonly capture: StreamDialCapture;
+  owner: ActiveOpen | "pending" | null;
   receivedAt?: number;
   failed?: boolean;
+}
+
+function matchesDestination(
+  epicId: string,
+  chatId: string | null,
+  destination: OpenDestination,
+): boolean {
+  return (
+    epicId === destination.epicId &&
+    (chatId === null ||
+      destination.instanceId === null ||
+      destination.chatId === chatId)
+  );
 }
 
 function belongsTo(
@@ -171,8 +200,146 @@ function belongsTo(
   return (
     request.chatId === destination.chatId &&
     destination.instanceId !== null &&
-    chatStores.get(destination.instanceId) === request.source
+    chatStores.get(destination.instanceId)?.reader === request.source
   );
+}
+
+function recordRequest(open: ActiveOpen, request: RequestTiming): void {
+  // A chat retry keeps the store's reader. Only its new stream can supply
+  // that reader's snapshot or failure. Task streams can run side by side.
+  if (request.chatId !== null) {
+    const prior = open.requests.findIndex(
+      (r) => r.source === request.source && r.chatId === request.chatId,
+    );
+    if (prior >= 0) {
+      open.requests[prior].owner = null;
+      open.requests.splice(prior, 1);
+    }
+  }
+  request.owner = open;
+  open.requests.push(request);
+}
+
+function dispatchOpenStream(
+  task: string,
+  chatId: string | null,
+  source: object,
+): OpenStreamMark | undefined {
+  let owner: ActiveOpen | "pending" | null = null;
+  if (pendingOpen) {
+    owner = "pending";
+  } else if (
+    active !== null &&
+    matchesDestination(task, chatId, active.destination)
+  ) {
+    owner = active;
+  } else {
+    return undefined;
+  }
+  const request: RequestTiming = {
+    epicId: task,
+    issuedAt: performance.now(),
+    capture: { dial: undefined },
+    chatId,
+    source,
+    owner,
+  };
+  if (owner === "pending") pendingRequests.push(request);
+  else recordRequest(owner, request);
+  let bound = false;
+  return {
+    bind(session) {
+      if (bound || request.owner === null) return;
+      bound = true;
+      session.captureFirstSubscribeDial?.(request.capture);
+    },
+    receive(event) {
+      if (request.owner === null) return;
+      if (event !== "status") request.receivedAt ??= performance.now();
+    },
+    failed() {
+      if (request.owner === null) return;
+      request.failed = true;
+      if (request.owner !== "pending") request.owner.checkFailure();
+    },
+  };
+}
+
+function syncObserver(): void {
+  observeOpenStreams(
+    active !== null || pendingOpen ? dispatchOpenStream : null,
+  );
+}
+
+function retireRequests(list: RequestTiming[]): void {
+  for (const request of list) request.owner = null;
+  list.length = 0;
+}
+
+function adoptPendingRequests(open: ActiveOpen): boolean {
+  let failed = false;
+  for (const request of pendingRequests) {
+    if (matchesDestination(request.epicId, request.chatId, open.destination)) {
+      recordRequest(open, request);
+      if (request.failed === true) failed = true;
+    } else {
+      request.owner = null;
+    }
+  }
+  pendingRequests.length = 0;
+  return failed;
+}
+
+function adoptDisplayedPendingOnHide(
+  open: ActiveOpen,
+  result: Outcome,
+  outcome: Outcome,
+): void {
+  if (
+    result === "superseded" ||
+    (outcome !== "hidden" && outcome !== "pagehide") ||
+    pendingRequests.length === 0
+  )
+    return;
+  let keep = 0;
+  for (const request of pendingRequests) {
+    if (
+      request.epicId === open.destination.epicId &&
+      belongsTo(request, open.destination)
+    ) {
+      recordRequest(open, request);
+    } else {
+      pendingRequests[keep] = request;
+      keep += 1;
+    }
+  }
+  pendingRequests.length = keep;
+}
+
+export function beginPendingOpen(): void {
+  pendingOpen = true;
+  syncObserver();
+}
+
+export function settlePendingOpen(): void {
+  pendingOpen = false;
+  if (active !== null) {
+    if (adoptPendingRequests(active)) active.checkFailure();
+  } else {
+    retireRequests(pendingRequests);
+  }
+  syncObserver();
+}
+
+function chatReaderCommittedMs(
+  destination: OpenDestination,
+  start: number,
+): number | null {
+  if (destination.instanceId === null) return null;
+  const displayed = chatStores.get(destination.instanceId);
+  return displayed !== undefined && displayed.at >= start
+    ? Math.round(displayed.at - start)
+    : null;
 }
 
 function streamFields(
@@ -181,6 +348,7 @@ function streamFields(
   start: number,
 ) {
   const relevant = requests.filter((r) => belongsTo(r, destination));
+  const chatIssued = relevant.find((r) => r.chatId !== null);
   const received = relevant
     .filter((r) => r.receivedAt !== undefined)
     .sort((a, b) => (a.receivedAt ?? 0) - (b.receivedAt ?? 0));
@@ -207,6 +375,7 @@ function streamFields(
     legUnknown,
     connectionReused: fresh || reused ? reused : null,
     issueMs: offset(relevant.at(0)?.issuedAt),
+    chatIssueMs: offset(chatIssued?.issuedAt),
     enqueueMs: offset(fresh?.enqueuedAt),
     grantMs: offset(fresh?.grantedAt),
     taskStateMs: offset(task?.receivedAt),
@@ -227,12 +396,20 @@ export function selectOpen(
     active.destination.instanceId === null
   ) {
     active.destination = destination;
+    pendingOpen = false;
+    adoptPendingRequests(active);
+    syncObserver();
     if (active.checkFailure()) return null;
     attachPaint(active);
     return active;
   }
   active?.finish("superseded");
-  if (!destination) return null;
+  if (!destination) {
+    pendingOpen = false;
+    retireRequests(pendingRequests);
+    syncObserver();
+    return null;
+  }
   const { epicId } = destination;
   const openId = crypto.randomUUID();
   const requests: RequestTiming[] = [];
@@ -244,6 +421,7 @@ export function selectOpen(
   const storeGates = new Map<object, Partial<Record<StoreGate, number>>>();
   const open: ActiveOpen = {
     destination,
+    requests,
     finish,
     stopPaint: undefined,
     stopMount: undefined,
@@ -258,13 +436,16 @@ export function selectOpen(
     },
     checkFailure() {
       const failed = requests.some(
-        (r) => r.failed && belongsTo(r, open.destination),
+        (r) => r.failed === true && belongsTo(r, open.destination),
       );
       if (failed) finish("failed");
       return failed;
     },
   };
   active = open;
+  pendingOpen = false;
+  adoptPendingRequests(open);
+  syncObserver();
   const hide = (): void => finish("pagehide");
   const timeout = window.setTimeout(() => finish("timeout"), 90_000);
   window.addEventListener("pagehide", hide);
@@ -280,13 +461,14 @@ export function selectOpen(
     if (active !== open) return;
     const outcome = isDocumentVisible() ? result : "hidden";
     const elapsed = Math.round(performance.now() - start);
+    adoptDisplayedPendingOnHide(open, result, outcome);
     active = null;
+    syncObserver();
     stopVisibility();
     open.stopMount?.();
     open.stopPaint?.();
     open.stopMount = undefined;
     open.stopPaint = undefined;
-    observeOpenStreams(null);
     window.clearTimeout(timeout);
     window.removeEventListener("pagehide", hide);
     const { chatId, kind, tabId } = open.destination;
@@ -310,6 +492,7 @@ export function selectOpen(
       projectionReceivedMs: null,
       snapshotLoadedMs: null,
       ...selected,
+      chatReaderCommittedMs: chatReaderCommittedMs(open.destination, start),
       ...gates,
       tileShownMs:
         outcome === "shown" || outcome === "empty" || outcome === "folded"
@@ -317,40 +500,11 @@ export function selectOpen(
           : null,
       rowsPaintedMs: outcome === "painted" ? elapsed : null,
     });
-    requests.length = 0;
+    retireRequests(requests);
     storeGates.clear();
   }
 
-  observeOpenStreams((task, chatId, source) => {
-    if (task !== epicId) return;
-    if (
-      chatId !== null &&
-      open.destination.instanceId !== null &&
-      open.destination.chatId !== chatId
-    )
-      return;
-    const request: RequestTiming = {
-      issuedAt: performance.now(),
-      capture: { dial: undefined },
-      chatId,
-      source,
-    };
-    requests.push(request);
-    return {
-      bind(session) {
-        session.captureFirstSubscribeDial?.(request.capture);
-      },
-      receive(event) {
-        if (active !== open) return;
-        if (event !== "status") request.receivedAt = performance.now();
-      },
-      failed() {
-        if (active !== open) return;
-        request.failed = true;
-        open.checkFailure();
-      },
-    };
-  });
+  if (open.checkFailure()) return null;
   attachPaint(open);
   return open;
 }

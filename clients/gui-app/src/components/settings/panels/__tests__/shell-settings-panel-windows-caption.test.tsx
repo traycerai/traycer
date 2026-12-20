@@ -1,19 +1,25 @@
-// The panel is host-scoped now (shell config / log levels are fields of the
-// selected host's own config), so it reads `useHostScope`. Mock at that
-// boundary: this suite renders the panel bare, without the host runtime and
-// query providers the real hook needs.
+// The panel and its reach line both see the same local computer.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return {
-    useHostScope,
-    usePersonalHostScope: useHostScope,
-  };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 
 const hostBindingMock = vi.hoisted(
   (): { current: { readonly hostClient: unknown } | null } => ({
@@ -39,6 +45,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import {
@@ -68,12 +75,24 @@ function renderPanel(
   detectedShells: readonly TraycerDetectedShell[] | undefined,
 ): void {
   const hostId = "host-a";
-  const fixture = buildConfigHostFixture({ hostId, isLocalMachine: true });
+  const fixture = buildConfigHostFixture({
+    hostId,
+    isLocalMachine: true,
+    overrideHandlers: {
+      "environment.status": () =>
+        environmentStatusFixture({
+          planes: { records: "local", broker: "local", room: "local" },
+        }),
+    },
+  });
   fixture.cli.shellConfig = { path, args: [], synthesised: false };
   if (detectedShells !== undefined) {
     fixture.cli.detectedShells = detectedShells;
   }
-  recordNegotiatedHostMethods(hostId, CONFIG_SHELL_METHODS);
+  recordNegotiatedHostMethods(hostId, [
+    ...CONFIG_SHELL_METHODS,
+    "environment.status",
+  ]);
 
   scopeOverrides.current = {
     host: hostScopeOptionFixture({

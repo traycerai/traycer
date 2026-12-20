@@ -1914,12 +1914,26 @@ describe("RunnerIpcBridge", () => {
       "sbx_1",
       true,
     );
+    await handler(bareEvent(), "bearer-1", "sbx_1", "offline", true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "offline",
+      true,
+    );
+    for (const badGuard of ["true", "idle", 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", badGuard, true),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
     for (const bad of ["true", null, 1, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", true, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(2);
+    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(3);
     bridge.dispose();
   });
 
@@ -2016,19 +2030,27 @@ describe("RunnerIpcBridge", () => {
       null,
     );
 
-    for (const operationId of ["", "not-a-uuid", "../unsafe"]) {
+    for (const operationId of ["", "not-a-uuid", "../unsafe", 42]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", operationId),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "invalid wake operation id",
+      });
     }
-    await expect(
-      handler(
-        bareEvent(),
-        "bearer-1",
-        "..",
-        "550e8400-e29b-41d4-a716-446655440000",
-      ),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
+    for (const sandboxId of ["..", 42]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          sandboxId,
+          "550e8400-e29b-41d4-a716-446655440000",
+        ),
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "the sandbox id is not one the control plane mints",
+      });
+    }
     expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });

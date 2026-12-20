@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { moveDirectionSchema } from "@traycer/protocol/environment/move-plan";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
@@ -24,6 +25,8 @@ import {
 } from "@/lib/settings-environment-pages";
 import {
   computerPick,
+  type PendingMove,
+  type SavedMove,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -39,6 +42,9 @@ interface SavedHost {
 interface SavedRecord {
   readonly pick: EnvironmentPick | null;
   readonly host: SavedHost | null;
+  readonly waitingForMove?: SavedMove;
+  readonly localReconciliations?: readonly SavedMove[];
+  readonly cloudReconciliations?: readonly SavedMove[];
 }
 
 function text(value: unknown): string | null {
@@ -75,6 +81,93 @@ function savedHost(host: unknown): SavedHost | null {
     : { environment, hostId, name };
 }
 
+function isDestinationKind(
+  value: unknown,
+): value is "local" | "team" | "personal" {
+  return value === "local" || value === "team" || value === "personal";
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+function savedMove(value: unknown): SavedMove | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const hostId = text(field(value, "hostId"));
+  const hostName = field(value, "hostName");
+  const acceptanceId = text(field(value, "acceptanceId"));
+  const planId = text(field(value, "planId"));
+  const direction = moveDirectionSchema.safeParse(field(value, "direction"));
+  const commitGeneration = field(value, "commitGeneration");
+  const destinationKind = field(value, "destinationKind");
+  const sourceEnvironmentId = text(field(value, "sourceEnvironmentId"));
+  const targetEnvironmentId = text(field(value, "targetEnvironmentId"));
+  if (
+    hostId === null ||
+    typeof hostName !== "string" ||
+    acceptanceId === null ||
+    !direction.success ||
+    !isPositiveSafeInteger(commitGeneration) ||
+    !isDestinationKind(destinationKind) ||
+    direction.data.startsWith("local_to_") !== (sourceEnvironmentId === null) ||
+    !direction.data.endsWith("_to_" + destinationKind) ||
+    (destinationKind === "team" && targetEnvironmentId === null)
+  )
+    return undefined;
+  return {
+    hostId,
+    hostName,
+    acceptanceId,
+    ...(planId === null ? {} : { planId }),
+    sourceEnvironmentId,
+    direction: direction.data,
+    commitGeneration,
+    destinationKind,
+    targetEnvironmentId,
+  };
+}
+
+function savedIntent({ move, progressTarget }: PendingMove): SavedMove {
+  if (
+    progressTarget?.planId === undefined ||
+    progressTarget.hostId !== move.hostId ||
+    progressTarget.acceptanceId !== move.acceptanceId
+  )
+    return move;
+  return { ...move, planId: progressTarget.planId };
+}
+
+function savedWatches(
+  value: unknown,
+  destination: "local" | "cloud",
+): SavedMove[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(savedMove)
+    .filter(
+      (move): move is SavedMove =>
+        move !== undefined &&
+        (move.destinationKind === "local" ? "local" : "cloud") === destination,
+    );
+}
+
+/** Only the waiting move resumes navigation. Older moves just need a verdict. */
+function restoredMoves(
+  record: SavedRecord | null,
+  userId: string,
+  act: number,
+): PendingMove[] {
+  if (record === null) return [];
+  const watches = [
+    ...(record.localReconciliations ?? []),
+    ...(record.cloudReconciliations ?? []),
+  ];
+  const moves = watches.map((move) => ({ move, act: -1, userId }));
+  if (record.waitingForMove !== undefined)
+    moves.unshift({ move: record.waitingForMove, act, userId });
+  return moves;
+}
+
 function readRecord(name: string): SavedRecord | null {
   try {
     const raw = window.localStorage.getItem(name);
@@ -83,8 +176,17 @@ function readRecord(name: string): SavedRecord | null {
     const state = field(parsed, "state");
     if (typeof state !== "object" || state === null) return null;
     return {
+      localReconciliations: savedWatches(
+        field(state, "localReconciliations"),
+        "local",
+      ),
+      cloudReconciliations: savedWatches(
+        field(state, "cloudReconciliations"),
+        "cloud",
+      ),
       pick: savedPick(field(state, "pick")),
       host: savedHost(field(state, "host")),
+      waitingForMove: savedMove(field(state, "waitingForMove")),
     };
   } catch {
     return null;
@@ -157,9 +259,26 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
     ) {
       return;
     }
+    const { pick, acts, pendingMoves } =
+      useSettingsEnvironmentPickStore.getState();
+    const waiting = pendingMoves.find(
+      (pending) => pending.act === acts && pending.userId === signedIn.userId,
+    );
+    // A later choice cancels navigation, but every unanswered move still
+    // needs its own verdict. Keep the existing Local records readable.
+    const watches = pendingMoves
+      .filter(
+        (pending) => pending.userId === signedIn.userId && pending.act !== acts,
+      )
+      .map(savedIntent);
+    const local = watches.filter((move) => move.destinationKind === "local");
+    const cloud = watches.filter((move) => move.destinationKind !== "local");
     writeRecord(settingsEnvironmentPickKey(signedIn.userId, readWindowId()), {
-      pick: useSettingsEnvironmentPickStore.getState().pick,
+      ...(local.length === 0 ? {} : { localReconciliations: local }),
+      ...(cloud.length === 0 ? {} : { cloudReconciliations: cloud }),
+      pick,
       host: shownHost(),
+      waitingForMove: waiting === undefined ? undefined : savedIntent(waiting),
     });
   }, [readWindowId]);
 
@@ -182,10 +301,27 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
         const anotherAccount =
           held !== null && nextUserId !== null && nextUserId !== held.userId;
         if (!retired && !anotherAccount) return;
-        useSettingsEnvironmentPickStore.setState({ pick: null });
+        if (anotherAccount) {
+          const name = settingsEnvironmentPickKey(held.userId, readWindowId());
+          const previousRecord = readRecord(name);
+          if (
+            previousRecord !== null &&
+            (previousRecord.waitingForMove !== undefined ||
+              previousRecord.localReconciliations?.length ||
+              previousRecord.cloudReconciliations?.length)
+          )
+            writeRecord(name, {
+              pick: previousRecord.pick,
+              host: previousRecord.host,
+            });
+        }
+        useSettingsEnvironmentPickStore.setState({
+          pick: null,
+          pendingMoves: [],
+        });
         useSettingsHostScopeStore.getState().reset();
       }),
-    [],
+    [readWindowId],
   );
 
   const onTransition = useCallback(
@@ -200,6 +336,7 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
         account.current = null;
         useSettingsEnvironmentPickStore.setState((state) => ({
           pick: null,
+          pendingMoves: [],
           acts: state.acts + 1,
         }));
         return;
@@ -207,10 +344,19 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
       const record = readRecord(
         settingsEnvironmentPickKey(transition.userId, readWindowId()),
       );
-      useSettingsEnvironmentPickStore.setState((state) => ({
+      const acts = useSettingsEnvironmentPickStore.getState().startFollow();
+      const pendingMoves =
+        transition.kind === "signedIn" && transition.userId !== null
+          ? restoredMoves(record, transition.userId, acts)
+          : [];
+      useSettingsEnvironmentPickStore.setState({
         pick: computerPick(record?.pick ?? null),
-        acts: state.acts + 1,
-      }));
+        acts,
+        pendingMoves,
+        moveActs: new Map(
+          pendingMoves.map((pending) => [pending.move.hostId, pending.act]),
+        ),
+      });
       const host = record?.host ?? null;
       if (host !== null) {
         useSettingsHostScopeStore.setState((state) => ({

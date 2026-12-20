@@ -50,6 +50,41 @@ const SKILL_CHANGE_MARKER = {
   waiting: false,
 };
 
+const CONNECTOR_PROPOSAL_STAMP = {
+  catalogueId: "github",
+  reason: "PRIVATE-CONNECTOR-REASON",
+  dismissed: true,
+};
+
+const TRIGGER_PROPOSAL_STAMP = {
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  scopeLabel: "checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal", "error"] },
+  reason: "PRIVATE-TRIGGER-REASON",
+  installSnapshot: {
+    state: "connected",
+    installKeys: ["install-a", "install-b"],
+  },
+  dismissed: false,
+};
+
+const SANDBOX_SETUP_PROPOSAL_STAMP = {
+  versionId: "00000000-0000-4000-8000-000000000001",
+  environmentId: "environment-private",
+  repositories: [{ owner: "traycerai", repo: "traycer" }],
+};
+
+const CREATED_SANDBOX_STAMP = {
+  sandboxId: "sandbox-private",
+  hostId: "host-private",
+  name: "private sandbox",
+  os: "linux",
+  cpus: 2,
+  memoryMb: 4096,
+};
+
 function sliceModelFor(blocks: readonly OpenContentBlock[]): FocusedSliceModel {
   const result = focusedTurnSlices({
     slices: [
@@ -761,6 +796,141 @@ describe("focused-copies tool calls", () => {
 
     expect(original.drawnIds).toEqual(["t-skill-top", "t-skill-nested"]);
     expect(copied.drawnIds).toEqual(original.drawnIds);
+  });
+
+  it("copies only the winning trigger or connector proposal without private inputs or aliased fields", () => {
+    const trigger = parseTool({
+      blockId: "t-trigger-proposal",
+      toolName: "traycer_propose_trigger",
+      inputSummary: "PRIVATE-RAW-SUMMARY",
+      inputDetail: { kind: "command", command: "PRIVATE-RAW-INPUT" },
+      triggerProposal: TRIGGER_PROPOSAL_STAMP,
+    });
+    const connector = parseTool({
+      blockId: "t-connector-proposal",
+      toolName: "traycer_propose_connector",
+      inputSummary: "PRIVATE-CONNECTOR-SUMMARY",
+      connectorProposal: CONNECTOR_PROPOSAL_STAMP,
+    });
+
+    const triggerCopy = toolCallCopy(trigger);
+    const connectorCopy = toolCallCopy(connector);
+    expect(triggerCopy.triggerProposal).toEqual({
+      ...TRIGGER_PROPOSAL_STAMP,
+      reason: "-",
+    });
+    expect(connectorCopy.connectorProposal).toEqual({
+      ...CONNECTOR_PROPOSAL_STAMP,
+      reason: "-",
+    });
+    expect(triggerCopy.triggerProposal).not.toBe(trigger.triggerProposal);
+    expect(triggerCopy).toMatchObject({
+      blockId: trigger.blockId,
+      status: trigger.status,
+      timestamp: trigger.timestamp,
+    });
+    expect(triggerCopy.triggerProposal?.filters).not.toBe(
+      trigger.triggerProposal?.filters,
+    );
+    expect(triggerCopy.triggerProposal?.filters.levels).not.toBe(
+      trigger.triggerProposal?.filters.levels,
+    );
+    expect(triggerCopy.triggerProposal?.installSnapshot).not.toBe(
+      trigger.triggerProposal?.installSnapshot,
+    );
+    if (
+      trigger.triggerProposal?.installSnapshot.state !== "connected" ||
+      triggerCopy.triggerProposal?.installSnapshot.state !== "connected"
+    ) {
+      throw new Error("expected connected install snapshots");
+    }
+    expect(triggerCopy.triggerProposal.installSnapshot.installKeys).not.toBe(
+      trigger.triggerProposal.installSnapshot.installKeys,
+    );
+
+    for (const copy of [triggerCopy, connectorCopy]) {
+      const json = JSON.stringify(copy);
+      for (const marker of [
+        "PRIVATE-RAW-SUMMARY",
+        "PRIVATE-RAW-INPUT",
+        "PRIVATE-CONNECTOR-SUMMARY",
+        "PRIVATE-CONNECTOR-REASON",
+        "PRIVATE-TRIGGER-REASON",
+      ]) {
+        expect(json).not.toContain(marker);
+      }
+      expect(copy.sandboxSetupProposal).toBeUndefined();
+      expect(copy.sandbox).toBeNull();
+    }
+  });
+
+  it("uses renderer precedence for competing proposal, send, artifact, and skill stamps", () => {
+    const triggerWins = toolCallCopy(
+      parseTool({
+        blockId: "t-trigger-wins",
+        toolName: "traycer_propose_trigger",
+        triggerProposal: TRIGGER_PROPOSAL_STAMP,
+        connectorProposal: CONNECTOR_PROPOSAL_STAMP,
+        artifact: ARTIFACT_STAMP,
+      }),
+    );
+    expect(triggerWins.triggerProposal).toEqual({
+      ...TRIGGER_PROPOSAL_STAMP,
+      reason: "-",
+    });
+    expect(triggerWins.connectorProposal).toBeUndefined();
+    expect(triggerWins.artifact?.artifactId).toBe("-");
+    expect(JSON.stringify(triggerWins)).not.toContain(
+      "PRIVATE-CONNECTOR-REASON",
+    );
+
+    const personSendWins = toolCallCopy(
+      parseTool({
+        blockId: "t-person-send-wins",
+        toolName: "traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: "person",
+          message: "public reply",
+          responseId: "PRIVATE-ROUTING",
+          expectReply: true,
+        },
+        triggerProposal: TRIGGER_PROPOSAL_STAMP,
+        connectorProposal: CONNECTOR_PROPOSAL_STAMP,
+      }),
+    );
+    expect(personSendWins.agentMessageSend?.message).toBe("public reply");
+    expect(personSendWins.triggerProposal).toBeUndefined();
+    expect(personSendWins.connectorProposal).toBeUndefined();
+    expect(JSON.stringify(personSendWins)).not.toContain(
+      "PRIVATE-TRIGGER-REASON",
+    );
+    expect(JSON.stringify(personSendWins)).not.toContain("PRIVATE-ROUTING");
+
+    const skillWins = toolCallCopy(
+      parseTool({
+        blockId: "t-skill-wins",
+        toolName: "traycer_save_skill",
+        skillChange: SKILL_CHANGE_STAMP,
+        connectorProposal: CONNECTOR_PROPOSAL_STAMP,
+      }),
+    );
+    expect(skillWins.skillChange).toEqual(SKILL_CHANGE_STAMP);
+    expect(skillWins.connectorProposal).toBeUndefined();
+    expect(JSON.stringify(skillWins)).not.toContain("PRIVATE-CONNECTOR-REASON");
+
+    const withNonRenderedSandboxStamps = toolCallCopy(
+      parseTool({
+        blockId: "t-sandbox-proposals",
+        toolName: "Propose",
+        sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP,
+        sandbox: CREATED_SANDBOX_STAMP,
+      }),
+    );
+    expect(withNonRenderedSandboxStamps.sandboxSetupProposal).toBeUndefined();
+    expect(withNonRenderedSandboxStamps.sandbox).toBeNull();
+    expect(JSON.stringify(withNonRenderedSandboxStamps)).not.toContain(
+      "sandbox-private",
+    );
   });
 
   it("emits only the exact allowed top-level keys", () => {

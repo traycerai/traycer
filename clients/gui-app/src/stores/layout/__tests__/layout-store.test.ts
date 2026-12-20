@@ -458,6 +458,7 @@ describe("useLayoutStore", () => {
       expect(snapshot.overrides).not.toHaveProperty("queue");
       expect(snapshot.arrangement.dock).toEqual([
         "todo",
+        "goal",
         "changedFiles",
         "runningAgents",
         "background",
@@ -492,6 +493,7 @@ describe("useLayoutStore", () => {
           "background",
           "sandboxes",
           "todo",
+          "goal",
           "changedFiles",
           "runningAgents",
         ],

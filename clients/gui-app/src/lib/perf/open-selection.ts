@@ -13,7 +13,13 @@ import { useTileFindStore } from "@/stores/tile-find/tile-find-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { firstPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { TabRef } from "@/stores/tabs/types";
-import { emptyPaneKey, selectOpen, type OpenDestination } from "./open-timing";
+import {
+  beginPendingOpen,
+  emptyPaneKey,
+  selectOpen,
+  settlePendingOpen,
+  type OpenDestination,
+} from "./open-timing";
 
 function focusedDestination(ref: TabRef | null): OpenDestination | null {
   if (ref?.kind !== "epic") return null;
@@ -95,11 +101,17 @@ export function installOpenSelection(): () => void {
     const at = performance.now();
     const inputAtSelection = lastInputAt;
     pending = true;
+    // React can commit the new reader in an earlier queued microtask.
+    // Capture now and attribute the streams once the destination settles.
+    beginPendingOpen();
     queueMicrotask(() => {
       pending = false;
       if (disposed) return;
       const next = focusedDestination(focused);
-      if (sameDestination(previous, next)) return;
+      if (sameDestination(previous, next)) {
+        settlePendingOpen();
+        return;
+      }
       previous = next;
       const open = selectOpen(next, at, inputAtSelection);
       const instanceId = next?.instanceId;

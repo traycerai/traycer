@@ -8,8 +8,10 @@ import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
   chatTitleKindIn,
+  taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -46,7 +48,8 @@ export type PeersState = TaskChatCensusState &
   Pick<OpenEpicState, "chatRecordRefs">;
 
 interface PeersKeyMemo {
-  readonly state: PeersState;
+  readonly census: TaskChatCensus;
+  readonly chatRecordRefs: PeersState["chatRecordRefs"];
   readonly ownChat: string;
   readonly ownBot: string;
   readonly key: string;
@@ -54,7 +57,7 @@ interface PeersKeyMemo {
 
 /**
  * The last key per task chats slice: a store notification that changes no
- * chat, artifact or migration answers from it without walking the chats.
+ * chat, census or record refs answers from it without walking the chats.
  */
 const keyByChats = new WeakMap<TaskChatCensusState["chats"], PeersKeyMemo>();
 
@@ -63,15 +66,14 @@ function exchangePeersKey(
   ownChat: string,
   ownBot: string,
 ): string {
+  const census = taskChatCensus(state);
   const memo = keyByChats.get(state.chats);
   if (
     memo !== undefined &&
     memo.ownChat === ownChat &&
     memo.ownBot === ownBot &&
-    memo.state.artifacts === state.artifacts &&
-    memo.state.deletedArtifacts === state.deletedArtifacts &&
-    memo.state.chatMigration === state.chatMigration &&
-    memo.state.chatRecordRefs === state.chatRecordRefs
+    memo.census === census &&
+    memo.chatRecordRefs === state.chatRecordRefs
   ) {
     return memo.key;
   }
@@ -88,7 +90,13 @@ function exchangePeersKey(
     entries.push(`${chatId}${PAIR}${peer}`);
   }
   const key = entries.join(ENTRY);
-  keyByChats.set(state.chats, { state, ownChat, ownBot, key });
+  keyByChats.set(state.chats, {
+    census,
+    chatRecordRefs: state.chatRecordRefs,
+    ownChat,
+    ownBot,
+    key,
+  });
   return key;
 }
 

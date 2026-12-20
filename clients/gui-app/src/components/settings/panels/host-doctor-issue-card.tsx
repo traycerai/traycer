@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -31,9 +32,25 @@ interface HostDoctorIssueCardProps {
   readonly onToggle: (code: string) => void;
 }
 
+function isFixButtonDisabled(input: {
+  readonly fixAction: NonNullable<HostDoctorIssue["fixAction"]>;
+  readonly canEdit: boolean;
+  readonly recurrenceLocked: boolean;
+  readonly fixPendingCode: string | null;
+  readonly blockedReason: string | null;
+}): boolean {
+  const locked =
+    input.fixAction !== "host-logs" &&
+    (!input.canEdit || input.recurrenceLocked);
+  return (
+    locked || input.fixPendingCode !== null || input.blockedReason !== null
+  );
+}
+
 export function HostDoctorIssueCard(props: HostDoctorIssueCardProps) {
   const { issue, expanded, recurrenceLocked, fixPendingCode, onFix, onToggle } =
     props;
+  const canEdit = useCanEditConfiguration();
   const issueFixPending = fixPendingCode === issue.code;
   const reasonId = useId();
   const blockedReason =
@@ -66,11 +83,13 @@ export function HostDoctorIssueCard(props: HostDoctorIssueCardProps) {
               <Button
                 variant="default"
                 size="sm"
-                disabled={
-                  (recurrenceLocked && issue.fixAction !== "host-logs") ||
-                  fixPendingCode !== null ||
-                  blockedReason !== null
-                }
+                disabled={isFixButtonDisabled({
+                  fixAction: issue.fixAction,
+                  canEdit,
+                  recurrenceLocked,
+                  fixPendingCode,
+                  blockedReason,
+                })}
                 aria-describedby={blockedReason === null ? undefined : reasonId}
                 onClick={() => onFix(issue)}
               >

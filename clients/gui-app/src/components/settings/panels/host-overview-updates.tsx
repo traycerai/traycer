@@ -350,6 +350,7 @@ function answerCardActions(answer: HostOverviewVersionAnswer): ReactNode {
 export function HostOverviewUpdateAction(
   answer: HostOverviewVersionAnswer,
   inFlight: boolean,
+  autoUpdate: boolean,
 ): ReactNode {
   const { summary } = answer;
   if (
@@ -386,7 +387,7 @@ export function HostOverviewUpdateAction(
           variant={undefined}
         />
       ) : null}
-      Update now
+      {autoUpdate ? "Update now" : `Update to ${summary.updatableVersion}`}
     </Button>
   );
 }

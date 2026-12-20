@@ -27,6 +27,13 @@ import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
+import { Route as DiagnosticsRoute } from "@/routes/settings.diagnostics";
+import { Route as WorktreesRoute } from "@/routes/settings.worktrees";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
@@ -62,8 +69,25 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
       component: () => <div data-testid="settings-route" />,
     }),
   );
+  const aliases = [
+    ["diagnostics", DiagnosticsRoute],
+    ["worktrees", WorktreesRoute],
+  ] as const;
+  const redirects = aliases.map(([section, route]) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: `/settings/${section}`,
+      beforeLoad: route.options.beforeLoad as (args: {
+        preload: boolean;
+      }) => void,
+    }),
+  );
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, ...settingsRoutes]),
+    routeTree: rootRoute.addChildren([
+      epicRoute,
+      ...settingsRoutes,
+      ...redirects,
+    ]),
     history: createMemoryHistory({
       initialEntries: [...initialEntries],
     }),
@@ -129,6 +153,8 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useHostsPageStore.getState().reset();
+  resetSettingsOpenIntentForTests();
   __resetTabNavigationControllerForTesting();
 });
 
@@ -140,8 +166,49 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useHostsPageStore.getState().reset();
+  resetSettingsOpenIntentForTests();
   __resetTabNavigationControllerForTesting();
 });
+
+it.each([
+  ["diagnostics", DESKTOP_WIDTH],
+  ["worktrees", PHONE_WIDTH],
+] as const)(
+  "applies the %s redirect only when the Settings entry is admitted",
+  async (tab, width) => {
+    setWindowWidth(width);
+    const epicPath = seedEpicTab();
+    const router = buildRouter([`/settings/${tab}`]);
+    await router.load();
+    expect(router.state.location.pathname).toBe("/settings/host");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    expect(useHostsPageStore.getState()).toMatchObject({
+      tab: "overview",
+      mobileDetailOpen: false,
+    });
+
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(useHostsPageStore.getState().tab).toBe(tab));
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(
+      width === PHONE_WIDTH,
+    );
+    if (width === PHONE_WIDTH) {
+      expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+        "/settings/host",
+      );
+    } else {
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe(epicPath),
+      );
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+      expect(useSettingsSectionStore.getState().section).toBe("host");
+    }
+    expect(router.history.canGoBack()).toBe(false);
+  },
+);
 
 describe("a Settings intent on a wide window", () => {
   it("opens the modal over the current page and opens no Settings tab", async () => {

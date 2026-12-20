@@ -183,6 +183,7 @@ export function CatalogueFixture(): ReactNode {
         </button>
       </div>
       <ConnectorCatalogueList
+        loading={false}
         rows={rows.filter(({ key }) =>
           key.includes(search.trim().toLowerCase()),
         )}

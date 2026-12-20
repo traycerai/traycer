@@ -259,13 +259,15 @@ describe("ConfirmDestructiveDialog - dismissable while pending", () => {
   }
 
   it("locks Cancel and Escape while pending by default", () => {
-    const { onOpenChange } = renderPending(true, undefined);
+    const { onOpenChange, onConfirm } = renderPending(true, undefined);
     const cancel = screen.getByTestId<HTMLButtonElement>("confirm-cancel");
     expect(cancel.disabled).toBe(true);
     expect(cancel.textContent).toBe("Cancel");
-    expect(
-      screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-    ).toBe(true);
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId("confirm-destructive-dialog"), {
       key: "Escape",
     });
@@ -297,10 +299,10 @@ describe("ConfirmDestructiveDialog - dismissable while pending", () => {
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
-    expect(
-      screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-    ).toBe(true);
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    const confirm = screen.getByTestId<HTMLButtonElement>("confirm-action");
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
     expect(onConfirm).not.toHaveBeenCalled();
   });
 

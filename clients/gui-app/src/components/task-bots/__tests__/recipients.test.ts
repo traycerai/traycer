@@ -1,3 +1,5 @@
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { afterEach, describe, expect, it } from "vitest";
 import { act } from "@testing-library/react";
 import {
@@ -94,6 +96,57 @@ function ids(recipients: ReadonlyArray<Recipient>): string[] {
 }
 
 describe("taskRecipients", () => {
+  it("keeps the full task census stable across a Send to projection", () => {
+    const task = openTask(
+      [
+        bot("stated", { hostId: HERE }),
+        chatProjection("team-orphan", {
+          hostId: HERE,
+          userId: "env_team",
+          parentId: "missing-parent",
+        }),
+      ],
+      [],
+    );
+    task.store.setState((state) => ({
+      ordinaryTeamCensusHostId: HERE,
+      chatRecords: state.chats,
+      chatRecordListAuthoritative: true,
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      accessLost: false,
+      permissionRole: "editor",
+      chatMigration: {
+        ...state.chatMigration,
+        result: {
+          runId: 0,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          chatCreateReadiness: "ready",
+          uncheckedChatIds: [],
+          setAsideChatIds: [],
+          counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+        },
+      },
+    }));
+    const full = task.store.getState();
+    const { epicId, chats, artifacts, deletedArtifacts, chatMigration } = full;
+    const before = taskChatCensus(full);
+    expect(before.ordinaryTeamChatIds).toEqual(new Set(["team-orphan"]));
+    expect(
+      ids(
+        taskRecipients(
+          { epicId, chats, artifacts, deletedArtifacts, chatMigration },
+          HERE,
+          null,
+        ),
+      ),
+    ).toEqual(["stated"]);
+    expect(taskChatCensus(full)).toBe(before);
+  });
+
   it("lists bots in the order they were added, each followed by its threads, the newest started first", () => {
     // Started order, last-written order and id order all differ, so only the
     // started order puts these threads where the task panel does.
@@ -172,8 +225,11 @@ describe("taskRecipients", () => {
 
     const panelThreads = summarizeTaskBots({
       chats: chats.map((chat) => taskChatRowOf(chat, {})),
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        artifactIds: [],
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),

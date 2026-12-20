@@ -23,7 +23,7 @@ import {
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
 const MINORS = Object.keys(line.versions).map(Number);
-const EXPECTED_REGISTRY_HEAD = 65;
+const EXPECTED_REGISTRY_HEAD = 67;
 const LIVE_MINOR = 37;
 const FIRST_WINDOWED_MINOR = 8;
 const FIRST_TASK_OVERDUE_MINOR = 27;

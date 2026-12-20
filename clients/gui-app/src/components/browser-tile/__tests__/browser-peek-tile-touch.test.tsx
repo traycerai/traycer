@@ -392,6 +392,39 @@ function tapAt(button: HTMLElement, clientX: number, clientY: number): void {
   fireEvent.pointerUp(button, touchInit({ clientX, clientY, buttons: 0 }));
 }
 
+// A lift within 50 ms of the move keeps the swipe's momentum. The next
+// tap then stops the fling instead of pressing the page.
+function queueSwipeThenTap(restMs: number): FakeStreamSession {
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "performance",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setTimeout",
+      "clearTimeout",
+    ],
+  });
+  const stream = renderTile();
+  const button = overlayButton();
+  fireEvent.pointerDown(
+    button,
+    touchInit({ clientX: 400, clientY: 400, buttons: 1 }),
+  );
+  vi.advanceTimersByTime(16);
+  fireEvent.pointerMove(
+    button,
+    touchInit({ clientX: 400, clientY: 340, buttons: 1 }),
+  );
+  vi.advanceTimersByTime(restMs);
+  fireEvent.pointerUp(
+    button,
+    touchInit({ clientX: 400, clientY: 340, buttons: 0 }),
+  );
+  tapAt(button, 300, 300);
+  return stream;
+}
+
 function mouseClickAt(
   button: HTMLElement,
   clientX: number,
@@ -1603,33 +1636,7 @@ describe("BrowserPeekTile touch translation", () => {
   });
 
   it("replays a buffered swipe before the tap that followed it", () => {
-    const stream = renderTile();
-    const button = overlayButton();
-
-    // Swipe, then tap, both inside the arm round trip. The page has to see them
-    // in the finger's order: a tap replayed first would land on whatever was
-    // under it BEFORE the scroll moved the page.
-    fireEvent.pointerDown(
-      button,
-      touchInit({ clientX: 400, clientY: 400, buttons: 1 }),
-    );
-    fireEvent.pointerMove(
-      button,
-      touchInit({ clientX: 400, clientY: 340, buttons: 1 }),
-    );
-    fireEvent.pointerUp(
-      button,
-      touchInit({ clientX: 400, clientY: 340, buttons: 0 }),
-    );
-    fireEvent.pointerDown(
-      button,
-      touchInit({ clientX: 300, clientY: 300, buttons: 1 }),
-    );
-    fireEvent.pointerUp(
-      button,
-      touchInit({ clientX: 300, clientY: 300, buttons: 0 }),
-    );
-
+    const stream = queueSwipeThenTap(51);
     emitArmed(stream);
 
     const ordered = stream.sentFrames
@@ -1698,29 +1705,7 @@ describe("BrowserPeekTile touch translation", () => {
   });
 
   it("sends a queued tap whose page scrolled under it on its own frame, after the scroll", () => {
-    const stream = renderTile();
-    const button = overlayButton();
-
-    fireEvent.pointerDown(
-      button,
-      touchInit({ clientX: 400, clientY: 400, buttons: 1 }),
-    );
-    fireEvent.pointerMove(
-      button,
-      touchInit({ clientX: 400, clientY: 340, buttons: 1 }),
-    );
-    fireEvent.pointerUp(
-      button,
-      touchInit({ clientX: 400, clientY: 340, buttons: 0 }),
-    );
-    fireEvent.pointerDown(
-      button,
-      touchInit({ clientX: 300, clientY: 300, buttons: 1 }),
-    );
-    fireEvent.pointerUp(
-      button,
-      touchInit({ clientX: 300, clientY: 300, buttons: 0 }),
-    );
+    const stream = queueSwipeThenTap(51);
 
     // A new frame paints before the host answers the arm. The tap's
     // coordinates were normalized against the OLD frame, so it still names
@@ -1732,6 +1717,18 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "wheel")).toHaveLength(1);
     expect(pointerFrames(stream, "up")).toHaveLength(1);
     expect(pressStamps(stream)).toEqual([7]);
+  });
+
+  it("uses the tap after a queued fling to stop it without clicking", () => {
+    const stream = queueSwipeThenTap(50);
+    paintNextFrame(stream, 8);
+    emitArmed(stream);
+
+    expect(
+      stream.sentFrames
+        .filter((frame) => frame.kind === "pointer")
+        .map((frame) => frame.type),
+    ).toEqual(["wheel"]);
   });
 
   it("does not let a tap the page moved under inflate the next tap's click count", () => {

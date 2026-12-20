@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   DropdownMenu,
@@ -26,6 +27,7 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import type {
   SandboxCatalogue,
   SandboxCost,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -46,6 +48,11 @@ import {
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const WINDOWS_SANDBOX_LIMITATION =
@@ -270,6 +277,7 @@ function sandboxOf(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       displayName: NAME,
@@ -363,6 +371,36 @@ beforeEach(() => {
   mocks.toastFromAuthError.mockClear();
 });
 afterEach(cleanup);
+
+const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [],
+    },
+  ],
+};
 
 describe("per state", () => {
   const ACTIONS: Record<string, readonly string[]> = {
@@ -533,13 +571,266 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 2 h idle",
+      "Suspends after 2 h idle",
     );
     expect(screen.getByText("An agent, for one task")).toBeDefined();
     cleanup();
 
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.queryByText("An agent, for one task")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 10 min idle",
+    );
+  });
+
+  it("says a setup build's sandbox is removed when the build ends, awake or kept, and still offers Suspend", () => {
+    renderCard(sandboxOf("awake", false, { burst: true, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { burst: false, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: true,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Removed when the setup build ends",
+      );
+      cleanup();
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: false,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Destroyed after 10 min idle",
+      );
+    },
+  );
+
+  const removalDate = Date.UTC(2027, 0, 15, 12);
+  const removalLine = `Will be removed on ${formatSandboxDate(removalDate, true)}`;
+
+  /** Renders the card with its header `More` menu closed, as in the live app, so `MenuOpenMarker` does not suppress hover tooltips. */
+  function renderCardWithMenuClosed(sandbox: HostScopeSandbox): void {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={(primary, menuItems) => (
+            <>
+              {primary}
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" aria-label="More actions for Host name">
+                    More
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
+        />
+        <div data-testid="sandbox-header-cost">
+          <SandboxHeaderCost sandbox={sandbox} />
+        </div>
+        <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+        <SandboxInstallationGroup sandbox={sandbox} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    { frozen: true, destroyAt: null, period: null },
+    { frozen: false, destroyAt: removalDate - 86_400_000, period: 10_080 },
+  ])(
+    "hides removal policy after a failed sandbox refresh (frozen $frozen)",
+    ({ frozen, destroyAt, period }) => {
+      const sandbox = resolvedSandbox({
+        listed: { state: "suspended", frozen },
+        sandboxListFailed: true,
+        summary: {
+          state: "awake",
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      expect(sandbox).toMatchObject({
+        state: "suspended",
+        frozen,
+        lifecycleFromRegistry: true,
+        summary: {
+          state: "awake",
+          frozen: false,
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      renderCardWithMenuClosed(sandbox);
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it("hides removal policy after a failed sandbox refresh with only a cached summary", () => {
+    const destroyAt = removalDate - 86_400_000;
+    const sandbox = resolvedSandbox({
+      listed: "absent",
+      sandboxListFailed: true,
+      summary: {
+        destroyAt,
+        destroyAfterRestingMinutes: 10_080,
+      },
+    });
+    expect(sandbox.lifecycleFromRegistry).not.toBe(true);
+    expect(sandbox).toMatchObject({
+      state: "suspended",
+      frozen: false,
+      summary: { state: "suspended", destroyAt },
+    });
+    renderCardWithMenuClosed(sandbox);
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  });
+
+  it("shows the current removal deadline after a successful sandbox refresh", async () => {
+    renderCardWithMenuClosed(
+      resolvedSandbox({
+        listed: { state: "suspended", frozen: false },
+        sandboxListFailed: false,
+        summary: {
+          destroyAt: removalDate,
+          destroyAfterRestingMinutes: 10_080,
+        },
+      }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+  });
+
+  it.each(["suspended", "stopped"] as const)(
+    "shows the %s card's removal deadline on hover",
+    (state) => {
+      vi.useFakeTimers();
+      try {
+        renderCardWithMenuClosed(
+          sandboxOf(state, false, { destroyAt: removalDate }),
+        );
+        const trigger = screen.getByRole("button", { name: "Removal policy" });
+        const idle = screen.getByTestId("sandbox-card-idle");
+        const inline = idle.textContent;
+        expect(inline).toMatch(/^Suspends after 10 min idle/);
+        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+        fireEvent.mouseEnter(trigger);
+        act(() => {
+          vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe(removalLine);
+        expect(idle.textContent).toBe(inline);
+        expect(inline).not.toContain(removalLine);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("shows the removal deadline on keyboard focus and dismisses it on Escape", async () => {
+    renderCardWithMenuClosed(
+      sandboxOf("suspended", false, { destroyAt: removalDate }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it.each([
+    { destroyAt: removalDate, period: 10_080, line: removalLine },
+    { destroyAt: null, period: 0, line: "Kept until you destroy it" },
+    {
+      destroyAt: null,
+      period: 10_080,
+      line: "Destroyed after 7 days suspended or stopped",
+    },
+  ])(
+    "opens one removal policy on tap ($line)",
+    async ({ destroyAt, period, line }) => {
+      renderCardWithMenuClosed(
+        sandboxOf("stopped", false, {
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        }),
+      );
+      const trigger = screen.getByRole("button", { name: "Removal policy" });
+      fireEvent.pointerDown(trigger, { pointerType: "touch" });
+      fireEvent.pointerUp(trigger, { pointerType: "touch" });
+      fireEvent.click(trigger);
+      const popover = await screen.findByRole("dialog");
+      expect(popover.textContent).toBe(line);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+        line,
+      );
+    },
+  );
+
+  it.each(["awake", "suspending", "stopping", "destroying"] as const)(
+    "has no removal policy while %s",
+    (state) => {
+      renderCard(sandboxOf(state, false, { destroyAt: removalDate }));
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: removalDate },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAfterRestingMinutes: null },
+  ] as const)("has no removal policy for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, { destroyAt: null, ...overrides }));
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  });
+
+  it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
+    mocks.catalogue = {
+      providers: FIRECRACKER_CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        suspendFidelity: "future-fidelity",
+      })),
+    };
+    renderCard(sandboxOf("awake", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
       "Suspends after 10 min idle",
     );
@@ -661,44 +952,22 @@ describe("per state", () => {
     );
   });
 
-  it("says what a suspend keeps from the provider's catalogue, but not on a burst sandbox", () => {
-    mocks.catalogue = {
-      providers: [
-        {
-          provider: "firecracker",
-          os: ["linux"],
-          shape: {
-            cpuMin: 1,
-            cpuMax: 16,
-            cpuStep: 1,
-            memoryPerCpuMinMb: 1024,
-            memoryPerCpuMaxMb: 8192,
-            memoryMinMb: 1024,
-            memoryMaxMb: 65536,
-            memoryStepMb: 512,
-            diskMinMb: 10240,
-            diskMaxMb: 102400,
-            diskDefaultMb: 20480,
-          },
-          suspendFidelity: "memory",
-          stoppedStorage: "snapshot",
-          wakeClass: "resume",
-          shapes: null,
-          dockerInGuest: true,
-          creatable: true,
-          notCreatableReason: null,
-          regions: [],
-        },
-      ],
-    };
+  it("says what a suspend keeps from the provider's catalogue, on an agent's sandbox as on any, but not on a failed agent's", () => {
+    mocks.catalogue = FIRECRACKER_CATALOGUE;
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
     );
     cleanup();
     renderCard(sandboxOf("awake", false, { burst: true }));
-    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
+    );
+    cleanup();
+    // A failed agent's sandbox is destroyed once idle, never suspended.
+    renderCard(sandboxOf("failed", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Destroyed after 10 min idle",
     );
     cleanup();
     // An Automations row is released, never suspended.
@@ -889,14 +1158,18 @@ describe("rates", () => {
  * row, then directory entry) when it has them, the sandbox list's summary
  * otherwise. `listed` is what `GET /api/v3/hosts?include=sandboxState` said;
  * `null` is a registry row that carried no sandbox facts (and no directory
- * entry to copy them from).
+ * entry to copy them from). `"absent"` leaves both host lists empty.
  */
 function resolvedSandbox(input: {
-  readonly listed: {
-    readonly state: HostScopeSandbox["state"];
-    readonly frozen: boolean;
-  } | null;
-  readonly summaryFrozen: boolean;
+  readonly listed:
+    | {
+        readonly state: HostScopeSandbox["state"];
+        readonly frozen: boolean;
+      }
+    | "absent"
+    | null;
+  readonly sandboxListFailed: boolean;
+  readonly summary: Partial<SandboxSummary>;
 }): HostScopeSandbox {
   const item: HostListItem = {
     hostId: "sbx-host",
@@ -915,7 +1188,7 @@ function resolvedSandbox(input: {
       lastSeenAt: "2026-01-01T00:00:00Z",
     },
     profile: "agent",
-    ...(input.listed === null
+    ...(input.listed === null || input.listed === "absent"
       ? {}
       : {
           sandboxState: input.listed.state,
@@ -926,10 +1199,10 @@ function resolvedSandbox(input: {
     leases: [],
     authorityAttached: false,
     directory:
-      input.listed === null
+      input.listed === null || input.listed === "absent"
         ? []
         : [hostListItemToDirectoryEntry(item, "wss://relay.example.test")],
-    registry: [item],
+    registry: input.listed === "absent" ? [] : [item],
     localHostId: null,
     activeHostId: null,
     localService: undefined,
@@ -943,10 +1216,10 @@ function resolvedSandbox(input: {
         hostId: "sbx-host",
         displayName: NAME,
         state: "suspended",
-        frozen: input.summaryFrozen,
+        ...input.summary,
       }),
     ],
-    sandboxListFailed: false,
+    sandboxListFailed: input.sandboxListFailed,
     nowMs: 0,
   });
   const sandbox = options.find(
@@ -959,10 +1232,106 @@ function resolvedSandbox(input: {
 }
 
 describe("facts as the scope resolves them", () => {
+  const resolvedLifecycleCases = [
+    {
+      label: "registry failure over a cached creating burst",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: false,
+      expectedIdle: "Destroyed after 12 min idle",
+    },
+    {
+      label: "registry awake over a cached failed burst",
+      listed: { state: "awake", frozen: false },
+      summaryState: "failed",
+      setupBuild: false,
+      expectedIdle: "Suspends after 12 min idle · keeps memory",
+    },
+    {
+      label: "failed setup build before ordinary burst policy",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: true,
+      expectedIdle: "Removed when the setup build ends",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly listed: {
+      readonly state: Exclude<HostScopeSandbox["state"], null>;
+      readonly frozen: boolean;
+    };
+    readonly summaryState: SandboxSummary["state"];
+    readonly setupBuild: boolean;
+    readonly expectedIdle: string;
+  }[];
+
+  it.each(resolvedLifecycleCases)(
+    "uses resolved lifecycle state for $label",
+    ({ listed, summaryState, setupBuild, expectedIdle }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          setupBuild,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox.state).toBe(listed.state);
+      expect(sandbox.lifecycleFromRegistry).toBe(true);
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        expectedIdle,
+      );
+    },
+  );
+
+  const unknownSummaryStates = [
+    { summaryState: "creating", listed: null },
+    { summaryState: "failed", listed: null },
+    { summaryState: "failed", listed: "absent" },
+  ] satisfies readonly {
+    readonly summaryState: SandboxSummary["state"];
+    readonly listed: "absent" | null;
+  }[];
+
+  it.each(unknownSummaryStates)(
+    "makes no ordinary-burst idle promise when the host state is unknown over stale $summaryState data (registry $listed)",
+    ({ summaryState, listed }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox).toMatchObject(
+        listed === "absent"
+          ? { cachedListOnly: true, state: summaryState }
+          : { lifecycleFromRegistry: true, state: null },
+      );
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-last-active")).toBeDefined();
+      expect(screen.queryByTestId("sandbox-card-idle")).toBeNull();
+    },
+  );
+
   it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },
-      summaryFrozen: true,
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
     });
     // The control plane's row is the record: it says frozen.
     expect(sandbox.frozen).toBe(true);
@@ -976,7 +1345,8 @@ describe("facts as the scope resolves them", () => {
   it("shows the control plane's thaw while the host list still says frozen", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: true },
-      summaryFrozen: false,
+      sandboxListFailed: false,
+      summary: {},
     });
     expect(sandbox.frozen).toBe(false);
 
@@ -991,7 +1361,13 @@ describe("facts as the scope resolves them", () => {
   });
 
   it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
-    const sandbox = resolvedSandbox({ listed: null, summaryFrozen: true });
+    const sandbox = resolvedSandbox({
+      listed: null,
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
+    });
     // The builder's fallback, not a hand-written prop.
     expect(sandbox.frozen).toBe(true);
     expect(sandbox.state).toBe("suspended");
@@ -1159,6 +1535,7 @@ describe("without a summary", () => {
   function renderWithoutSummary(state: HostScopeSandbox["state"]): void {
     renderCard({
       state,
+      registryState: state,
       frozen: false,
       summary: null,
       ownerKind: "unknown",
@@ -1500,6 +1877,65 @@ describe("Automations row", () => {
     expect(actionTestIds()).toEqual([]);
   });
 });
+
+it.each(["suspend", "destroy"] as const)(
+  "keeps the failed %s details visible but allows Retry only with edit access",
+  async (action) => {
+    const request =
+      action === "destroy"
+        ? mocks.binding?.auth.destroySandbox
+        : mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
+    const sandbox = sandboxOf("awake", false, {});
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          <SandboxHeaderActions
+            hostName="Host name"
+            sandbox={sandbox}
+            onDestroyed={null}
+            renderActions={renderSandboxHeaderActions}
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("editor"));
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") {
+      fireEvent.change(
+        await screen.findByTestId("sandbox-confirm-destroy-typed"),
+        {
+          target: { value: NAME },
+        },
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    }
+    await screen.findByRole("alert");
+
+    view.rerender(tree("viewer"));
+    const failure = within(screen.getByRole("alert"));
+    expect(
+      failure.getByRole<HTMLButtonElement>("button", { name: "Details" })
+        .disabled,
+    ).toBe(false);
+    const retry = failure.getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree("editor"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  },
+);
 
 describe("destroy", () => {
   function openDestroy(): void {

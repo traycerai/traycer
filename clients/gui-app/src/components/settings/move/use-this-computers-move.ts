@@ -16,7 +16,10 @@ import { moveIsPastTheAccept } from "@/lib/environment/move-in-progress";
  *   from it; a surface that invites the move leaves the invitation out.
  * - `not_moved`: a plane is still this computer's own, or stopped, and no
  *   move is running: there is something to invite.
- * - `moved`: the settings are in Personal, or a move into it is under way.
+ * - `moving`: a move is past the accept and not finished (setup says
+ *   `moving_settings`, running or stopped), whatever the planes say and
+ *   whichever way it goes.
+ * - `moved`: the settings are in Personal.
  * - `team`: this computer runs a team's settings, or the account's host list
  *   names a team as its owner before its status does. It is the team's, so
  *   there is nothing of the person's to move and nothing is invited, whatever
@@ -45,6 +48,7 @@ export type ThisComputersMove =
   | "pending"
   | "unknown"
   | "not_moved"
+  | "moving"
   | "moved"
   | "team";
 
@@ -65,7 +69,7 @@ export function useThisComputersMove(
   if (status.data.principal?.kind === "team") return "team";
   const planes = planesFromStatus(status.data);
   if (planes === null) return "unknown";
-  if (moveIsPastTheAccept(status.data)) return "moved";
+  if (moveIsPastTheAccept(status.data)) return "moving";
   const setup = status.data.setup;
   if (
     setup !== null &&

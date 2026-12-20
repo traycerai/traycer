@@ -279,6 +279,7 @@ function surfacesProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: EMPTY_RESTORE,
     backgroundItems: NO_BACKGROUND_ITEMS,
     providerFallback: NO_PROVIDER_FALLBACK,

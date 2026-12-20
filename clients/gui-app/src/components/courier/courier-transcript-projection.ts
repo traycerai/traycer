@@ -99,6 +99,8 @@ export interface CourierTranscriptInput {
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
  *   settled card;
+ * - connector and trigger proposals, including settled ones and those under
+ *   a subagent, as requests at their original position;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -927,7 +929,23 @@ function projectToolSegment(
   if (segment.skillChange !== undefined) {
     return [timed(skillLine(segment, segment.skillChange), segment.startedAt)];
   }
-  return segment.artifact === null ? [] : [timed(segment, segment.startedAt)];
+  return projectToolCard(segment, false);
+}
+
+function projectToolCard(
+  segment: ToolSegment,
+  nested: boolean,
+): ReadonlyArray<ToolSegment> {
+  if (
+    segment.request === undefined &&
+    segment.agentMessageSend === null &&
+    (segment.triggerProposal !== undefined ||
+      segment.connectorProposal !== undefined)
+  ) {
+    return [timed(segment, segment.startedAt)];
+  }
+  if (segment.artifact === null) return [];
+  return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
 /** A copy of a skill card's segment, marked to draw as a line. */
@@ -940,10 +958,10 @@ function skillLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * a send to the person, an artifact call and a skill card by the call's own
- * start, a documents line by its first change, and the person's file-edit
- * decision by its event. A segment the data
- * gives no time is absent, and its turn's other times stand around it.
+ * sends, artifact calls, proposals and skill cards by the call's start, a
+ * documents line by its first change, and the person's file-edit decision by
+ * its event. A segment without a time is absent, and its turn's other times
+ * stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1086,7 +1104,7 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * The artifact-stamped calls, the skill cards and the clean sends to the
+ * The artifact-stamped calls, proposals, skill cards and clean sends to the
  * person a subagent made, at any depth, in block order, each send as the text
  * the person reads.
  * The subagent's card is dropped; these are the only part of it the person
@@ -1109,7 +1127,7 @@ function nestedKeptCalls(
     if (child.skillChange !== undefined) {
       return [skillLine(child, child.skillChange)];
     }
-    return child.artifact === null ? [] : [child];
+    return projectToolCard(child, true);
   });
 }
 

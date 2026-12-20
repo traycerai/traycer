@@ -16,8 +16,9 @@ export function SettingsPhoneScopeLine(): ReactNode {
   const section = useContext(SettingsSectionContext);
   const mobile = useIsMobileViewport();
   const group = SETTINGS_SECTIONS.find((entry) => entry.id === section)?.group;
-  if (!mobile || (group !== "host" && group !== "personal")) return null;
-  return group === "host" ? (
+  if (!mobile || section === "environments" || group !== "personal")
+    return null;
+  return section === "host" ? (
     <PhoneHostScopeLine />
   ) : (
     <PhoneScopeLine prefix host={null} />

@@ -4,8 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
-import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   refusalReport,
   registerSweepHarness,
@@ -70,7 +69,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
 }));
 
 function Picker(): ReactNode {
-  return createElement(EnvironmentPicker, { scope: usePersonalHostScope() });
+  return createElement(EnvironmentsPage);
 }
 
 registerSweepHarness("phone");
@@ -80,7 +79,7 @@ describe("Settings' computers list, served by Traycer cloud", () => {
   it("lists both computers from the cloud's answer and sends no computer-only method to it", async () => {
     render(sweepTree(createElement(Picker)));
     await settle();
-    await userEvent.click(screen.getAllByRole("button")[0]);
+    await userEvent.click(screen.getByTestId("environments-row-personal"));
 
     expect({
       studio: document.body.textContent.includes("Studio"),

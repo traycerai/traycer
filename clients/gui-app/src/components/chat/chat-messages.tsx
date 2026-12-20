@@ -5862,12 +5862,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const landedAtCurrentLocation = (): boolean => {
         if (!isLaidOutScrollNode(scrollNode)) return false;
         const index = currentIndex();
+        const state = list.getState();
+        // A minimap jump hands the row directly to the reader. Its offset
+        // can still change during hydration, before the latch can take an
+        // anchor. Find instead hands off to its own inner reveal.
+        if (
+          "rowKey" in location &&
+          afterSettle === null &&
+          state.readerAnchorCaptureBlocked
+        )
+          return false;
         return (
           index !== undefined &&
           chatTimelineNavigationSettledAtLocation(
             {
-              positionAtIndex: (index) =>
-                list.getState().positionAtIndex(index),
+              positionAtIndex: (index) => state.positionAtIndex(index),
               scroll: scrollNode.scrollTop,
               topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
             },

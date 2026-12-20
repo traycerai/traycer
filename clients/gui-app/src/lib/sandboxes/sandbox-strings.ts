@@ -34,6 +34,14 @@ export const CONSEQUENCES_WORDING_VERSION = 4;
 
 export const WAITING_FOR_CAPACITY = "Waiting for capacity";
 
+/**
+ * A rest a wake fell back to because it failed: `Stopped after a failed
+ * wake`, `Suspended after a failed wake`, `Released after a failed wake`.
+ */
+export function sandboxAfterFailedWake(rest: string): string {
+  return `${rest} after a failed wake`;
+}
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 
@@ -43,10 +51,30 @@ export const SANDBOX_SETUP_CHARGES =
 /** The control plane's code for a stop that the deletion of the sandbox's node caused. */
 export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
 
-export const NODE_DELETED_STOPPED_LINE =
-  "Stopped unexpectedly. Start brings it back as it was last saved.";
+/** The control plane's code for a stop its provider's loss of the sandbox caused. */
+const SANDBOX_PROVIDER_LOST_CODE = "provider-lost";
 
-export const NODE_DELETED_HISTORY_VERB = "Stopped unexpectedly";
+/** The verb of a stop nobody asked for, by either code. */
+export const STOPPED_UNEXPECTEDLY_VERB = "Stopped unexpectedly";
+
+/**
+ * A stopped row its provider lost. It says only that it stopped: on some
+ * paths the disk went with it, and nothing on the row tells those apart, so
+ * it promises nothing about what Start brings back.
+ */
+export const PROVIDER_LOST_STOPPED_LINE = `${STOPPED_UNEXPECTEDLY_VERB}.`;
+
+export const NODE_DELETED_STOPPED_LINE = `${PROVIDER_LOST_STOPPED_LINE} Start brings it back as it was last saved.`;
+
+/**
+ * Whether a code names a stop nobody asked for: the sandbox's node was
+ * deleted, or its provider lost it.
+ */
+export function sandboxStoppedUnexpectedly(code: string | null): boolean {
+  return (
+    code === SANDBOX_NODE_DELETED_CODE || code === SANDBOX_PROVIDER_LOST_CODE
+  );
+}
 
 /** A configuration as copy reads it: Personal, or a team by its name. */
 export type SandboxConfigurationCopy =
@@ -437,16 +465,27 @@ export function wakeString(suspendFidelity: string): string | null {
   }
 }
 
+/** A clause that starts a line: `suspends after 10 idle min` → `Suspends after 10 idle min`. */
+export function sentenceCase(clause: string): string {
+  return clause.charAt(0).toUpperCase() + clause.slice(1);
+}
+
 /** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
 export function idleAndRestingLine(
   idleMinutes: number,
   destroyAfterRestingMinutes: number | null,
 ): string {
-  const idle = idleLine(idleMinutes);
+  return `${idleLine(idleMinutes)} · ${restingClause(destroyAfterRestingMinutes)}`;
+}
+
+/** `destroyed after 7 days suspended or stopped`, or `kept until you destroy it`. */
+export function restingClause(
+  destroyAfterRestingMinutes: number | null,
+): string {
   // `0` is never, as the server spells it.
   return destroyAfterRestingMinutes === null || destroyAfterRestingMinutes === 0
-    ? `${idle} · ${KEPT_UNTIL_YOU_DESTROY_IT}`
-    : `${idle} · destroyed after ${restingPeriodLabel(destroyAfterRestingMinutes)} suspended or stopped`;
+    ? KEPT_UNTIL_YOU_DESTROY_IT
+    : `destroyed after ${restingPeriodLabel(destroyAfterRestingMinutes)} suspended or stopped`;
 }
 
 /**
@@ -455,8 +494,19 @@ export function idleAndRestingLine(
  * not. The two share this clause so they cannot drift apart.
  */
 export function idleLine(idleMinutes: number): string {
-  return `Suspends after ${idleMinutes} idle min`;
+  return sentenceCase(idleClause(idleMinutes));
 }
+
+/** `suspends after 10 idle min`, inside a line. */
+export function idleClause(idleMinutes: number): string {
+  return `suspends after ${idleMinutes} idle min`;
+}
+
+/** `removed when the setup build ends`: a setup build removes its sandbox when it ends, kept or not. */
+export const SETUP_BUILD_REMOVAL_CLAUSE = "removed when the setup build ends";
+export const SETUP_BUILD_REMOVAL_LINE = sentenceCase(
+  SETUP_BUILD_REMOVAL_CLAUSE,
+);
 
 /** `7 days`, `12 hours`, `45 minutes`. */
 export function restingPeriodLabel(minutes: number): string {
@@ -836,12 +886,15 @@ export function agentSandboxCreatedByLine(agent: string): string {
   return `${AGENT_SANDBOX} · created by ${agent}`;
 }
 
-/** `destroys itself after 10 idle minutes · files on it are lost then`. */
+/**
+ * A failed agent's sandbox, which the server destroys once idle:
+ * `destroys itself after 10 idle minutes · files on it are lost then`.
+ */
 export function burstIdleLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle minutes · files on it are lost then`;
 }
 
-/** The shorter picker form: `destroys itself after 10 idle min`. */
+/** A failed agent's sandbox, shorter: `destroys itself after 10 idle min`. */
 export function burstIdleShortLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle min`;
 }
@@ -850,19 +903,9 @@ export const FILES_NOT_RECOVERABLE =
   "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** Keep's preview before it acts. */
-const KEEP_STOPS_DELETING = "Stops deleting itself when idle.";
-
 export function keepPreviewLine(restingDays: number, date: string): string {
-  return `${KEEP_STOPS_DELETING} Destroyed after ${restingDays} days instead, on ${date} if it's suspended or stopped from now on.`;
+  return `If it stays suspended or stopped for ${restingDays} days starting now, it will be removed on ${date}.`;
 }
-
-/**
- * The Keep preview for a row whose withdrawal, not its resting policy,
- * decides how long it is kept: the resting sentence is left out rather than
- * naming a destroy the resting pass will not perform. The payer is stated
- * separately by the dialog from the current wake.
- */
-export const KEEP_PREVIEW_WITHDRAWN = KEEP_STOPS_DELETING;
 
 export function alreadyDestroyedLine(name: string): string {
   return `${name} was already destroyed`;

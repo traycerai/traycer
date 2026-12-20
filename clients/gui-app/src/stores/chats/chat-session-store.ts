@@ -423,6 +423,7 @@ import type {
   ChatKind,
   ChatRevisionedHistoryFact,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -2371,6 +2372,12 @@ export interface ChatSessionState {
    * when no retry is in flight.
    */
   readonly retryingHistoryFromRevision: number | null;
+  /**
+   * A Codex chat's latest goal (`chat.subscribe@1.67`), from its snapshot and
+   * each `codexGoalChanged`; `null` when the thread holds none, on any other
+   * chat, or on a host below `1.67`.
+   */
+  readonly codexGoal: CodexGoal | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -4706,6 +4713,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
+  let retireSweptEvidence: (clientActionId: string) => void = () => undefined;
   let unsubscribeOwnedState = (): void => undefined;
   let recencyStamp = 0;
   let disposed = false;
@@ -5120,6 +5128,39 @@ export function createChatSessionStoreWithNotificationDependencies(
       ? canSendResponderAction(input.get)
       : canSendAction(input.get);
 
+  /**
+   * A dispatched action a transport dropped unsent because its write lifetime
+   * ended: nothing reached the host, so it settles as the check before
+   * dispatch settles it, handing nothing back.
+   */
+  const settleWithdrawnAction = (
+    input: SendActionInput,
+    clientActionId: string,
+  ): void => {
+    if (pendingActionForId(input.get().pendingActions, clientActionId) === null)
+      return;
+    if (
+      input.frame.kind === "send" &&
+      input.pending.restore?.draftDeliveries !== undefined
+    )
+      settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    retireSweptEvidence(clientActionId);
+    input.set((state) => ({
+      pendingActions: withoutPendingAction(
+        state.pendingActions,
+        clientActionId,
+      ),
+      pendingUserMessages: state.pendingUserMessages.filter(
+        (message) => message.clientActionId !== clientActionId,
+      ),
+      queue: removeOptimisticQueuedItemByClientActionId(
+        state.queue,
+        clientActionId,
+      ),
+    }));
+    settleOwnedStateBudget();
+  };
+
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input)) return null;
     const client = streamClient;
@@ -5204,10 +5245,21 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
     // The stream owns the action after submission. A later access update
     // cannot silently cancel its queued frame before the host settles it.
+    const transportIsCurrent = input.transportIsCurrent;
     const frame =
-      input.transportIsCurrent === undefined
+      transportIsCurrent === undefined
         ? input.frame
-        : guardHostDispatch({ ...input.frame }, input.transportIsCurrent);
+        : guardHostDispatch({ ...input.frame }, () => {
+            if (transportIsCurrent()) return true;
+            // A transport asks just before the frame's first byte and drops
+            // it unsent on `false`; an ended write lifetime never comes back.
+            // It asks from inside its queue scan, where a throw would end
+            // the connection, so the settle runs once the scan is over.
+            queueMicrotask(() => {
+              settleWithdrawnAction(input, pending.clientActionId);
+            });
+            return false;
+          });
     client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
@@ -11191,6 +11243,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
             ...nextSnapshotHistory(frame.snapshot),
+            codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
           { proof, tailMessageIds: null },
@@ -11243,6 +11296,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
           ...nextSnapshotHistory(frame.snapshot),
+          codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -11693,6 +11747,9 @@ export function createChatSessionStoreWithNotificationDependencies(
      * action settles.
      */
     const stickySweptByAction = new Map<string, RemovedWorktreeRefs>();
+    retireSweptEvidence = (clientActionId) => {
+      stickySweptByAction.delete(clientActionId);
+    };
 
     /** Fold whatever the host ledger currently says about `intent` into the record. */
     const observeSweptForAction = (
@@ -12582,10 +12639,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     }
 
-    function poolSnapshotProof(accepted: boolean): Partial<ChatSessionState> {
-      return accepted && poolSessionId !== null
-        ? { poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}` }
-        : {};
+    function acceptedWindowedSnapshotState(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      accepted: boolean,
+    ): Partial<ChatSessionState> {
+      if (!accepted) return {};
+      return {
+        codexGoal: snapshot.codexGoal ?? null,
+        ...(poolSessionId !== null
+          ? {
+              poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}`,
+            }
+          : {}),
+      };
     }
 
     /**
@@ -12738,6 +12804,12 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? null
               : state.retryingHistoryFromRevision,
         }));
+      },
+      onCodexGoalChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set({ codexGoal: frame.codexGoal });
       },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -12959,7 +13031,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
           ...nextSnapshotHistory(frame.snapshot),
-          ...poolSnapshotProof(snapshotAccepted),
+          ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
@@ -15125,6 +15197,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           callbacks.onAccessPublicationChanged,
         ),
         onChatHistoryChanged: guarded(callbacks.onChatHistoryChanged),
+        onCodexGoalChanged: guarded(callbacks.onCodexGoalChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         onRequestFrame: guarded(callbacks.onRequestFrame),
@@ -15487,6 +15560,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       subscriberMayAct: null,
       history: null,
       retryingHistoryFromRevision: null,
+      codexGoal: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,

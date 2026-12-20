@@ -133,6 +133,18 @@ export function refreshComputerPlacementReads(
   queryClient: QueryClient,
   hostId: string | null,
 ): void {
+  // An invalidation joins a first read with no cached data. Its answer
+  // could predate execute, so cancel just this computer's old status first.
+  if (hostId !== null) {
+    void queryClient.cancelQueries({
+      queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+        hostId,
+        "environment.status",
+        {},
+      ),
+      exact: true,
+    });
+  }
   void queryClient.invalidateQueries({
     predicate: (query) =>
       matchesPlacementList(query.queryKey) ||

@@ -200,10 +200,32 @@ function CatalogueFixture(): ReactNode {
   ];
   return (
     <ConnectorCatalogueList
+      loading={false}
       rows={rows.filter(({ key }) => key.includes(search.toLowerCase()))}
       search={search}
       onSearch={setSearch}
     />
+  );
+}
+
+function UsageLoadingFixture(): ReactNode {
+  const [loading, setLoading] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setLoading((value) => !value)}>
+        Toggle usage loading
+      </button>
+      <ConnectorCatalogueRow
+        name="Slack"
+        catalogueId="slack"
+        service={service("slack", "slack-install")}
+        usage={
+          loading ? "loading" : usage(install("slack", "slack-install", [BOT]))
+        }
+        connected
+        actions={null}
+      />
+    </>
   );
 }
 
@@ -236,9 +258,10 @@ function MovingRowFixture(): ReactNode {
   return (
     <>
       <button type="button" onClick={() => setConnected(true)}>
-        Connect row
+        Resolve services
       </button>
       <ConnectorCatalogueList
+        loading={!connected}
         search=""
         onSearch={() => undefined}
         rows={[
@@ -278,6 +301,59 @@ afterEach(() => {
 });
 
 describe("connector catalogue row", () => {
+  it("shows the loading label while connector usage is fetching", async () => {
+    const router = routerTree(() => (
+      <ConnectorCatalogueRow
+        name="Linear"
+        catalogueId="linear"
+        service={service("linear", "linear-install")}
+        usage="loading"
+        connected
+        actions={null}
+      />
+    ));
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    expect(screen.getByText("Loading bots…", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Unknown", { exact: true })).toBeNull();
+  });
+
+  it("clears expanded usage details during a refetch and stays collapsed after it", async () => {
+    const user = userEvent.setup();
+    const router = routerTree(UsageLoadingFixture);
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    await user.click(screen.getByRole("button", { name: "1 bot" }));
+    expect(screen.getByText("Build bot", { exact: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit bot" })).toBeTruthy();
+    expect(screen.getAllByTestId("bot-mascot-chat-a")).toHaveLength(2);
+    expect(
+      screen
+        .getByRole("button", { name: "1 bot" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    await user.click(
+      screen.getByRole("button", { name: "Toggle usage loading" }),
+    );
+    expect(screen.getByText("Loading bots…", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Build bot", { exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull();
+    expect(screen.queryByTestId("bot-mascot-chat-a")).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Toggle usage loading" }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "1 bot" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(screen.queryByText("Build bot", { exact: true })).toBeNull();
+  });
+
   it("sorts connected rows first, shows unknown for a missing read, and filters by search", async () => {
     const user = userEvent.setup();
     const router = routerTree(CatalogueFixture);
@@ -418,7 +494,10 @@ describe("connector catalogue row", () => {
     });
     await user.type(draft, "my local setup");
     await user.click(screen.getByRole("button", { name: "Available" }));
-    await user.click(screen.getByRole("button", { name: "Connect row" }));
+    expect(
+      screen.queryByRole("heading", { name: /^(Connected|Available)/u }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Resolve services" }));
 
     expect(screen.getByDisplayValue("my local setup")).toBeTruthy();
     expect(
@@ -427,6 +506,7 @@ describe("connector catalogue row", () => {
         .getAttribute("aria-expanded"),
     ).toBe("true");
     expect(screen.getByText("Expanded details")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Connected 1" })).toBeTruthy();
   });
 
   it("releases only a closed usage tab and preserves the editor on a normal tab switch", () => {
