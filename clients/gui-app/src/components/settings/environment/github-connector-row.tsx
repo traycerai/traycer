@@ -7,6 +7,7 @@ import {
 } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
+  GITHUB_UNLINK_COST,
   githubAccountActions,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -18,9 +19,6 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { ConnectorMark } from "./connector-mark";
 
 export const GITHUB_UNAVAILABLE = "Unavailable";
-
-const UNLINK_COST =
-  "This unlinks your GitHub account across environments. Bots and sandboxes may lose access to repositories.";
 
 export function GithubFeedback({
   connection,
@@ -200,7 +198,7 @@ function GithubPerson({
             if (!open) setConfirm(null);
           }}
           title={COPY.unlinkTitle}
-          description={UNLINK_COST}
+          description={GITHUB_UNLINK_COST}
           actionLabel={COPY.unlink}
           isPending={connection.busy}
           cascadeSummary={null}

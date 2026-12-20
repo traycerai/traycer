@@ -900,6 +900,16 @@ describe("the actions a GitHub account offers", () => {
       statusReason: "github_reproving",
       actions: { connect: false, cancel: false, disconnect: false },
     },
+    {
+      status: "awaiting_approval",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+    {
+      status: "disconnected",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
   ] as const)(
     "offers $actions for $status with $statusReason",
     ({ status, statusReason, actions }) => {

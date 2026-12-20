@@ -572,15 +572,6 @@ function listedConnectorModel(
   const service = combined.find(
     (row) => row.tools?.serverId === server.serverId,
   );
-  // Legacy custom credentials stay usable, but only through the switch
-  // and Remove. The native account row owns every authorization action.
-  if (isGithubMcpUrl(server.url))
-    return {
-      service,
-      uncertain: false,
-      owned: undefined,
-      connected: connectorConfigured(server),
-    };
   const uncertain =
     (combinedUnavailable && catalogueEntry(server.url) !== undefined) ||
     (service === undefined &&
@@ -1113,36 +1104,56 @@ function useSignedInAttemptRefresh(
 
 function githubServerRows(
   rows: RenderedConnectorRows["rows"],
-  listed: readonly ConfigurationConnectorServer[],
+  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
 ) {
+  const listed = query.isSuccess ? query.data : [];
   const githubService = rows.find((row) => row.catalogueId === "github");
   const githubIds = new Set(
     githubService && "github" in githubService
       ? githubService.github.accounts.map((account) => account.toolsServerId)
       : [],
   );
-  const genericServers = listed.filter(
-    (server) =>
-      server.managedGithub === undefined &&
-      !githubIds.has(server.serverId) &&
-      (server.serverId !== githubService?.tools?.serverId ||
-        isGithubMcpUrl(server.url)),
-  );
-  return { githubService, genericServers };
+  const managed: ConfigurationConnectorServer[] = [];
+  const legacy: ConfigurationConnectorServer[] = [];
+  const genericServers: ConfigurationConnectorServer[] = [];
+  for (const server of listed) {
+    if (server.managedGithub !== undefined) managed.push(server);
+    else if (!githubIds.has(server.serverId)) {
+      if (isGithubMcpUrl(server.url)) legacy.push(server);
+      else if (server.serverId !== githubService?.tools?.serverId)
+        genericServers.push(server);
+    }
+  }
+  return {
+    genericServers,
+    githubServers: { hasService: githubService !== undefined, managed, legacy },
+  };
 }
 
 function matchesGithub(
   github: GithubConnection,
-  hasService: boolean,
-  managed: readonly ConfigurationConnectorServer[],
+  {
+    hasService,
+    managed,
+    legacy,
+  }: {
+    readonly hasService: boolean;
+    readonly managed: readonly ConfigurationConnectorServer[];
+    readonly legacy: readonly ConfigurationConnectorServer[];
+  },
   matches: (text: string) => boolean,
 ) {
   return (
     (managed.length > 0 ||
+      legacy.length > 0 ||
       hasService ||
       github.waiting ||
       github.message !== null) &&
     (matches("GitHub") ||
+      legacy.some(
+        (server) =>
+          matches(server.name) || (server.url !== null && matches(server.url)),
+      ) ||
       managed.some((server) =>
         matches(server.managedGithub?.accountLogin ?? ""),
       ) ||
@@ -1248,7 +1259,12 @@ function EnvironmentMcpServers({
     "settings",
     () => undefined,
   );
-  const { managed, githubRow } = githubSettingsRow(github, query, providers, {
+  const rows = connectorServiceRows(services);
+  const { genericServers, githubServers } = githubServerRows(rows, query);
+  const githubRow = githubSettingsRow(github, providers, {
+    managed: githubServers.managed,
+    legacy: githubServers.legacy,
+    toolsPending,
     usage,
     canEdit,
     onIssue: setIssue,
@@ -1421,13 +1437,9 @@ function EnvironmentMcpServers({
   const { combinedUnavailable, loadingServices, servicesNotice } =
     connectorServicesReadState(environmentId, services, name);
   const combined: RenderedConnectorRows = {
-    rows: connectorServiceRows(services),
+    rows,
     read: renderedRead,
   };
-  const { githubService, genericServers } = githubServerRows(
-    combined.rows,
-    query.data,
-  );
   const dialogs = visibleConnectorDialogs(
     fallback,
     editingToken,
@@ -1440,12 +1452,7 @@ function EnvironmentMcpServers({
     environmentId,
     search,
   );
-  const showGithub = matchesGithub(
-    github,
-    githubService !== undefined,
-    managed,
-    matches,
-  );
+  const showGithub = matchesGithub(github, githubServers, matches);
   const editCreatedToken = (
     serverId: string,
     origin: EnvironmentCloud,
@@ -3556,24 +3563,41 @@ function isGithubConnected(github: GithubConnection) {
 
 function githubSettingsRow(
   github: GithubConnection,
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
   providers: readonly ProviderId[],
   props: {
+    readonly managed: readonly ConfigurationConnectorServer[];
+    readonly legacy: readonly ConfigurationConnectorServer[];
+    readonly toolsPending: boolean;
     readonly usage: ConnectorUsageRead;
     readonly canEdit: boolean;
     readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   },
 ) {
-  const listed = query.isSuccess ? query.data : [];
-  const managed = listed.filter((server) => server.managedGithub !== undefined);
-  const githubRow = (
+  return (
     <GithubConnectorRow
       connection={github}
       canEdit={props.canEdit}
       focused={false}
     >
       <ConnectorUsage service={github.row} usage={props.usage} />
-      {managed.map((server) => (
+      {props.legacy.map((server) => (
+        <McpServerRow
+          key={server.serverId}
+          server={server}
+          displayName={server.name}
+          providers={providers}
+          canEdit={props.canEdit}
+          canToggle={canToggleConnector(
+            server,
+            props.toolsPending || github.busy,
+          )}
+          statusBadge={null}
+          actions={null}
+          fence={null}
+          onIssue={props.onIssue}
+        />
+      ))}
+      {props.managed.map((server) => (
         <GithubTools
           key={server.serverId}
           server={server}
@@ -3584,5 +3608,4 @@ function githubSettingsRow(
       ))}
     </GithubConnectorRow>
   );
-  return { managed, githubRow };
 }

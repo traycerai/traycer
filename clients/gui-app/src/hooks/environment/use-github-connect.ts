@@ -19,10 +19,11 @@ import {
   EnvironmentCloudError,
   SETTINGS_REFUSED_MESSAGE,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  GithubConnectorAccount,
-  GithubConnectorSummary,
-  GithubPressResponse,
+import {
+  GITHUB_CONNECT_COPY as COPY,
+  type GithubConnectorAccount,
+  type GithubConnectorSummary,
+  type GithubPressResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -38,19 +39,6 @@ import {
   type ConnectorServicesResult,
 } from "./use-connector-services";
 import { invalidateBotConnectorSettings } from "./use-direct-connector-action";
-
-const COPY = {
-  failed: "Couldn't connect. Try again.",
-  changed: "Connection changed",
-  update: "Update Traycer to connect GitHub.",
-  denied: "GitHub denied access.",
-  cancelled: "Cancelled on GitHub. Nothing changed.",
-  expired: "This request expired. Connect again.",
-  awaiting_approval: "Waiting for approval on GitHub.",
-  mismatch: "You linked a different GitHub account.",
-  disconnectFailed: "Couldn't disconnect. Try again.",
-  unlinkFailed: "Couldn't unlink. Try again.",
-} as const;
 
 type Result = GithubPressResponse["result"];
 export type GithubChoice = Extract<Result, { kind: "connected" }>;

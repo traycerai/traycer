@@ -4,7 +4,6 @@ import {
   ALL_METHODS,
   handlers,
   oauthAuthnServer,
-  serverRow,
 } from "./environment-mcp-servers-test-support";
 import {
   act,
@@ -34,6 +33,8 @@ import {
   hostMcpServer,
   negotiateMethods,
 } from "./mcp-skills-test-support";
+import { authnMcpServer } from "./team-environment-cloud-handlers";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   controlTeamSignIn,
   mountSignedInTeamPage,
@@ -54,6 +55,27 @@ import {
   managedGithubServer,
   releasedGithubRow,
 } from "./environment-connectors-support";
+
+// environment-mcp-servers-test-support mocks the spinner with this marker.
+const SPINNER = '[data-testid="muted-agent-spinner"]';
+
+/** The closest element around a server's name and its Remove button, inside the GitHub row. */
+function serverCard(scope: HTMLElement, name: string): HTMLElement {
+  let node = within(scope).getByRole("button", {
+    name: `Remove ${name}`,
+  }).parentElement;
+  while (node !== null && within(node).queryByText(name) === null)
+    node = node.parentElement;
+  if (node === null) throw new Error(`No card around ${name}.`);
+  return node;
+}
+
+/** The buttons of `scope` that show the pending spinner. */
+function spinningButtons(scope: HTMLElement): HTMLElement[] {
+  return within(scope)
+    .getAllByRole("button")
+    .filter((button) => button.querySelector(SPINNER) !== null);
+}
 
 const MOVED_SELECTION_VERSION = "6".repeat(64);
 const UPDATE_LINE = "Update Traycer to connect GitHub.";
@@ -507,9 +529,9 @@ describe("GitHub beside the tools read", () => {
     ];
     renderPage(mountGithub(world, "editor", [custom], []));
 
-    await githubItem();
-    await screen.findByRole("button", { name: "Remove Old GitHub" });
-    const row = serverRow("Old GitHub");
+    const github = await githubItem();
+    await within(github).findByRole("button", { name: "Remove Old GitHub" });
+    const row = serverCard(github, "Old GitHub");
     expect(
       within(row).getByRole("button", { name: /^Old GitHub/u }),
     ).toHaveProperty("disabled", true);
@@ -528,6 +550,158 @@ describe("GitHub beside the tools read", () => {
     expect(
       screen.queryByRole("button", { name: `Remove ${managed}` }),
     ).toBeNull();
+  });
+
+  const legacy = declaredServer({
+    serverId: "srv-legacy-github",
+    name: "Legacy GitHub",
+    url: "https://api.githubcopilot.com/mcp/",
+    credential: {
+      kind: "secret",
+      secretId: "sec-legacy-pat",
+      secretName: "Legacy GitHub token",
+      owned: false,
+    },
+  });
+
+  const ITEMS_PATH = "/api/v3/environments/env-a/items/mcp_server";
+
+  /** A legacy token server with no item beside a live account; its item writes reread as authn would. */
+  function mountLegacy() {
+    const first = githubAccount(1, {});
+    const withoutItem = declaredServer({ ...legacy, item: null });
+    const withItem = declaredServer({
+      ...legacy,
+      item: { key: legacy.name, revision: 1, toolToggles: {}, offFor: [] },
+    });
+    const declared = [withoutItem];
+    const world = newWorld([first]);
+    const managed = managedGithubServer(first);
+    world.servers = [
+      { ...authnMcpServer(withoutItem), status: "CONNECTED", authType: "PAT" },
+      managed,
+    ];
+    const harness = mountGithub(world, "editor", declared, []);
+    harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, () => {
+      declared[0] = withItem;
+      return json(200, { item: null, replayed: false, revision: 1 });
+    });
+    harness.cloudResponses.set(`DELETE ${ITEMS_PATH}`, () => {
+      declared[0] = withoutItem;
+      return { status: 204, text: "" };
+    });
+    harness.cloudResponses.set(
+      `DELETE ${MCP_SERVERS_PATH}/${legacy.serverId}`,
+      () => {
+        declared.splice(0, declared.length);
+        world.servers = [managed];
+        return json(200, { deleted: true });
+      },
+    );
+    renderPage(harness);
+    /** The writes the page sent for the item and the server, in order. */
+    const writes = () =>
+      harness.cloudRequests
+        .filter(
+          (request) =>
+            request.method !== "GET" &&
+            (new URL(request.url).pathname === ITEMS_PATH ||
+              new URL(request.url).pathname.startsWith(MCP_SERVERS_PATH)),
+        )
+        .map((request) => ({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          body: request.body,
+        }));
+    return { harness, writes };
+  }
+
+  async function legacySwitch(): Promise<HTMLElement> {
+    const github = await githubItem();
+    return within(serverCard(github, "Legacy GitHub")).getByRole("switch", {
+      name: "Legacy GitHub",
+    });
+  }
+
+  it("lists a legacy token server under GitHub beside a live account, switches it on with an item PUT and off with a toggles PATCH then an item DELETE", async () => {
+    const { writes } = mountLegacy();
+    const github = await githubItem();
+    const card = serverCard(github, "Legacy GitHub");
+    const toggle = await legacySwitch();
+    expect(toggle).toHaveProperty("disabled", false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(
+      within(card).getByRole("button", { name: "Remove Legacy GitHub" }),
+    ).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Edit/u })).toBeNull();
+    expect(within(card).queryByLabelText(/token/iu)).toBeNull();
+
+    await userEvent.click(toggle);
+    await waitFor(async () =>
+      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
+    );
+    await userEvent.click(await legacySwitch());
+    await waitFor(async () =>
+      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("false"),
+    );
+
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: ITEMS_PATH,
+        body: {
+          key: legacy.name,
+          os: null,
+          value: { mcpServerId: legacy.serverId, toolToggles: {} },
+          revision: null,
+          upload: null,
+        },
+      },
+      {
+        method: "PATCH",
+        path: `${MCP_SERVERS_PATH}/${legacy.serverId}`,
+        body: { toolToggles: {} },
+      },
+      {
+        method: "DELETE",
+        path: ITEMS_PATH,
+        body: { key: legacy.name, os: null, revision: 1, upload: null },
+      },
+    ]);
+  });
+
+  it("removes a legacy token server by deleting its item and then the server", async () => {
+    const { writes } = mountLegacy();
+    const github = await githubItem();
+    await userEvent.click(await legacySwitch());
+    await waitFor(async () =>
+      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
+    );
+
+    fireEvent.click(
+      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
+        name: "Remove Legacy GitHub",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove server",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    );
+    expect(
+      writes()
+        .slice(1)
+        .map(({ method, path }) => ({ method, path })),
+    ).toEqual([
+      { method: "DELETE", path: ITEMS_PATH },
+      { method: "DELETE", path: `${MCP_SERVERS_PATH}/${legacy.serverId}` },
+    ]);
+    expect(accountItem(github, "octo-1")).toBeTruthy();
   });
 
   it("hides a server the account row names, or one that carries the managed marker, whichever read arrives", async () => {
@@ -646,19 +820,42 @@ describe("a managed account's tools", () => {
     const provider = within(github).getByRole("switch", {
       name: `octo-1 ${providerDisplayName("codex")}`,
     });
-    // While the write is held, neither switch takes another press.
+    // While the write is held, neither switch takes another press, and only
+    // the pressed tool shows the spinner.
     expect(tool).toHaveProperty("disabled", true);
     expect(provider).toHaveProperty("disabled", true);
+    expect(tool.parentElement?.querySelector(SPINNER)).not.toBeNull();
+    expect(provider.parentElement?.querySelector(SPINNER)).toBeNull();
     held.resolve();
     await waitFor(() => expect(provider).toHaveProperty("disabled", false));
     expect(
       within(github).getByRole("switch", { name: /search$/u }),
     ).toHaveProperty("disabled", false);
+    const providerHeld = Promise.withResolvers<void>();
+    world.holdPut = providerHeld.promise;
     await userEvent.click(
       within(github).getByRole("switch", {
         name: `octo-1 ${providerDisplayName("codex")}`,
       }),
     );
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(2),
+    );
+    expect(
+      within(github)
+        .getByRole("switch", {
+          name: `octo-1 ${providerDisplayName("codex")}`,
+        })
+        .parentElement?.querySelector(SPINNER),
+    ).not.toBeNull();
+    expect(
+      within(github)
+        .getByRole("switch", { name: /search$/u })
+        .parentElement?.querySelector(SPINNER),
+    ).toBeNull();
+    providerHeld.resolve();
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
       expect(writes).toHaveLength(2);
@@ -748,6 +945,10 @@ describe("one press of GitHub Connect", () => {
     ]) {
       expect(held).toHaveProperty("disabled", true);
     }
+    // Only the pressed Add account shows the spinner.
+    expect(spinningButtons(github)).toEqual([
+      within(github).getByRole("button", { name: "Add account" }),
+    ]);
     const refresh = within(github).getByRole("button", { name: "Refresh" });
     expect(refresh).toHaveProperty("disabled", false);
     expect(
@@ -1156,6 +1357,56 @@ describe("one press of GitHub Connect", () => {
 });
 
 describe("the person link and per-account actions", () => {
+  it.each([
+    {
+      pressed: "Connect on an approved account",
+      account: githubAccount(1, {
+        status: "awaiting_approval",
+        statusReason: "github_install_approved",
+      }),
+      press: (github: HTMLElement) =>
+        within(accountItem(github, "octo-1")).getByRole("button", {
+          name: "Connect",
+        }),
+    },
+    {
+      pressed: "Disconnect",
+      account: githubAccount(1, {}),
+      press: (github: HTMLElement) =>
+        within(accountItem(github, "octo-1")).getByRole("button", {
+          name: "Disconnect octo-1",
+        }),
+    },
+    {
+      pressed: "Link my account",
+      account: githubAccount(1, {}),
+      press: (github: HTMLElement) =>
+        within(github).getByRole("button", { name: "Link my account" }),
+    },
+  ])(
+    "shows the spinner on $pressed and on no other control while its write is held",
+    async ({ account, press }) => {
+      const world = newWorld([account]);
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      world.start = () => held.promise;
+      const harness = mountGithub(world, "editor", [], []);
+      harness.cloudResponses.set(
+        `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
+        () => held.promise,
+      );
+      renderPage(harness);
+      const github = await githubItem();
+      const pressed = press(github);
+
+      fireEvent.click(pressed);
+
+      await waitFor(() => expect(spinningButtons(github)).toEqual([pressed]));
+
+      held.resolve(json(409, { code: "connector_app_update_required" }));
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    },
+  );
+
   it("links the person with its own press and believes only a fresh personLinked on a moved selection version", async () => {
     const world = newWorld([githubAccount(1, {})]);
     world.press = (press) => {
@@ -1380,46 +1631,62 @@ describe("a GitHub visit from a proposal", () => {
     return { harness, ...renderVisit(harness) };
   }
 
-  it("drops the watch when the sign-in changes, clearing its poll before it can fire", async () => {
-    const world = newWorld([githubAccount(1, {})]);
-    const harness = mountGithub(world, "editor", [], []);
-    const signIn = controlTeamSignIn(harness);
-    const { rerender } = renderVisit(harness);
-    const connect = await screen.findByRole("button", { name: "Connect" });
+  it.each([
+    {
+      title: "the sign-in changes",
+      prepare: (harness: TeamPageHarness) => {
+        const signIn = controlTeamSignIn(harness);
+        return () => signIn.switchTo("another-user");
+      },
+    },
+    {
+      // The viewer, generation and authorized status stay as they were.
+      title: "the same viewer loses permission to view",
+      prepare: () => () =>
+        act(() => useAuthStore.setState({ contextMetadata: null })),
+    },
+  ])(
+    "drops the watch and its poll before any tick when $title",
+    async ({ prepare }) => {
+      const world = newWorld([githubAccount(1, {})]);
+      const harness = mountGithub(world, "editor", [], []);
+      const move = prepare(harness);
+      const { rerender } = renderVisit(harness);
+      const connect = await screen.findByRole("button", { name: "Connect" });
 
-    // Only intervals are fake, so the query cache and findBy keep real timers.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      const baseline = vi.getTimerCount();
-      const opened = new Promise<void>((resolve) => {
-        openConnectorAuthorization.mockImplementationOnce(() => {
-          resolve();
-          return Promise.resolve(undefined);
+      // Only intervals are fake, so the query cache and findBy keep real timers.
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const baseline = vi.getTimerCount();
+        const opened = new Promise<void>((resolve) => {
+          openConnectorAuthorization.mockImplementationOnce(() => {
+            resolve();
+            return Promise.resolve(undefined);
+          });
         });
-      });
-      await act(async () => {
-        fireEvent.click(connect);
-        await opened;
-      });
-      expect(screen.getByText("Waiting for GitHub")).toBeTruthy();
-      expect(vi.getTimerCount()).toBeGreaterThan(baseline);
-      const reads = postsEnding(harness, "/status").length;
+        await act(async () => {
+          fireEvent.click(connect);
+          await opened;
+        });
+        expect(screen.getByText("Waiting for GitHub")).toBeTruthy();
+        expect(vi.getTimerCount()).toBeGreaterThan(baseline);
+        const reads = postsEnding(harness, "/status").length;
 
-      signIn.switchTo("another-user");
-      act(rerender);
+        move();
+        rerender();
 
-      // The watch's poll is cleared with the watch, before any tick could retire it from inside.
-      expect(vi.getTimerCount()).toBe(baseline);
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5001);
-      });
-      focusWindow();
-      expect(postsEnding(harness, "/status")).toHaveLength(reads);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        // The watch's poll is cleared with the watch, not merely hidden with its row.
+        expect(vi.getTimerCount()).toBe(baseline);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5001);
+        });
+        focusWindow();
+        expect(postsEnding(harness, "/status")).toHaveLength(reads);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not finish from an account that was already connected, and offers no Disconnect or person link", async () => {
     const world = newWorld([githubAccount(1, {})]);

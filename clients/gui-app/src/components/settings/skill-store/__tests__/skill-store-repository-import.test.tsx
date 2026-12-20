@@ -53,6 +53,14 @@ const linkOpen = vi.hoisted(() => ({
 }));
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
 
+// The spinner has no accessible name; a marker lets the cases see which control shows it.
+vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/ui/agent-spinning-dots")
+  >()),
+  MutedAgentSpinner: () => <span data-testid="pending-spinner" />,
+}));
+
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => linkOpen.openLink,
 }));
@@ -1588,6 +1596,17 @@ describe("Connect GitHub from an unreadable private repository", () => {
       expect(
         within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
       ).toHaveProperty("disabled", true);
+      // Only the pressed Connect GitHub shows the spinner.
+      expect(
+        within(page.dialog)
+          .getAllByRole("button")
+          .filter(
+            (button) =>
+              button.querySelector('[data-testid="pending-spinner"]') !== null,
+          ),
+      ).toEqual([
+        within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
+      ]);
       // The wait's own Refresh and Cancel stay usable.
       const wait = within(page.dialog).getByText(
         "Waiting for GitHub",

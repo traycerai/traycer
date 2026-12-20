@@ -95,6 +95,14 @@ const openedLinks = vi.hoisted(() => ({
   open: vi.fn(() => Promise.resolve()),
 }));
 
+// The spinner has no accessible name; a marker lets the cases see which control shows it.
+vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/ui/agent-spinning-dots")
+  >()),
+  MutedAgentSpinner: () => <span data-testid="pending-spinner" />,
+}));
+
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
   useOpenLink: () => openedLinks.open,
@@ -1451,6 +1459,15 @@ describe("ConnectorProposalLive", () => {
       "disabled",
       true,
     );
+    // Only the pressed Connect shows the spinner.
+    expect(
+      screen
+        .getAllByRole("button")
+        .filter(
+          (button) =>
+            button.querySelector('[data-testid="pending-spinner"]') !== null,
+        ),
+    ).toEqual([screen.getByRole("button", { name: "Connect" })]);
     const refresh = screen.getByRole("button", { name: "Refresh" });
     expect(refresh).toHaveProperty("disabled", false);
     await waitFor(() => expect(document.activeElement).toBe(refresh));

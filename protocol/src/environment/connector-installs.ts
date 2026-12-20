@@ -537,6 +537,22 @@ export const GITHUB_ACCOUNT_COPY = {
   cancel: (login: string) => `Cancel request for ${login}`,
 } as const;
 
+export const GITHUB_UNLINK_COST =
+  "This unlinks your GitHub account across environments. Bots and sandboxes may lose access to repositories.";
+
+export const GITHUB_CONNECT_COPY = {
+  failed: "Couldn't connect. Try again.",
+  changed: "Connection changed",
+  update: "Update Traycer to connect GitHub.",
+  denied: "GitHub denied access.",
+  cancelled: "Cancelled on GitHub. Nothing changed.",
+  expired: "This request expired. Connect again.",
+  awaiting_approval: "Waiting for approval on GitHub.",
+  mismatch: "You linked a different GitHub account.",
+  disconnectFailed: "Couldn't disconnect. Try again.",
+  unlinkFailed: "Couldn't unlink. Try again.",
+} as const;
+
 // Suspended and unavailable links are still removable. Each client also
 // checks edit permission before offering any of these actions.
 export function githubAccountActions(
