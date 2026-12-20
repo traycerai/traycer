@@ -1,7 +1,9 @@
+import { useConnectorReturn } from "./use-connector-return";
+import { ConnectorReturnControls } from "./connector-return-controls";
 import { useState, type ReactNode } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -23,6 +25,7 @@ import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { ConnectorMark } from "./connector-mark";
 
 export function ConnectorCatalogueList(props: {
+  readonly loading: boolean;
   readonly search: string;
   readonly onSearch: (value: string) => void;
   readonly rows: readonly {
@@ -44,7 +47,9 @@ export function ConnectorCatalogueList(props: {
         value={props.search}
         onChange={(event) => props.onSearch(event.target.value)}
       />
-      {props.rows.length === 0 && props.search.trim() !== "" ? (
+      {!props.loading &&
+      props.rows.length === 0 &&
+      props.search.trim() !== "" ? (
         <p className="text-ui-sm text-muted-foreground">No matches</p>
       ) : null}
       <ul className="flex min-w-0 flex-col gap-2">
@@ -53,12 +58,14 @@ export function ConnectorCatalogueList(props: {
           // Group changes keep the same keyed row mounted, including its
           // unsaved endpoint and tool edits.
           return [
-            <li key={"heading:" + label} role="presentation" className="pt-2">
-              <h3 className="flex items-center gap-2 text-ui-sm font-medium">
-                {label}{" "}
-                <span className="text-muted-foreground">{rows.length}</span>
-              </h3>
-            </li>,
+            props.loading ? null : (
+              <li key={"heading:" + label} role="presentation" className="pt-2">
+                <h3 className="flex items-center gap-2 text-ui-sm font-medium">
+                  {label}{" "}
+                  <span className="text-muted-foreground">{rows.length}</span>
+                </h3>
+              </li>
+            ),
             ...rows.map((row) => <li key={row.key}>{row.content}</li>),
           ];
         })}
@@ -69,38 +76,61 @@ export function ConnectorCatalogueList(props: {
 
 interface UsageProps {
   readonly service: EnvironmentConnectorSummary | undefined;
-  readonly usage: ConnectorUsageResponse | undefined;
+  readonly usage: ConnectorUsageRead;
 }
 
 export function ConnectorCatalogueRow(
   props: UsageProps & {
+    readonly environmentId: string | null;
     readonly name: string;
     readonly catalogueId: string;
     readonly connected: boolean;
+    readonly subtitle?: string | null;
     readonly actions: ReactNode;
   },
 ): ReactNode {
+  const attempt = useConnectorReturn(
+    props.environmentId,
+    props.catalogueId,
+    null,
+  );
+  const connection =
+    attempt?.state.kind === "failed" && props.connected ? null : attempt;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
         <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
-        <span className="truncate text-ui-sm font-medium">{props.name}</span>
-      </span>
-      {props.connected ? (
-        <span role="status" className="sr-only">
-          Connected
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate text-ui-sm font-medium">{props.name}</span>
+          {props.subtitle !== undefined && props.subtitle !== null ? (
+            <span className="text-ui-xs text-muted-foreground">
+              {props.subtitle}
+            </span>
+          ) : null}
         </span>
+      </span>
+      {props.connected && !connection ? (
+        <span role="status">Connected</span>
       ) : null}
-      <ConnectorUsage service={props.service} usage={props.usage} />
-      {props.actions}
+      {connection ? (
+        <ConnectorReturnControls view={connection} />
+      ) : (
+        <ConnectorUsage service={props.service} usage={props.usage} />
+      )}
+      {!connection || connection.state.kind === "failed" ? props.actions : null}
     </div>
   );
 }
 
 export function ConnectorUsage({ service, usage }: UsageProps): ReactNode {
   if (service?.events?.status !== "connected") return null;
-  const account = service.events.installs[0]?.vendorAccountLabel;
-  const bots = connectorUsageBots(service, usage);
+  const account = service.events.installs.find(
+    (install) =>
+      install.id === service.actionSnapshot.install?.installKey &&
+      install.status === "connected",
+  )?.vendorAccountLabel;
+  const bots = usage === "loading" ? null : connectorUsageBots(service, usage);
+  const unavailable = usage === "loading" ? "Loading bots…" : "Unknown";
   return (
     <>
       {account ? (
@@ -112,7 +142,7 @@ export function ConnectorUsage({ service, usage }: UsageProps): ReactNode {
         <UsageDisclosure bots={bots} catalogueId={service.catalogueId} />
       ) : (
         <span className="text-ui-sm text-muted-foreground">
-          {bots === null ? "Unknown" : "0 bots"}
+          {bots === null ? unavailable : "0 bots"}
         </span>
       )}
     </>

@@ -1,10 +1,12 @@
 import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/environment/configuration-item-os";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   EnvironmentCloudError,
+  GithubToolsRefusal,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentErrorKind,
@@ -120,10 +122,13 @@ const READ_CALLS: {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
   // Settings resolves a folded profile to the item its account record reads, as authn does.
-  "environment.configuration.items": (cloud, request) =>
-    readConfigurationItems(cloud, request.environmentId, [
-      MANAGED_PROFILE_IDENTITY_CAPABILITY,
-    ]),
+  // A kind with no per-OS rows answers os null; readers match that as the all-OS row.
+  "environment.configuration.items": async (cloud, request) =>
+    normaliseConfigurationItemsResponse(
+      await readConfigurationItems(cloud, request.environmentId, [
+        MANAGED_PROFILE_IDENTITY_CAPABILITY,
+      ]),
+    ),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
@@ -209,13 +214,15 @@ export function environmentCloudHostError(
   error: unknown,
 ): unknown {
   if (!(error instanceof EnvironmentCloudError)) return error;
-  return new HostRpcError({
+  const hostError = new HostRpcError({
     code: HOST_CODE_OF[error.kind],
     message: error.message,
     requestId: "",
     method,
     fatalDetails: null,
   });
+  if (error instanceof GithubToolsRefusal) hostError.cause = error;
+  return hostError;
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   useQueryClient,
   type Query,
   type QueryClient,
+  type QueryFilters,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
@@ -202,16 +203,25 @@ function forgetConnectorServicesDenial(
   deniedEnvironments.get(auth)?.delete(denialKey(environmentId, viewerId));
 }
 
-/** Direct writes invalidate this viewer's reads across sign-in generations. */
+const connectorServicesPrefix = ["environment", "connector-services"] as const;
+
 export function connectorServicesEnvironmentKey(environmentId: string) {
-  return ["environment", "connector-services", environmentId] as const;
+  return [...connectorServicesPrefix, environmentId] as const;
 }
 
+/** Direct writes invalidate this viewer's reads across sign-in generations. */
 export function connectorServicesScopeKey(
   environmentId: string,
   viewerId: string,
 ) {
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
+}
+
+export function connectorServicesViewerFilter(viewerId: string): QueryFilters {
+  return {
+    queryKey: connectorServicesPrefix,
+    predicate: (query) => query.queryKey[3] === viewerId,
+  };
 }
 
 interface ConnectorServicesClickScope {
@@ -571,7 +581,7 @@ function renderedServicesAnswer(input: {
  */
 export function useRenderedConnectorServicesRead(
   answer: ConnectorServicesAnswerScope | null,
-): ConnectorServicesFencedRead | null {
+): ConnectorServicesRenderedContinuation | null {
   const source = useEnvironmentCloud();
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;

@@ -145,10 +145,10 @@ export const runtimeTokenUsageSchema = lazySchema(() =>
      */
     contextBaselineTokens: z.number().optional(),
     /**
-     * Cumulative billed cost for the turn in USD. Populated only where the SDK
-     * reports it (Claude: `SDKResultSuccess.total_cost_usd`; OpenCode:
-     * `StepFinishPart.cost` where available). Omitted by harnesses that don't
-     * surface a price (Codex/Cursor); the cost chip hides without it.
+     * Cumulative cost for the turn in USD, reported directly by the SDK
+     * (Claude: `SDKResultSuccess.total_cost_usd`; OpenCode:
+     * `StepFinishPart.cost` where available). Omitted when the provider does
+     * not report a cost; the cost row hides without it.
      */
     costUsd: z.number().optional(),
   }),

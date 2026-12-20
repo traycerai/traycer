@@ -7,22 +7,11 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-import type {
-  EnvironmentMovePlanRequestV20,
-  EnvironmentMoveStageRequest,
-  EnvironmentMoveStartRequest,
-} from "@traycer/protocol/host/environment/move-contracts";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { HostRpcRegistry } from "@/lib/host";
 import {
   GIVE_ACCEPTANCE_ID,
-  GIVE_ATTEMPT_ID,
-  GIVE_PLAN,
-  GIVE_TARGET,
   GIVE_TEAM_ID,
-  giveMoveStatus,
   giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
 import {
@@ -88,48 +77,6 @@ export const GIVE_STAGE = giveStageFixture({
   teamId: GIVE_TEAM_ID,
 });
 
-export interface GiveCalls {
-  readonly plans: EnvironmentMovePlanRequestV20[];
-  readonly stages: EnvironmentMoveStageRequest[];
-  readonly starts: EnvironmentMoveStartRequest[];
-}
-
-export function giveCalls(): GiveCalls {
-  return { plans: [], stages: [], starts: [] };
-}
-
-export function giveHostHandlers(
-  calls: GiveCalls,
-  events: string[],
-): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.move.plan": (request) => {
-      events.push("plan");
-      calls.plans.push(request);
-      return GIVE_PLAN;
-    },
-    "environment.move.stage": (request) => {
-      events.push("stage");
-      calls.stages.push(request);
-      return GIVE_STAGE;
-    },
-    "environment.move.start": (request) => {
-      events.push("start");
-      calls.starts.push(request);
-      return {
-        state: "running",
-        attemptId: GIVE_ATTEMPT_ID,
-        acceptanceId: GIVE_ACCEPTANCE_ID,
-      };
-    },
-    "environment.status": () => {
-      events.push("status:done");
-      return giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
-    },
-    "environment.previewLocalFacts": () => ({ activeTurns: 0, terminals: 0 }),
-  };
-}
-
 export function giveNegotiatedHostMethods(): void {
   recordNegotiatedHostManifest("host-a", {
     "environment.list": { major: 1, minor: 1 },
@@ -173,6 +120,3 @@ export function installGiveAcceptanceTransport(
   });
   return requests;
 }
-
-export const GIVE_LINE =
-  "Mac mini now belongs to Acme. Any Admin or Editor of the team can claim it as their own.";

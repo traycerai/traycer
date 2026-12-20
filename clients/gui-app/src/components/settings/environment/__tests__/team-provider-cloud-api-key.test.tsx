@@ -188,6 +188,13 @@ function registeredHostsRequest(
   request: OwnEnvironmentTransportRequest,
 ): Response | undefined {
   if (
+    request.url.origin === "https://server.test.invalid" &&
+    request.url.pathname === "/api/sandboxes" &&
+    request.method === "GET"
+  ) {
+    return jsonResponse(200, { sandboxes: [] });
+  }
+  if (
     request.url.origin !== AUTHN_BASE ||
     request.url.pathname !== "/api/v3/hosts" ||
     request.url.search !== "?include=sandboxState%2Cowner%2CpqKey" ||
@@ -302,6 +309,9 @@ function environmentReadRequest(
 ): Response | undefined {
   if (request.method !== "GET") return undefined;
   if (route === "hosts") return jsonResponse(200, { hosts: [] });
+  if (route === "host-overrides/summary") {
+    return jsonResponse(200, { hosts: [] });
+  }
   if (route === "items") {
     return jsonResponse(200, {
       items: state.itemsByEnvironment.get(environmentId) ?? [],
@@ -853,7 +863,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       expect(
         within(screen.getByRole("tabpanel")).getByText("Key set"),
       ).toBeTruthy();
-      expect(screen.queryByLabelText("API key")).toBeNull();
+      expect(screen.getByLabelText("API key")).toHaveProperty("disabled", true);
       expect(harness.state.writes).toEqual([]);
     };
 

@@ -50,7 +50,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
     <div
       data-settings-touch-scope
       className={cn(
-        "flex min-h-0 min-w-0 flex-1 bg-background text-foreground",
+        "relative flex min-h-0 min-w-0 flex-1 bg-background text-foreground",
         isMobile && "flex-col",
       )}
     >

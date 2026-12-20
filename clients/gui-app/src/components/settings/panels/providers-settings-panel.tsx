@@ -30,7 +30,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -170,8 +170,6 @@ type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
 import { ProvidersGlobalStatus } from "./providers-global-status";
 
@@ -240,6 +238,11 @@ const VIEW_COPY: Readonly<
       "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
     empty: "No provider on this host supports MCP servers.",
   },
+  skills: {
+    title: "Skills",
+    description: "The skills each coding agent can use.",
+    empty: "No provider on this host supports skills.",
+  },
 };
 
 /**
@@ -257,6 +260,18 @@ function localProvidersDescription(hostName: string): string {
 export function McpServersSettingsPanel(): ReactNode {
   return (
     <ProvidersPanelViewContext.Provider value="mcp-servers">
+      <ProvidersSettingsPanel />
+    </ProvidersPanelViewContext.Provider>
+  );
+}
+
+/**
+ * Settings > Environment > Skills on a Local computer: the computer's own
+ * provider rail narrowed to local folder skills.
+ */
+export function SkillsLocalSettingsPanel(): ReactNode {
+  return (
+    <ProvidersPanelViewContext.Provider value="skills">
       <ProvidersSettingsPanel />
     </ProvidersPanelViewContext.Provider>
   );
@@ -464,6 +479,7 @@ function ProvidersSettingsPanelInner({
       ) : (
         <HostScopeGate
           scope={scope}
+          loading={<SettingsPageLoading />}
           skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
           <ProvidersScopedContent
@@ -542,11 +558,7 @@ function ProvidersPanelBody({
   const signInHolds = useProvidersPageSignInHolds();
   const localSignIn = useContext(ScopedLocalSignInContext);
   if (query.isPending) {
-    return (
-      <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-        <MutedAgentSpinner /> Loading providers
-      </div>
-    );
+    return <SettingsPageLoading />;
   }
   let list: ProvidersListResponse;
   if (query.isError) {
@@ -605,10 +617,9 @@ function ProvidersPanelBody({
         !isSelectedHostLocal
       ) {
         return (
-          <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-            <MutedAgentSpinner />
+          <SettingsPageLoading>
             Connecting to the remote host…
-          </div>
+          </SettingsPageLoading>
         );
       }
       // The host read its provider-settings file and failed - which it now
@@ -1598,6 +1609,7 @@ function ProviderDetail({
         inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
         offHintNamesKey
         canEnable
+        environmentName={null}
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
@@ -1824,7 +1836,6 @@ function ProviderMcpTabBody(props: {
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const { state, accountContext } = props;
-  const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
     return (
@@ -1834,12 +1845,6 @@ function ProviderMcpTabBody(props: {
       />
     );
   }
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderMcpTab providerId={state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
   return (
     <ProviderMcpTab
       providerId={state.providerId}

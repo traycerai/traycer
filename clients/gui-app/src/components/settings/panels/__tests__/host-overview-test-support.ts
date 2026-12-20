@@ -233,15 +233,29 @@ export function ExternalHostRestartTrigger(props: {
  * happened, the same "looks settled, isn't" trap the `⋯` menu helper's own
  * comment warns about for a menu item.
  */
+export type SelectableHostOverviewTab =
+  | HostOverviewTab
+  | "updates"
+  | "installation"
+  | "secrets"
+  | "costs";
+
 export async function selectHostOverviewTab(
-  tab: HostOverviewTab,
+  tab: SelectableHostOverviewTab,
 ): Promise<void> {
-  const trigger = await screen.findByTestId(`host-overview-tab-${tab}`);
+  const resolvedTab: HostOverviewTab =
+    tab === "updates" ||
+    tab === "installation" ||
+    tab === "secrets" ||
+    tab === "costs"
+      ? "overview"
+      : tab;
+  const trigger = await screen.findByTestId(`host-overview-tab-${resolvedTab}`);
   fireEvent.mouseDown(trigger, { button: 0 });
   await waitFor(() => {
-    const pane = screen.getByTestId(`host-overview-tab-panel-${tab}`);
+    const pane = screen.getByTestId(`host-overview-tab-panel-${resolvedTab}`);
     if (pane.getAttribute("data-state") !== "active") {
-      throw new Error(`tab "${tab}" did not become active`);
+      throw new Error(`tab "${resolvedTab}" did not become active`);
     }
   });
 }
@@ -590,10 +604,27 @@ export function updateCheckManifest(version: string): HostAvailableManifest {
   };
 }
 
-export function overviewHostDirectoryFixture() {
+/**
+ * The slice of a host binding's directory the Overview's hooks read. The
+ * entry reads answer nothing and the lists are empty: the shapes the suites'
+ * own binding mocks declare, so the fixture slots into each of them.
+ */
+export interface OverviewHostDirectory {
+  readonly findById: (hostId: string) => HostDirectoryEntry | null;
+  readonly getLocalEntry: () => null;
+  readonly getLocalHostId: () => string | null;
+  readonly list: () => Promise<readonly []>;
+  readonly onChange: (listener: () => void) => {
+    readonly dispose: () => void;
+  };
+  readonly refresh: () => Promise<readonly []>;
+}
+
+export function overviewHostDirectoryFixture(): OverviewHostDirectory {
   return {
     findById: (_hostId: string): HostDirectoryEntry | null => null,
     getLocalEntry: () => null,
+    getLocalHostId: (): string | null => null,
     list: () => Promise.resolve([] as const),
     onChange: () => ({ dispose: () => undefined }),
     refresh: () => Promise.resolve([] as const),

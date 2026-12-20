@@ -154,7 +154,10 @@ import {
   CourierWorkingAnnouncer,
   type CourierWorkPhase,
 } from "@/components/courier/courier-working-announcer";
-import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
+import {
+  useAppFullscreenBlocker,
+  useFullscreenBlocker,
+} from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
@@ -725,10 +728,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       props.approvals.pendingApprovals,
       props.approvals.pendingFileEditApprovals.length,
     );
-    // No MCP App may be fullscreen while the agent needs something answered.
-    useFullscreenBlocker(
-      hasPendingApprovals || props.interview.pending !== null,
-    );
+    useFullscreenBlocker(hasPendingApprovals);
+    useAppFullscreenBlocker(props.interview.pending !== null);
     // Read here rather than inside the dock: the same counts decide the dock's
     // Background section and the spacing of everything below it. Scoped to the
     // tile's bound host - that is the host the tile opened the session under,

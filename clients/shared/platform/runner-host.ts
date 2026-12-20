@@ -34,6 +34,10 @@ import type {
   NotificationFeedOccurrence,
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
+import type {
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "./connector-return";
 import type { Disposable } from "./uri-callback";
 import type { AuthIdentityValidationResult } from "../auth/auth-validation-types";
 import type {
@@ -69,6 +73,7 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -674,7 +679,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
@@ -813,6 +818,19 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * sign-in still completes poll-only if this never fires.
    */
   onAuthCallback(handler: () => void): Disposable;
+
+  /** Null when this app cannot receive returns from the OS. */
+  readonly connectorReturnScheme: string | null;
+  readonly connectorReturnStore: ConnectorReturnStore | null;
+  onConnectorReturn(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable;
+  /**
+   * Multi-window shells route returns only after the local proof store has
+   * hydrated. Publish this window's owned attempts then and on each change,
+   * including an empty set on sign-out. Never include verifiers or receipts.
+   */
+  setConnectorReturnOwners?(attemptIds: readonly string[]): void;
 
   /**
    * OAuth 2.0 Device Authorization Grant (RFC 8628) controller, owned by the

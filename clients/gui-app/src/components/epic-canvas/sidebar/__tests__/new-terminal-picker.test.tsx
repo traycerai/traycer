@@ -118,6 +118,7 @@ import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import {
   created,
   harness as stagedSandboxHarness,
+  LEGACY_READY_SETTINGS,
   listOf,
   PERSONAL_NEW,
   row,
@@ -1021,11 +1022,16 @@ describe("<NewTerminalPicker />", () => {
     const tabId = openPicker();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -1078,7 +1084,7 @@ describe("<NewTerminalPicker />", () => {
     );
 
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
 
@@ -1096,7 +1102,7 @@ describe("<NewTerminalPicker />", () => {
     expect(screen.getByText("Open a terminal")).toBeDefined();
     expect(
       screen.getByText(
-        "The terminal lives on the machine you pick, for its lifetime.",
+        "The terminal lives on the computer you pick, for its lifetime.",
       ),
     ).toBeDefined();
     expect(
@@ -1509,7 +1515,7 @@ describe("<NewTerminalPicker />", () => {
     ).toBe(true);
   });
 
-  it("launches a terminal in the host default cwd when no workspaces are bound", () => {
+  it("shows no folder list and launches in the computer's default folder when the task has no folders", () => {
     bindingsQuery.current = {
       data: { rows: [], folderlessCwd: "/Users/tgill" },
       isPending: false,
@@ -1517,11 +1523,12 @@ describe("<NewTerminalPicker />", () => {
     };
     const tabId = openPicker();
 
+    expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
     expect(
-      screen.getByText(
+      screen.queryByText(
         "No folders available. Add a folder to this task first.",
       ),
-    ).toBeDefined();
+    ).toBeNull();
     expect(
       screen.getByRole("button", { name: "Launch" }).hasAttribute("disabled"),
     ).toBe(false);
@@ -1556,7 +1563,7 @@ describe("<NewTerminalPicker />", () => {
     expect(terminals).toHaveLength(0);
   });
 
-  it("keeps Launch disabled when the host cannot resolve a folderless cwd", () => {
+  it("keeps the empty folder list and Launch disabled when the host cannot resolve a folderless cwd", () => {
     // A v1.0 host predates folderless workspaces; the bridged response
     // carries `folderlessCwd: null`.
     bindingsQuery.current = {
@@ -1566,6 +1573,12 @@ describe("<NewTerminalPicker />", () => {
     };
     const tabId = openPicker();
 
+    expect(screen.getByRole("region", { name: "Folders" })).toBeDefined();
+    expect(
+      screen.getByText(
+        "No folders available. Add a folder to this task first.",
+      ),
+    ).toBeDefined();
     expect(
       screen.getByTestId("new-terminal-folderless-cwd-error"),
     ).toBeDefined();
@@ -1730,11 +1743,16 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     expect(screen.queryByTestId("new-terminal-picker-popover")).not.toBeNull();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -1769,7 +1787,7 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     );
     expect(stop).not.toHaveBeenCalled();
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
     await vi.waitFor(() => {

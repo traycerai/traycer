@@ -1178,91 +1178,6 @@ describe("Variables and shells service variables", () => {
     expect(puts).toHaveLength(1);
   });
 
-  it("forgets a refused rename reverted to its saved key and value after the row remounts", async () => {
-    const saved = configurationItem({
-      kind: "variable",
-      key: "NODE_ENV",
-      os: "any",
-      value: { value: "development" },
-      revision: 1,
-    });
-    const occupied = configurationItem({
-      kind: "variable",
-      key: "NEXT_ENV",
-      os: "any",
-      value: { value: "other" },
-      revision: 2,
-    });
-    let items = [saved, occupied];
-    const puts: unknown[] = [];
-    let resolvePutStarted: (value: void | PromiseLike<void>) => void = () => {
-      throw new Error("The mocked PUT handler has not started");
-    };
-    const putStarted = new Promise<void>((resolve) => {
-      resolvePutStarted = resolve;
-    });
-    const source = poolSource("editor");
-    const harness = mountTeamPage(source, {
-      "environment.configuration.items": () => ({ items }),
-    });
-    harness.cloudResponses.set(
-      "PUT /api/v3/environments/env-a/items/variable",
-      (request) => {
-        puts.push(request.body);
-        resolvePutStarted(undefined);
-        return authnAnswer(409, {
-          code: "revision_conflict",
-          current: {
-            kind: "variable",
-            key: "NEXT_ENV",
-            os: "any",
-            value: { value: "other" },
-            revision: 2,
-            updatedAt: 2,
-            writtenBy: { source: "live", hostId: null, hostName: null },
-          },
-        });
-      },
-    );
-    render(
-      <ConfigurationSourceContext.Provider value={source}>
-        <VariableEditor />
-      </ConfigurationSourceContext.Provider>,
-      { wrapper: harness.Wrapper },
-    );
-    const name = await screen.findByRole("textbox", {
-      name: "Name for NODE_ENV",
-    });
-    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
-    fireEvent.blur(name);
-    await putStarted;
-    expect(puts).toHaveLength(1);
-    await waitFor(() => {
-      const heldName = screen.getByLabelText("Name for NODE_ENV");
-      expect(heldName).toHaveProperty("value", "NEXT_ENV");
-      expect(heldName).toHaveProperty("disabled", false);
-    });
-
-    const heldName = screen.getByLabelText("Name for NODE_ENV");
-    fireEvent.change(heldName, { target: { value: "NODE_ENV" } });
-    fireEvent.blur(heldName);
-    items = [configurationItem({ ...saved, revision: 2 }), occupied];
-    await act(async () => {
-      await harness.queryClient.refetchQueries();
-    });
-
-    await waitFor(() => {
-      const remounted = screen.getByLabelText("Name for NODE_ENV");
-      expect(remounted).not.toBe(heldName);
-      expect(remounted).toHaveProperty("value", "NODE_ENV");
-      expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
-        "value",
-        "development",
-      );
-    });
-    expect(puts).toHaveLength(1);
-  });
-
   it("keeps a phone Remove sheet open while waiting and places refusal feedback inside it", async () => {
     const item = configurationItem({
       kind: "variable",
@@ -1367,7 +1282,7 @@ describe("Variables and shells service variables", () => {
     });
   });
 
-  it("renames a variable in one service write while preserving its value", async () => {
+  it("locks the Name input on saved variables while keeping new draft row names editable", async () => {
     const item = configurationItem({
       kind: "variable",
       key: "OLD_NAME",
@@ -1377,30 +1292,20 @@ describe("Variables and shells service variables", () => {
     });
     const harness = renderEditor(poolSource("editor"), {
       "environment.configuration.items": () => ({ items: [item] }),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 5,
-      }),
     });
     const name = await screen.findByRole("textbox", {
       name: "Name for OLD_NAME",
     });
-    fireEvent.change(name, { target: { value: "NEW_NAME" } });
-    fireEvent.blur(name);
+    expect(name).toHaveProperty("disabled", true);
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
 
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "variable",
-          key: "NEW_NAME",
-          os: "any",
-          value: { value: "keep-me" },
-          revision: null,
-          from: { key: "OLD_NAME", os: "any", revision: 4 },
-        },
-      ]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
+    const draftName = screen.getByRole("textbox", {
+      name: "New variable name",
     });
+    expect(draftName).toHaveProperty("disabled", false);
   });
 
   it("shows a Viewer the listed value without variable write controls", async () => {

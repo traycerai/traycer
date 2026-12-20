@@ -6,7 +6,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -15,7 +14,8 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -66,7 +66,6 @@ vi.mock(
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -74,6 +73,27 @@ vi.mock(
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
   useRegisteredHostEnvironmentStatuses: () => reads.statuses,
 }));
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { hostScopeFixture: fixture, hostScopeOptionFixture: option } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const old = option({ hostId: "old", name: "Old laptop" });
+  const spare = option({ hostId: "spare", name: "Spare desktop" });
+  const other = option({ hostId: "other", name: "Other desktop" });
+  const scope = fixture({
+    hosts: [old, spare, other],
+    host: old,
+    activeHostId: "old",
+  });
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+    },
+    useHostScope: () => scope,
+    usePersonalHostScope: () => scope,
+    useHostScopeFor: () => scope,
+  };
+});
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({
     data: { invitations: [] },
@@ -189,13 +209,21 @@ function mountOverview(
   });
   const tree = (hostId: string | null): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      <EnvironmentPicker
-        scope={hostScopeFixture({
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={hostScopeFixture({
           hosts: [old, spare, other],
           host: old,
           activeHostId: "old",
         })}
+        mode={{
+          kind: "modal",
+          activeSection: "host",
+          onSelect: () => undefined,
+        }}
+        variant="rail"
       />
+      <EnvironmentsPage />
       {/* As `HostSettingsPanel` mounts it: the page is keyed by host, under
           the Overview's opening. */}
       <HostOverviewOpening>
@@ -208,7 +236,6 @@ function mountOverview(
           owner={null}
           isLocalMachine={isLocalMachine}
           receipt={NO_RECEIPT}
-          onReturn={() => undefined}
           shownFromRow={false}
         />
       </HostOverviewOpening>
@@ -224,6 +251,11 @@ function mount(): () => void {
   return () => setOverviewHost("old");
 }
 
+/** The Overview's Environment row: the source "old" reads its settings from. */
+function overviewSourceText(): string | null {
+  return screen.queryByTestId("host-settings-source")?.textContent ?? null;
+}
+
 /** "old" answers (or fails) in the card's read and in the picker's, together. */
 function oldAnswers(
   status: EnvironmentStatusResponseV11 | null,
@@ -234,12 +266,8 @@ function oldAnswers(
 }
 
 function pickInSidebar(hostId: string): void {
-  fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-    button: 0,
-    ctrlKey: false,
-    pointerType: "mouse",
-  });
-  fireEvent.click(screen.getByTestId(`environment-picker-local-${hostId}`));
+  fireEvent.click(screen.getByTestId(`environments-row-local-${hostId}`));
+  fireEvent.click(screen.getByTestId("environments-open-settings"));
 }
 
 function pickSpareInSidebar(): void {
@@ -276,11 +304,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
     rerender();
 
     await waitFor(() => {
-      expect(
-        within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-          "Old laptop",
-        ),
-      ).toBeTruthy();
+      expect(overviewSourceText()).toContain("Old laptop");
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       SPARE_DESKTOP,
@@ -301,7 +325,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
 
     oldAnswers(null, true);
     rerender();
-    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(overviewSourceText()).toBeNull();
 
     pickSpareInSidebar();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -311,9 +335,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
     oldAnswers(OLD_OWN_SETTINGS, false);
     rerender();
     await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Environment" }),
-      ).toBeTruthy();
+      expect(overviewSourceText()).not.toBeNull();
     });
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -327,11 +349,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
 
 async function overviewShowsOldLaptop(): Promise<void> {
   await waitFor(() => {
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Old laptop",
-      ),
-    ).toBeTruthy();
+    expect(overviewSourceText()).toContain("Old laptop");
   });
 }
 
@@ -350,39 +368,31 @@ describe("the Overview row follows only while the person has done nothing later"
     ).toContain("Old laptop");
   });
 
-  it.each([
-    { name: "reselect the same row", between: [] as readonly string[] },
-    { name: "pick another row, then the same row", between: ["other"] },
-  ])(
-    "reselect E: keeps the row picked again after the Overview opened ($name)",
-    async ({ between }) => {
-      const setOverviewHost = mountOverview(null, false);
-      pickSpareInSidebar();
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-        SPARE_DESKTOP,
-      );
+  it("reselect E: keeps the row picked again after the Overview opened", async () => {
+    const setOverviewHost = mountOverview(null, false);
+    pickSpareInSidebar();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      SPARE_DESKTOP,
+    );
 
-      setOverviewHost("old");
-      for (const hostId of between) {
-        pickInSidebar(hostId);
-        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-          OTHER_DESKTOP,
-        );
-      }
-      pickSpareInSidebar();
+    setOverviewHost("old");
+    pickInSidebar("other");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      OTHER_DESKTOP,
+    );
+    pickSpareInSidebar();
 
-      oldAnswers(OLD_OWN_SETTINGS, false);
-      setOverviewHost("old");
-      await overviewShowsOldLaptop();
+    oldAnswers(OLD_OWN_SETTINGS, false);
+    setOverviewHost("old");
+    await overviewShowsOldLaptop();
 
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-        SPARE_DESKTOP,
-      );
-      expect(
-        screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain("Spare desktop");
-    },
-  );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      SPARE_DESKTOP,
+    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("Spare desktop");
+  });
 
   it("null gap then the same host: keeps a pick made while the Overview's card was gone", async () => {
     oldAnswers(OLD_OWN_SETTINGS, false);
@@ -394,7 +404,7 @@ describe("the Overview row follows only while the person has done nothing later"
     });
 
     setOverviewHost(null);
-    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(overviewSourceText()).toBeNull();
     pickSpareInSidebar();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       SPARE_DESKTOP,
@@ -429,11 +439,7 @@ describe("the Overview row follows only while the person has done nothing later"
     reads.binding = TEAM_BINDING;
     setOverviewHost("old-reenrolled");
     await waitFor(() => {
-      expect(
-        within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-          "Team A",
-        ),
-      ).toBeTruthy();
+      expect(overviewSourceText()).toContain("Team A");
     });
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(

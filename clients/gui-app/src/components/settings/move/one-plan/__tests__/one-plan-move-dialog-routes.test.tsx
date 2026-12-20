@@ -1,0 +1,2084 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  MoveCloudEnvironmentSnapshot,
+  MoveDirection,
+  MoveStoredTeamSource,
+} from "@traycer/protocol/environment/move-plan";
+import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
+import {
+  hostScopeFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { computerPlacement } from "@/components/settings/move/one-plan/move-placement";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import {
+  buildEnvironmentClient,
+  hostEntryFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
+import type { HostRpcRegistry } from "@/lib/host";
+import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  openMoveDialog,
+  useOnePlanMoveStore,
+  type OpenMoveDialogArgs,
+} from "@/stores/settings/one-plan-move-store";
+import { type HostPageTarget } from "@/stores/settings/hosts-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  createFakeEnvironmentCloudAuth,
+  createFakeEnvironmentCloudTransport,
+  createFakeRunnerHost,
+  jsonEnvironmentAnswer,
+} from "../../../../../../__tests__/create-fake-runner-host";
+import {
+  buildServerMovePlanResponse,
+  fullHostManifest,
+  makeCloudSnapshot,
+  makeEffectiveSnapshot,
+  makeEnvironmentDescriptor,
+  makeRegisteredHostItem,
+  personalDescriptor,
+  TEST_ACCEPTANCE_ID,
+  TEST_HOST_ID,
+  TEST_HOST_NAME,
+  TEST_PERSONAL_ENV_ID,
+  TEST_TEAM_A_ENV_ID,
+  TEST_TEAM_A_ID,
+  TEST_TEAM_B_ENV_ID,
+  TEST_TEAM_B_ID,
+  TEST_USER_ID,
+} from "./one-plan-move-test-fixtures";
+
+const boundary = vi.hoisted(
+  (): {
+    client: HostClient<HostRpcRegistry> | null;
+    auth: unknown;
+    localHostId: string | null;
+    registeredHosts: HostListItem[];
+    scope: HostScope | null;
+    openedHostTargets: HostPageTarget[];
+  } => ({
+    client: null,
+    auth: null,
+    localHostId: null,
+    registeredHosts: [],
+    scope: null,
+    openedHostTargets: [],
+  }),
+);
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({
+    auth: boundary.auth,
+    directory: {
+      ...emptyHostDirectory(),
+      getLocalHostId: () => boundary.localHostId,
+    },
+  }),
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => boundary.client,
+  useHostDirectoryEntryForHostId: () => ({
+    ...hostEntryFixture(TEST_HOST_ID),
+    label: TEST_HOST_NAME,
+    version: "1.6.0",
+  }),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => TEST_USER_ID,
+}));
+
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: { hosts: boundary.registeredHosts },
+  }),
+}));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/use-host-scope")
+    >()),
+    useNamedHostScope: () => boundary.scope ?? hostScopeFixture({}),
+  }),
+);
+
+vi.mock(
+  "@/components/settings/environment/use-hosts-running-configuration",
+  () => {
+    const membership = {
+      hosts: [],
+      isMemberAtDispatch: () => false,
+      thisComputerUnread: false,
+      state: "ready" as const,
+      readFailed: false,
+      retry: () => undefined,
+    };
+    return {
+      useHostsRunningPersonal: () => membership,
+      useHostsRunningConfiguration: () => membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership,
+        listEntryHash: null,
+        refusalIdentity: null,
+        refusalCount: 0,
+      }),
+    };
+  },
+);
+
+vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/settings/hosts-page-store")>();
+  return {
+    ...actual,
+    openHostPage: (target: HostPageTarget) => {
+      boundary.openedHostTargets.push(target);
+      actual.openHostPage(target);
+    },
+  };
+});
+
+vi.mock("@/lib/settings-navigation", () => ({
+  navigateToSettingsSection: vi.fn(),
+}));
+
+interface VerdictRequest {
+  readonly pathname: string;
+  readonly params: Record<string, string>;
+}
+
+interface MountedRoutesHarness {
+  readonly acceptances: ReadonlyArray<Record<string, unknown>>;
+  readonly verdictRequests: readonly VerdictRequest[];
+  readonly environmentListReads: () => number;
+  readonly messengerCalls: () => ReadonlyArray<{
+    readonly method: string;
+    readonly params: unknown;
+  }>;
+}
+
+function listedRouteHosts(
+  url: URL,
+  hostsByEnvironmentId:
+    | Readonly<Record<string, readonly Record<string, unknown>[]>>
+    | undefined,
+): readonly Record<string, unknown>[] | null {
+  if (!url.searchParams.has("include") || hostsByEnvironmentId === undefined) {
+    return null;
+  }
+  const match = /\/api\/v3\/environments\/([^/]+)\/hosts$/u.exec(url.pathname);
+  if (match === null) return null;
+  const envId = decodeURIComponent(match[1]);
+  return Object.hasOwn(hostsByEnvironmentId, envId)
+    ? hostsByEnvironmentId[envId]
+    : null;
+}
+
+function defaultRouteAcceptanceAnswer(body: Record<string, unknown>) {
+  return {
+    status: 201,
+    text: JSON.stringify({
+      acceptanceId: TEST_ACCEPTANCE_ID,
+      expiresAt: "2026-12-18T00:10:00.000Z",
+      planHash: body.expectedPlanHash,
+      requiresExecutableWrite: false,
+      commit:
+        body.commitNow === true
+          ? {
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              direction: body.direction,
+              environmentId: null,
+              targetEnvironmentId: null,
+              teamId: null,
+              sharingGeneration: 3,
+              destRevision: null,
+              overrideRevision: "2",
+              credentialHandoff: null,
+              profileMode: null,
+              hostOperations: [],
+            }
+          : null,
+    }),
+  };
+}
+
+function handleRoutesMovePlan(
+  rawBody: unknown,
+  ctx: {
+    readonly planIndex: number;
+    readonly registeredOwner: HostListItem["owner"];
+    readonly environments: readonly EnvironmentDescriptorV11[];
+    readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
+    readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
+    readonly online: boolean;
+  },
+) {
+  const body = rawBody as {
+    readonly direction: MoveDirection;
+    readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
+    readonly isThisHost: boolean;
+  };
+  const owner = ctx.registeredOwner;
+  const sourceEnv =
+    owner?.kind === "team"
+      ? ctx.environments.find(
+          (env) => env.kind === "team" && env.ownerId === owner.id,
+        )
+      : undefined;
+  const built = buildServerMovePlanResponse({
+    planIndex: ctx.planIndex,
+    hostId: TEST_HOST_ID,
+    hostName: TEST_HOST_NAME,
+    sourceHostOs: "macos",
+    direction: body.direction,
+    sourceEnvironmentId:
+      body.sourceSnapshot?.environmentId ?? sourceEnv?.environmentId ?? null,
+    sourceEnvironmentLabel: sourceEnv?.label ?? null,
+    sourceTeamId:
+      body.sourceSnapshot?.teamId ?? (owner?.kind === "team" ? owner.id : null),
+    sourceSnapshot: body.sourceSnapshot,
+    destSnapshot: ctx.destSnapshot,
+    storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
+    isThisHost: body.isThisHost,
+    sourceOnline: ctx.online,
+  });
+  return jsonEnvironmentAnswer(built.response);
+}
+
+function WarmSidebarCache({
+  environmentIds,
+}: {
+  readonly environmentIds: readonly string[];
+}) {
+  const envList = useEnvironmentListQuery(true);
+  const hostLists = useEnvironmentHostLists(environmentIds, envList.isSuccess);
+  const ready =
+    envList.isSuccess &&
+    environmentIds.every((id) => hostLists.hostsByEnvironmentId.has(id));
+  return ready ? <div data-testid="warm-sidebar-ready" /> : null;
+}
+
+function mountRoutesDialog(input: {
+  readonly snapshot: HostEffectiveSettingsSnapshot | null;
+  readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
+  readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
+  readonly environments: readonly EnvironmentDescriptorV11[];
+  readonly registeredOwner: HostListItem["owner"];
+  readonly online: boolean;
+  /** True when this session already recorded the host's method manifest. */
+  readonly handshook: boolean;
+  readonly activeTurns: number;
+  readonly acceptanceResponder?: (
+    body: Record<string, unknown>,
+  ) => { readonly status: number; readonly body: unknown } | null;
+  readonly verdictResponder?: () => {
+    readonly status: number;
+    readonly body: unknown;
+  } | null;
+  readonly hostsByEnvironmentId?: Readonly<
+    Record<string, readonly Record<string, unknown>[]>
+  >;
+  readonly onHostListRequest?: (
+    envId: string,
+  ) =>
+    | Promise<readonly Record<string, unknown>[]>
+    | readonly Record<string, unknown>[];
+  readonly warmSidebarCache?: boolean;
+  readonly directoryGate?: Promise<void>;
+}): MountedRoutesHarness {
+  const acceptances: Array<Record<string, unknown>> = [];
+  let planIndex = 0;
+  const verdictRequests: VerdictRequest[] = [];
+  function verdictAnswer(url: URL) {
+    verdictRequests.push({
+      pathname: url.pathname,
+      params: Object.fromEntries(url.searchParams),
+    });
+    const custom =
+      url.pathname ===
+      `/api/v3/hosts/${TEST_HOST_ID}/move-acceptances/${TEST_ACCEPTANCE_ID}`
+        ? (input.verdictResponder?.() ?? null)
+        : null;
+    return custom !== null
+      ? { status: custom.status, text: JSON.stringify(custom.body) }
+      : { status: 404, text: "{}" };
+  }
+  let environmentListReads = 0;
+
+  const handlers: MockHandlerMap<HostRpcRegistry> = input.handshook
+    ? {
+        "host.effectiveSettings.read": () => {
+          if (input.snapshot === null) {
+            throw new Error("Unexpected snapshot read while offline");
+          }
+          return input.snapshot;
+        },
+        "environment.previewLocalFacts": () => ({
+          activeTurns: input.activeTurns,
+          terminals: 0,
+        }),
+        "environment.move.stopPreview": () => ({
+          managed: [],
+          needsChoice: [],
+          personalProfiles: [],
+        }),
+        "providers.list": () => ({
+          providers: [],
+          native: null,
+          removedProfiles: [],
+        }),
+        "environment.move.execute": (request) => ({
+          outcome: "completed",
+          newEnvironmentId: request.targetEnvironmentId,
+          newSharingGeneration: 3,
+          profileResults: [],
+        }),
+      }
+    : {};
+
+  const { client, messenger } = buildEnvironmentClient({
+    hostId: TEST_HOST_ID,
+    handlers,
+  });
+  boundary.client = input.handshook ? client : null;
+  boundary.localHostId = TEST_HOST_ID;
+  boundary.registeredHosts = [
+    makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: input.registeredOwner,
+      connectivity: input.online ? "connectable" : "offline",
+    }),
+  ];
+  boundary.scope = input.online
+    ? hostScopeFixture({
+        status: "ready",
+        host: hostScopeOptionFixture({
+          hostId: TEST_HOST_ID,
+          name: TEST_HOST_NAME,
+        }),
+      })
+    : hostScopeFixture({
+        status: "unreachable",
+        host: hostScopeOptionFixture({
+          hostId: TEST_HOST_ID,
+          name: TEST_HOST_NAME,
+          connectable: false,
+        }),
+      });
+
+  if (input.handshook) {
+    recordNegotiatedHostManifest(TEST_HOST_ID, fullHostManifest());
+  }
+
+  boundary.auth = createFakeEnvironmentCloudAuth({
+    listEnvironments: async () => {
+      environmentListReads += 1;
+      if (input.directoryGate !== undefined) await input.directoryGate;
+      return {
+        kind: "ok" as const,
+        list: { environments: [...input.environments] },
+      };
+    },
+    transport: createFakeEnvironmentCloudTransport({
+      environments: () => input.environments,
+      onRequest: (request) => {
+        const url = new URL(request.url);
+        const pathname = url.pathname;
+        if (
+          request.method === "POST" &&
+          pathname === `/api/v3/hosts/${TEST_HOST_ID}/move-plan`
+        ) {
+          planIndex += 1;
+          return handleRoutesMovePlan(request.body, {
+            planIndex,
+            registeredOwner: input.registeredOwner,
+            environments: input.environments,
+            destSnapshot: input.destSnapshot,
+            storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
+            online: input.online,
+          });
+        }
+        if (
+          url.searchParams.has("include") &&
+          input.onHostListRequest !== undefined
+        ) {
+          const match = /\/api\/v3\/environments\/([^/]+)\/hosts$/u.exec(
+            url.pathname,
+          );
+          if (match !== null) {
+            const envId = decodeURIComponent(match[1]);
+            const result = input.onHostListRequest(envId);
+            if (result instanceof Promise) {
+              return result.then((hosts) => jsonEnvironmentAnswer({ hosts }));
+            }
+            return jsonEnvironmentAnswer({ hosts: result });
+          }
+        }
+        const hosts = listedRouteHosts(url, input.hostsByEnvironmentId);
+        if (hosts !== null) return jsonEnvironmentAnswer({ hosts });
+        if (
+          request.method === "GET" &&
+          pathname.includes("/move-acceptances/")
+        ) {
+          return verdictAnswer(url);
+        }
+        if (
+          request.method === "POST" &&
+          pathname === `/api/v3/hosts/${TEST_HOST_ID}/move-acceptances`
+        ) {
+          const body = request.body as Record<string, unknown>;
+          acceptances.push(body);
+          const custom = input.acceptanceResponder?.(body) ?? null;
+          return custom !== null
+            ? { status: custom.status, text: JSON.stringify(custom.body) }
+            : defaultRouteAcceptanceAnswer(body);
+        }
+        return null;
+      },
+    }),
+  });
+
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: TEST_USER_ID, username: TEST_USER_ID },
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const envIds = input.environments.map((env) => env.environmentId);
+  render(
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider client={queryClient}>
+        {input.warmSidebarCache === true ? (
+          <WarmSidebarCache environmentIds={envIds} />
+        ) : null}
+        <OnePlanMoveDialog />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
+  );
+
+  return {
+    acceptances,
+    verdictRequests,
+    environmentListReads: () => environmentListReads,
+    messengerCalls: () => messenger.calls,
+  };
+}
+
+function openFor(args: OpenMoveDialogArgs): void {
+  act(() => {
+    openMoveDialog(args);
+  });
+}
+
+beforeEach(() => {
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  boundary.openedHostTargets = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  cleanup();
+  resetNegotiatedManifests();
+  boundary.client = null;
+  boundary.auth = null;
+  boundary.localHostId = null;
+  boundary.registeredHosts = [];
+  boundary.scope = null;
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+});
+
+describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
+  it("renders local_to_personal first move copy, stays, moves, and never Shell · null", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        providerEnabled: {
+          claude: true,
+          codex: true,
+          antigravity: true,
+          cursor: true,
+        },
+        providerAccounts: [
+          {
+            harnessId: "claude",
+            label: "alice@example.com",
+            profileId: "prof-1",
+            shared: false,
+          },
+        ],
+        cliSelections: {
+          claude: { selection: "bundled", path: null, pinnedVersion: "1.5.0" },
+        },
+        autoJudge: { claude: "provider" },
+        providerOptions: { claude: { nativeMemory: true } },
+        variables: { API_BASE: "https://api.example" },
+        providerEnvOverrides: { claude: { CLAUDE_FLAG: "1" } },
+        shell: { path: "/bin/zsh", args: ["-l"] },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "docs",
+            transport: "http",
+            url: "https://docs.example",
+            enabledByHarness: { claude: true, codex: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "local-mcp",
+            transport: "stdio",
+            command: "local-mcp",
+            args: [],
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "local-mcp",
+            transport: "stdio",
+            command: "local-mcp",
+            enabled: false,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "disabled-mcp",
+            transport: "stdio",
+            command: "disabled-mcp",
+            args: [],
+            enabled: false,
+          },
+        ],
+        skills: [
+          {
+            scope: "environment",
+            skillKey: "git-review",
+            name: "git-review",
+            enabledByHarness: { claude: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "local-skill",
+            enabled: true,
+            origin: "folder",
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "local-skill",
+            enabled: true,
+            origin: "folder",
+          },
+        ],
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openrouter",
+            origin: "traycer_cloud",
+            hidden: false,
+          },
+          {
+            harnessId: "opencode",
+            modelProviderId: "local-llm",
+            origin: "local_native",
+            hidden: false,
+          },
+        ],
+      },
+    });
+
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    expect(screen.getByText(`Move ${TEST_HOST_NAME} to Personal`)).toBeTruthy();
+    expect(screen.getByText(`6 stay on ${TEST_HOST_NAME}`)).toBeTruthy();
+    expect(
+      within(body).getByText("Moves · shared with every host in Personal"),
+    ).toBeTruthy();
+    expect(within(body).getByText("1 provider account")).toBeTruthy();
+    expect(
+      within(body).getByText("Claude Code · alice@example.com"),
+    ).toBeTruthy();
+    expect(within(body).getByText("Cursor · On")).toBeTruthy();
+    expect(within(body).getByText("Claude Code · Managed 1.5.0")).toBeTruthy();
+    expect(
+      within(body).getByText(
+        "Claude Code · Permissions · Claude Code's classifier",
+      ),
+    ).toBeTruthy();
+    expect(within(body).getByText("Claude Code · CLI options")).toBeTruthy();
+    expect(within(body).getByText("1 variable")).toBeTruthy();
+    expect(within(body).getByText("Shell · /bin/zsh -l")).toBeTruthy();
+    expect(within(body).getByText("1 connector")).toBeTruthy();
+    expect(within(body).getByText("1 skill")).toBeTruthy();
+    expect(within(body).getByText("1 provider variable")).toBeTruthy();
+    expect(within(body).getByText("1 model provider")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("one-plan-move-section-stay")).getByText(
+        "local-llm, Claude Code · local-mcp, disabled-mcp · Off, Codex · local-mcp · Off, Claude Code · local-skill, Codex · local-skill",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
+      `You can move ${TEST_HOST_NAME} back to local later.`,
+    );
+    expect(screen.queryByText(/Shell · null/)).toBeNull();
+  });
+
+  it("renders local_to_personal later move replaced table with detected version, gains, same, and suppresses off-provider moves", async () => {
+    const customPath = "/usr/local/bin/claude-custom";
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: { [customPath]: "1.4.2" },
+      declarative: {
+        providerEnabled: { claude: true, codex: true, antigravity: true },
+        cliSelections: {
+          claude: {
+            selection: "custom",
+            path: customPath,
+            pinnedVersion: null,
+          },
+        },
+        autoJudge: { codex: "provider" },
+        variables: {
+          SHARED_VAR: "same",
+          LOCAL_ONLY: "local-val",
+        },
+        shell: null,
+        mcpServers: [],
+        skills: [],
+        modelProviders: [],
+      },
+    });
+    const destSnapshot = makeCloudSnapshot({
+      hostCount: 1,
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "codex",
+          os: "any",
+          value: { enabled: false },
+        },
+        {
+          kind: "pack_policy",
+          key: "claude",
+          os: "any",
+          value: { pinnedVersion: "1.5.0", autoDownload: true },
+        },
+        {
+          kind: "variable",
+          key: "SHARED_VAR",
+          os: "any",
+          value: { value: "same" },
+        },
+        {
+          kind: "variable",
+          key: "PERSONAL_ONLY",
+          os: "any",
+          value: { value: "from-personal" },
+        },
+      ],
+    });
+
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+
+    const replaced = await screen.findByTestId(
+      "one-plan-move-section-replaced",
+    );
+    expect(within(replaced).getByText("Replaced, not kept")).toBeTruthy();
+    expect(within(replaced).getByText(`${TEST_HOST_NAME} now`)).toBeTruthy();
+    expect(within(replaced).getByText("After the move")).toBeTruthy();
+    expect(within(replaced).getByText(customPath)).toBeTruthy();
+    expect(within(replaced).getByText("1.4.2")).toBeTruthy();
+    expect(within(replaced).getByText("Managed · 1.5.0")).toBeTruthy();
+    expect(within(replaced).getByText("Codex")).toBeTruthy();
+
+    expect(
+      screen.getByTestId("one-plan-move-section-gain").textContent,
+    ).toContain("From Personal · 1");
+    expect(
+      screen.getByTestId("one-plan-move-section-move").textContent,
+    ).toContain("LOCAL_ONLY");
+    expect(
+      screen.getByTestId("one-plan-move-section-same").textContent,
+    ).toContain("Already the same · 1");
+    expect(
+      screen.getByTestId("one-plan-move-section-same").textContent,
+    ).toContain("SHARED_VAR");
+    expect(screen.queryByText(/Shell · null/)).toBeNull();
+    // Codex is Off in Personal so its permissions must not create a contradictory Move row.
+    expect(screen.queryByText(/Codex · Permissions/)).toBeNull();
+  });
+
+  it("renders personal_to_local Kept as own copy and sends profileMode keep-personal on Confirm", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        providerEnabled: { claude: true, codex: true, antigravity: true },
+        cliSelections: {
+          claude: { selection: "bundled", path: null, pinnedVersion: "1.5.0" },
+        },
+        variables: { API_BASE: "https://api.example" },
+        shell: { path: "/bin/zsh", args: [] },
+        mcpServers: ["codex", "claude"].map((harnessId) => ({
+          scope: "machine_only" as const,
+          harnessId,
+          name: "docs",
+          transport: "stdio" as const,
+          command: "docs",
+          enabled: true,
+        })),
+        skills: ["codex", "claude"].map((harnessId) => ({
+          scope: "machine_only" as const,
+          harnessId,
+          name: "review",
+          origin: "folder" as const,
+          enabled: harnessId === "claude",
+        })),
+        modelProviders: [],
+      },
+    });
+
+    const mounted = mountRoutesDialog({
+      snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "local" },
+    });
+
+    const keepSection = await screen.findByTestId("one-plan-move-section-keep");
+    expect(keepSection.className).toContain("shrink-0");
+    expect(screen.getByText(`Move ${TEST_HOST_NAME} to Local`)).toBeTruthy();
+    expect(
+      screen.getByText(`${TEST_HOST_NAME} keeps what it uses now`),
+    ).toBeTruthy();
+    expect(
+      within(keepSection).getByText(`Kept as ${TEST_HOST_NAME}'s own`),
+    ).toBeTruthy();
+    expect(
+      within(keepSection).getByText("Claude Code CLI · Managed · 1.5.0"),
+    ).toBeTruthy();
+    expect(within(keepSection).getByText("Shell · /bin/zsh")).toBeTruthy();
+    expect(within(keepSection).getByText("2 connectors")).toBeTruthy();
+    expect(
+      within(keepSection).getByText("Claude Code · docs, Codex · docs"),
+    ).toBeTruthy();
+    expect(within(keepSection).getByText("2 skills")).toBeTruthy();
+    expect(
+      within(keepSection).getByText(
+        "Claude Code · review, Codex · review · Off",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
+      `You can move ${TEST_HOST_NAME} back later.`,
+    );
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() => expect(mounted.acceptances).toHaveLength(1));
+    expect(mounted.acceptances[0]).toMatchObject({
+      direction: "personal_to_local",
+      profileMode: "keep-personal",
+    });
+    expect(Object.hasOwn(mounted.acceptances[0] ?? {}, "commitNow")).toBe(
+      false,
+    );
+  });
+
+  it("waits for the Personal source before accepting a team move with a Local snapshot", async () => {
+    let releaseDirectory = (): void => undefined;
+    const directoryGate = new Promise<void>((resolve) => {
+      releaseDirectory = resolve;
+    });
+    const team = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const mounted = mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+      }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), team],
+      directoryGate,
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+
+    const confirm = await screen.findByTestId("one-plan-move-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(confirm);
+    releaseDirectory();
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    expect(mounted.acceptances).toEqual([]);
+    const sources = new Set<string | null>();
+    onTestFinished(
+      useSettingsEnvironmentPickStore.subscribe((state) => {
+        for (const pending of state.pendingMoves) {
+          if (pending.move.hostId === TEST_HOST_ID && pending.executing)
+            sources.add(pending.move.sourceEnvironmentId);
+        }
+      }),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(mounted.acceptances).toHaveLength(1);
+    expect(sources).toEqual(new Set([TEST_PERSONAL_ENV_ID]));
+    expect(
+      mounted
+        .messengerCalls()
+        .filter((call) => call.method === "environment.move.execute"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: "local_to_team",
+      from: "local" as const,
+      to: { kind: "team" as const, teamId: TEST_TEAM_A_ID },
+      bindingKind: "local" as const,
+      sourceEnvId: null,
+      sourceTeamId: null,
+      dest: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "variable",
+            key: "TEAM_SECRET_URL",
+            os: "any",
+            value: { value: "https://alpha.example" },
+          },
+        ],
+      }),
+      expectedRemote: "Your devices → Members of Alpha",
+      expectedGainHeader: "From Alpha · 1",
+      expectedFooter: `You can move ${TEST_HOST_NAME} out of Alpha later.`,
+    },
+    {
+      name: "personal_to_team",
+      from: "personal" as const,
+      to: { kind: "team" as const, teamId: TEST_TEAM_A_ID },
+      bindingKind: "personal" as const,
+      sourceEnvId: TEST_PERSONAL_ENV_ID,
+      sourceTeamId: null,
+      dest: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "variable",
+            key: "TEAM_SECRET_URL",
+            os: "any",
+            value: { value: "https://alpha.example" },
+          },
+        ],
+      }),
+      expectedRemote: "Your devices → Members of Alpha",
+      expectedGainHeader: "From Alpha · 1",
+      expectedFooter: `You can move ${TEST_HOST_NAME} out of Alpha later.`,
+    },
+    {
+      name: "team_to_team",
+      from: "team" as const,
+      to: { kind: "team" as const, teamId: TEST_TEAM_B_ID },
+      bindingKind: "team" as const,
+      sourceEnvId: TEST_TEAM_A_ENV_ID,
+      sourceTeamId: TEST_TEAM_A_ID,
+      dest: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_B_ENV_ID,
+        label: "Beta",
+        teamId: TEST_TEAM_B_ID,
+        items: [
+          {
+            kind: "variable",
+            key: "BETA_ONLY",
+            os: "any",
+            value: { value: "beta" },
+          },
+        ],
+      }),
+      expectedRemote: "Members of Alpha → Members of Beta",
+      expectedGainHeader: "From Beta · 1",
+      expectedFooter: `You can move ${TEST_HOST_NAME} out of Beta later.`,
+    },
+    {
+      name: "team_to_personal",
+      from: "team" as const,
+      to: { kind: "personal" as const },
+      bindingKind: "team" as const,
+      sourceEnvId: TEST_TEAM_A_ENV_ID,
+      sourceTeamId: TEST_TEAM_A_ID,
+      dest: makeCloudSnapshot({
+        kind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        label: "Personal",
+        teamId: null,
+        items: [
+          {
+            kind: "variable",
+            key: "PERSONAL_VAR",
+            os: "any",
+            value: { value: "personal" },
+          },
+        ],
+      }),
+      expectedRemote: "Members of Alpha → Your devices",
+      expectedGainHeader: "From Personal · 1",
+      expectedFooter: `You can move ${TEST_HOST_NAME} back to local later.`,
+    },
+  ])(
+    "renders $name with Remote access card, From destination section, and route footer",
+    async (spec) => {
+      const snapshot = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: spec.bindingKind,
+        environmentId: spec.sourceEnvId,
+        teamId: spec.sourceTeamId,
+        detectedPathVersions: {},
+        declarative: {
+          variables: { SOURCE_VAR: "source" },
+        },
+      });
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      const teamB = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_B_ENV_ID,
+        ownerId: TEST_TEAM_B_ID,
+        label: "Beta",
+      });
+
+      mountRoutesDialog({
+        snapshot,
+        destSnapshot: spec.dest,
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(1), teamA, teamB],
+        registeredOwner:
+          spec.sourceTeamId !== null
+            ? { kind: "team", id: spec.sourceTeamId, name: "Alpha" }
+            : undefined,
+        online: true,
+        handshook: true,
+        activeTurns: 0,
+      });
+
+      openFor({ hostId: TEST_HOST_ID, from: spec.from, to: spec.to });
+
+      const remoteCard = await screen.findByTestId(
+        "one-plan-move-section-remote-access",
+      );
+      expect(remoteCard.textContent).toContain("Remote access");
+      expect(remoteCard.textContent).toContain(spec.expectedRemote);
+      expect(
+        screen.getByTestId("one-plan-move-section-gain").textContent,
+      ).toContain(spec.expectedGainHeader);
+      expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
+        spec.expectedFooter,
+      );
+      // One line, once: it is the dialog's description when no subtitle is.
+      expect(screen.getAllByText(spec.expectedFooter)).toHaveLength(1);
+      // Every move into a team has the warning mark; no other move does.
+      // What the team receives is not in the document until it is opened.
+      if (spec.to.kind === "team") {
+        const mark = screen.getByRole("button", { name: "Details" });
+        for (const line of TEAM_TRANSFER_DISCLOSURE) {
+          expect(screen.queryByText(line)).toBeNull();
+        }
+        expect(
+          screen.getByText("Traycer restarts once on this computer."),
+        ).toBeTruthy();
+
+        fireEvent.click(mark);
+        for (const line of TEAM_TRANSFER_DISCLOSURE) {
+          expect(await screen.findByText(line)).toBeTruthy();
+        }
+      } else {
+        expect(screen.queryByTestId("one-plan-move-team-warning")).toBeNull();
+        expect(
+          screen.queryByText("Traycer restarts once on this computer."),
+        ).toBeNull();
+      }
+    },
+  );
+
+  it("opens what the team receives by a pointer, Enter or Space, and keeps it closed after Escape, a pointer leaving, and the review opening", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: { variables: { SOURCE_VAR: "source" } },
+    });
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+      }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+
+    const mark = await screen.findByRole("button", { name: "Details" });
+    const closed = (): boolean =>
+      TEAM_TRANSFER_DISCLOSURE.every(
+        (line) => screen.queryByText(line) === null,
+      );
+    vi.useFakeTimers();
+    // Testing Library checks for the Jest clock before advancing its own timers.
+    vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
+    const advance = async (ms: number): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    const expectOpen = (): void => {
+      for (const line of TEAM_TRANSFER_DISCLOSURE) {
+        expect(screen.getByText(line)).toBeTruthy();
+      }
+    };
+    // The modal dialog leaves the body at pointer-events: none in jsdom.
+    const user = userEvent.setup({
+      pointerEventsCheck: 0,
+      advanceTimers: vi.advanceTimersByTime,
+    });
+
+    expect(closed()).toBe(true);
+    act(() => mark.focus());
+    expect(closed()).toBe(true);
+    for (const key of ["{Enter}", " "]) {
+      await user.keyboard(key);
+      expectOpen();
+      await user.keyboard("{Escape}");
+      await advance(200);
+      expect(closed()).toBe(true);
+      expect(document.activeElement).toBe(mark);
+    }
+
+    // A resting pointer opens it, and leaving closes it for good. Focus stays
+    // on the control that had it, not pulled to the mark.
+    const confirm = screen.getByTestId("one-plan-move-confirm");
+    act(() => {
+      confirm.focus();
+    });
+    expect(document.activeElement).toBe(confirm);
+    await user.hover(mark);
+    expectOpen();
+    expect(document.activeElement).toBe(confirm);
+    const content = screen.getByText(TEAM_TRANSFER_DISCLOSURE[0]);
+    await user.unhover(mark);
+    await advance(199);
+    expect(content.isConnected).toBe(true);
+    await user.hover(content);
+    await advance(200);
+    expect(content.isConnected).toBe(true);
+    await user.unhover(content);
+    await advance(199);
+    expect(content.isConnected).toBe(true);
+    await advance(1);
+    expect(closed()).toBe(true);
+    expect(document.activeElement).toBe(confirm);
+
+    await user.hover(mark);
+    expectOpen();
+    await user.click(mark);
+    await user.unhover(mark);
+    await advance(200);
+    expectOpen();
+    await user.keyboard("{Escape}");
+    await advance(200);
+    expect(closed()).toBe(true);
+    expect(document.activeElement).toBe(mark);
+  });
+
+  it.each([
+    {
+      name: "local_to_team",
+      from: "local" as const,
+      bindingKind: "local" as const,
+      environmentId: null,
+    },
+    {
+      name: "personal_to_team",
+      from: "personal" as const,
+      bindingKind: "personal" as const,
+      environmentId: TEST_PERSONAL_ENV_ID,
+    },
+  ])(
+    "lists the running agents of a $name move, asking under an environment a local computer lacks",
+    async (spec) => {
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      const mounted = mountRoutesDialog({
+        snapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: spec.bindingKind,
+          environmentId: spec.environmentId,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: { variables: { SOURCE_VAR: "source" } },
+        }),
+        destSnapshot: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+        }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: undefined,
+        online: true,
+        handshook: true,
+        activeTurns: 2,
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: spec.from,
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      expect(
+        await screen.findByText("2 agents are running and will stop."),
+      ).toBeTruthy();
+      expect(mounted.messengerCalls().length).toBeGreaterThan(0);
+    },
+  );
+
+  it("renders online team_to_local with Cleared on departure, ClaimRunningWork, and no offline wipe note", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+      detectedPathVersions: {},
+      declarative: {
+        providerAccounts: [
+          { harnessId: "claude", label: "Team seat", shared: true },
+        ],
+        variables: { TEAM_TOKEN_NAME: "prod" },
+        shell: { path: "/bin/bash", args: [] },
+      },
+    });
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+
+    const mounted = mountRoutesDialog({
+      snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: true,
+      handshook: true,
+      activeTurns: 2,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+
+    const depart = await screen.findByTestId("one-plan-move-section-depart");
+    expect(within(depart).getByText("Cleared on departure")).toBeTruthy();
+    expect(within(depart).getByText("1 provider account")).toBeTruthy();
+    expect(within(depart).getByText("1 variable")).toBeTruthy();
+    expect(within(depart).getByText("Shell · /bin/bash")).toBeTruthy();
+    expect(screen.queryByTestId("one-plan-move-offline-note")).toBeNull();
+    expect(
+      await screen.findByText("2 agents are running and will stop."),
+    ).toBeTruthy();
+    expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
+      `Team settings and credentials are cleared from ${TEST_HOST_NAME}.`,
+    );
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(mounted.messengerCalls()).toContainEqual(
+        expect.objectContaining({ method: "environment.move.execute" }),
+      ),
+    );
+    expect(mounted.acceptances).toHaveLength(1);
+    expect(Object.hasOwn(mounted.acceptances[0] ?? {}, "commitNow")).toBe(
+      false,
+    );
+  });
+
+  it("renders offline team_to_local with offline wipe note, ClaimRunningWork, commitNow: true, and zero host RPCs", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "variable",
+            key: "TEAM_ONLY",
+            os: "any",
+            value: { value: "team-val" },
+          },
+        ],
+      }),
+      hostOverrides: [],
+    };
+
+    const mounted = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+
+    const depart = await screen.findByTestId("one-plan-move-section-depart");
+    expect(within(depart).getByText("Cleared on departure")).toBeTruthy();
+    expect(screen.getByTestId("one-plan-move-offline-note").textContent).toBe(
+      `Cleared when ${TEST_HOST_NAME} is next online`,
+    );
+    expect(screen.getByText("Running agents will stop.")).toBeTruthy();
+    expect(mounted.messengerCalls()).toEqual([]);
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+
+    expect(mounted.acceptances).toHaveLength(1);
+    expect(mounted.acceptances[0]).toMatchObject({
+      direction: "team_to_local",
+      sourceSnapshot: null,
+      commitNow: true,
+    });
+    expect(mounted.messengerCalls()).toEqual([]);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+    });
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(boundary.openedHostTargets).toEqual([
+      expect.objectContaining({ hostId: TEST_HOST_ID, tab: "overview" }),
+    ]);
+  });
+
+  it("refreshes and uses placement re-read on offline team_to_local malformed 201 without valid acceptanceId", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [],
+      }),
+      hostOverrides: [],
+    };
+    const mounted = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: () => ({
+        status: 201,
+        body: { acceptanceId: "not-a-uuid", broken: true },
+      }),
+      // Host is absent from every cloud environment list: the claim committed to Local.
+      hostsByEnvironmentId: {
+        [TEST_PERSONAL_ENV_ID]: [],
+        [TEST_TEAM_A_ENV_ID]: [],
+      },
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = mounted.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    await waitFor(() =>
+      expect(mounted.environmentListReads()).toBeGreaterThan(readsBefore),
+    );
+    // Re-read saw the computer is already Local, so it switches to the Local picker without showing a failure.
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: null,
+      }),
+    );
+    expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+    expect(mounted.verdictRequests).toEqual([]);
+  });
+
+  it.each([
+    { response: "malformed", firstOutcome: "local", secondOutcome: null },
+    {
+      response: "malformed",
+      firstOutcome: "still_team",
+      secondOutcome: "local",
+    },
+    {
+      response: "malformed",
+      firstOutcome: "still_team",
+      secondOutcome: "still_team",
+    },
+    { response: 502, firstOutcome: "local", secondOutcome: null },
+    { response: 504, firstOutcome: "still_team", secondOutcome: "local" },
+    { response: "lost", firstOutcome: "local", secondOutcome: null },
+    { response: "lost", firstOutcome: "still_team", secondOutcome: "local" },
+  ] as const)(
+    "checks fresh lists after a $response claim response with Team A cached (first=$firstOutcome, second=$secondOutcome)",
+    async ({ response, firstOutcome, secondOutcome }) => {
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      const storedSource: MoveStoredTeamSource = {
+        environment: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+          items: [],
+        }),
+        hostOverrides: [],
+      };
+      const teamHostRow = {
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+        hostKind: "personal",
+        reportedAt: null,
+        online: false,
+        purgePending: false,
+        items: [],
+      };
+      let claimAttempt = 0;
+      const readsByAttempt = new Map<number, Set<string>>();
+      const expectedReads = new Set([TEST_PERSONAL_ENV_ID, TEST_TEAM_A_ENV_ID]);
+      let activeOutcome: "local" | "still_team" = firstOutcome;
+      let releaseFreshLists = (): void => undefined;
+      let freshListsGate = new Promise<void>((resolve) => {
+        releaseFreshLists = resolve;
+      });
+
+      const mounted = mountRoutesDialog({
+        snapshot: null,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: storedSource,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+        online: false,
+        handshook: false,
+        activeTurns: 0,
+        warmSidebarCache: true,
+        acceptanceResponder: () => {
+          claimAttempt += 1;
+          if (response === "lost") throw new Error("Lost claim response");
+          if (typeof response === "number") {
+            return { status: response, body: null };
+          }
+          return {
+            status: 201,
+            body: { acceptanceId: "not-a-uuid", broken: true },
+          };
+        },
+        onHostListRequest: (envId) => {
+          if (claimAttempt === 0) {
+            return envId === TEST_TEAM_A_ENV_ID ? [teamHostRow] : [];
+          }
+          const reads = readsByAttempt.get(claimAttempt) ?? new Set<string>();
+          reads.add(envId);
+          readsByAttempt.set(claimAttempt, reads);
+          const gate = freshListsGate;
+          const outcomeForRequest = activeOutcome;
+          return gate.then(() =>
+            outcomeForRequest === "still_team" && envId === TEST_TEAM_A_ENV_ID
+              ? [teamHostRow]
+              : [],
+          );
+        },
+      });
+
+      // Wait until the sidebar-equivalent cache has Team A populated with TEST_HOST_ID.
+      await screen.findByTestId("warm-sidebar-ready");
+
+      openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+      const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(confirmBtn);
+
+      // While fresh post-acceptance lists are held, stale warm Team A cache must NOT produce a refusal or re-enable Confirm.
+      await waitFor(() => expect(readsByAttempt.get(1)).toEqual(expectedReads));
+      expect(mounted.acceptances).toHaveLength(1);
+      expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "team",
+      });
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(false);
+      expect(mounted.messengerCalls()).toEqual([]);
+      releaseFreshLists();
+      if (firstOutcome === "local") {
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toMatchObject({
+            hostId: TEST_HOST_ID,
+            from: "local",
+            to: null,
+          }),
+        );
+        expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+        expect(mounted.acceptances).toHaveLength(1);
+        expect(mounted.verdictRequests).toEqual([]);
+        expect(mounted.messengerCalls()).toEqual([]);
+        expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+        return;
+      }
+
+      const firstErr = await screen.findByTestId("one-plan-move-error");
+      expect(firstErr.textContent).toBe("The settings request was refused.");
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(false);
+      await waitFor(() =>
+        expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+      );
+      // No automatic resubmission after settling on refusal.
+      expect(mounted.acceptances).toHaveLength(1);
+
+      // Explicit second Confirm in the same opening (without closing) with a fresh held list gate.
+      activeOutcome = secondOutcome;
+      freshListsGate = new Promise<void>((resolve) => {
+        releaseFreshLists = resolve;
+      });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => expect(readsByAttempt.get(2)).toEqual(expectedReads));
+      expect(mounted.acceptances).toHaveLength(2);
+      expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "team",
+      });
+
+      releaseFreshLists();
+      if (secondOutcome === "local") {
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toMatchObject({
+            hostId: TEST_HOST_ID,
+            from: "local",
+            to: null,
+          }),
+        );
+        expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      } else {
+        const secondErr = await screen.findByTestId("one-plan-move-error");
+        expect(secondErr.textContent).toBe("The settings request was refused.");
+        await waitFor(() =>
+          expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+        );
+        expect(
+          useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+        ).toBe(false);
+      }
+      expect(mounted.acceptances).toHaveLength(2);
+      expect(mounted.verdictRequests).toEqual([]);
+      expect(mounted.messengerCalls()).toEqual([]);
+    },
+  );
+
+  it("uses exact verdict lookup on offline team_to_local null/mismatched commit with valid acceptanceId, and falls back to placement re-read before displaying failure", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [],
+      }),
+      hostOverrides: [],
+    };
+
+    const expectedVerdict = {
+      pathname: `/api/v3/hosts/${TEST_HOST_ID}/move-acceptances/${TEST_ACCEPTANCE_ID}`,
+      params: {
+        direction: "team_to_local",
+        expectedSharingGeneration: "2",
+        sourceEnvironmentId: TEST_TEAM_A_ENV_ID,
+      },
+    };
+    // 1) commit: null with valid acceptanceId + committed verdict completes cleanly.
+    const committedMount = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: (body) => ({
+        status: 201,
+        body: {
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          expiresAt: "2026-12-18T00:10:00.000Z",
+          planHash: body.expectedPlanHash,
+          requiresExecutableWrite: false,
+          commit: null,
+        },
+      }),
+      verdictResponder: () => ({
+        status: 200,
+        body: {
+          state: "consumed",
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          result: {
+            targetKind: "one_plan",
+            commit: {
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              direction: "team_to_local",
+              sharingGeneration: 3,
+              environmentId: null,
+              targetEnvironmentId: null,
+            },
+          },
+        },
+      }),
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(committedMount.verdictRequests).toEqual([expectedVerdict]);
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+    });
+
+    cleanup();
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+      placementReadOpening: null,
+      relocatedOpening: null,
+    });
+    useSettingsEnvironmentPickStore.setState({ pick: null, pendingMoves: [] });
+    boundary.openedHostTargets = [];
+
+    // 2) Mismatched commit with valid acceptanceId + waiting verdict + host still on Team A -> refreshes, re-reads, then shows failure.
+    const stillTeamMount = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: (body) => ({
+        status: 201,
+        body: {
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          expiresAt: "2026-12-18T00:10:00.000Z",
+          planHash: body.expectedPlanHash,
+          requiresExecutableWrite: false,
+          commit: {
+            acceptanceId: TEST_ACCEPTANCE_ID,
+            direction: "team_to_local",
+            environmentId: TEST_TEAM_A_ENV_ID,
+            targetEnvironmentId: null,
+            teamId: TEST_TEAM_A_ID,
+            sharingGeneration: 3,
+            destRevision: null,
+            overrideRevision: "2",
+            credentialHandoff: null,
+            profileMode: null,
+            hostOperations: [],
+          },
+        },
+      }),
+      verdictResponder: () => ({ status: 404, body: {} }),
+      hostsByEnvironmentId: {
+        [TEST_PERSONAL_ENV_ID]: [],
+        [TEST_TEAM_A_ENV_ID]: [
+          {
+            hostId: TEST_HOST_ID,
+            hostName: TEST_HOST_NAME,
+            hostKind: "personal",
+            reportedAt: null,
+            online: false,
+            purgePending: false,
+            items: [],
+          },
+        ],
+      },
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = stillTeamMount.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    const err = await screen.findByTestId("one-plan-move-error");
+    expect(err.textContent).toBe("The settings request was refused.");
+    expect(stillTeamMount.verdictRequests).toEqual([expectedVerdict]);
+    expect(stillTeamMount.environmentListReads()).toBeGreaterThan(readsBefore);
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(false);
+  });
+
+  it("keeps live non-claim team_to_local malformed 201 as unavailable without verdict lookup or placement refresh", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+      detectedPathVersions: {},
+      declarative: { variables: { TEAM_ONLY: "1" } },
+    });
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const mounted = mountRoutesDialog({
+      snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+      acceptanceResponder: () => ({
+        status: 201,
+        body: { acceptanceId: TEST_ACCEPTANCE_ID, broken: true },
+      }),
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = mounted.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    const err = await screen.findByTestId("one-plan-move-error");
+    expect(err.textContent).toBeTruthy();
+    expect(mounted.verdictRequests).toEqual([]);
+    expect(mounted.environmentListReads()).toBe(readsBefore);
+    expect(
+      mounted
+        .messengerCalls()
+        .some((c) => c.method === "environment.move.execute"),
+    ).toBe(false);
+  });
+
+  it.each(["unreachable", "vanished"] as const)(
+    "blocks live Personal to Team review when a previously connected host is %s",
+    async (status) => {
+      const mounted = mountRoutesDialog({
+        snapshot: null,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+        ],
+        registeredOwner: undefined,
+        online: false,
+        handshook: true,
+        activeTurns: 0,
+      });
+      if (status === "vanished") {
+        boundary.scope = hostScopeFixture({
+          status,
+          host: null,
+          hostLabel: TEST_HOST_NAME,
+          vanishedHostId: TEST_HOST_ID,
+        });
+      }
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "personal",
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      expect(
+        await screen.findByRole("dialog", {
+          description: "This computer must be online for this move.",
+        }),
+      ).toBeTruthy();
+      expect(mounted.messengerCalls()).toEqual([]);
+      expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
+    },
+  );
+
+  it("claims stored settings when a handshook team host is now offline", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "variable",
+            key: "TEAM_ONLY",
+            os: "any",
+            value: { value: "team-val" },
+          },
+        ],
+      }),
+      hostOverrides: [],
+    };
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+      detectedPathVersions: {},
+      declarative: { variables: { TEAM_ONLY: "live-would-read-this" } },
+    });
+
+    const mounted = mountRoutesDialog({
+      snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+
+    expect(
+      (await screen.findByTestId("one-plan-move-offline-note")).textContent,
+    ).toBe(`Cleared when ${TEST_HOST_NAME} is next online`);
+    const snapshotReads = (): number =>
+      mounted
+        .messengerCalls()
+        .filter((call) => call.method === "host.effectiveSettings.read").length;
+    expect(snapshotReads()).toBe(0);
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() => expect(mounted.acceptances).toHaveLength(1));
+
+    expect(mounted.acceptances[0]).toMatchObject({
+      direction: "team_to_local",
+      sourceSnapshot: null,
+      commitNow: true,
+    });
+    expect(snapshotReads()).toBe(0);
+  });
+
+  it("uses a banded dialog with a scrollable body and wrappable selectable CLI paths", async () => {
+    const longCliPath =
+      "/opt/company/custom-toolchains/nested/directory/bin/claude-code-enterprise-edition";
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: { [longCliPath]: "1.4.2-custom" },
+      declarative: {
+        cliSelections: {
+          claude: {
+            selection: "custom",
+            path: longCliPath,
+            pinnedVersion: null,
+          },
+        },
+      },
+    });
+
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot: makeCloudSnapshot({ hostCount: 1 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+
+    const dialog = await screen.findByTestId("one-plan-move-dialog");
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    const header = dialog.querySelector('[data-slot="dialog-header"]');
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]');
+
+    expect(dialog.getAttribute("data-layout")).toBe("banded");
+    expect(dialog.className).toContain("max-h-[min(85dvh,44rem)]");
+    expect(dialog.className).toContain(
+      "w-[min(92vw,42rem,var(--safe-area-width))]",
+    );
+    expect(dialog.className).toContain(
+      "sm:max-w-[min(92vw,42rem,var(--safe-area-width))]",
+    );
+    expect(dialog.className).toContain("overflow-hidden");
+    expect(dialog.className).toContain("flex-col");
+    expect(header?.className).toContain("shrink-0");
+    expect(footer?.className).toContain("shrink-0");
+    expect(body.className).toContain("min-h-0");
+    expect(body.className).toContain("flex-1");
+    expect(body.className).toContain("overflow-y-auto");
+    const table = within(body).getByTestId("one-plan-move-section-replaced");
+    expect(table.className).toContain("shrink-0");
+
+    const cliNode = within(body).getByText(longCliPath);
+    const versionNode = within(body).getByText("1.4.2-custom");
+    expect(cliNode.className).toContain("break-all");
+    expect(cliNode.className).toContain("select-text");
+    expect(versionNode.className).toContain("select-text");
+  });
+});
+
+describe("computer placement resolution", () => {
+  const personal = personalDescriptor(0);
+  const team = makeEnvironmentDescriptor({
+    environmentId: TEST_TEAM_A_ENV_ID,
+    label: "Alpha",
+  });
+  it.each([
+    { environments: [personal, team], failedFirst: false },
+    { environments: [team, personal], failedFirst: true },
+  ])(
+    "reports a failure despite a pending list (failed first: $failedFirst)",
+    ({ environments }) => {
+      expect(
+        computerPlacement({
+          hostId: TEST_HOST_ID,
+          environmentsAnswered: true,
+          environmentsFailed: false,
+          environments,
+          hostsByEnvironmentId: new Map(),
+          failedEnvironmentIds: new Set([TEST_TEAM_A_ENV_ID]),
+        }),
+      ).toEqual({ kind: "unknown" });
+    },
+  );
+});

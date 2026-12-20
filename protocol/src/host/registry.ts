@@ -969,7 +969,9 @@ import {
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
   epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsUpgradeV114ToV115,
   epicListChatRecordsV114,
+  epicListChatRecordsV115,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -977,7 +979,9 @@ import {
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
   epicListCloudChatsV14,
+  epicListCloudChatsV15,
   epicListCloudChatsUpgradeV13ToV14,
+  epicListCloudChatsUpgradeV14ToV15,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1415,9 +1419,11 @@ import {
   environmentBindingReadV10,
   environmentHostListUpgradeV10ToV11,
   environmentHostListUpgradeV11ToV12,
+  environmentHostListUpgradeV12ToV13,
   environmentHostListV10,
   environmentHostListV11,
   environmentHostListV12,
+  environmentHostListV13,
   environmentHostReadV10,
   environmentHostReadV11,
   environmentHostReadUpgradeV10ToV11,
@@ -1487,6 +1493,7 @@ import {
   hostChatRecordsSubscribeV111,
   hostChatRecordsSubscribeV112,
   hostChatRecordsSubscribeV113,
+  hostChatRecordsSubscribeV114,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -1638,6 +1645,7 @@ import {
   providersNativeMutateRequestSchemaV14,
   providersNativeMutateRequestSchemaV15,
   providersNativeMutateRequestSchemaV16,
+  providersNativeMutateRequestSchemaV17,
   providersNativeMutateResponseSchema,
   providersNativeMutateResponseSchemaV10Preimage,
   providersNativeMutateResponseSchemaV11Preimage,
@@ -1705,6 +1713,8 @@ import {
   providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV1018Preimage,
   providersListResponseSchemaV1019Preimage,
+  providersListResponseSchemaV1020Preimage,
+  providersListResponseSchemaV1021Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -1720,6 +1730,7 @@ import {
   isProfileEnabled,
   providersListModelProvidersRequestSchema,
   providersListModelProvidersResponseSchema,
+  providersListModelProvidersResponseSchemaV10,
   providersModelProviderAuthRequestSchema,
   providersModelProviderAuthResponseSchema,
   providersAwaitModelProviderAuthRequestSchema,
@@ -3518,7 +3529,7 @@ export const providersListV1020 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 20 } as const,
   requestSchema: providersListRequestSchemaV1020,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1020Preimage,
 });
 export const providersListUpgradeV1019ToV1020 = defineUpgradePath<
   typeof providersListV1019,
@@ -3526,6 +3537,38 @@ export const providersListUpgradeV1019ToV1020 = defineUpgradePath<
 >({
   from: { major: 10, minor: 19 },
   to: { major: 10, minor: 20 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersListV1021 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 21 } as const,
+  requestSchema: providersListRequestSchemaV1020,
+  responseSchema: providersListResponseSchemaV1021Preimage,
+});
+export const providersListUpgradeV1020ToV1021 = defineUpgradePath<
+  typeof providersListV1020,
+  typeof providersListV1021
+>({
+  from: { major: 10, minor: 20 },
+  to: { major: 10, minor: 21 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersListV1022 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 22 } as const,
+  requestSchema: providersListRequestSchemaV1020,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1021ToV1022 = defineUpgradePath<
+  typeof providersListV1021,
+  typeof providersListV1022
+>({
+  from: { major: 10, minor: 21 },
+  to: { major: 10, minor: 22 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -4241,10 +4284,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4267,10 +4310,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4290,10 +4333,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4313,10 +4356,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4333,10 +4376,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4353,10 +4396,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4373,10 +4416,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4393,10 +4436,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4413,10 +4456,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1020,
+  typeof providersListV1022,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 20 },
+  from: { major: 10, minor: 22 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -5804,6 +5847,36 @@ export const providersNativeMutateUpgradeV15ToV16 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const providersNativeMutateV17 = defineRpcContract({
+  method: "providers.nativeMutate",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: providersNativeMutateRequestSchemaV17,
+  responseSchema: providersNativeMutateResponseSchemaV15,
+});
+
+export const providersNativeMutateUpgradeV16ToV17 = defineUpgradePath<
+  typeof providersNativeMutateV16,
+  typeof providersNativeMutateV17
+>({
+  from: { major: 1, minor: 6 },
+  to: { major: 1, minor: 7 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** Require both floors for folder removal and attach the write floor before dispatch. */
+export const SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.list",
+    version: { major: 10, minor: 22 },
+  };
+
+export const SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "providers.nativeMutate",
+    version: { major: 1, minor: 7 },
+  };
+
 /**
  * Floors attached to account-scoped Antigravity native reads and writes so a
  * host below them refuses pre-send without falling through to the Terminal
@@ -6137,7 +6210,24 @@ export const providersListModelProvidersV10 = defineRpcContract({
   method: "providers.listModelProviders",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersListModelProvidersRequestSchema,
+  responseSchema: providersListModelProvidersResponseSchemaV10,
+});
+
+export const providersListModelProvidersV11 = defineRpcContract({
+  method: "providers.listModelProviders",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: providersListModelProvidersRequestSchema,
   responseSchema: providersListModelProvidersResponseSchema,
+});
+
+export const providersListModelProvidersUpgradeV10ToV11 = defineUpgradePath<
+  typeof providersListModelProvidersV10,
+  typeof providersListModelProvidersV11
+>({
+  from: { major: 1, minor: 0 },
+  to: { major: 1, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /** Connect / start-OAuth / submit-code / disconnect for one upstream provider. */
@@ -10317,7 +10407,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "environment.host.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: environmentHostListV10,
@@ -10334,6 +10424,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: environmentHostListV12,
           upgradeFromPreviousVersion: environmentHostListUpgradeV11ToV12,
+        },
+        // Inventory fields (`appVersion`, `desiredVersion`, `updatePolicy`,
+        // `updatesExternallyManaged`, `sandboxState`, `overrideCount`,
+        // `latestAvailableVersion`) are new optional keys: an older caller's
+        // reparse strips them.
+        3: {
+          contract: environmentHostListV13,
+          upgradeFromPreviousVersion: environmentHostListUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11088,10 +11186,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
   // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
-  // known.
+  // known. @1.5 adds positive evidence of writing without a known time.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11101,6 +11199,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
           // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
+        },
+        5: {
+          contract: epicListCloudChatsV15,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11306,9 +11408,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
   // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
   // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
+  // @1.15 adds positive evidence of writing without a known time.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11347,6 +11450,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV114,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
           // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
+        },
+        15: {
+          contract: epicListChatRecordsV115,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV114ToV115,
         },
       },
       downgradePathsFromLatest: {},
@@ -13732,7 +13839,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.nativeMutate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: providersNativeMutateV10,
@@ -13769,6 +13876,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersNativeMutateV16,
           upgradeFromPreviousVersion: providersNativeMutateUpgradeV15ToV16,
         },
+        7: {
+          contract: providersNativeMutateV17,
+          upgradeFromPreviousVersion: providersNativeMutateUpgradeV16ToV17,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -13776,11 +13887,18 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.listModelProviders": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: providersListModelProvidersV10,
           upgradeFromPreviousVersion: null,
+        },
+        // `origin` is a new optional key on `ModelProviderEntry`: a `@1.0`
+        // caller's reparse strips it.
+        1: {
+          contract: providersListModelProvidersV11,
+          upgradeFromPreviousVersion:
+            providersListModelProvidersUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -15117,7 +15235,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 20;
+  readonly latestMinor: 22;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15205,6 +15323,14 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1020;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1019ToV1020;
     };
+    readonly 21: {
+      readonly contract: typeof providersListV1021;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1020ToV1021;
+    };
+    readonly 22: {
+      readonly contract: typeof providersListV1022;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1021ToV1022;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -15220,7 +15346,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 20,
+  latestMinor: 22,
   versions: {
     0: {
       contract: providersListV100,
@@ -15319,6 +15445,14 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     20: {
       contract: providersListV1020,
       upgradeFromPreviousVersion: providersListUpgradeV1019ToV1020,
+    },
+    21: {
+      contract: providersListV1021,
+      upgradeFromPreviousVersion: providersListUpgradeV1020ToV1021,
+    },
+    22: {
+      contract: providersListV1022,
+      upgradeFromPreviousVersion: providersListUpgradeV1021ToV1022,
     },
   },
   downgradePathsFromLatest: {
@@ -17062,10 +17196,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // optional key an older subscriber's schema strips. @1.12 states each row's
   // transfer watermark and has every `remove` name the whole chat identity it
   // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
-  // optional key a @1.12 subscriber's schema strips.
+  // optional key a @1.12 subscriber's schema strips. @1.14 adds positive
+  // evidence of writing without a known time.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17079,6 +17214,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         11: { contract: hostChatRecordsSubscribeV111 },
         12: { contract: hostChatRecordsSubscribeV112 },
         13: { contract: hostChatRecordsSubscribeV113 },
+        14: { contract: hostChatRecordsSubscribeV114 },
       },
     },
   },

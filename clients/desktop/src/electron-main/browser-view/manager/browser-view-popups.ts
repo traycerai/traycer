@@ -1,3 +1,8 @@
+import {
+  connectorGuestAction,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../../config";
 import type { BrowserWindowConstructorOptions, Event } from "electron";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { log } from "../../app/logger";
@@ -11,7 +16,11 @@ import {
   trackBrowserViewPopupGesture,
   type BrowserViewPopupGesture,
 } from "./browser-view-popup-gesture";
-import { toTileKey, type BrowserViewSend } from "./browser-view-entry";
+import {
+  toTileKey,
+  type BrowserViewEntry,
+  type BrowserViewSend,
+} from "./browser-view-entry";
 import type { BrowserViewEntryKey } from "./browser-view-entry-registry";
 import type {
   BrowserViewPopupCreateWindowOptions,
@@ -42,12 +51,14 @@ interface PopupGestureOpener {
  * has navigated resolves against where it actually is.
  */
 interface BrowserViewPopupOpener {
+  readonly guest: WeakRef<BrowserViewEntry>;
   readonly surface: BrowserViewEntryKey | null;
   readonly currentUrl: string;
   readonly takeTileActivation: (() => boolean) | null;
 }
 
 interface BrowserViewPopupsOptions {
+  readonly reportConnectorRefusal: (entry: BrowserViewEntry) => void;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   /**
    * Builds the popup `BrowserWindow` ADOPTING the pre-created contents in
@@ -70,6 +81,7 @@ interface BrowserViewPopupsOptions {
  * Chromium's disposition (`background-tab` -> background, else foreground).
  */
 export class BrowserViewPopups {
+  readonly reportConnectorRefusal: (entry: BrowserViewEntry) => void;
   private readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   private readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -118,6 +130,7 @@ export class BrowserViewPopups {
     this.createPopupWindow = options.createPopupWindow;
     this.registerPopupWebContents = options.registerPopupWebContents;
     this.send = options.send;
+    this.reportConnectorRefusal = options.reportConnectorRefusal;
   }
 
   /**
@@ -171,14 +184,18 @@ export class BrowserViewPopups {
     details: BrowserViewWindowOpenDetails,
     gestureOpener: PopupGestureOpener,
   ): BrowserViewWindowOpenResult {
-    const surface = opener.surface;
-    if (surface === null) return { action: "deny" };
+    const { surface, guest } = opener;
     // The third door the guest scheme gate has to cover: a guest CAN open
     // windows, and both outcomes below carry the target onward - one into a
     // new tile, one into a real popup on the opener's jar. Resolved against
     // the opener first, because `window.open("/x")` is relative and a scheme
     // check on the raw string would be checking the wrong string.
     const target = normalizeOpenedUrl(details.url, opener.currentUrl);
+    if (connectorGuestAction(target, config) === "deny") {
+      this.reportOpenerRefusal(guest);
+      return { action: "deny" };
+    }
+    if (surface === null) return { action: "deny" };
     if (!isAllowedGuestNavigationUrl(target)) {
       // Chromium must never open a non-web scheme, but a real external one
       // (mailto:, an app deep link) is handed to the OS rather than dropped;
@@ -194,7 +211,12 @@ export class BrowserViewPopups {
     }
     // Electron exposes featureless scripted window.open the same as _blank
     // tab opens, so the available guardrail is non-empty popup features.
-    if (windowOpenShouldCreateTile(details)) {
+    // Keep a callback with private parameters on the native popup path.
+    // A tile request would carry them through the renderer and session RPC.
+    if (
+      windowOpenShouldCreateTile(details) &&
+      guestVisibleUrl(target, config) === target
+    ) {
       this.send(surface.windowId, RunnerHostEvent.browserViewOpenTileRequest, {
         ...toTileKey(surface),
         url: target,
@@ -244,21 +266,27 @@ export class BrowserViewPopups {
           windowOptions,
           createWindowOptions,
         });
-        this.trackPopupWindow(surface, target, window);
+        this.trackPopupWindow(surface, guest, target, window);
         return adopted;
       },
     };
   }
 
+  private reportOpenerRefusal(guest: WeakRef<BrowserViewEntry>): void {
+    const entry = guest.deref();
+    if (entry !== undefined) this.reportConnectorRefusal(entry);
+  }
+
   private trackPopupWindow(
     surface: BrowserViewEntryKey,
+    guest: WeakRef<BrowserViewEntry>,
     initialUrl: string,
     window: BrowserViewPopupWindow,
   ): void {
     if (this.trackedPopupWindows.has(window)) return;
     this.trackedPopupWindows.add(window);
     this.registerPopupWebContents(window.webContents);
-    this.installPopupPolicy(surface, initialUrl, window.webContents);
+    this.installPopupPolicy(surface, guest, initialUrl, window.webContents);
     this.openWindows.add(window);
     const popupWebContentsId = window.webContents.id;
     this.openerSurfaceByWebContentsId.set(popupWebContentsId, surface);
@@ -273,14 +301,17 @@ export class BrowserViewPopups {
 
   private installPopupPolicy(
     surface: BrowserViewEntryKey,
+    guest: WeakRef<BrowserViewEntry>,
     initialUrl: string,
     webContents: BrowserViewPopupWebContents,
   ): void {
     if (this.policyInstalledOn.has(webContents)) return;
     this.policyInstalledOn.add(webContents);
     this.installGuestGesture(webContents);
-    installGuestNavigationGuard(webContents, () =>
-      this.hadRecentGuestGesture(webContents),
+    installGuestNavigationGuard(
+      webContents,
+      () => this.hadRecentGuestGesture(webContents),
+      () => this.reportOpenerRefusal(guest),
     );
     // The popup's OWN opener context: its surface is the opener's (a popup
     // belongs to the tile that spawned the chain), but its `currentUrl` tracks
@@ -293,6 +324,7 @@ export class BrowserViewPopups {
     webContents.setWindowOpenHandler((details) =>
       this.handleWindowOpen(
         {
+          guest,
           surface: popupOpener.surface,
           currentUrl: popupOpener.currentUrl,
           takeTileActivation: null,

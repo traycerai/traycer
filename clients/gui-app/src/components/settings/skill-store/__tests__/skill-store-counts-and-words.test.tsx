@@ -1,8 +1,9 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
@@ -55,11 +56,11 @@ function skillWaiting(
 describe("the sidebar's number beside Skills", () => {
   it("counts unique waiting skills this person reviews (deduplicating multiple waiting changes on one skill), and none they do not", async () => {
     const shell = new SkillStoreShell();
-    shell.skills = [
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       skillWaiting("mine-a", 2, true),
       skillWaiting("mine-b", 1, true),
       skillWaiting("not-mine", 4, false),
-    ];
+    ]);
 
     mountSidebarCount(shell);
 
@@ -67,10 +68,11 @@ describe("the sidebar's number beside Skills", () => {
     expect(screen.getByText("waiting")).toBeTruthy();
   });
 
-  it("adds up unique waiting skills across every environment, and says so in its tooltip", async () => {
+  it("counts unique waiting skills in the active environment only and hides the count on Local", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       skillWaiting("own-notes", 2, true),
+      skillWaiting("own-second", 1, true),
     ]);
     shell.skillsIn.set(ENVIRONMENT_ID, [skillWaiting("team-notes", 1, true)]);
 
@@ -78,9 +80,27 @@ describe("the sidebar's number beside Skills", () => {
 
     const count = await screen.findByTestId("settings-skills-waiting-count");
     expect(count.textContent).toBe("2 waiting");
-    expect(tooltipTextNear(count)).toBe(
-      "Changes waiting for you to decide, in every environment.",
-    );
+    expect(tooltipTextNear(count)).toBe("Changes waiting for you to decide.");
+
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("settings-skills-waiting-count").textContent,
+      ).toBe("1 waiting");
+    });
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "host-local",
+        hostName: "Local Mac",
+      });
+    });
+    expect(screen.queryByTestId("settings-skills-waiting-count")).toBeNull();
   });
 
   it("shows no number to a person who reviews none of what waits", async () => {
@@ -101,11 +121,15 @@ describe("the sidebar's number beside Skills", () => {
   it("takes the number away when the last change is settled elsewhere", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const shell = new SkillStoreShell();
-    shell.skills = [skillWaiting("mine", 1, true)];
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      skillWaiting("mine", 1, true),
+    ]);
     mountSidebarCount(shell);
     expect(await screen.findByText("1")).toBeTruthy();
 
-    shell.skills = [skillWaiting("mine", 0, true)];
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      skillWaiting("mine", 0, true),
+    ]);
     await vi.advanceTimersByTimeAsync(THREE_MINUTES_MS + 1_000);
 
     await waitFor(() => {

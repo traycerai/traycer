@@ -29,7 +29,6 @@ import type {
   ChatRecordRemovalReason,
   ChatRecordSummary,
   ChatRecordSummaryV112,
-  ChatRecordSummaryV114,
   ChatRecordWatermark,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -104,7 +103,16 @@ export interface DeletedArtifactsSlice {
 export interface ChatProjection {
   readonly id: string;
   readonly title: string;
+  /**
+   * The operational parent: a thread's bot, every other chat's stored parent
+   * (see `chatProjectionFromRecord`).
+   */
   readonly parentId: string | null;
+  /**
+   * The chat a thread was started from when that is not its bot; `null` or
+   * absent otherwise. Display only: the Bots list reads it, nothing else.
+   */
+  readonly originThreadId?: string | null | undefined;
   /**
    * Bot facts the chat-record summary carries. Absent on a row whose plane
    * predates them, which reads as "not a thread, no chosen look, no stated
@@ -128,8 +136,7 @@ export interface ChatProjection {
   readonly description?: string | undefined;
   /**
    * When the chat's host first accepted a message into it; `null` when it
-   * never has. Absent on a row from a host that does not say, which reads as
-   * written.
+   * never has. Absent when no time is stated, which reads as written.
    */
   readonly firstMessageAt?: number | null | undefined;
   readonly createdAt: number;
@@ -220,6 +227,9 @@ export interface ChatsSlice {
   readonly allIds: readonly string[];
 }
 
+/** Retained evidence of a write whose acceptance time could not be stated. */
+export const FIRST_MESSAGE_WITHOUT_TIME = -2;
+
 /**
  * One chat record as the CLIENT holds it: the wire row plus the home the plane
  * that delivered it stated.
@@ -245,8 +255,17 @@ export interface HeldChatRecordRow
       | "oldHistory"
       | "external"
       | "description"
-    >,
-    Pick<ChatRecordSummaryV114, "firstMessageAt"> {
+    > {
+  /** The latest archive confirmation on the owner's revision clock. */
+  readonly remoteArchive?:
+    | {
+        readonly revision: number;
+        readonly archived: boolean;
+        readonly pending: boolean;
+      }
+    | undefined;
+  /** Acceptance time, untimed writing, confirmed empty (null), or unknown. */
+  readonly firstMessageAt?: number | null | undefined;
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

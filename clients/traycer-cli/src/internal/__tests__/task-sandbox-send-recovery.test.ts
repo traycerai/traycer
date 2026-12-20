@@ -310,7 +310,7 @@ describe("task sandbox request bearer recovery", () => {
       Response.json({ sandboxes: [summary("awake")] }),
     );
     await readyTaskSandbox(await cloud(), "host-sbx-1", null, null);
-    expect(sent).toEqual(bearerPair);
+    expect(sent).toEqual([...bearerPair, bearerPair[1]]);
   });
 
   it("retries wake with same-family replacement", async () => {

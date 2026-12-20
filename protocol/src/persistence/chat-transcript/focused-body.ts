@@ -629,12 +629,16 @@ function turnDetails(
   let serviceTier: string | null = null;
   let envCredentialVar: string | null = null;
   let costUsd: number | null = null;
+  let costEstimated = false;
   let recorded: AssistantProfile | null = null;
   for (const record of input.records) {
     reasoningEffort = reasoningEffort ?? record.reasoningEffort;
     serviceTier = serviceTier ?? record.serviceTier;
     envCredentialVar = envCredentialVar ?? record.envCredentialVar;
-    costUsd = record.usage?.costUsd ?? costUsd;
+    if (record.usage?.costUsd !== undefined) {
+      costUsd = record.usage.costUsd;
+      costEstimated = record.usage.costEstimated === true;
+    }
     if (record.turnProfile !== undefined) recorded = record.turnProfile;
   }
   return {
@@ -645,6 +649,7 @@ function turnDetails(
     envCredentialVar,
     profileLabel: recorded === null ? null : profileLabelFromSnapshot(recorded),
     costUsd,
+    costEstimated,
   };
 }
 

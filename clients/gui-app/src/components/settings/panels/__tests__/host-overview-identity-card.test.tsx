@@ -15,7 +15,15 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -58,6 +66,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { HostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
@@ -153,6 +162,13 @@ function mountWithUpdate(input: {
 }
 
 function renderPanel(queryClient: QueryClient | undefined): void {
+  renderPanelContent(queryClient, <HostSettingsPanel />);
+}
+
+function renderPanelContent(
+  queryClient: QueryClient | undefined,
+  content: React.ReactNode,
+): void {
   render(
     <QueryClientProvider
       client={
@@ -163,13 +179,59 @@ function renderPanel(queryClient: QueryClient | undefined): void {
       }
     >
       <RunnerHostProvider runnerHost={makeRunnerHost()}>
-        <HostSettingsPanel />
+        {content}
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
 }
 
 describe("<HostSettingsPanel /> Overview identity card — rename affordance and the deleted endpoint row", () => {
+  it("keeps the duplicate ID through Rename and Escape without editing the ID", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      effectiveName: "Studio Mac",
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = { hostClient: fixture.client };
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderPanelContent(
+      undefined,
+      <HostOverviewPageContext.Provider
+        value={{
+          environmentId: "personal",
+          isLocalSettingsHost: false,
+          environmentName: "Personal",
+          isTeamEnvironment: false,
+          isStillLocal: false,
+          isStillLocalViewedFromPersonal: false,
+          onOpenStillLocalSettings: null,
+          duplicateShortId: "0203",
+          duplicateNameCount: 3,
+          versionFacts: null,
+          overrideEntries: [],
+        }}
+      >
+        <HostSettingsPanel />
+      </HostOverviewPageContext.Provider>,
+    );
+    const header = await screen.findByTestId("host-identity-name-row");
+    await within(header).findByText("Studio Mac");
+    const name = screen.getByTestId("host-overview-name-row");
+    expect(name.textContent).toContain("3 hosts share this name");
+    expect(name.textContent).toContain("0203");
+    fireEvent.click(within(name).getByRole("button", { name: "Rename…" }));
+    const input = await screen.findByTestId<HTMLInputElement>(
+      "host-overview-name-input",
+    );
+    expect(input.value).toBe("Studio Mac");
+    expect(within(header).getByText("0203")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "Changed" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(within(header).getByText("0203")).toBeTruthy();
+    expect(within(header).getByText("Studio Mac")).toBeTruthy();
+  });
+
   it("Edit name is reachable by its accessible name and swaps the heading for an inline input", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",

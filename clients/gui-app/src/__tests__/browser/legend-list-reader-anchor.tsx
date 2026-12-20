@@ -104,6 +104,25 @@ interface UnderLockPlan {
   readonly step: UnderLockStep;
 }
 
+interface ShrinkObservation {
+  readonly previous: number;
+  readonly size: number;
+  readonly inCommand: boolean;
+}
+
+interface ScrollToOffsetResult {
+  readonly lockBeforePosition: number | null;
+  readonly commandIssued: boolean;
+  readonly shrinks: readonly ShrinkObservation[];
+}
+
+interface CommandShrinkTarget {
+  readonly contentId: string;
+  readonly minDrop: number;
+  readonly command: unknown;
+  readonly shrinks: ShrinkObservation[];
+}
+
 interface Armed {
   readonly frame: number;
   /** Whether the deferred size pass waited for its frame. */
@@ -184,6 +203,13 @@ declare global {
     __retireOnViewable?: () => void;
     /** Non-animated `scrollToOffset` on the list. */
     __scrollToOffset?: (offset: number) => void;
+    /** Non-animated `scrollToOffset` returning the list's completion promise
+     *  plus any qualifying row shrink observed while that command stayed active. */
+    __scrollToOffsetAsync?: (
+      offset: number,
+      observedContentId: string,
+      minDrop: number,
+    ) => Promise<ScrollToOffsetResult>;
     /** `recheckReaderAnchor` on the list for the generation last supplied. */
     __recheck?: () => boolean;
     /** Sets how far past the list's content an absolutely positioned child
@@ -287,7 +313,7 @@ function readingElement(contentId: string): HTMLElement | null {
 
 // The list keeps its internal state in a ref one of the scroll node's
 // ancestors holds.
-function framePending(node: HTMLElement): boolean {
+function findListState(node: HTMLElement): Record<string, unknown> {
   const fiberKey = Object.keys(node).find((key) =>
     key.startsWith("__reactFiber$"),
   );
@@ -299,18 +325,22 @@ function framePending(node: HTMLElement): boolean {
       const ref: unknown = hook.memoizedState;
       const current: unknown = isRecord(ref) ? ref.current : undefined;
       if (isRecord(current) && "scrollAdjustHandler" in current) {
-        const work: unknown = current.scheduledWork;
-        return (
-          isRecord(work) &&
-          typeof work.has === "function" &&
-          Reflect.apply(work.has, work, ["mvcpRecalculate"]) === true
-        );
+        return current;
       }
       hook = hook.next;
     }
     fiber = fiber.return;
   }
   throw new Error("no list state");
+}
+
+function framePending(node: HTMLElement): boolean {
+  const work: unknown = findListState(node).scheduledWork;
+  return (
+    isRecord(work) &&
+    typeof work.has === "function" &&
+    Reflect.apply(work.has, work, ["mvcpRecalculate"]) === true
+  );
 }
 
 function readHeld(detail: unknown): HeldDetail | null {
@@ -384,6 +414,7 @@ export function Harness() {
   const retireOnViewable = useRef(false);
   const underLock = useRef<UnderLockPlan | null>(null);
   const afterMeasure = useRef<((plan: UnderLockPlan) => void) | null>(null);
+  const commandShrinkTarget = useRef<CommandShrinkTarget | null>(null);
   const viewableLog = useRef<ViewableEntry[]>([]);
 
   useEffect(() => {
@@ -727,6 +758,41 @@ export function Harness() {
         ?.scrollToOffset({ offset, animated: false })
         .catch(() => undefined);
     };
+    window.__scrollToOffsetAsync = async (
+      offset,
+      observedContentId,
+      minDrop,
+    ) => {
+      if (listRef.current === null) {
+        throw new Error("no list");
+      }
+      const lock = findListState(scroller).mvcpAnchorLock;
+      const lockBeforePosition =
+        isRecord(lock) && typeof lock.position === "number"
+          ? lock.position
+          : null;
+      const done = listRef.current.scrollToOffset({ offset, animated: false });
+      const command = findListState(scroller).scrollingTo;
+      const target: CommandShrinkTarget = {
+        contentId: observedContentId,
+        minDrop,
+        command,
+        shrinks: [],
+      };
+      commandShrinkTarget.current = target;
+      try {
+        await done;
+      } finally {
+        if (commandShrinkTarget.current === target) {
+          commandShrinkTarget.current = null;
+        }
+      }
+      return {
+        lockBeforePosition,
+        commandIssued: isRecord(command),
+        shrinks: target.shrinks,
+      };
+    };
     window.__recheck = () =>
       listRef.current?.recheckReaderAnchor(anchorGeneration.current) ?? false;
     window.__setOverflow = (extent) => {
@@ -791,9 +857,28 @@ export function Harness() {
         onItemSizeChanged={(info) => {
           const plan = underLock.current;
           const row = rows.find((entry) => entry.key === info.itemKey);
-          if (plan === null || row?.contentId !== plan.resize.contentId) return;
-          underLock.current = null;
-          queueMicrotask(() => afterMeasure.current?.(plan));
+          if (plan !== null && row?.contentId === plan.resize.contentId) {
+            underLock.current = null;
+            queueMicrotask(() => afterMeasure.current?.(plan));
+          }
+          const target = commandShrinkTarget.current;
+          if (
+            target !== null &&
+            info.itemData.contentId === target.contentId &&
+            info.previous - info.size >= target.minDrop
+          ) {
+            const scroller = listRef.current?.getScrollableNode();
+            const scrollingTo =
+              scroller === undefined
+                ? undefined
+                : findListState(scroller).scrollingTo;
+            target.shrinks.push({
+              previous: info.previous,
+              size: info.size,
+              inCommand:
+                isRecord(target.command) && scrollingTo === target.command,
+            });
+          }
         }}
         onViewableItemsChanged={(info) => {
           viewableLog.current.push({

@@ -407,14 +407,14 @@ frame.contentWindow` (the origin is always `"null"`), armed by the loader's
 - **Fullscreen** (`lib/sandbox/overlay-owner.ts`). One TOP-LAYER SURFACE per
   window, counting both a fullscreen app and an expanded artifact
   (`components/artifacts/artifact-expansion.tsx`), so the two are mutually
-  exclusive. It is
-  refused, or ends, while anything needs the reader: an approval or download
-  confirm, a link confirm, an agent question, any dialog outside the
-  claimant's own surface, composer focus. A claimant that raises its own
-  layers INSIDE its surface names it with `FullscreenClaim.surface` — a popover
+  exclusive. An approval, download or link confirmation, a dialog outside
+  the claimant's own surface or composer focus prevents or ends either one.
+  A pending interview blocks only MCP Apps so the reader can inspect an
+  artifact before answering. An artifact names its own surface with
+  `FullscreenClaim.surface` — a popover
   is a `role="dialog"`, so the canvas Pages list would otherwise end the
   expansion it belongs to — and that exempts the surface and nothing else; an
-  app passes `null`, its confirms being siblings, so every dialog blocks it.
+  app's confirms are siblings, so every dialog blocks it.
   The row stays mounted while fullscreen. Either surface is promoted IN PLACE,
   never moved (moving the frame reloads the app or the artifact's page), undoes
   the UA styles of whatever promoted it, insets the safe area itself, claims

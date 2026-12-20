@@ -3,6 +3,7 @@ import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-g
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
@@ -40,7 +41,9 @@ export function TeamGuide(): ReactNode {
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const data = query.data;
   const editable = canEdit && writable;
-  let body: ReactNode = <MutedAgentSpinner />;
+  let body: ReactNode = (
+    <SettingsPageLoading>Loading agents…</SettingsPageLoading>
+  );
   // A build with no server pool reads the guide from the picked host, which
   // answers `not_served` when it does not run this configuration.
   if (data?.outcome === "not_served")

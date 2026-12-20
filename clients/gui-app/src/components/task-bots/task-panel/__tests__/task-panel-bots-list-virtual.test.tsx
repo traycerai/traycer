@@ -436,12 +436,16 @@ describe("virtual Bots rows", () => {
     const readBotName = within(readBot).getByRole("button", {
       name: "Bot bot-read",
     });
-    expect(unreadBotName.className).toContain("font-semibold");
+    expect(unreadBotName.className).toContain("font-bold");
+    expect(unreadBotName.className).not.toContain("font-semibold");
+    expect(readBotName.className).not.toContain("font-bold");
     expect(readBotName.className).not.toContain("font-semibold");
-    expect(unreadThread.className).toContain("font-semibold");
+    expect(unreadThread.className).toContain("font-bold");
+    expect(unreadThread.className).not.toContain("font-semibold");
     expect(
       unreadThread.getAttribute("aria-label") ?? unreadThread.textContent,
     ).toContain(", unread");
+    expect(readThread.className).not.toContain("font-bold");
     expect(readThread.className).not.toContain("font-semibold");
   });
 
@@ -480,6 +484,9 @@ describe("virtual Bots rows", () => {
       expect(readCalls).toBe(activity.mock.calls.length);
       expect(
         screen.getAllByTestId("task-panel-thread-row")[1]?.className,
+      ).not.toContain("font-bold");
+      expect(
+        screen.getAllByTestId("task-panel-thread-row")[1]?.className,
       ).not.toContain("font-semibold");
       clock.mockClear();
       activity.mockClear();
@@ -500,6 +507,7 @@ describe("virtual Bots rows", () => {
       const updated = screen.getAllByTestId("task-panel-thread-row");
       expect(updated[0]?.textContent).toContain("Thread clock-1");
       expect(updated[1]?.textContent).toContain("Thread clock-0");
+      expect(updated[1]?.className).not.toContain("font-bold");
       expect(updated[1]?.className).not.toContain("font-semibold");
     } finally {
       clock.mockRestore();

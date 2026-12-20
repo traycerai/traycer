@@ -167,6 +167,25 @@ export function versionUseEligibility(
   return { allowed: true };
 }
 
+/**
+ * Use on an environment page selects the environment's pin and writes nothing
+ * to the viewed computer, so the computer's own `current` and its install
+ * state play no part. A computer that does not hold the pinned version
+ * downloads it when the environment's setting reaches it, so a version the
+ * publisher withdrew or no longer publishes, which no computer lacking it can
+ * fetch, is not offered, and a signed refusal is withheld as on the
+ * computer's own page.
+ */
+export function environmentPinUseEligibility(
+  version: ProviderPackVersion,
+  selected: boolean,
+): VersionUseEligibility {
+  if (selected) return { allowed: false, reason: "Already selected" };
+  const withheld = certificationMetaLine(version.certification);
+  if (withheld !== null) return { allowed: false, reason: withheld };
+  return { allowed: true };
+}
+
 export type VersionDeleteEligibility =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly reason: string };

@@ -125,6 +125,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
       const landingPort = await import("@/lib/persist/landing-sends-port");
       landingPort.installDesktopLandingSends(landingWindow.landingSends);
       const fixture = await import("./pending-sandbox-send-fixture");
+      fixture.answerReadySettings();
       const { EpicSessionLifecycleBridge } =
         await import("@/providers/auth-lifecycle-bridge");
       const { usePendingSandboxSendStore } =
@@ -369,6 +370,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
+          phase: "ready",
         });
         const sandboxReadAt = Date.now() + 120_000;
         fixture.answerSandboxRows([sandbox], sandboxReadAt);

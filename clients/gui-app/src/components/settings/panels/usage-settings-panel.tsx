@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { LineChart } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useAccountHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
@@ -190,18 +190,9 @@ function UsageSettingsPanelBody(props: {
   }
   if (props.support === null) {
     return (
-      <div
-        className="flex items-center gap-2 rounded-lg border border-border/60 bg-card/40 px-5 py-6 text-ui-sm text-muted-foreground"
-        data-testid="usage-support-pending"
-      >
-        <AgentSpinningDots
-          testId={undefined}
-          variant="orbit"
-          className={undefined}
-          tone="muted"
-        />
+      <SettingsPageLoading testId="usage-support-pending">
         Loading usage…
-      </div>
+      </SettingsPageLoading>
     );
   }
   if (!props.support) {

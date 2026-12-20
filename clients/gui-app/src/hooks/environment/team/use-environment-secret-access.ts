@@ -13,6 +13,7 @@ import {
   readSecretsCapabilities,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
+  listSecrets as listSecretRows,
   replaceSecretValue,
   type AuthnSecretsReplaceValueResponse,
 } from "@traycer-clients/shared/environment/configuration-secrets";
@@ -42,6 +43,10 @@ import {
   useCanEditConfigurationNow,
   useLiveFlag,
 } from "@/components/settings/environment/configuration-source";
+import {
+  isEnvironmentListedSecret,
+  isManagedGithubSecret,
+} from "@/components/settings/secrets/listed-secrets";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
@@ -584,12 +589,29 @@ export function useEnvironmentSecretValueCreateMutation(
         };
       }
       const taken = result.body;
+      if (taken.accessMode !== "environment" || !cloud.onOriginSignIn())
+        return { kind: "taken", environmentKey: null };
+
+      // A conflict has no kind. Confirm ownership after the conflict before
+      // offering Replace, keeping the version the write actually encountered.
+      const list = await listSecretRows(cloud, environmentId).catch(() => null);
+      const target = list?.secrets.find(
+        (row) => row.secretId === taken.secretId,
+      );
+      if (
+        !target ||
+        target.name !== input.name ||
+        !isEnvironmentListedSecret(target) ||
+        isManagedGithubSecret(target) ||
+        !cloud.onOriginSignIn()
+      )
+        return { kind: "taken", environmentKey: null };
       return {
         kind: "taken",
-        environmentKey:
-          taken.accessMode === "environment"
-            ? { secretId: taken.secretId, versionId: taken.versionId }
-            : null,
+        environmentKey: {
+          secretId: taken.secretId,
+          versionId: taken.versionId,
+        },
       };
     },
   });

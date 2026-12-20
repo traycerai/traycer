@@ -222,8 +222,14 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={isPending || blockedReason !== null}
-            onClick={onConfirm}
+            disabled={blockedReason !== null}
+            aria-disabled={
+              isPending || blockedReason !== null ? true : undefined
+            }
+            onClick={() => {
+              if (isPending || blockedReason !== null) return;
+              onConfirm();
+            }}
             data-testid="confirm-action"
           >
             {isPending ? (

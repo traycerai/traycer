@@ -138,8 +138,15 @@ function canonicalUsage(usage: TokenUsage): readonly unknown[] {
     contextWindow: usage.contextWindow ?? null,
     contextBaselineTokens: usage.contextBaselineTokens ?? null,
     costUsd: usage.costUsd ?? null,
+    // Encoded only when present, at the end: a usage record without it digests
+    // exactly as it did before the flag existed, so a reader that does not
+    // know it (and strips it) still agrees on every exact-cost row.
+    costEstimated: OMITTED_FROM_DIGEST,
   };
-  return Object.values(fields);
+  const values = Object.values(fields).filter(
+    (value) => value !== OMITTED_FROM_DIGEST,
+  );
+  return usage.costEstimated === true ? [...values, "costEstimated"] : values;
 }
 
 /** A field {@link canonicalEntry} lists for its guard but encodes on its own terms. */

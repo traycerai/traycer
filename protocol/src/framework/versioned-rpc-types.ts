@@ -141,6 +141,9 @@ export const RPC_ERROR_CODES = [
   // No move waiting, or the request names another target. The app draws its own
   // line, so no message text is contract. Same additive degrade as E_INVALID_ARGUMENT.
   "E_MOVE_NOT_AWAITING",
+  // The move plan or source snapshot changed since the person reviewed it;
+  // re-read and confirm the updated plan. Same additive degrade as E_INVALID_ARGUMENT.
+  "E_MOVE_PLAN_STALE",
   // The cloud allowed a write and saved nothing: nothing changed, and the
   // same request may be sent again. The app draws its own line, so no message
   // text is contract. Same additive degrade as E_INVALID_ARGUMENT.

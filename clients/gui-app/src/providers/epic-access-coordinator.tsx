@@ -10,6 +10,7 @@ import {
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
+  markCloudEpicTasksResettingInvalidationForScope,
   recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
@@ -608,6 +609,10 @@ function invalidateAmbiguousHistory(
   queryClient: QueryClient,
   userId: string,
 ): void {
+  markCloudEpicTasksResettingInvalidationForScope(queryClient, {
+    hostId: null,
+    userId,
+  });
   const matchesHistory = (query: Query): boolean =>
     cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
       hostId: null,

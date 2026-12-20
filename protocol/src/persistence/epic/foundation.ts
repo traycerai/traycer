@@ -32,7 +32,12 @@ export type ParentArtifactReference = z.infer<
 
 // ---- Token usage ----------------------------------------------------- //
 
-export const tokenUsageSchema = lazySchema(() =>
+/**
+ * Frozen copy of {@link tokenUsageSchema} as `chat.subscribe@1.0–1.52` shipped
+ * it, before `costEstimated`. Do NOT add new fields here - extend
+ * {@link tokenUsageSchema} below.
+ */
+export const tokenUsageSchemaPreCostEstimated = lazySchema(() =>
   z.object({
     inputTokens: z.number(),
     outputTokens: z.number(),
@@ -52,10 +57,21 @@ export const tokenUsageSchema = lazySchema(() =>
     // reported model capacity. Harnesses without a separate baseline omit it.
     // See `runtimeTokenUsageSchema`.
     contextBaselineTokens: z.number().optional(),
-    // Cumulative billed cost for the turn in USD, where the SDK reports it
-    // (Claude/OpenCode). Omitted by harnesses without a price; the cost row in
-    // the usage tooltip hides without it. See `runtimeTokenUsageSchema.costUsd`.
+    // Cumulative billed cost for the turn in USD, either reported directly by
+    // the SDK (Claude/OpenCode) or estimated from public catalog rates when
+    // the provider reports tokens without a price (marked by `costEstimated`).
+    // Omitted when unavailable; the cost row in the tooltip hides without it.
+    // See `runtimeTokenUsageSchema.costUsd`.
     costUsd: z.number().optional(),
+  }),
+);
+
+export const tokenUsageSchema = lazySchema(() =>
+  tokenUsageSchemaPreCostEstimated.extend({
+    // `true` when `costUsd` was estimated from public catalog rates rather
+    // than reported directly by the provider SDK. Omitted for exact/provider-
+    // reported costs and for records written before this field existed.
+    costEstimated: z.literal(true).optional(),
   }),
 );
 export type TokenUsage = z.infer<typeof tokenUsageSchema>;

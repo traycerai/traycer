@@ -3,9 +3,13 @@ import type { StoreApi } from "zustand/vanilla";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   BotTabStatesContext,
+  ThreadTabStatesContext,
   botTabStates,
   createBotTabStatesStore,
+  createThreadTabStatesStore,
+  threadTabStates,
   type BotTabStates,
+  type ThreadTabStates,
 } from "./bot-tab-state";
 import { TaskChatIndicatorScope } from "./task-panel/task-chat-indicator-scope";
 import {
@@ -15,9 +19,10 @@ import {
 
 /**
  * Gives the tab strips of a task's desktop canvas the marks of the task's
- * bots. One reader per canvas derives them from the bots' summaries, under
- * the indicators of the task's chats; a bot's tab selects its own mark, so
- * a change re-renders only the tabs whose mark changed.
+ * bots and the rolled-up states of its threads. One reader per canvas derives
+ * both from the bots' summaries, under the indicators of the task's chats;
+ * each tab selects only its own entry, so a change re-renders only the tabs
+ * whose state changed.
  */
 export function BotTabStatesScope(props: {
   readonly epicId: string;
@@ -25,10 +30,19 @@ export function BotTabStatesScope(props: {
 }): ReactNode {
   const open = useMaybeOpenEpicHandle() !== null;
   const [store] = useState(createBotTabStatesStore);
+  const [threadStore] = useState(createThreadTabStatesStore);
   return (
     <BotTabStatesContext value={open ? store : null}>
-      {open ? <BotTabStatesReader epicId={props.epicId} store={store} /> : null}
-      {props.children}
+      <ThreadTabStatesContext value={open ? threadStore : null}>
+        {open ? (
+          <BotTabStatesReader
+            epicId={props.epicId}
+            store={store}
+            threadStore={threadStore}
+          />
+        ) : null}
+        {props.children}
+      </ThreadTabStatesContext>
     </BotTabStatesContext>
   );
 }
@@ -36,11 +50,16 @@ export function BotTabStatesScope(props: {
 function BotTabStatesReader(props: {
   readonly epicId: string;
   readonly store: StoreApi<BotTabStates>;
+  readonly threadStore: StoreApi<ThreadTabStates>;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotTabStatesWriter epicId={props.epicId} store={props.store} />
+      <BotTabStatesWriter
+        epicId={props.epicId}
+        store={props.store}
+        threadStore={props.threadStore}
+      />
     </TaskChatIndicatorScope>
   );
 }
@@ -48,13 +67,16 @@ function BotTabStatesReader(props: {
 function BotTabStatesWriter(props: {
   readonly epicId: string;
   readonly store: StoreApi<BotTabStates>;
+  readonly threadStore: StoreApi<ThreadTabStates>;
 }): null {
-  const { store } = props;
+  const { store, threadStore } = props;
   const bots = useOpenTaskBotSummaries(props.epicId);
   const states = useMemo(() => botTabStates(bots), [bots]);
+  const threadStates = useMemo(() => threadTabStates(bots), [bots]);
   // Before paint, so a tab's mark changes in the frame its row's does.
   useLayoutEffect(() => {
     store.setState(states, true);
-  }, [store, states]);
+    threadStore.setState(threadStates, true);
+  }, [store, states, threadStore, threadStates]);
   return null;
 }

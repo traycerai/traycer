@@ -117,7 +117,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Providers: selecting another provider in the rail and opening Env, MCP and Profiles & Limits tabs in the window", async () => {
+  it("Providers: selecting another provider in the rail and opening Env and Profiles & Limits tabs in the window, with no MCP tab on an environment", async () => {
     const user = userEvent.setup();
     const view = await renderSection("providers");
     assertCleanCloud(view.container, true);
@@ -127,7 +127,8 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     await settle();
     assertCleanCloud(view.container, true);
 
-    for (const tabName of ["Env", "MCP", "Profiles & Limits"]) {
+    expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
+    for (const tabName of ["Env", "Profiles & Limits"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       await settle();
       assertCleanCloud(view.container, true);
@@ -195,13 +196,13 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
   });
 
-  it("Host Overview: opening Updates, Data, Ports tabs and Doctor sheet on Studio", async () => {
+  it("Host Overview: opening Overview, Data, Ports tabs and Doctor sheet on Studio", async () => {
     const user = userEvent.setup();
     selectComputerScope("host-group", STUDIO_ID, "Studio");
     const view = await renderSection("host");
     expect(refusalReport()).toEqual([]);
 
-    for (const tab of ["updates", "data", "ports"] as const) {
+    for (const tab of ["overview", "data", "ports"] as const) {
       await user.click(screen.getByTestId(`host-overview-tab-${tab}`));
       await settle();
       expect(refusalReport()).toEqual([]);

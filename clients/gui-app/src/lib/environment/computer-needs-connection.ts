@@ -28,6 +28,3 @@ export const STOP_NEEDS_CONNECTION =
 
 export const MOVE_NEEDS_CONNECTION =
   "Nothing changed. Connect this computer before moving it to Personal.";
-
-export const GIVE_NEEDS_CONNECTION =
-  "Nothing changed. Connect this computer before giving it to the team.";

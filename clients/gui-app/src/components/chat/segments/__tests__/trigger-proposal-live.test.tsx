@@ -22,10 +22,19 @@ import type {
   ConnectorTriggerDescriptor,
   ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import {
   useBotSettingsDialogStore,
   closeBotSettings,
@@ -35,11 +44,23 @@ import type {
   BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
+import {
+  githubAccount,
+  githubRow,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
 
 const state = vi.hoisted(() => ({
   installKeys: [] as string[],
   returnedInstallKey: null as string | null,
-  connectedCallback: null as ((installKey: string | null) => void) | null,
+  returnedGithub: null as GithubChoice | null,
+  githubAccounts: [] as GithubConnectorAccount[],
+  cloudReads: 0,
+  failCloudRead: false,
+  cloud: null as EnvironmentCloud | null,
+  connectedCallback: null as
+    | ((installKey: string | null, github: GithubChoice | null) => void)
+    | null,
   descriptorReads: 0,
   invalidationGate: null as Promise<void> | null,
   invalidationCalls: 0,
@@ -86,6 +107,16 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
     retry: vi.fn(),
   }),
 }));
+// The separate Allow rereads the connectors list through this cloud.
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: () => () => state.cloud,
+  }),
+);
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
 }));
@@ -130,7 +161,10 @@ vi.mock("@/components/settings/environment/connector-settings-visit", () => ({
   default: (props: {
     readonly intent: ConnectorSettingsIntent;
     readonly onReturn: (connected: boolean) => void;
-    readonly onConnected?: (eventsInstallKey: string | null) => void;
+    readonly onConnected?: (
+      eventsInstallKey: string | null,
+      github: GithubChoice | null,
+    ) => void;
   }) => (
     <div
       data-testid="connector-settings-visit"
@@ -145,7 +179,7 @@ vi.mock("@/components/settings/environment/connector-settings-visit", () => ({
         type="button"
         onClick={() => {
           state.connectedCallback = props.onConnected ?? null;
-          props.onConnected?.(state.returnedInstallKey);
+          props.onConnected?.(state.returnedInstallKey, state.returnedGithub);
         }}
       >
         Finish connection
@@ -327,30 +361,31 @@ function answer(
 
 function mount(
   proposal: TriggerProposalStamp,
-  options: { readonly canEdit: boolean; readonly readOnly: boolean },
+  options: { readonly canEdit: boolean; readonly viewer?: boolean },
 ) {
-  return mountForBlock(proposal, options, BLOCK_ID);
+  return mountForBlock(proposal, options, BLOCK_ID, BOT);
 }
 
 function mountForBlock(
   proposal: TriggerProposalStamp,
-  options: { readonly canEdit: boolean; readonly readOnly: boolean },
+  options: { readonly canEdit: boolean; readonly viewer?: boolean },
   blockId: string,
+  bot: ConnectorBotKey | null,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const tree = (
     <QueryClientProvider client={client}>
-      <ChatStatusReadOnlyContext value={options.readOnly}>
+      <ChatViewerContext value={options.viewer ?? false}>
         <TriggerProposalProvider
-          bot={BOT}
+          bot={bot}
           hostId={HOST_ID}
           canEdit={options.canEdit}
         >
           <TriggerProposalLive blockId={blockId} proposal={proposal} />
         </TriggerProposalProvider>
-      </ChatStatusReadOnlyContext>
+      </ChatViewerContext>
     </QueryClientProvider>
   );
   return render(tree);
@@ -359,6 +394,26 @@ function mountForBlock(
 beforeEach(() => {
   state.installKeys = [];
   state.returnedInstallKey = "sentry-install-1";
+  state.returnedGithub = null;
+  state.githubAccounts = [];
+  state.cloudReads = 0;
+  state.failCloudRead = false;
+  state.cloud = {
+    authnBaseUrl: "https://authn.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "steady" },
+    onOriginSignIn: () => true,
+    transport: () => {
+      state.cloudReads += 1;
+      if (state.failCloudRead)
+        return Promise.resolve({ status: 503, text: "{}" });
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [githubRow(state.githubAccounts, false)],
+        }),
+      });
+    },
+  };
   state.connectedCallback = null;
   state.descriptorReads = 0;
   state.invalidationGate = null;
@@ -395,8 +450,167 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
+  function mountFocusedAssistant(input: {
+    readonly proposal: TriggerProposalStamp;
+    readonly canEdit: boolean;
+    readonly viewer: boolean;
+    readonly bot: ConnectorBotKey | null;
+  }) {
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const segment = {
+      ...personSend(BLOCK_ID, "", 1),
+      toolName: "proposal",
+      agentMessageSend: null,
+      triggerProposal: input.proposal,
+    };
+    const projected = projectCourierTranscript({
+      messages: [
+        { ...makeMessage(0, "user"), content: "Set up the Sentry trigger." },
+        { ...makeMessage(1, "assistant"), segments: [segment] },
+      ],
+      judgingApprovalIds: new Set(),
+      exchangePeers: NO_EXCHANGE_PEERS,
+    });
+    const assistant = projected.find((row) => row.role === "assistant");
+    if (assistant === undefined || assistant.role !== "assistant") {
+      throw new Error("Expected the projected bot proposal bubble.");
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <ChatExpansionTestProviders tileInstanceId="trigger-proposal-focused-test">
+          <ChatViewerContext value={input.viewer}>
+            <CourierSkinContext value>
+              <TriggerProposalProvider
+                bot={input.bot}
+                hostId={HOST_ID}
+                canEdit={input.canEdit}
+              >
+                <AssistantMessageBody
+                  turnId={null}
+                  segments={assistant.segments}
+                  backgroundToolBlockIds={new Set<string>()}
+                  runState={null}
+                  messageId="assistant:trigger-proposal-focused"
+                  elapsedStartedAt={0}
+                  turnHasOnlyAutonomousResumeSegments={false}
+                  autonomousResumeOwed={false}
+                  foldedBackgroundEvents={undefined}
+                  showCompletionFooter={false}
+                  pausedDurationMs={0}
+                  pausedSinceMs={null}
+                  completedAt={null}
+                  stopped={null}
+                  meta={null}
+                  manualRungAnchorId={null}
+                  routingSettledNoticeId={null}
+                  nextStepActions={null}
+                  forkAction={null}
+                  interviewDeliveryRetry={null}
+                />
+              </TriggerProposalProvider>
+            </CourierSkinContext>
+          </ChatViewerContext>
+        </ChatExpansionTestProviders>
+      </QueryClientProvider>,
+    );
+  }
+
+  const RECOVERY_VIEWS = [
+    {
+      name: "Detailed",
+      decline: "Not now",
+      mountView: (proposal: TriggerProposalStamp) =>
+        mount(proposal, { canEdit: true }),
+    },
+    {
+      name: "Focused",
+      decline: "Dismiss",
+      mountView: (proposal: TriggerProposalStamp) =>
+        mountFocusedAssistant({
+          proposal,
+          canEdit: true,
+          viewer: false,
+          bot: BOT,
+        }),
+    },
+  ] as const;
+
+  it("renders the Focused decline in the mounted assistant bubble and records the dismissed verdict", async () => {
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
+
+    const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    expect(state.dismissRequests).toHaveLength(0);
+    fireEvent.click(dismiss);
+    await screen.findByText("Dismissed");
+    expect(state.dismissRequests).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "dismiss",
+      },
+    ]);
+  });
+
+  it("keeps the Focused trigger neutral without edit access and performs no connector reads", () => {
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: false,
+      viewer: false,
+      bot: BOT,
+    });
+
+    const trigger = screen.getByTestId("trigger-proposal");
+    const request = trigger.closest("[data-request-card]");
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(trigger.textContent).toContain("Sentry");
+    expect(trigger.textContent).toContain("checkout-web");
+    expect(trigger.textContent).toContain("Issue created");
+    expect(trigger.textContent).toContain("Level · fatal");
+    if (request === null) {
+      throw new Error("Expected the trigger request bubble.");
+    }
+    expect(request.querySelector("button")).toBeNull();
+    expect(state.requests).toEqual([]);
+    expect(state.descriptorReads).toBe(0);
+  });
+
+  it.each([
+    { name: "a viewer", canEdit: true, viewer: true, bot: BOT },
+    { name: "no bot session", canEdit: true, viewer: false, bot: null },
+  ])(
+    "keeps the Focused trigger informational for $name",
+    ({ canEdit, viewer, bot }) => {
+      mountFocusedAssistant({ proposal: PROPOSAL, canEdit, viewer, bot });
+
+      const trigger = screen.getByTestId("trigger-proposal");
+      const request = trigger.closest("[data-request-card]");
+      expect(screen.queryByText("Needs you")).toBeNull();
+      expect(trigger.textContent).toContain("Sentry");
+      expect(trigger.textContent).toContain("checkout-web");
+      expect(trigger.textContent).toContain("Level · fatal");
+      if (request === null) {
+        throw new Error("Expected the trigger request bubble.");
+      }
+      expect(request.querySelector("button")).toBeNull();
+      expect(state.requests).toEqual([]);
+      expect(state.descriptorReads).toBe(0);
+    },
+  );
+
   it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {
-    const view = mount(PROPOSAL, { canEdit: true, readOnly: false });
+    const view = mount(PROPOSAL, { canEdit: true });
     await screen.findByRole("button", { name: "Connect" });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     const visit = await screen.findByTestId("connector-settings-visit");
@@ -440,7 +654,7 @@ describe("TriggerProposalLive", () => {
     state.invalidationGate = new Promise<void>((resolve) => {
       releaseInvalidation = resolve;
     });
-    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    mount(PROPOSAL, { canEdit: true });
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     await screen.findByTestId("connector-settings-visit");
 
@@ -452,7 +666,7 @@ describe("TriggerProposalLive", () => {
     const repeatedReturn = state.connectedCallback;
     if (repeatedReturn === null)
       throw new Error("Settings did not retain its completion callback.");
-    repeatedReturn("install-b");
+    repeatedReturn("install-b", null);
     releaseInvalidation();
     await waitFor(() =>
       expect(state.descriptorReads).toBeGreaterThan(readsBeforeConnect),
@@ -475,33 +689,40 @@ describe("TriggerProposalLive", () => {
     expect(state.allowWrites[0]).toMatchObject({ installKey: "install-b" });
   });
 
-  it("requires a new proposal when a connected original install was replaced", async () => {
-    state.installKeys = ["replacement-install"];
-    state.returnedInstallKey = "replacement-install";
-    const proposal: TriggerProposalStamp = {
-      ...PROPOSAL,
-      installSnapshot: {
-        state: "connected",
-        installKeys: ["original-install"],
-      },
-    };
-    mount(proposal, { canEdit: true, readOnly: false });
-    await screen.findByText("Connection changed");
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await screen.findByTestId("connector-settings-visit");
-    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+  it.each(RECOVERY_VIEWS)(
+    "requires a new proposal when a connected original install was replaced in $name",
+    async ({ name, decline, mountView }) => {
+      state.installKeys = ["replacement-install"];
+      state.returnedInstallKey = "replacement-install";
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["original-install"],
+        },
+      };
+      mountView(proposal);
+      await screen.findByText("Connection changed");
+      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      await screen.findByTestId("connector-settings-visit");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
 
-    await screen.findByText("New proposal needed");
-    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
-    expect(state.allowWrites).toHaveLength(0);
-  });
+      await screen.findByText("Ask the bot to propose this trigger again.");
+      expect(screen.getByRole("button", { name: decline })).toBeTruthy();
+      expect(screen.queryByText("Needs you") !== null).toBe(name === "Focused");
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(0);
+    },
+  );
 
   it("ignores a late Settings return after Back and keeps a newer visit open", async () => {
     let releaseInvalidation = (): void => undefined;
     state.invalidationGate = new Promise<void>((resolve) => {
       releaseInvalidation = resolve;
     });
-    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    mount(PROPOSAL, { canEdit: true });
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     await screen.findByTestId("connector-settings-visit");
     const descriptorReadsBeforeVisit = state.descriptorReads;
@@ -523,7 +744,7 @@ describe("TriggerProposalLive", () => {
 
   it("reports read failures as unavailable without offering Allow", async () => {
     state.listFailure = true;
-    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    mount(PROPOSAL, { canEdit: true });
     await screen.findByText("Unavailable");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
@@ -539,7 +760,7 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     const allow = await screen.findByRole("button", { name: "Allow" });
     state.descriptorFailure = true;
     fireEvent.click(allow);
@@ -548,22 +769,30 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 
-  it("shows Scope unavailable only when the Allow route refuses the scope", async () => {
-    state.installKeys = ["sentry-install-1"];
-    state.allowFailure = true;
-    const proposal: TriggerProposalStamp = {
-      ...PROPOSAL,
-      installSnapshot: {
-        state: "connected",
-        installKeys: ["sentry-install-1"],
-      },
-    };
-    mount(proposal, { canEdit: true, readOnly: false });
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
-    await screen.findByText("Scope unavailable");
-    expect(state.allowWrites).toHaveLength(1);
-    expect(state.binding).toBeNull();
-  });
+  it.each(RECOVERY_VIEWS)(
+    "asks for another proposal when Allow refuses the scope in $name",
+    async ({ name, decline, mountView }) => {
+      state.installKeys = ["sentry-install-1"];
+      state.allowFailure = true;
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1"],
+        },
+      };
+      mountView(proposal);
+      fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+      await screen.findByText(
+        "No longer available. Ask the bot to propose this trigger again.",
+      );
+      expect(screen.getByRole("button", { name: decline })).toBeTruthy();
+      expect(screen.queryByText("Needs you") !== null).toBe(name === "Focused");
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(1);
+      expect(state.binding).toBeNull();
+    },
+  );
 
   it("requires an explicit choice from the proposal's original accounts", async () => {
     const user = userEvent.setup();
@@ -579,7 +808,7 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1", "sentry-install-2"],
       },
     };
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     const allow = await screen.findByRole("button", { name: "Allow" });
     expect(allow).toHaveProperty("disabled", true);
     expect(state.allowWrites).toHaveLength(0);
@@ -600,31 +829,224 @@ describe("TriggerProposalLive", () => {
     });
   });
 
-  it("requires explicit account selection for disconnected GitHub even with one offer", async () => {
-    const user = userEvent.setup();
-    state.descriptorProvider = "github";
-    mount(GITHUB_PROPOSAL, { canEdit: true, readOnly: false });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await screen.findByTestId("connector-settings-visit");
+  it.each(["github", "sentry"] as const)(
+    "keeps the zero-install message specific to GitHub (%s)",
+    async (provider) => {
+      state.descriptorProvider = provider;
+      const proposal: TriggerProposalStamp = {
+        ...(provider === "github" ? GITHUB_PROPOSAL : PROPOSAL),
+        installSnapshot: {
+          state: "connected",
+          installKeys: [
+            provider === "github"
+              ? `github:${"1".repeat(64)}`
+              : "sentry-install-1",
+          ],
+        },
+      };
+      mount(proposal, { canEdit: true });
+      await screen.findByRole("button", { name: "Connect" });
+      expect(screen.queryByText("Connection changed") !== null).toBe(
+        provider === "github",
+      );
+      expect(state.allowWrites).toHaveLength(0);
+    },
+  );
+  describe("GitHub", () => {
+    const FIRST = githubAccount(1, {});
+    const SECOND = githubAccount(2, {});
 
-    state.installKeys = ["github-install-1"];
-    state.returnedInstallKey = null;
-    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
-    const allow = await screen.findByRole("button", { name: "Allow" });
-    expect(allow).toHaveProperty("disabled", true);
-    expect(state.allowWrites).toHaveLength(0);
+    function chosen(account: GithubConnectorAccount): GithubChoice {
+      if (account.installKey === null) throw new Error("A choice has a key.");
+      return {
+        kind: "connected",
+        linkId: account.linkId,
+        ownershipGeneration: account.ownershipGeneration,
+        revision: account.revision,
+        installKey: account.installKey,
+      };
+    }
 
-    await user.click(screen.getByRole("combobox", { name: "Account" }));
-    await user.click(
-      await screen.findByRole("option", { name: "Account github-install-1" }),
-    );
-    await waitFor(() => expect(allow).toHaveProperty("disabled", false));
-    expect(state.allowWrites).toHaveLength(0);
-    await user.click(allow);
-    await screen.findByText("Trigger added");
-    expect(state.allowWrites[0]).toMatchObject({
-      catalogueId: "github",
-      installKey: "github-install-1",
+    function offer(accounts: readonly GithubConnectorAccount[]): void {
+      state.descriptorProvider = "github";
+      state.githubAccounts = [...accounts];
+      state.installKeys = accounts.flatMap((account) =>
+        account.installKey === null ? [] : [account.installKey],
+      );
+    }
+
+    async function openVisit(): Promise<void> {
+      mount(GITHUB_PROPOSAL, { canEdit: true });
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+      await screen.findByTestId("connector-settings-visit");
+    }
+
+    it("requires explicit account selection for disconnected GitHub even with one offer", async () => {
+      offer([FIRST]);
+      await openVisit();
+      state.returnedInstallKey = FIRST.installKey;
+      state.returnedGithub = chosen(FIRST);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      const allow = await screen.findByRole("button", { name: "Allow" });
+
+      expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
+      expect(allow).toHaveProperty("disabled", false);
+      expect(state.allowWrites).toHaveLength(0);
+      fireEvent.click(allow);
+      await screen.findByText("Trigger added");
+      expect(state.allowWrites).toHaveLength(1);
+      expect(state.allowWrites[0]).toMatchObject({
+        catalogueId: "github",
+        installKey: FIRST.installKey,
+      });
+    });
+
+    it("does not auto-allow a disconnected GitHub proposal from a returned key alone", async () => {
+      offer([FIRST]);
+      await openVisit();
+      state.returnedInstallKey = FIRST.installKey;
+      state.returnedGithub = null;
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("connector-settings-visit")).toBeNull(),
+      );
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(state.allowWrites).toHaveLength(0);
+    });
+
+    it("allows exactly the account the visit returned, only on a separate Allow", async () => {
+      offer([FIRST, SECOND]);
+      await openVisit();
+      state.returnedInstallKey = SECOND.installKey;
+      state.returnedGithub = chosen(SECOND);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      const allow = await screen.findByRole("button", { name: "Allow" });
+
+      expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull();
+      expect(allow).toHaveProperty("disabled", false);
+      expect(state.allowWrites).toHaveLength(0);
+      expect(state.cloudReads).toBe(0);
+      state.githubAccounts = [
+        FIRST,
+        { ...SECOND, revision: SECOND.revision + 1 },
+      ];
+      fireEvent.click(allow);
+      await screen.findByText("Trigger added");
+      expect(state.cloudReads).toBeGreaterThan(0);
+      expect(state.allowWrites).toHaveLength(1);
+      expect(state.allowWrites[0]).toMatchObject({
+        catalogueId: "github",
+        installKey: SECOND.installKey,
+      });
+    });
+
+    it("writes nothing when the account changed between the visit and Allow", async () => {
+      offer([FIRST, SECOND]);
+      await openVisit();
+      state.returnedInstallKey = SECOND.installKey;
+      state.returnedGithub = chosen(SECOND);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      const allow = await screen.findByRole("button", { name: "Allow" });
+
+      state.githubAccounts = [
+        FIRST,
+        { ...SECOND, ownershipGeneration: FIRST.ownershipGeneration },
+      ];
+      fireEvent.click(allow);
+
+      await waitFor(() => expect(state.cloudReads).toBeGreaterThan(0));
+      expect(await screen.findByText("Connection changed")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(0);
+    });
+
+    it("retains the chosen account after a transient connection read failure", async () => {
+      offer([FIRST, SECOND]);
+      await openVisit();
+      state.returnedInstallKey = SECOND.installKey;
+      state.returnedGithub = chosen(SECOND);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      const allow = await screen.findByRole("button", { name: "Allow" });
+      state.failCloudRead = true;
+      fireEvent.click(allow);
+      await screen.findByText("Couldn’t add trigger");
+      expect(state.allowWrites).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      state.failCloudRead = false;
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+      await screen.findByText("Trigger added");
+      expect(state.allowWrites).toHaveLength(1);
+      expect(state.allowWrites[0]).toMatchObject({
+        installKey: SECOND.installKey,
+      });
+    });
+
+    it("keeps Connect and writes nothing when the visit returns no verified account", async () => {
+      offer([FIRST]);
+      await openVisit();
+      state.returnedInstallKey = null;
+      state.returnedGithub = null;
+      const readsBefore = state.descriptorReads;
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("connector-settings-visit")).toBeNull(),
+      );
+      expect(state.descriptorReads).toBe(readsBefore);
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(state.allowWrites).toHaveLength(0);
+    });
+
+    it("ignores a returned choice that names a different account than the visit's key", async () => {
+      offer([FIRST, SECOND]);
+      await openVisit();
+      state.returnedInstallKey = FIRST.installKey;
+      state.returnedGithub = chosen(SECOND);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("connector-settings-visit")).toBeNull(),
+      );
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(0);
+    });
+
+    it("asks for a new connection when the chosen account is no longer offered", async () => {
+      offer([FIRST]);
+      await openVisit();
+      state.returnedInstallKey = SECOND.installKey;
+      state.returnedGithub = chosen(SECOND);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+
+      expect(await screen.findByText("Connection changed")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(state.allowWrites).toHaveLength(0);
     });
   });
 
@@ -637,7 +1059,7 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     const dismiss = await screen.findByRole("button", { name: "Not now" });
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
@@ -664,7 +1086,7 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await screen.findByText("Already added");
     expect(state.binding?.origin).toBe("manual");
@@ -682,7 +1104,7 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await screen.findByText("Already added");
     expect(state.binding?.origin).toBe("manual");
@@ -690,7 +1112,7 @@ describe("TriggerProposalLive", () => {
     expect(state.allowWrites).toHaveLength(1);
 
     cleanup();
-    mount(proposal, { canEdit: true, readOnly: false });
+    mount(proposal, { canEdit: true });
     await screen.findByText("Already added");
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(state.allowWrites).toHaveLength(1);
@@ -716,11 +1138,7 @@ describe("TriggerProposalLive", () => {
       bindingId: state.binding.id,
       createdAt: state.binding.createdAt,
     };
-    mountForBlock(
-      proposal,
-      { canEdit: true, readOnly: false },
-      "new-proposal-block",
-    );
+    mountForBlock(proposal, { canEdit: true }, "new-proposal-block", BOT);
     await screen.findByText("Already added");
 
     cleanup();
@@ -730,11 +1148,7 @@ describe("TriggerProposalLive", () => {
       "chat",
       "older-proposal-block",
     );
-    mountForBlock(
-      proposal,
-      { canEdit: true, readOnly: false },
-      "another-proposal-block",
-    );
+    mountForBlock(proposal, { canEdit: true }, "another-proposal-block", BOT);
     await screen.findByText("Paused");
     expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
   });
@@ -742,17 +1156,28 @@ describe("TriggerProposalLive", () => {
   it("keeps a missing decision, removed proposal or mismatched bound receipt actionless", async () => {
     const cases: ReadonlyArray<{
       readonly decision: ConnectorProposalDecision | undefined;
+      readonly proposal: TriggerProposalStamp;
       readonly status: string;
     }> = [
-      { decision: undefined, status: "Unavailable" },
-      { decision: { state: "removed" }, status: "Removed" },
-      { decision: { state: "disconnected" }, status: "Disconnected" },
+      { decision: undefined, proposal: PROPOSAL, status: "Unavailable" },
+      { decision: { state: "removed" }, proposal: PROPOSAL, status: "Removed" },
+      {
+        decision: { state: "disconnected" },
+        proposal: PROPOSAL,
+        status: "Sentry is disconnected. Reconnect it in Connectors.",
+      },
+      {
+        decision: { state: "disconnected" },
+        proposal: GITHUB_PROPOSAL,
+        status: "GitHub is disconnected. Reconnect it in Connectors.",
+      },
       {
         decision: {
           state: "bound",
           bindingId: "another-binding",
           createdAt: "2026-12-17T10:00:00.000Z",
         },
+        proposal: PROPOSAL,
         status: "Unavailable",
       },
     ];
@@ -760,7 +1185,9 @@ describe("TriggerProposalLive", () => {
       cleanup();
       state.decision = entry.decision;
       state.binding = null;
-      mount(PROPOSAL, { canEdit: true, readOnly: false });
+      state.descriptorProvider =
+        entry.proposal.catalogueId === "github" ? "github" : "sentry";
+      mount(entry.proposal, { canEdit: true });
       await screen.findByText(entry.status);
       expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
@@ -768,8 +1195,26 @@ describe("TriggerProposalLive", () => {
     }
   });
 
-  it("renders a read-only proposal without settings reads or actions", async () => {
-    mount(PROPOSAL, { canEdit: false, readOnly: false });
+  it("collapses a disconnected Focused proposal to its service sentence without actions", async () => {
+    state.decision = { state: "disconnected" };
+    state.binding = null;
+    mountFocusedAssistant({
+      proposal: PROPOSAL,
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
+
+    const toggle = await screen.findByRole("button", { name: /Disconnected/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getByText("Sentry is disconnected. Reconnect it in Connectors."),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("button")).toEqual([toggle]);
+  });
+
+  it("renders a proposal without edit access or settings reads", async () => {
+    mount(PROPOSAL, { canEdit: false });
     await screen.findByText("Issue created");
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();

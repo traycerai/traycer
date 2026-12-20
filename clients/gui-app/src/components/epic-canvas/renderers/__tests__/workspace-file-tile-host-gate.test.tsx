@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { WorkspaceFileRef } from "@/stores/epics/canvas/types";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 interface GateTestState {
   activeHostId: string | null;
@@ -65,11 +66,6 @@ vi.mock("@/hooks/workspace/use-workspace-write-file-mutation", () => ({
   useWorkspaceWriteFile: () => ({ isPending: false, mutateAsync: vi.fn() }),
 }));
 
-vi.mock("@tanstack/react-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
-
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark" }),
 }));
@@ -113,6 +109,7 @@ function renderTile(boundHostId: string, node: WorkspaceFileRef): void {
     <TabHostProvider hostId={boundHostId}>
       <WorkspaceFileTile node={node} viewTabId="tab-1" isActive />
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 

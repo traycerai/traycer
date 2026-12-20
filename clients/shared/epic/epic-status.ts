@@ -33,6 +33,18 @@ export type EpicCloudSyncDurability = {
    * a surface keeps what it showed before that minor.
    */
   readonly artifactSync: EpicArtifactSync | undefined;
+  /**
+   * Whether live invalidations for this task are currently delayed
+   * (`epic.status.subscribe@1.3`). `undefined` or `false` when not delayed or
+   * not reported.
+   */
+  readonly liveUpdatesDelayed: boolean | undefined;
+  /**
+   * Whether the task's outbound sync batch is blocked by a refusal
+   * (`epic.status.subscribe@1.3`). `undefined` or `false` when not blocked or
+   * not reported.
+   */
+  readonly outboundSyncBlocked: boolean | undefined;
 };
 
 /**
@@ -51,4 +63,6 @@ export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   freshness: undefined,
   peerSpeaksDurabilityLegs: false,
   artifactSync: undefined,
+  liveUpdatesDelayed: undefined,
+  outboundSyncBlocked: undefined,
 };

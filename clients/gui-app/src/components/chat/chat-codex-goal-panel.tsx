@@ -25,7 +25,10 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
-import { useChatCodexGoalMutation } from "@/hooks/chats/use-chat-codex-goal-mutation";
+import {
+  useChatCodexGoalMutation,
+  useChatCodexGoalSupported,
+} from "@/hooks/chats/use-chat-codex-goal-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { cn } from "@/lib/utils";
 
@@ -57,6 +60,8 @@ export function ChatCodexGoalPanel(props: {
   // Attached above the composer because its pill is the open one.
   const attached = useChatDockSectionAttached("goal");
   const [open, setOpen] = useState(false);
+  const supported = useChatCodexGoalSupported();
+  const canAct = props.canAct && supported !== false;
   const mutation = useChatCodexGoalMutation({
     epicId: props.epicId,
     chatId: props.chatId,
@@ -82,7 +87,7 @@ export function ChatCodexGoalPanel(props: {
   const editable = goal.status !== "complete";
   const { draft, setDraft, trimmedDraft, saveReady } = useGoalDraft(
     goal.objective,
-    editable && props.canAct && (attached || open),
+    editable && canAct && (attached || open),
   );
   const busy = slot.holder !== null;
 
@@ -134,7 +139,7 @@ export function ChatCodexGoalPanel(props: {
         />
       </form>
     );
-  } else if (props.canAct) {
+  } else if (canAct) {
     controls = (
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 pointer-coarse:gap-3">
         {statusControl === null ? null : (

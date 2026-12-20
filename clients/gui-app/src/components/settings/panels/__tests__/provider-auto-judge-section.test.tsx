@@ -626,7 +626,7 @@ describe("<ProviderAutoJudgeSection />", () => {
   });
 
   it.each([
-    ["traycer", "Checks each command against your rules."],
+    ["traycer", "Uses Traycer's judge and your rules from Permissions."],
     [
       "provider",
       "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations.",

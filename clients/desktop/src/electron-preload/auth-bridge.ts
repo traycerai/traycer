@@ -54,6 +54,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
+  SandboxDestroyGuard,
   SandboxPatchRequest,
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
@@ -266,7 +267,7 @@ export interface AuthBridgeSurface {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(

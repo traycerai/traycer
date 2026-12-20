@@ -403,6 +403,9 @@ function createBaseRunnerHost(): IRunnerHost {
     openFullDiskAccessSettings: () => Promise.resolve(),
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
+    connectorReturnScheme: null,
+    connectorReturnStore: null,
+    onConnectorReturn: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -608,6 +611,8 @@ function createDirtyEpicHandle(
     localProtection: null,
     cloudFreshness: null,
     artifactSync: null,
+    liveUpdatesDelayed: false,
+    outboundSyncBlocked: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,

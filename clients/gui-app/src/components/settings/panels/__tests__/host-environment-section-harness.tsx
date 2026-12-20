@@ -3,7 +3,6 @@
  * mount, the give and claim drivers, and the reset around each test. A file
  * imports it first, so its `vi.mock`s are registered before the section loads.
  */
-import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 import {
   act,
   cleanup,
@@ -33,7 +32,6 @@ import type {
   RequestContextProvider,
 } from "@traycer-clients/shared/auth/request-context-provider";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { authQueryKeys } from "@/lib/query-keys";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
@@ -49,11 +47,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import type {
-  EnvironmentStatusResponseV11,
-  EnvironmentStatusResponseV13,
-} from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   mountTeamPage,
@@ -61,23 +55,12 @@ import {
   resetTeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
-  GIVE_ATTEMPT_ID,
-  GIVE_TARGET,
-  giveMoveStatus,
-} from "@/components/settings/panels/__tests__/team-give-test-support";
-import {
-  GIVE_LINE,
   PERSONAL,
   PERSON_OWNER,
   TEAM,
   TEAM_OWNER,
-  giveCalls,
-  giveHostHandlers,
-  giveNegotiatedHostMethods,
-  installGiveAcceptanceTransport,
   listedEnvironment,
   ownershipResult,
-  type GiveCalls,
 } from "@/components/settings/panels/__tests__/host-environment-section-test-support";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -162,12 +145,30 @@ vi.mock("@/lib/host", async (importOriginal) => {
       directory: {
         refresh: mocks.refreshDirectory,
         findById: () => null,
+        getLocalEntry: () => null,
         getLocalHostId: () => null,
         onChange: () => ({ dispose: () => undefined }),
       },
     }),
   };
 });
+
+// The upgrade card counts the window's hosts through the scope, which needs a
+// runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = hostScopeFixture({});
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
@@ -387,55 +388,7 @@ export function teamBinding(canUnbind: boolean): EnvironmentHostBinding {
   };
 }
 
-export async function openGiveDialog(
-  calls: GiveCalls,
-  events: string[],
-): Promise<QueryClient> {
-  return (await openGive(giveHostHandlers(calls, events))).queryClient;
-}
-
-export async function openGive(
-  handlers: MockHandlerMap<HostRpcRegistry>,
-): Promise<MountedSection> {
-  giveNegotiatedHostMethods();
-  const section = mountSection("personal", {
-    owner: PERSON_OWNER,
-    isLocalMachine: true,
-    handlers,
-  });
-  const { queryClient } = section;
-  await waitFor(() => {
-    expect(
-      queryClient.getQueryState(
-        authQueryKeys.hostOwnership(mocks.auth, "user-me", "host-a"),
-      )?.status,
-    ).toBe("success");
-  });
-  const selector = screen.getByRole("combobox", { name: "Environment" });
-  fireEvent.keyDown(selector, { key: "ArrowDown" });
-  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-  const dialog = screen.getByRole("dialog");
-  await waitFor(() => {
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Confirm at this computer" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-  });
-  return section;
-}
-
-export function giveReadbackKey(): readonly unknown[] {
-  return authQueryKeys.hostOwnershipAfterMove(
-    mocks.auth,
-    "user-me",
-    "host-a",
-    GIVE_ATTEMPT_ID,
-  );
-}
-
 beforeEach(() => {
-  useHandedGivesStore.setState({ gives: [] });
   toasts.error.mockReset();
   toasts.success.mockReset();
   toasts.info.mockReset();
@@ -514,122 +467,6 @@ afterEach(() => {
 
 export const CLAIM_LINE =
   "This computer is now yours. The team can no longer run work on it.";
-
-/** The give ends in the dialog while the host is up: the line shows. */
-export async function giveUntilLineShows(): Promise<MountedSection> {
-  const calls = giveCalls();
-  const events: string[] = [];
-  mocks.auth.readHostOwnership
-    .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
-    .mockResolvedValue(ownershipResult(TEAM_OWNER));
-  const section = await openGive(giveHostHandlers(calls, events));
-  installGiveAcceptanceTransport(() => true, events);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Confirm at this computer" }),
-  );
-  expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
-  return section;
-}
-
-/**
- * A give whose start answered "started" and whose status never says done, then
- * the host drops: the dialog goes with the card before it can confirm anything.
- */
-export async function startGiveThenLoseHost(
-  ownerAfterReturn: HostOwnerPrincipal,
-): Promise<MountedSection> {
-  const calls = giveCalls();
-  const events: string[] = [];
-  let statusReadsAfterStart = 0;
-  mocks.auth.readHostOwnership
-    .mockResolvedValueOnce(ownershipResult(PERSON_OWNER))
-    .mockResolvedValue(ownershipResult(ownerAfterReturn));
-  const section = await openGive({
-    ...giveHostHandlers(calls, events),
-    "environment.status": () => {
-      if (calls.starts.length > 0) statusReadsAfterStart += 1;
-      return giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
-    },
-  });
-  installGiveAcceptanceTransport(() => true, events);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Confirm at this computer" }),
-  );
-  // The dialog polls the status only once it has the start's answer.
-  await waitFor(() => expect(statusReadsAfterStart).toBeGreaterThan(0));
-  act(() => section.setHostUsable(false));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(mocks.auth.readHostOwnership).toHaveBeenCalledTimes(1);
-  // The computer is away for a moment before it is back.
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  return section;
-}
-
-export async function closeGiveWhileStartIsPending(
-  start: Promise<EnvironmentMoveOutcomeAnswer>,
-): Promise<{
-  readonly section: MountedSection;
-  readonly calls: GiveCalls;
-  readonly events: readonly string[];
-}> {
-  const calls = giveCalls();
-  const events: string[] = [];
-  const section = await openGive({
-    ...giveHostHandlers(calls, events),
-    "environment.move.start": (request) => {
-      events.push("start");
-      calls.starts.push(request);
-      return start;
-    },
-  });
-  installGiveAcceptanceTransport(() => true, events);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Confirm at this computer" }),
-  );
-  await waitFor(() => expect(calls.starts).toHaveLength(1));
-  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  return { section, calls, events };
-}
-
-export async function startRunningGiveThenClose(): Promise<{
-  readonly section: MountedSection;
-  readonly calls: GiveCalls;
-  readonly setStatus: (status: EnvironmentStatusResponseV13) => void;
-}> {
-  const calls = giveCalls();
-  const events: string[] = [];
-  let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
-  const runningRead = Promise.withResolvers<void>();
-  const section = await openGive({
-    ...giveHostHandlers(calls, events),
-    "environment.status": () => {
-      if (calls.starts.length > 0 && status.move?.state === "running")
-        runningRead.resolve();
-      return status;
-    },
-  });
-  installGiveAcceptanceTransport(() => true, events);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Confirm at this computer" }),
-  );
-  await waitFor(() => expect(calls.starts).toHaveLength(1));
-  await runningRead.promise;
-  expect(
-    await screen.findByTestId("team-computer-transfer-progress"),
-  ).toBeTruthy();
-  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  return {
-    section,
-    calls,
-    setStatus: (nextStatus) => {
-      status = nextStatus;
-    },
-  };
-}
 
 /** A claim whose confirm is pressed; `finish` lets the claim answer "ok". */
 export async function pressClaim(): Promise<{

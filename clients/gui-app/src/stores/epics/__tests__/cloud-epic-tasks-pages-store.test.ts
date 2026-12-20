@@ -6,11 +6,20 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useCloudEpicTasksPagesStore,
+  endCloudEpicTasksKeptPagesReadsForHost,
+  endCloudEpicTasksKeptPagesReadsForScope,
   cloudEpicTasksFirstPageDispatchKeepsPages,
+  cloudEpicTasksHasPendingKeptReopen,
+  cloudEpicTasksHasPendingResetReopen,
+  markCloudEpicTasksNextDispatchResetsPages,
+  cloudEpicTasksKeptFetchCommits,
+  cloudEpicTasksPendingReopenSeq,
+  completeCloudEpicTasksFirstPageFetch,
   cloudEpicTasksPageGeneration,
   cloudEpicTasksPageIdentity,
   endCloudEpicTasksKeptPagesRead,
   keepCloudEpicTasksRowsLeavingFirstPage,
+  markCloudEpicTasksNextDispatchKeepsPages,
   readCloudEpicTasksFirstPageKeepingPages,
   registerCloudEpicTasksPageIdentity,
   resetCloudEpicTasksPageIdentity,
@@ -23,6 +32,7 @@ import {
 import { cloudEpicTasksQueryKey } from "@/lib/cloud-epic-tasks-query";
 
 const IDENTITY = "host-a|user-a|{}";
+const OTHER_IDENTITY = "host-b|user-b|{}";
 
 function page(marker: string): ListTasksResponse {
   return { tasks: [], hasMore: true, nextCursor: marker };
@@ -63,6 +73,25 @@ function taskPage(...ids: readonly string[]): ListTasksResponse {
   };
 }
 
+function lastPage(...ids: readonly string[]): ListTasksResponse {
+  return { ...taskPage(...ids), hasMore: false };
+}
+
+function pagesAsIds(identity: string): ReadonlyArray<ReadonlyArray<string>> {
+  return (pagesFor(identity) ?? []).map((retained) =>
+    retained.tasks.map((task) => task.epic?.light?.id ?? ""),
+  );
+}
+
+function appendRetainedTail(...ids: readonly string[]): number {
+  registerCloudEpicTasksPageIdentity(IDENTITY);
+  const generation = cloudEpicTasksPageGeneration(IDENTITY);
+  useCloudEpicTasksPagesStore
+    .getState()
+    .appendPage(IDENTITY, generation, taskPage(...ids));
+  return generation;
+}
+
 function pendingRead(): {
   readonly settle: () => void;
   readonly read: () => Promise<void>;
@@ -84,11 +113,13 @@ describe("useCloudEpicTasksPagesStore", () => {
       pagesByIdentity: {},
       generationByIdentity: {},
       deletedEpicIdsByScope: {},
+      identitiesWithDisplacedRowsPage: new Set(),
     });
   });
 
   afterEach(() => {
     endCloudEpicTasksKeptPagesRead(IDENTITY);
+    endCloudEpicTasksKeptPagesRead(OTHER_IDENTITY);
   });
 
   it("appends a page tagged with the current generation", () => {
@@ -463,5 +494,382 @@ describe("useCloudEpicTasksPagesStore", () => {
       .appendPage(IDENTITY, generation, cursorPage);
 
     expect(pagesFor(IDENTITY)).toEqual([cursorPage]);
+  });
+
+  it.each([
+    ["a manual refresh", () => endCloudEpicTasksKeptPagesRead(IDENTITY)],
+    [
+      "an identity reset",
+      () => useCloudEpicTasksPagesStore.getState().resetIdentity(IDENTITY),
+    ],
+    [
+      "a scope clear",
+      () => endCloudEpicTasksKeptPagesReadsForScope("host-a", "user-a"),
+    ],
+    ["a host clear", () => endCloudEpicTasksKeptPagesReadsForHost("host-a")],
+    ["an every-host clear", () => endCloudEpicTasksKeptPagesReadsForHost(null)],
+  ])("drops a pending reopen mark on %s", (_name, clear) => {
+    markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+
+    clear();
+
+    expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(false);
+  });
+
+  it("clears pending reopen marks only inside the named scope and host", () => {
+    markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+    markCloudEpicTasksNextDispatchKeepsPages(OTHER_IDENTITY);
+
+    endCloudEpicTasksKeptPagesReadsForScope("host-a", "user-a");
+    endCloudEpicTasksKeptPagesReadsForHost("host-c");
+
+    expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(false);
+    expect(cloudEpicTasksFirstPageDispatchKeepsPages(OTHER_IDENTITY)).toBe(
+      true,
+    );
+  });
+
+  it("lists a row pushed below page 1 ahead of the retained tail", () => {
+    const generation = appendRetainedTail("d");
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("new", "a", "b"),
+    );
+
+    expect(pagesAsIds(IDENTITY)).toEqual([["c"], ["d"]]);
+    expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation);
+  });
+
+  it("keeps no ghost for a row removed from the middle of page 1", () => {
+    const generation = appendRetainedTail("e");
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("new", "a", "c"),
+    );
+
+    expect(pagesAsIds(IDENTITY)).toEqual([["e"]]);
+  });
+
+  it("keeps no ghost when a removal lets a page 2 row rise to the bottom of page 1", () => {
+    const generation = appendRetainedTail("d", "e");
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("a", "b", "d"),
+    );
+
+    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
+  });
+
+  it("resets the retained tail and bumps the generation when page 1 is replaced outright", () => {
+    const generation = appendRetainedTail("d");
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b"),
+      taskPage("x", "y"),
+    );
+
+    expect(pagesFor(IDENTITY)).toBeUndefined();
+    expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation + 1);
+  });
+
+  it("resets the retained tail and bumps the generation when the refreshed page 1 has no more rows", () => {
+    const generation = appendRetainedTail("d");
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b"),
+      lastPage("a", "b"),
+    );
+
+    expect(pagesFor(IDENTITY)).toBeUndefined();
+    expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation + 1);
+  });
+
+  it.each(["pending", "unavailable"] as const)(
+    "leaves the retained tail alone when page 1 is %s",
+    (cloudPage) => {
+      const generation = appendRetainedTail("d");
+      const before = pagesFor(IDENTITY);
+
+      keepCloudEpicTasksRowsLeavingFirstPage(
+        IDENTITY,
+        generation,
+        taskPage("a", "b"),
+        {
+          ...taskPage("x"),
+          completeness: {
+            cloudPage,
+            facets: "partial",
+            localRows: "none",
+            sort: "loaded-union",
+          },
+        },
+      );
+
+      expect(pagesFor(IDENTITY)).toBe(before);
+      expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation);
+    },
+  );
+
+  it("drops the displaced page when its row returns to page 1", () => {
+    const generation = appendRetainedTail("d");
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("new", "a", "b"),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["c"], ["d"]]);
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("new", "a", "b"),
+      taskPage("c", "new", "a", "b"),
+    );
+
+    expect(pagesAsIds(IDENTITY)).toEqual([["d"]]);
+    expect(
+      useCloudEpicTasksPagesStore
+        .getState()
+        .identitiesWithDisplacedRowsPage.has(IDENTITY),
+    ).toBe(false);
+  });
+
+  it("drops a displaced row that a tail row rose past to the bottom of page 1", () => {
+    const generation = appendRetainedTail("d", "e");
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("new", "a", "b"),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["c"], ["d", "e"]]);
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("new", "a", "b"),
+      taskPage("new", "a", "d"),
+    );
+
+    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
+  });
+
+  it("keeps a row below page 1 when a bumped row now ends it, and drops it when a removal does", () => {
+    const generation = appendRetainedTail("d", "e");
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("x", "c", "a"),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["b"], ["d", "e"]]);
+
+    useCloudEpicTasksPagesStore.getState().resetIdentity(IDENTITY);
+    const nextGeneration = appendRetainedTail("d", "e");
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      nextGeneration,
+      taskPage("a", "b", "c"),
+      taskPage("x", "a", "c"),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
+  });
+
+  describe("a reopen mark", () => {
+    it("keeps pages across repeated checks until a fetch commits", () => {
+      markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+
+      expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(true);
+      expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(true);
+    });
+
+    it("ends and counts a commit once a kept first-page fetch covering it completes", () => {
+      const commitsBefore = cloudEpicTasksKeptFetchCommits(IDENTITY);
+      markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+
+      completeCloudEpicTasksFirstPageFetch(IDENTITY, {
+        coveredReopenSeq: cloudEpicTasksPendingReopenSeq(IDENTITY),
+        kept: true,
+      });
+
+      expect(cloudEpicTasksHasPendingKeptReopen(IDENTITY)).toBe(false);
+      expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(false);
+      expect(cloudEpicTasksKeptFetchCommits(IDENTITY)).toBe(commitsBefore + 1);
+    });
+
+    it("keeps a newer mark when an older dispatch commits", () => {
+      markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+      const dispatchedSeq = cloudEpicTasksPendingReopenSeq(IDENTITY);
+      markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+
+      completeCloudEpicTasksFirstPageFetch(IDENTITY, {
+        coveredReopenSeq: dispatchedSeq,
+        kept: true,
+      });
+
+      expect(cloudEpicTasksHasPendingKeptReopen(IDENTITY)).toBe(true);
+    });
+
+    it("does not downgrade a pending reset to a keep, even inside a kept-pages read", async () => {
+      markCloudEpicTasksNextDispatchResetsPages(IDENTITY);
+      const resetSeq = cloudEpicTasksPendingReopenSeq(IDENTITY);
+      const inFlight = pendingRead();
+      const read = readCloudEpicTasksFirstPageKeepingPages(
+        IDENTITY,
+        inFlight.read,
+      );
+
+      markCloudEpicTasksNextDispatchKeepsPages(IDENTITY);
+
+      expect(cloudEpicTasksHasPendingResetReopen(IDENTITY)).toBe(true);
+      expect(cloudEpicTasksPendingReopenSeq(IDENTITY)).not.toBe(resetSeq);
+      expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(false);
+      inFlight.settle();
+      await read;
+    });
+  });
+
+  it("ends a kept-pages read in flight as soon as a scope-wide reset covers it", async () => {
+    const inFlight = pendingRead();
+    const read = readCloudEpicTasksFirstPageKeepingPages(
+      IDENTITY,
+      inFlight.read,
+    );
+
+    endCloudEpicTasksKeptPagesReadsForScope("host-a", "user-a");
+
+    expect(cloudEpicTasksFirstPageDispatchKeepsPages(IDENTITY)).toBe(false);
+    inFlight.settle();
+    await read;
+  });
+
+  it("resets the tail when a row unknown to every loaded page ends page 1, and keeps it when the row is in the tail", () => {
+    const generation = appendRetainedTail("d", "e");
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("a", "b", "d"),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      taskPage("a", "b", "c"),
+      taskPage("a", "b", "x"),
+    );
+
+    expect(pagesFor(IDENTITY)).toBeUndefined();
+    expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation + 1);
+  });
+
+  it("resets the tail when a tail row moved onto page 1 with new activity, and keeps it when the row is unchanged", () => {
+    const ranked = (
+      id: string,
+      pinned: boolean,
+      recentAt: number,
+    ): ListTaskLight => ({ ...epicTask(id, pinned), recentAt });
+    const previous: ListTasksResponse = {
+      tasks: [
+        ranked("p1", true, 0),
+        ranked("p2", true, 0),
+        ranked("c", false, 100),
+      ],
+      hasMore: true,
+      nextCursor: "next",
+    };
+    const withBottom = (bottom: ListTaskLight): ListTasksResponse => ({
+      ...previous,
+      tasks: [ranked("p1", true, 0), ranked("p2", true, 0), bottom],
+    });
+    registerCloudEpicTasksPageIdentity(IDENTITY);
+    const generation = cloudEpicTasksPageGeneration(IDENTITY);
+    useCloudEpicTasksPagesStore.getState().appendPage(IDENTITY, generation, {
+      tasks: [ranked("d", false, 90), ranked("e", false, 80)],
+      hasMore: true,
+      nextCursor: "next",
+    });
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      previous,
+      withBottom(ranked("d", false, 90)),
+    );
+    expect(pagesAsIds(IDENTITY)).toEqual([["d", "e"]]);
+
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      IDENTITY,
+      generation,
+      previous,
+      withBottom(ranked("d", false, 200)),
+    );
+    expect(pagesFor(IDENTITY)).toBeUndefined();
+    expect(cloudEpicTasksPageGeneration(IDENTITY)).toBe(generation + 1);
+  });
+
+  it("keeps the tail when only activity moved on a Newest created list, and resets it on Recent", () => {
+    const row = (id: string, activityAt: number): ListTaskLight => {
+      const task = epicTask(id, false);
+      return { ...task, recentAt: activityAt };
+    };
+    const page = (...rows: ListTaskLight[]): ListTasksResponse => ({
+      tasks: rows,
+      hasMore: true,
+      nextCursor: "next",
+    });
+    const request = (sort: "recent" | "created-desc") => ({
+      limit: 20,
+      filters: null,
+      sort,
+      extensionPhaseVersion: "1",
+      extensionEpicVersion: "1",
+    });
+    const bumped = page(row("a", 50), row("b", 99));
+    const before = page(row("a", 50), row("b", 40));
+
+    const [createdIdentity, recentIdentity] = (
+      ["created-desc", "recent"] as const
+    ).map((sort) => {
+      const identity = cloudEpicTasksPageIdentity(
+        "host-a",
+        "user-a",
+        request(sort),
+      );
+      registerCloudEpicTasksPageIdentity(identity);
+      useCloudEpicTasksPagesStore
+        .getState()
+        .appendPage(
+          identity,
+          cloudEpicTasksPageGeneration(identity),
+          page(row("c", 30), row("d", 20)),
+        );
+      keepCloudEpicTasksRowsLeavingFirstPage(
+        identity,
+        cloudEpicTasksPageGeneration(identity),
+        before,
+        bumped,
+      );
+      return identity;
+    });
+
+    expect(pagesAsIds(createdIdentity)).toEqual([["c", "d"]]);
+    expect(cloudEpicTasksPageGeneration(createdIdentity)).toBe(0);
+    expect(pagesFor(recentIdentity)).toBeUndefined();
   });
 });

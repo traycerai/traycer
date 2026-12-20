@@ -300,8 +300,9 @@ export class BrowserViewEntryFactory {
         // review, root cause C). `navigate` in the manager covers what this
         // process asks for; these cover what the page asks for on its own -
         // a link, a scripted `location =`, a server redirect, a subframe.
-        ...guestNavigationGuards(() =>
-          this.popups.hadRecentGuestGesture(webContents),
+        ...guestNavigationGuards(
+          () => this.popups.hadRecentGuestGesture(webContents),
+          () => this.popups.reportConnectorRefusal(entry),
         ),
         "did-start-navigation": (
           _event: Event,
@@ -403,9 +404,11 @@ export class BrowserViewEntryFactory {
     // The tile's opener context is a live view of the entry: read at open time,
     // so a `window.open` resolves against the tile's current location and
     // surface. A popup gets its own context installed by the popups module.
+    const guest = new WeakRef(entry);
     webContents.setWindowOpenHandler((details) =>
       this.popups.handleWindowOpen(
         {
+          guest,
           surface: entry.surface,
           currentUrl: entry.currentUrl,
           takeTileActivation: () =>

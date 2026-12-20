@@ -85,11 +85,9 @@ const NESTED_ESCAPE_OWNER = [
  * exists to keep. `showModal()` also promotes WITHOUT moving the element,
  * which matters because moving an artifact's iframe reloads its document.
  *
- * Inertness is why anything that needs the reader must END the expansion
- * rather than open over it: a confirm raised behind a modal would be
- * unreachable. `overlay-owner.ts` already guarantees that - it holds the
- * window's one top-layer claim, refuses a claim while something needs the
- * reader, and yields this one the moment a dialog appears outside it.
+ * A confirmation behind a modal would be unreachable. `overlay-owner.ts`
+ * ends expansion for approvals and outside dialogs. An interview can wait
+ * until the reader closes the artifact and returns to the question.
  */
 export function ArtifactExpansion(props: {
   readonly title: string;
@@ -160,6 +158,7 @@ export function ArtifactExpansion(props: {
   const take = (): boolean => {
     if (claimRef.current !== null) return true;
     const claim: FullscreenClaim = {
+      kind: "artifact",
       // A yield has already released the claim, so this only lowers the
       // surface - and it must not move focus, which belongs to whatever
       // needed the reader.

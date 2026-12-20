@@ -16,15 +16,37 @@ import type {
 
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
+  applyDesktopClear,
+  bindAccountPreferences,
+  boundAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  requestDesktopClear,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
   activateTabIntent,
   historyTabIntent,
   settingsTabIntent,
+  draftTabIntent,
+  promoteHistoryTabIntent,
+  type TabActivationIntent,
+  type TabNavigationOptions,
   tabNavigationController,
 } from "@/lib/tab-navigation";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  parseHistorySearch,
+} from "@/lib/history-search";
+import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
+import { draftPathname } from "@/lib/routes";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   applyEpicCanvasDesktopProjection,
@@ -1452,3 +1474,184 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     expectAdmittedDraftAndCanvas();
   });
 });
+
+it("keeps the query through same-account retirement with an inactive promoted History tab", () =>
+  verifyHistoryReturn("none"));
+
+it("honors a clear from another window before the first History activation after sign-in", () =>
+  verifyHistoryReturn("same"));
+
+it("keeps the retained History query when another account clears its search", () =>
+  verifyHistoryReturn("other"));
+
+async function verifyHistoryReturn(
+  clear: "none" | "same" | "other",
+): Promise<void> {
+  const accountId = "history-inactive-signout-account";
+  const email = "history-inactive@example.com";
+  const committedQuery = "committed-history-query";
+  const newerQuery = "buffered-history-query";
+  const priorBinding = boundAccountPreferences();
+  const priorAuth = useAuthStore.getState();
+  const navigate = testState.navigate as UseNavigateResult<string>;
+  const main = await DesktopStateTestMain.create();
+  let stopEdge: (() => void) | null = null;
+
+  const nextInstalled = (owner: string): Promise<void> => {
+    if (installedAccountPreferences() === owner) return Promise.resolve();
+    return new Promise((resolve) => {
+      const stop = subscribeAccountPreferences(() => {
+        if (installedAccountPreferences() === owner) {
+          stop();
+          resolve();
+        }
+      });
+    });
+  };
+
+  const signIn = (userId: string): void => {
+    main.setSignedIn(userId, email);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId, userName: "Alice", email },
+        { userId, username: "Alice" },
+        [],
+      );
+  };
+
+  const clearInOtherWindow = async (owner: string): Promise<void> => {
+    const sibling = main.openWindow("window-2");
+    const { admissionId } = await sibling.admission();
+    await sibling.loadAccount({
+      requestId: "load-history",
+      admissionId,
+      accountId: owner,
+      appliedClearRevision: 0,
+      importReport: { kind: "complete", values: {} },
+      emailImport: null,
+    });
+    const delivered = Promise.withResolvers<void>();
+    const stop = useHistorySearchStore.subscribe(({ hasMemory, search }) => {
+      if (hasMemory && search.query === "") delivered.resolve();
+    });
+    try {
+      await sibling.setItem({
+        requestId: "clear-history",
+        id: { key: persistKey(STORE_KEYS.historySearch), accountId: owner },
+        admissionId,
+        value: {
+          version: CURRENT_PERSIST_VERSION,
+          state: { search: { query: "" } },
+        },
+      });
+      await delivered.promise;
+    } finally {
+      stop();
+    }
+  };
+
+  try {
+    signIn(accountId);
+    await openDesktopPreferences(main.bridge);
+    stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+    await nextInstalled(accountId);
+
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("history-inactive-start-page-draft", null);
+    const draft = draftTabIntent(draftId);
+    const history = historyTabIntent();
+    let index = 0;
+    const activate = (
+      intent: TabActivationIntent,
+      options: TabNavigationOptions | undefined,
+    ): string => {
+      testState.navigate.mockClear();
+      expect(activateTabIntent(navigate, intent, options)).toBe(true);
+      expect(testState.navigate).toHaveBeenCalledTimes(1);
+      const [navigation] = testState.navigate.mock.calls[0];
+      if (typeof navigation.state !== "function")
+        throw new Error("Missing navigation state updater");
+      const state = navigation.state({
+        __TSR_index: index,
+        __TSR_key: String(index),
+        key: undefined,
+      });
+      if (!navigation.replace) index += 1;
+      const isDraft = intent.kind === "draft";
+      expect(navigation.to).toBe(isDraft ? "/draft/$draftId" : "/epics");
+      const search = navigation.search ?? {};
+      if (typeof search !== "object")
+        throw new Error("Expected a concrete tab search");
+      const location = {
+        pathname: isDraft ? draftPathname(draftId) : "/epics",
+        state: { ...state, __TSR_index: index, __TSR_key: crypto.randomUUID() },
+        search,
+      };
+      tabNavigationController.setLocationReader(() => location);
+      tabNavigationController.observeLocation(
+        location,
+        navigation.replace ? "REPLACE" : "PUSH",
+        navigate,
+      );
+      return parseHistorySearch(search).query;
+    };
+
+    activate(promoteHistoryTabIntent(), {
+      search: { historyQuery: committedQuery },
+    });
+    expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(true);
+    useHistorySearchStore.getState().update({ query: newerQuery });
+    activate(draft, undefined);
+    expect(activate(history, undefined)).toBe(newerQuery);
+
+    activate(draft, undefined);
+    await main.flush();
+    if (clear === "same") {
+      expect(useHistorySearchStore.getState().search.query).toBe(newerQuery);
+      await clearInOtherWindow(accountId);
+      expect(useHistorySearchStore.getState().search.query).toBe("");
+    }
+    main.setSignedOut();
+    useAuthStore.getState().setSignedOut();
+    await main.service.retireAccount({
+      requestId: `retire-${accountId}`,
+      accountId,
+      accepted: () => main.admissions.retire(accountId),
+    });
+    if (clear === "other") {
+      const other = "history-other-account";
+      signIn(other);
+      await nextInstalled(other);
+      await clearInOtherWindow(other);
+    }
+    signIn(accountId);
+    await nextInstalled(accountId);
+    expect(useHistorySearchStore.getState().hasMemory).toBe(false);
+    expect(useHistorySearchStore.getState().search).toEqual(
+      DEFAULT_HISTORY_SEARCH,
+    );
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+    expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(true);
+    expect(activate(history, undefined)).toBe(
+      clear === "same" ? "" : newerQuery,
+    );
+    if (clear !== "none") return;
+
+    activate(draft, undefined);
+    useHistorySearchStore.getState().clear();
+    expect(activate(history, undefined)).toBe("");
+
+    activate(history, { search: { historyQuery: committedQuery } });
+    activate(draft, undefined);
+    applyDesktopClear(await requestDesktopClear());
+    await nextInstalled(accountId);
+    expect(activate(history, undefined)).toBe("");
+  } finally {
+    stopEdge?.();
+    bindAccountPreferences(priorBinding);
+    useAuthStore.setState(priorAuth, true);
+    await main.close();
+  }
+}

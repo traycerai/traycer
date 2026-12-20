@@ -4,7 +4,6 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
-  railEntryBrowseOnly,
   railHarnessDegraded,
   resolveActiveProfileForHarness,
   visibleRailEntries,
@@ -557,6 +556,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("keeps a fresh Terminal-only selection null when there is no saved row", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: [profile("ambient", "ambient", "Claude Terminal account")],
         browsedProfileId: undefined,
@@ -568,6 +568,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("keeps the committed profile when the browsed profile is stale", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: profilesWithAmbient,
         browsedProfileId: "work-uuid",
@@ -579,6 +580,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("keeps the committed account when the picker browsed Terminal before the seed moved it", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: profilesWithAmbient,
         browsedProfileId: null,
@@ -590,6 +592,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("falls back to the selected profile id when the browsed one doesn't belong here", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: profilesWithAmbient,
         browsedProfileId: "stale-from-another-harness",
@@ -601,6 +604,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("falls back to the ambient profile (commit id null) when the browsed id matches no row and nothing is committed here", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: profilesWithAmbient,
         browsedProfileId: "nope",
@@ -612,6 +616,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("falls back to the first selectable profile for an all-managed harness", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: managedOnlyProfiles,
         browsedProfileId: "nope",
@@ -620,9 +625,25 @@ describe("resolveActiveProfileForHarness", () => {
     ).toBe("a-uuid");
   });
 
+  it("restores a remembered alias when the browsed account has disappeared", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: [
+          managedOnlyProfiles[0],
+          { ...managedOnlyProfiles[1], aliases: ["old-b"] },
+        ],
+        browsedProfileId: "removed",
+        rememberedProfileId: "old-b",
+        selectedProfileId: undefined,
+      }),
+    ).toBe("b-uuid");
+  });
+
   it("keeps a committed id the list neither lists nor records as removed", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: managedOnlyProfiles,
         browsedProfileId: "nope",
@@ -634,6 +655,7 @@ describe("resolveActiveProfileForHarness", () => {
   it("keeps an explicitly browsed Terminal selection beside one signed-in saved profile", () => {
     expect(
       resolveActiveProfileForHarness({
+        rememberedProfileId: null,
         harnessId: "claude",
         profiles: [
           signedOut(profile("ambient", "ambient", "Claude Terminal account")),
@@ -673,6 +695,7 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
 
   function landing(profiles: readonly ProviderProfile[]): string | null {
     return resolveActiveProfileForHarness({
+      rememberedProfileId: null,
       harnessId: "claude",
       profiles,
       browsedProfileId: undefined,
@@ -684,29 +707,29 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
     const profiles = [terminal, profile("work-uuid", "managed", "Work")];
 
     expect(railFor(profiles)[0].degraded).toBe(false);
-    expect(railEntryBrowseOnly(profiles)).toBe(false);
     expect(landing(profiles)).toBe("work-uuid");
   });
 
-  it("does not dim the tab for two signed-in managed profiles, and a click only browses", () => {
+  it("lands on the first enabled signed-in profile when several are available", () => {
     const profiles = [
       terminal,
+      { ...profile("off", "managed", "Off"), enabled: false },
+      signedOut(profile("out", "managed", "Out")),
       profile("a-uuid", "managed", "A"),
       profile("b-uuid", "managed", "B"),
     ];
 
     expect(railFor(profiles)[0].degraded).toBe(false);
-    expect(railEntryBrowseOnly(profiles)).toBe(true);
+    expect(landing(profiles)).toBe("a-uuid");
   });
 
-  it("keeps the tab dimmed when no managed profile is signed in, and a click is not browse-only", () => {
+  it("keeps the tab dimmed when no managed profile is signed in", () => {
     const profiles = [
       terminal,
       signedOut(profile("work-uuid", "managed", "Work")),
     ];
 
     expect(railFor(profiles)[0].degraded).toBe(true);
-    expect(railEntryBrowseOnly(profiles)).toBe(false);
     expect(landing(profiles)).toBeNull();
   });
 
@@ -717,7 +740,6 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
       profile("b-uuid", "managed", "B"),
     ];
 
-    expect(railEntryBrowseOnly(profiles)).toBe(false);
     expect(landing(profiles)).toBeNull();
   });
 });

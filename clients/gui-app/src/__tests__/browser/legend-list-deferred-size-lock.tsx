@@ -152,7 +152,7 @@ declare global {
     /** The lock and the deferred frame now; null when the list is gone. */
     __listView?: () => ListView | null;
     /** Non-animated `scrollToIndex` on the list. */
-    __scrollToIndex?: (index: number) => void;
+    __scrollToIndex?: (index: number) => Promise<void>;
     /** Whether the list still holds a scroll command (`scrollingTo`). */
     __commandInFlight?: () => boolean;
     /** `__listView()` when the armed sequence started, after the deferral. */
@@ -661,7 +661,9 @@ export function Harness() {
       });
     };
     window.__scrollToIndex = (index) => {
-      void listRef.current?.scrollToIndex({ index, animated: false });
+      const list = listRef.current;
+      if (list === null) throw new Error("missing list");
+      return list.scrollToIndex({ index, animated: false });
     };
     window.__commandInFlight = () => {
       const node = scrollerNode();

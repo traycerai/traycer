@@ -246,9 +246,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords at the pending-row minor, the public-id minors, the bot-facts minor, the description minor, the external-thread minor, the transfer-watermark minor and the first-message minor above them", () => {
+  it("installs epic.listChatRecords through first-message-without-time minor 15", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(14);
+    expect(majorLine.latestMinor).toBe(15);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -258,6 +258,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "12",
       "13",
       "14",
+      "15",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -292,6 +293,10 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[14]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 14,
+    });
+    expect(majorLine.versions[15]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 15,
     });
   });
 });

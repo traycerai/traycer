@@ -1,8 +1,4 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  hashKey,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -20,33 +16,27 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type {
-  EnvironmentHostBinding,
-  EnvironmentPreviewLocalFactsRequest,
-} from "@traycer/protocol/host/environment/contracts";
-import { environmentPreviewLocalFactsRequestSchema } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentMoveStopPreviewResponseV11,
   EnvironmentMoveStopRequestV12,
 } from "@traycer/protocol/host/environment/move-contracts";
-import type {
-  EnvironmentMoveStageRequest,
-  EnvironmentMoveStartRequest,
-  EnvironmentMovePlanRequestV20,
-} from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   fakeEnvironmentCloud,
   type FakeEnvironmentCloud,
 } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
+import {
+  HostOverviewPageContext,
+  type HostOverviewPageContextValue,
+} from "@/components/settings/hosts/host-overview-page-context";
 import {
   hostSettingsCardState,
   hostSettingsRowModel,
@@ -68,29 +58,31 @@ import {
   pendingUploadFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
-import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
-  GIVE_ACCEPTANCE_ID,
   GIVE_ATTEMPT_ID,
-  GIVE_DISCLOSURE_HASH,
-  GIVE_PLAN,
   GIVE_PLAN_HASH,
   GIVE_TEAM_ID,
   giveMoveStatus as sharedGiveMoveStatus,
-  giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
+import { overviewHostDirectoryFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 const hostBindingMock = vi.hoisted(
   (): {
     current: {
       readonly auth: unknown;
-      readonly directory: { refresh: () => Promise<void> };
+      readonly directory: {
+        readonly refresh: () => Promise<void>;
+        readonly getLocalHostId: () => string | null;
+        readonly onChange: (listener: () => void) => {
+          readonly dispose: () => void;
+        };
+      };
       readonly hostClient?: HostClient<HostRpcRegistry>;
     } | null;
   } => ({ current: null }),
@@ -108,6 +100,23 @@ vi.mock("@/lib/host", async (importOriginal) => {
     },
   };
 });
+
+// The upgrade card counts the window's hosts through the scope, which needs a
+// runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = hostScopeFixture({});
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
 
 // Through the binding's id-pinned requester: the hook's own `useHostClient()` needs
 // a runtime provider.
@@ -229,7 +238,7 @@ const GIVE_ENVIRONMENT_ID = "team-admin";
 function giveMoveStatus(
   state: "running" | "needs_person" | "done",
   attemptId: string,
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return sharedGiveMoveStatus(state, attemptId, {
     kind: "team",
     environmentId: GIVE_ENVIRONMENT_ID,
@@ -244,126 +253,6 @@ const GIVE_DIRECTORY_ROW: EnvironmentDescriptor = {
   roomId: "room-admin",
   label: "Admin team",
 };
-const GIVE_STAGE = giveStageFixture({
-  hostId: GIVE_HOST_ID,
-  environmentId: GIVE_ENVIRONMENT_ID,
-  teamId: GIVE_TEAM_ID,
-});
-
-interface GiveCalls {
-  readonly plans: EnvironmentMovePlanRequestV20[];
-  readonly stages: EnvironmentMoveStageRequest[];
-  readonly starts: EnvironmentMoveStartRequest[];
-  readonly localFacts: EnvironmentPreviewLocalFactsRequest[];
-}
-
-function giveHandlers(
-  calls: GiveCalls,
-  readStatus: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>,
-  activeTurns: number | null,
-): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.move.plan": (request) => {
-      calls.plans.push(request);
-      return GIVE_PLAN;
-    },
-    "environment.move.stage": (request) => {
-      calls.stages.push(request);
-      return GIVE_STAGE;
-    },
-    "environment.move.start": (request) => {
-      calls.starts.push(request);
-      return {
-        state: "running",
-        attemptId: GIVE_ATTEMPT_ID,
-        acceptanceId: GIVE_ACCEPTANCE_ID,
-      };
-    },
-    "environment.status": () => readStatus(),
-    "environment.previewLocalFacts": (request) => {
-      calls.localFacts.push(
-        environmentPreviewLocalFactsRequestSchema.parse(request),
-      );
-      return { activeTurns, terminals: null };
-    },
-  };
-}
-
-function giveCalls(): GiveCalls {
-  return { plans: [], stages: [], starts: [], localFacts: [] };
-}
-
-async function openAdminGiveDialog(
-  handlers: MockHandlerMap<HostRpcRegistry>,
-  previewLocalFactsSupported: boolean,
-) {
-  setEnvironmentDirectory(
-    [GIVE_DIRECTORY_ROW],
-    [[GIVE_ENVIRONMENT_ID, "admin"]],
-  );
-  const queryClient = renderCardWithBinding(
-    environmentStatusFixture({}),
-    handlers,
-    {
-      binding: { ...PERSONAL_BINDING, hostId: GIVE_HOST_ID },
-      retrySupported: true,
-      owner: CURRENT_USER,
-      isLocalMachine: true,
-      hostId: GIVE_HOST_ID,
-      previewLocalFactsSupported,
-    },
-  );
-  const trigger = screen.getByRole("combobox", { name: "Environment" });
-  fireEvent.keyDown(trigger, { key: "ArrowDown" });
-  fireEvent.click(await screen.findByRole("option", { name: /Admin team/ }));
-  await screen.findByRole("dialog");
-  await waitFor(() => {
-    const confirm = screen.getByRole("button", {
-      name: "Confirm at this computer",
-    });
-    expect(confirm.hasAttribute("disabled")).toBe(false);
-  });
-  return queryClient;
-}
-
-async function expectGiveChatCount(
-  activeTurns: number | null,
-  expectedLine: string | null,
-): Promise<void> {
-  const calls = giveCalls();
-  const queryClient = await openAdminGiveDialog(
-    giveHandlers(
-      calls,
-      () => giveMoveStatus("running", GIVE_ATTEMPT_ID),
-      activeTurns,
-    ),
-    true,
-  );
-  await waitFor(() => expect(calls.localFacts).toHaveLength(1));
-  expect(calls.localFacts).toEqual([
-    { environmentId: "personal", subject: { kind: "computer" } },
-  ]);
-
-  if (expectedLine === null) {
-    const queryKey = hostQueryKeys.method(
-      GIVE_HOST_ID,
-      "environment.previewLocalFacts",
-      { environmentId: "personal", subject: { kind: "computer" } },
-    );
-    await waitFor(() =>
-      expect(queryClient.getQueryState(queryKey)?.status).toBe("success"),
-    );
-    expect(
-      screen.queryByText(/chat[s]? (is|are) running and will stop\./),
-    ).toBeNull();
-    expect(screen.queryByText("Running agents will stop.")).toBeNull();
-    return;
-  }
-
-  expect(await screen.findByText(expectedLine)).toBeTruthy();
-}
 
 interface CardRenderOptions {
   readonly binding: EnvironmentHostBinding;
@@ -373,10 +262,11 @@ interface CardRenderOptions {
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
   readonly statusController?: CardStatusController;
+  readonly pageContext?: HostOverviewPageContextValue | null;
 }
 
 interface CardStatusController {
-  update: (status: EnvironmentStatusResponseV13) => void;
+  update: (status: EnvironmentStatusResponseV14) => void;
 }
 
 function setEnvironmentDirectory(
@@ -401,14 +291,14 @@ function setEnvironmentDirectory(
  * dated lines, Stop using Personal and the retrospective run their real reads.
  */
 function renderCard(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithRetry(status, handlers, true);
 }
 
 function renderCardWithRetry(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   retrySupported: boolean,
 ): QueryClient {
@@ -422,7 +312,7 @@ function renderCardWithRetry(
 }
 
 function renderCardWithBinding(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   options: CardRenderOptions,
 ): QueryClient {
@@ -452,27 +342,29 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
+  const cardTree = (cardStatus: EnvironmentStatusResponseV14) => (
     <QueryClientProvider client={queryClient}>
-      <WithReceipt>
-        {(receipt) => (
-          <HostOverviewSettingsCard
-            client={client}
-            hostId={hostId}
-            hostName="Old laptop"
-            status={cardStatus}
-            binding={
-              options.binding.hostId === hostId
-                ? options.binding
-                : { ...options.binding, hostId }
-            }
-            owner={options.owner}
-            isLocalMachine={options.isLocalMachine}
-            receipt={receipt}
-            railFollowRef={railFollowRef}
-          />
-        )}
-      </WithReceipt>
+      <HostOverviewPageContext.Provider value={options.pageContext ?? null}>
+        <WithReceipt>
+          {(receipt) => (
+            <HostOverviewSettingsCard
+              client={client}
+              hostId={hostId}
+              hostName="Old laptop"
+              status={cardStatus}
+              binding={
+                options.binding.hostId === hostId
+                  ? options.binding
+                  : { ...options.binding, hostId }
+              }
+              owner={options.owner}
+              isLocalMachine={options.isLocalMachine}
+              receipt={receipt}
+              railFollowRef={railFollowRef}
+            />
+          )}
+        </WithReceipt>
+      </HostOverviewPageContext.Provider>
     </QueryClientProvider>
   );
   const view = render(cardTree(status));
@@ -484,7 +376,7 @@ function renderCardWithBinding(
 }
 
 function renderCardOnThisComputer(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithBinding(status, handlers, {
@@ -497,7 +389,6 @@ function renderCardOnThisComputer(
 }
 
 beforeEach(() => {
-  useHandedGivesStore.setState({ gives: [] });
   giveOwnerRead = (hostId) =>
     Promise.resolve({
       kind: "ok",
@@ -558,6 +449,7 @@ beforeEach(() => {
       },
     },
     directory: {
+      ...overviewHostDirectoryFixture(),
       refresh: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     },
   };
@@ -566,7 +458,7 @@ beforeEach(() => {
     contextMetadata: { userId: "user-a", username: "user" },
     shareableTeams: [],
   });
-  useMoveSheetStore.setState({ target: null });
+  useOnePlanMoveStore.setState({ request: null });
   useRetrospectiveSheetStore.setState({ target: null, open: false });
   useSettingsEnvironmentPickStore.setState({
     pick: null,
@@ -582,7 +474,7 @@ afterEach(() => {
 });
 
 describe("<HostOverviewSettingsCard />", () => {
-  it("shows the host name and its detail while awaiting, and selecting Personal opens the move sheet", async () => {
+  it("shows the host name and its detail while awaiting, and Move to Personal opens the move dialog", () => {
     renderCard(
       environmentStatusFixture({
         principal: null,
@@ -592,18 +484,14 @@ describe("<HostOverviewSettingsCard />", () => {
       {},
     );
 
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(within(trigger).getByText("Old laptop")).toBeTruthy();
-    expect(within(trigger).queryByText("Local")).toBeNull();
-    expect(
-      within(trigger).getByText("its own settings, not in Personal yet")
-        .className,
-    ).toContain("in-data-[slot=select-trigger]:hidden");
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Personal/ }));
-    expect(useMoveSheetStore.getState().target).toEqual({
+    const source = screen.getByTestId("host-settings-source");
+    expect(source.textContent).toContain("Local · settings stay on Old laptop");
+    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    fireEvent.click(screen.getByTestId("host-environment-move-personal"));
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
       hostId: "old",
-      hostName: "Old laptop",
+      from: "local",
+      to: { kind: "personal" },
     });
   });
 
@@ -616,27 +504,13 @@ describe("<HostOverviewSettingsCard />", () => {
       {},
     );
 
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(trigger.textContent).toContain("Personal");
-    expect(within(trigger).queryByText("Local")).toBeNull();
-    expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Runs Personal",
-    );
+    const source = screen.getByTestId("host-settings-source").textContent;
+    expect(source).toContain("Personal");
+    expect(source).not.toContain("Local");
+    expect(screen.queryByTestId("host-environment-move-personal")).toBeNull();
   });
 
-  it("offers team use from a computer whose unresolved setup stopped", async () => {
-    setEnvironmentDirectory(
-      [
-        {
-          environmentId: "team-a",
-          ownerKind: "organization",
-          ownerId: "org-a",
-          roomId: "room-team",
-          label: "Designers",
-        },
-      ],
-      [["team-a", "admin"]],
-    );
+  it("keeps the setup line on a computer whose unresolved setup stopped", async () => {
     renderCardOnThisComputer(
       environmentStatusFixture({
         principal: null,
@@ -659,367 +533,46 @@ describe("<HostOverviewSettingsCard />", () => {
         hostName: "Old laptop",
       });
     });
-
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(within(trigger).getByText("Old laptop")).toBeTruthy();
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    const teamOption = await screen.findByRole("option", {
-      name: /Designers/,
-    });
-    expect(teamOption.textContent).toContain("Use this computer for the team");
-    fireEvent.click(teamOption);
-
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("Use Old laptop for Designers?")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    ).toBeTruthy();
   });
 
-  it("offers only teams whose authn role is Admin or Editor", async () => {
-    const teams = [
-      ["team-admin", "Admin team", "owner-admin", "admin"],
-      ["team-editor", "Editor team", "owner-editor", "editor"],
-      ["team-viewer", "Viewer team", "owner-viewer", "viewer"],
-      ["team-unknown", "Unknown team", "owner-unknown", "billing"],
-    ] as const;
+  it("shows the unfinished give line for needs_person even after the team leaves the directory", async () => {
     setEnvironmentDirectory(
-      teams.map(([environmentId, label, ownerId]) => ({
-        environmentId,
-        ownerKind: "organization",
-        ownerId,
-        roomId: `room-${environmentId}`,
-        label,
-      })),
-      teams.map(([environmentId, , , role]) => [environmentId, role] as const),
+      [GIVE_DIRECTORY_ROW],
+      [[GIVE_ENVIRONMENT_ID, "admin"]],
     );
-    renderCardOnThisComputer(environmentStatusFixture({}), {});
-
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    expect(
-      await screen.findByRole("option", { name: /Admin team/ }),
-    ).toBeTruthy();
-    expect(screen.getByRole("option", { name: /Editor team/ })).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        authnFixture.requests.filter((request) =>
-          request.url.endsWith("/members"),
-        ),
-      ).toHaveLength(4);
-    });
-    expect(screen.queryByRole("option", { name: /Viewer team/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Unknown team/ })).toBeNull();
-  });
-
-  it("shows the number of chats that will stop when giving a computer to a team", async () => {
-    await expectGiveChatCount(3, "3 agents are running and will stop.");
-  });
-
-  it("uses the singular chat line when exactly one chat is running", async () => {
-    await expectGiveChatCount(1, "1 agent is running and will stop.");
-  });
-
-  it("shows no running-chat line when no chat is running", async () => {
-    await expectGiveChatCount(0, null);
-  });
-
-  it("keeps the running-chat count unknown when the host answers null", async () => {
-    await expectGiveChatCount(null, "Running agents will stop.");
-  });
-
-  it("keeps the running-chat count unknown when the computer does not serve the method", async () => {
-    const calls = giveCalls();
-    const handlers: MockHandlerMap<HostRpcRegistry> = {
-      ...giveHandlers(
-        calls,
-        () => giveMoveStatus("running", GIVE_ATTEMPT_ID),
-        null,
-      ),
-      "environment.previewLocalFacts": (request) => {
-        calls.localFacts.push(
-          environmentPreviewLocalFactsRequestSchema.parse(request),
-        );
-        throw new HostRpcError({
-          code: "E_HOST_UNSUPPORTED",
-          message: "unknown method",
-          requestId: "local-facts-unsupported",
-          method: "environment.previewLocalFacts",
-          fatalDetails: null,
-        });
-      },
-    };
-    await openAdminGiveDialog(handlers, true);
-
-    expect(await screen.findByText("Running agents will stop.")).toBeTruthy();
-    expect(calls.localFacts).toEqual([
-      { environmentId: "personal", subject: { kind: "computer" } },
-    ]);
-  });
-
-  it("gives a computer through the team plan, acceptance and status read", async () => {
-    const calls = giveCalls();
-    const doneStatus = Promise.withResolvers<EnvironmentStatusResponseV13>();
-    let statusReads = 0;
-    const queryClient = await openAdminGiveDialog(
-      giveHandlers(
-        calls,
-        () => {
-          statusReads += 1;
-          return statusReads === 1
-            ? giveMoveStatus("running", GIVE_ATTEMPT_ID)
-            : doneStatus.promise;
-        },
-        0,
-      ),
-      true,
-    );
-    const ownershipKey = authQueryKeys.hostOwnershipAll();
-    queryClient.setQueryData(ownershipKey, { hosts: [] });
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    );
-
-    const progress = await screen.findByTestId(
-      "team-computer-transfer-progress",
-    );
-    expect(progress).toBeTruthy();
-    expect(
-      screen.queryByText(
-        "Old laptop now belongs to Admin team. Any Admin or Editor of the team can claim it as their own.",
-      ),
-    ).toBeNull();
-    doneStatus.resolve(giveMoveStatus("done", GIVE_ATTEMPT_ID));
-    expect(
-      await screen.findByText(
-        "Old laptop now belongs to Admin team. Any Admin or Editor of the team can claim it as their own.",
-      ),
-    ).toBeTruthy();
-    const target = {
-      kind: "team",
-      environmentId: GIVE_ENVIRONMENT_ID,
-      teamId: GIVE_TEAM_ID,
-    } as const;
-    expect(calls.plans[0]).toEqual({ target, personal: null });
-    expect(calls.stages).toEqual([
-      { target, keyChoices: [], personal: null, savesExecutables: false },
-    ]);
-    const [reads, writes] = [
-      authnFixture.requests.filter(({ method }) => method === "GET"),
-      authnFixture.requests.filter(({ method }) => method !== "GET"),
-    ];
-    expect(reads.map(({ url }) => new URL(url).pathname).sort()).toEqual([
-      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/hosts`,
-      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/hosts`,
-      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/members`,
-      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/members`,
-    ]);
-    expect(writes.map(({ method, url, body }) => [method, url, body])).toEqual([
-      [
-        "POST",
-        `https://authn.test/api/v3/hosts/${GIVE_HOST_ID}/move-acceptances`,
-        { ...GIVE_STAGE.evidence, disclosureHash: GIVE_DISCLOSURE_HASH },
-      ],
-    ]);
-    expect(calls.starts).toEqual([
-      {
-        attemptId: GIVE_ATTEMPT_ID,
-        planHash: GIVE_PLAN_HASH,
-        acceptanceId: GIVE_ACCEPTANCE_ID,
-      },
-    ]);
-    expect(queryClient.getQueryState(ownershipKey)?.isInvalidated).toBe(true);
-    expect(hostBindingMock.current?.directory.refresh).toHaveBeenCalledOnce();
-  });
-
-  it("shows the unfinished give line for needs_person", async () => {
-    const calls = giveCalls();
-    await openAdminGiveDialog(
-      giveHandlers(
-        calls,
-        () => giveMoveStatus("needs_person", GIVE_ATTEMPT_ID),
-        0,
-      ),
-      true,
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    );
-
-    expect(
-      (await screen.findByTestId("team-give-not-finished")).textContent,
-    ).toBe("Giving this computer to Admin team was not finished.");
-  });
-
-  it.each(["other owner", "failed read"] as const)(
-    "decides a status with no attempt after the start using the %s",
-    async (answer) => {
-      const owner = Promise.withResolvers<HostOwnershipResult>();
-      const readStarted = Promise.withResolvers<void>();
-      giveOwnerRead = () => {
-        readStarted.resolve();
-        return owner.promise;
-      };
-      const calls = giveCalls();
-      const queryClient = await openAdminGiveDialog(
-        giveHandlers(calls, () => environmentStatusFixture({ move: null }), 0),
-        true,
-      );
-      const statusHash = hashKey(
-        hostQueryKeys.method(GIVE_HOST_ID, "environment.status", {}),
-      );
-      const answeredAfterStart = new Promise<void>((resolve) => {
-        const stop = queryClient.getQueryCache().subscribe((event) => {
-          if (
-            event.type === "updated" &&
-            event.action.type === "success" &&
-            event.query.queryHash === statusHash &&
-            calls.starts.length > 0
-          ) {
-            stop();
-            resolve();
-          }
-        });
-      });
-      vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 1));
-      fireEvent.click(
-        screen.getByRole("button", { name: "Confirm at this computer" }),
-      );
-      await act(() => answeredAfterStart);
-      await readStarted.promise;
-      await act(async () => {
-        if (answer === "other owner") {
-          owner.resolve({
-            kind: "ok",
-            host: {
-              hostId: GIVE_HOST_ID,
-              owner: CURRENT_USER,
-              kind: "personal",
-              sharingGeneration: null,
-              environmentId: null,
-            },
-          });
-        } else {
-          owner.reject(new Error("unavailable"));
-        }
-        await owner.promise.catch(() => undefined);
-      });
-      if (answer === "other owner") {
-        expect(
-          (await screen.findByTestId("team-give-not-finished")).textContent,
-        ).toBe("Giving this computer to Admin team was not finished.");
-      } else {
-        expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
-      }
-    },
-  );
-
-  it("ignores a cached status naming an older attempt until a fresh status arrives", async () => {
-    const calls = giveCalls();
-    const freshStatus = Promise.withResolvers<EnvironmentStatusResponseV13>();
-    const queryClient = await openAdminGiveDialog(
-      giveHandlers(calls, () => freshStatus.promise, 0),
-      true,
-    );
-    const statusKey = hostQueryKeys.method(
-      GIVE_HOST_ID,
-      "environment.status",
+    const client = renderCardWithBinding(
+      giveMoveStatus("needs_person", GIVE_ATTEMPT_ID),
       {},
-    );
-    queryClient.setQueryData(
-      statusKey,
-      giveMoveStatus("done", "older-attempt"),
-      { updatedAt: 1 },
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
+      {
+        binding: { ...PERSONAL_BINDING, hostId: GIVE_HOST_ID },
+        retrySupported: true,
+        owner: CURRENT_USER,
+        isLocalMachine: true,
+        hostId: GIVE_HOST_ID,
+      },
     );
 
-    expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
-    expect(screen.getByTestId("team-computer-transfer-progress")).toBeTruthy();
-    freshStatus.resolve(giveMoveStatus("running", GIVE_ATTEMPT_ID));
+    const notice = () =>
+      screen.getByTestId("host-settings-card-give-not-finished").textContent;
     await waitFor(() => {
-      expect(queryClient.getQueryData(statusKey)).toEqual(
-        giveMoveStatus("running", GIVE_ATTEMPT_ID),
-      );
-      expect(
-        screen.getByTestId("team-computer-transfer-progress"),
-      ).toBeTruthy();
-      expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
-    });
-  });
-
-  it("stays silent when sign-in changes while the give acceptance is pending", async () => {
-    const calls = giveCalls();
-    const acceptanceRequested = Promise.withResolvers<void>();
-    const acceptanceAnswer = Promise.withResolvers<{
-      status: number;
-      body: unknown;
-    }>();
-    const cloud = fakeEnvironmentCloud((request) => {
-      const path = new URL(request.url).pathname;
-      if (path.endsWith("/hosts"))
-        return { status: 200, body: { hosts: [{ purgePending: false }] } };
-      if (path.endsWith("/members"))
-        return {
-          status: 200,
-          body: { viewer: { effectiveRole: "admin" } },
-        };
-      if (request.url.endsWith("/move-acceptances")) {
-        acceptanceRequested.resolve();
-        return acceptanceAnswer.promise;
-      }
-      throw new Error(
-        `Unexpected cloud request: ${request.method} ${request.url}`,
+      expect(notice()).toBe(
+        "Giving this computer to Admin team was not finished.",
       );
     });
-    authnFixture = cloud;
-    await openAdminGiveDialog(
-      giveHandlers(calls, () => giveMoveStatus("done", GIVE_ATTEMPT_ID), 0),
-      true,
-    );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
+    directoryAnswer = { kind: "ok", list: { environments: [] } };
+    await act(() =>
+      client.refetchQueries({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.list",
+          ),
+      }),
     );
-    await acceptanceRequested.promise;
-    cloud.origin.current = false;
-    acceptanceAnswer.resolve({
-      status: 201,
-      body: { acceptanceId: GIVE_ACCEPTANCE_ID },
-    });
-
     await waitFor(() => {
-      expect(
-        screen
-          .getByRole("button", { name: "Confirm at this computer" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
-      expect(screen.queryByText(/now belongs to Admin team/)).toBeNull();
-      expect(calls.starts).toEqual([]);
+      expect(notice()).toBe("Giving this computer to a team was not finished.");
     });
-  });
-
-  it("offers Retry when the team list read fails", async () => {
-    directoryQueue = [{ kind: "unavailable" }];
-    renderCardOnThisComputer(environmentStatusFixture({}), {});
-
-    const status = await screen.findByRole("status");
-    expect(status.textContent).toContain("Couldn't load teams.");
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    expect(
-      screen.queryByRole("option", { name: /Use this computer for the team/ }),
-    ).toBeNull();
-    // An open select hides the rest of the page from the accessibility tree.
-    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
-    fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(directoryReadCount).toBe(2));
   });
 
   it("keeps a successful empty team list free of the read error", () => {
@@ -1042,10 +595,7 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(screen.getByText("Environment")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Runs its own settings, not in Personal yet",
-    );
-    expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Old laptop",
+      "Local · settings stay on Old laptop",
     );
   });
 
@@ -1057,6 +607,7 @@ describe("<HostOverviewSettingsCard />", () => {
         // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
         // fixture that sets it here invites a reader to key on it.
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
           itemStatusFixture({ kind: "variable", key: "B", status: "applied" }),
@@ -1085,7 +636,7 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
   });
 
-  it("holds the Environment source during a give and offers Personal again when it ends", async () => {
+  it("holds the Move button during a give and offers Move to Personal again when it ends", () => {
     const statusController: CardStatusController = {
       update: () => undefined,
     };
@@ -1105,11 +656,8 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    const heldSource = screen.getByRole("combobox", { name: "Environment" });
-    expect(heldSource.hasAttribute("disabled")).toBe(true);
-    expect(heldSource.textContent).toBe("Old laptop");
-    fireEvent.keyDown(heldSource, { key: "ArrowDown" });
-    expect(screen.queryByRole("option", { name: /^Personal/ })).toBeNull();
+    const heldMove = screen.getByTestId("host-environment-move-personal");
+    expect(heldMove.hasAttribute("disabled")).toBe(true);
 
     statusController.update({
       ...giveStatus,
@@ -1117,15 +665,14 @@ describe("<HostOverviewSettingsCard />", () => {
       planes: { records: "local", broker: "local", room: "local" },
     });
 
-    const source = screen.getByRole("combobox", { name: "Environment" });
-    expect(source.hasAttribute("disabled")).toBe(false);
-    fireEvent.keyDown(source, { key: "ArrowDown" });
     expect(
-      await screen.findByRole("option", { name: /^Personal/ }),
-    ).toBeTruthy();
+      screen
+        .getByTestId("host-environment-move-personal")
+        .hasAttribute("disabled"),
+    ).toBe(false);
   });
 
-  it("holds the select during a give on Personal", async () => {
+  it("holds Move on Personal and names the team once its label loads", async () => {
     setEnvironmentDirectory(
       [GIVE_DIRECTORY_ROW],
       [[GIVE_ENVIRONMENT_ID, "admin"]],
@@ -1133,7 +680,7 @@ describe("<HostOverviewSettingsCard />", () => {
     const statusController: CardStatusController = {
       update: () => undefined,
     };
-    const activeGiveStatus: EnvironmentStatusResponseV13 = {
+    const activeGiveStatus: EnvironmentStatusResponseV14 = {
       ...giveMoveStatus("running", GIVE_ATTEMPT_ID),
       principal: { kind: "personal" },
       planes: { records: "moved", broker: "moved", room: "moved" },
@@ -1152,32 +699,27 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    const heldSource = screen.getByRole("combobox", {
-      name: "Environment",
-    });
-    expect(heldSource.hasAttribute("disabled")).toBe(true);
-    expect(heldSource.textContent).toBe("Personal");
-    fireEvent.keyDown(heldSource, { key: "ArrowDown" });
-    expect(screen.queryByRole("option", { name: /Admin team/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Old laptop/ })).toBeNull();
+    expect(
+      screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
+    ).toBe(true);
+
+    expect(screen.getByText("Giving this computer to a team")).toBeTruthy();
+    expect(
+      await screen.findByText("Giving this computer to Admin team"),
+    ).toBeTruthy();
 
     statusController.update({ ...activeGiveStatus, move: null });
 
-    const source = screen.getByRole("combobox", { name: "Environment" });
-    expect(source.hasAttribute("disabled")).toBe(false);
-    fireEvent.keyDown(source, { key: "ArrowDown" });
     expect(
-      await screen.findByRole("option", { name: /Admin team/ }),
-    ).toBeTruthy();
-    expect(
-      await screen.findByRole("option", { name: /Old laptop/ }),
-    ).toBeTruthy();
+      screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("shows no count while the move has registered no item", () => {
     renderCard(
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
       }),
       {},
     );
@@ -1192,6 +734,7 @@ describe("<HostOverviewSettingsCard />", () => {
   it("keeps a move moving whose state is named like an inherited property", () => {
     const status = environmentStatusFixture({
       setup: { stage: "moving_settings", state: "constructor" },
+      moveDestination: { kind: "personal" },
     });
 
     renderCard(status, {});
@@ -1201,6 +744,136 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(moveHasStopped(status)).toBe(false);
     expect(moveIsRunning(status)).toBe(true);
     expect(moveDiagnosticsExport(status, null, 0).stopReason).toBeNull();
+  });
+
+  describe("a committed one-plan move that still owes stage operations", () => {
+    const owedStatus = (
+      state: "running" | "stalled",
+      rows: readonly string[],
+    ) =>
+      environmentStatusFixture({
+        setup: { stage: "moving_settings", state },
+        moveDestination: { kind: "personal" },
+        items: [
+          itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "B", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "C", status: "applied" }),
+        ],
+        pendingUploads: rows.map((key) =>
+          pendingUploadFixture({
+            uploadId: `move:acceptance-1:stage_model_provider_key:${key}`,
+            kind: "model_provider_key",
+            key,
+          }),
+        ),
+      });
+
+    it("shows the moving line with the rows counted while a try runs", () => {
+      renderCard(
+        owedStatus("running", ["opencode:openai", "opencode:groq"]),
+        {},
+      );
+
+      expect(
+        screen
+          .getByTestId("host-settings-card-progress")
+          .textContent.replace(/\s+/g, " "),
+      ).toBe(
+        "Moving this computer's settings to Personal · 3 of 5 items applied",
+      );
+    });
+
+    it.each([
+      [["opencode:openai", "opencode:groq"], "2 items left"],
+      [["opencode:groq"], "1 item left"],
+    ])("shows how many rows are left once a try failed: %j", (rows, left) => {
+      renderCard(owedStatus("stalled", rows), {});
+
+      expect(
+        screen.getByTestId("host-settings-card-move-stopped").textContent,
+      ).toBe(`Moving stopped: it timed out. ${left}.`);
+    });
+
+    it("names the destination the computer's own status gives, and none when it gives none", () => {
+      renderCard(
+        {
+          ...owedStatus("running", ["opencode:openai"]),
+          moveDestination: { kind: "team", teamName: "Designers" },
+        },
+        {},
+      );
+      expect(
+        screen.getByTestId("host-settings-card-progress").textContent,
+      ).toBe(
+        "Moving this computer's settings to Designers · 3 of 4 items applied",
+      );
+    });
+
+    it("shows no destination sentence for a computer finishing owed steps on Local", () => {
+      renderCard(
+        {
+          ...owedStatus("running", []),
+          moveDestination: { kind: "local" },
+          principal: null,
+          planes: { records: "moved", broker: "moved", room: "moved" },
+        },
+        {},
+      );
+      expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
+      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    });
+
+    it("reads no destination from the principal or the planes when the status names none", () => {
+      renderCard(
+        {
+          ...owedStatus("running", ["opencode:openai"]),
+          moveDestination: null,
+          principal: { kind: "personal" },
+        },
+        {},
+      );
+      expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
+      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    });
+
+    it("names Personal for a computer that is unbound until its follow lands", () => {
+      renderCard(
+        {
+          ...owedStatus("running", []),
+          moveDestination: { kind: "personal" },
+          principal: null,
+          planes: { records: "local", broker: "local", room: "local" },
+        },
+        {},
+      );
+      expect(
+        screen.getByTestId("host-settings-card-progress").textContent,
+      ).toContain("to Personal");
+    });
+
+    it("says where an unfinished setup stands when it cannot yet say what the computer runs", () => {
+      renderCard(
+        environmentStatusFixture({
+          principal: null,
+          planes: { records: "moved", broker: "moved", room: "moved" },
+          setup: { stage: "applying", state: "stalled" },
+        }),
+        {},
+      );
+
+      expect(screen.getByTestId("host-settings-source").textContent).toContain(
+        "Setup stopped while applying your settings.",
+      );
+    });
+
+    it("shows no move line once the rows clear", () => {
+      renderCard(environmentStatusFixture({}), {});
+
+      expect(
+        screen.queryByTestId("host-settings-card-move-stopped"),
+      ).toBeNull();
+      expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
+    });
   });
 
   describe("when the move stopped", () => {
@@ -1384,12 +1057,9 @@ describe("<HostOverviewSettingsCard />", () => {
       {},
     );
 
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(within(trigger).getByText("Old laptop")).toBeTruthy();
-    expect(within(trigger).queryByText("Local")).toBeNull();
-    expect(
-      within(trigger).getByText("its own settings, not in Personal yet"),
-    ).toBeTruthy();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Local · settings stay on Old laptop",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
   });
@@ -1425,7 +1095,7 @@ describe("<HostOverviewSettingsCard />", () => {
     });
   });
 
-  it("shows the team's fixed Settings source in the disabled selector", () => {
+  it("shows the team's name as the Settings source, with no select to change it", () => {
     renderCardWithBinding(
       environmentStatusFixture({}),
       {},
@@ -1437,13 +1107,13 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    const selector = screen.getByRole("combobox", { name: "Environment" });
-    expect(selector.textContent).toBe("Designers");
-    expect(selector.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText("Runs Designers")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Designers",
+    );
   });
 
-  it("says Runs and the team name on a team-owned computer, and the selector value is that name", () => {
+  it("names the team on a team-owned computer", () => {
     renderCardWithBinding(
       environmentStatusFixture({}),
       {},
@@ -1455,12 +1125,12 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    const selector = screen.getByRole("combobox", { name: "Environment" });
-    expect(screen.getByText("Runs Designers")).toBeTruthy();
-    expect(selector.textContent).toBe("Designers");
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Designers",
+    );
   });
 
-  it("opens the Stop sharing review when the host's own settings are selected", async () => {
+  it("opens the Stop sharing review from Details", async () => {
     renderCard(
       environmentStatusFixture({
         planes: {
@@ -1477,10 +1147,8 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
-      key: "ArrowDown",
-    });
-    fireEvent.click(await screen.findByRole("option", { name: /^Old laptop/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByTestId("overview-stop-sharing"));
 
     expect(
       await screen.findByTestId("stop-sharing-managed-empty"),
@@ -1500,12 +1168,9 @@ describe("<HostOverviewSettingsCard />", () => {
       {},
     );
 
-    const trigger = screen.getByRole("combobox", { name: "Environment" });
-    expect(within(trigger).getByText("Old laptop")).toBeTruthy();
-    expect(within(trigger).queryByText("Local")).toBeNull();
-    expect(
-      within(trigger).getByText("its own settings, not in Personal yet"),
-    ).toBeTruthy();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Local · settings stay on Old laptop",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(
       screen.getByText("This computer stopped using Personal on 21 Oct"),
@@ -1937,5 +1602,44 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     });
+  });
+
+  it("keeps Personal on the rail when viewing a Still local row inside Personal › Hosts", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: PERSONAL_PICK,
+      defaultPick: PERSONAL_PICK,
+    });
+    const actsBefore = useSettingsEnvironmentPickStore.getState().acts;
+    renderCardWithBinding(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: true,
+        pageContext: {
+          environmentId: null,
+          isLocalSettingsHost: true,
+          environmentName: "Personal",
+          isTeamEnvironment: false,
+          isStillLocal: true,
+          isStillLocalViewedFromPersonal: true,
+          onOpenStillLocalSettings: () => undefined,
+          duplicateShortId: null,
+          duplicateNameCount: 0,
+          versionFacts: null,
+          overrideEntries: [],
+        },
+      },
+    );
+    await screen.findByTestId("host-settings-source");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(useSettingsEnvironmentPickStore.getState().acts).toBe(actsBefore);
   });
 });

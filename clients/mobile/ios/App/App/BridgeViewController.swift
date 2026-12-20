@@ -33,6 +33,7 @@ class BridgeViewController: CAPBridgeViewController {
         artifactHandler.plugin = artifacts
         bridge?.registerPluginInstance(artifacts)
         bridge?.registerPluginInstance(AuthSessionPlugin())
+        bridge?.registerPluginInstance(ConnectorReturnStoragePlugin())
         bridge?.registerPluginInstance(VoiceAudioPlugin())
         bridge?.registerPluginInstance(DeviceDictationPlugin())
         bridge?.registerPluginInstance(AppBadgePlugin())

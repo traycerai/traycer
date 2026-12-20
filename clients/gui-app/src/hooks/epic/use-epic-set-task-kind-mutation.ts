@@ -10,6 +10,7 @@ import {
   cloudEpicTasksQueryKeyMatchesScope,
   epicListPinnedQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
+  markCloudEpicTasksResettingInvalidationForScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
 import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
@@ -36,6 +37,7 @@ export function invalidateTaskListsAfterTaskChange(
   noteHistoryConfirmedWrite(userId);
   notePinnedConfirmedWrite(userId);
   const scope = { hostId: null, userId };
+  markCloudEpicTasksResettingInvalidationForScope(queryClient, scope);
   void queryClient.invalidateQueries({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||

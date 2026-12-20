@@ -90,7 +90,6 @@ import { useHarnessModelPickerState } from "@/components/home/pickers/harness-mo
 import {
   EMPTY_PREPARING_BY_HARNESS_ID,
   EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
-  railEntryBrowseOnly,
   railEntryDegraded,
   railHarnessDegraded,
   removedProfilesForHarness,
@@ -1018,6 +1017,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     null,
   );
+  // Routing reads the target computer's profile memory without writing its
+  // staged choices back to the composer.
+  const rememberedProfileId = useComposerHarnessMemoryStore((state) =>
+    state.resolveLastProfile(
+      catalogHostId ?? runTargetHostId,
+      resolvedActiveProviderId,
+    ),
+  );
   const activePanelProfileId = useMemo(() => {
     if (defaultsAccount) {
       return selection.harnessId === resolvedActiveProviderId
@@ -1026,6 +1033,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     }
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
+      rememberedProfileId,
       ambientSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
       profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
       browsedProfileId:
@@ -1044,6 +1052,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     degradedHarnessIds,
     profilesByHarnessId,
     defaultProfileId,
+    rememberedProfileId,
     resolvedActiveProviderId,
     selection.harnessId,
     selection.profileId,
@@ -1284,17 +1293,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
       const state = store.getState();
-      // An existing composer's model click would commit the browsed account.
-      // A new composer can still resolve its default after switching models.
-      if (
-        row.harnessId !== state.selection.harnessId &&
-        !state.catalog.defaultsSignedOutAccount &&
-        railEntryBrowseOnly({
-          profiles: profilesByHarnessId.get(row.harnessId) ?? [],
-          ambientSignedOut: degradedHarnessIds.has(row.harnessId),
-        })
-      )
-        return;
       const profileId = profileForModelCommit(
         state,
         row.harnessId,
@@ -1303,22 +1301,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       if (profileId !== undefined && profileId !== activePanelProfileId) return;
       commitSelection(store, row.harnessId, row.value, profileId);
     },
-    [
-      activePanelProfileId,
-      closeOnly,
-      degradedHarnessIds,
-      disabled,
-      profilesByHarnessId,
-      store,
-    ],
+    [activePanelProfileId, closeOnly, disabled, store],
   );
   const handleRailEntryChange = useCallback(
     (providerId: ProviderId) => {
-      // The rail only ever targets a PROVIDER now (profile switching lives in
-      // the strip) - resolve which profile browsing this provider should
-      // land on: the committed selection's profile if this provider is
-      // already selected, else the reducer's already-browsed profile if it's
-      // still this provider's, else the provider's first selectable profile.
       const browsedProfileId =
         providerId === activeProviderId ? activeProfileId : undefined;
       const profiles = profilesByHarnessId.get(providerId) ?? [];
@@ -1326,20 +1312,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
-      // panel shows its reauth / setup CTA, no commit. Nor does a provider
-      // whose Terminal login is signed out beside two or more signed-in
-      // profiles (the person picks).
+      // panel shows its reauth / setup CTA, no commit.
       const entry = railEntries.find(
         (candidate) => candidate.harness.id === providerId,
       );
-      if (
-        entry !== undefined &&
-        entry.harness.available &&
-        !entry.degraded &&
-        !railEntryBrowseOnly({ profiles, ambientSignedOut })
-      ) {
+      if (entry !== undefined && entry.harness.available && !entry.degraded) {
         const resolvedProfileId = resolveActiveProfileForHarness({
           harnessId: providerId,
+          rememberedProfileId: useComposerHarnessMemoryStore
+            .getState()
+            .resolveLastProfile(catalogHostId ?? runTargetHostId, providerId),
           ambientSignedOut,
           profiles,
           browsedProfileId,
@@ -1375,6 +1357,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [
       activeProfileId,
+      catalogHostId,
+      runTargetHostId,
       degradedHarnessIds,
       activeProviderId,
       embedding,

@@ -1,3 +1,5 @@
+import { connectorGuestAction } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../config";
 import { URL } from "node:url";
 import { log } from "../app/logger";
 import {
@@ -43,7 +45,10 @@ export function isAllowedGuestNavigationUrl(url: string): boolean {
   } catch {
     return false;
   }
-  return ALLOWED_GUEST_SCHEMES.has(parsed.protocol);
+  return (
+    ALLOWED_GUEST_SCHEMES.has(parsed.protocol) &&
+    connectorGuestAction(url, config) !== "deny"
+  );
 }
 
 /**
@@ -129,7 +134,8 @@ export function handleExternalGuestScheme(
   source: BrowserGuestNavigationSource,
   hasGesture: boolean,
 ): boolean {
-  if (url === "about:blank") return false;
+  if (url === "about:blank" || connectorGuestAction(url, config) === "deny")
+    return false;
   let scheme: string;
   try {
     scheme = new URL(url).protocol;
@@ -179,6 +185,7 @@ function isExternalRoutableSource(
  */
 export function guestNavigationGuards(
   hasGesture: () => boolean,
+  onConnectorRefusal: () => void,
 ): BrowserViewListenerMap {
   return {
     // The event object carries its own `url` and the positional one is
@@ -188,10 +195,22 @@ export function guestNavigationGuards(
     // silently receives `undefined` when the deprecated argument is finally
     // dropped is a guard that stops naming what it is refusing.
     "will-navigate": (event: BrowserGuestNavigationEvent, url: string) => {
-      refuseUnlessAllowed(event, event.url ?? url, "will-navigate", hasGesture);
+      refuseUnlessAllowed(
+        event,
+        event.url ?? url,
+        "will-navigate",
+        hasGesture,
+        onConnectorRefusal,
+      );
     },
     "will-redirect": (event: BrowserGuestNavigationEvent, url: string) => {
-      refuseUnlessAllowed(event, event.url ?? url, "will-redirect", hasGesture);
+      refuseUnlessAllowed(
+        event,
+        event.url ?? url,
+        "will-redirect",
+        hasGesture,
+        onConnectorRefusal,
+      );
     },
     // Electron hands this one a single details object carrying its own url,
     // not the `(event, url)` pair the other two use.
@@ -203,6 +222,7 @@ export function guestNavigationGuards(
         details.url,
         "will-frame-navigate",
         hasGesture,
+        onConnectorRefusal,
       );
     },
   };
@@ -214,9 +234,10 @@ export function installGuestNavigationGuard(
     on: NodeJS.EventEmitter["on"];
   },
   hasGesture: () => boolean,
+  onConnectorRefusal: () => void,
 ): void {
   for (const [event, listener] of Object.entries(
-    guestNavigationGuards(hasGesture),
+    guestNavigationGuards(hasGesture, onConnectorRefusal),
   )) {
     webContents.on(event, listener);
   }
@@ -225,6 +246,7 @@ export function installGuestNavigationGuard(
 interface BrowserGuestNavigationEvent {
   /** Present on the Electron event object; the positional `url` is deprecated. */
   readonly url?: string | undefined;
+  readonly isMainFrame?: boolean;
   preventDefault(): void;
 }
 
@@ -233,11 +255,17 @@ function refuseUnlessAllowed(
   url: string,
   source: BrowserGuestNavigationSource,
   hasGesture: () => boolean,
+  onConnectorRefusal: () => void,
 ): void {
   if (isAllowedGuestNavigationUrl(url)) return;
   // Chromium must not load the target either way; a page-driven source (but not
   // a hidden subframe) additionally hands a real external scheme to the OS.
   event.preventDefault();
+  if (connectorGuestAction(url, config) === "deny") {
+    if (event.isMainFrame ?? source !== "will-frame-navigate")
+      onConnectorRefusal();
+    return;
+  }
   if (isExternalRoutableSource(source)) {
     handleExternalGuestScheme(url, source, hasGesture());
     return;

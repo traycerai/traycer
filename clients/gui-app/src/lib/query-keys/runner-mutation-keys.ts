@@ -22,6 +22,7 @@ export function supportBridgeQueryScopeId(
 }
 
 export const runnerMutationKeys = {
+  connectorLaunch: () => ["runner.connectorLaunch"] as const,
   requestHostRespawn: () => ["runner.requestHostRespawn"] as const,
   forceRestartUnresponsiveHost: () =>
     ["runner.forceRestartUnresponsiveHost"] as const,
@@ -126,6 +127,7 @@ export const runnerMutationKeys = {
   logLevelsSet: () => ["runner.logLevels.set"] as const,
   agentFeedbackEnabledSet: () =>
     ["runner.featureSettings.agentFeedback.set"] as const,
+  checkForAppUpdates: () => ["runner.appUpdates.checkForUpdates"] as const,
   setAllowPrereleaseUpdates: () =>
     ["runner.appUpdates.setAllowPrerelease"] as const,
   globalShortcutsSet: (id: GlobalShortcutId) =>

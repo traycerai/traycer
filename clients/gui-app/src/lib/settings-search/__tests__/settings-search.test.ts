@@ -248,13 +248,13 @@ describe("settings search", () => {
   });
 
   it("distinguishes the two pages that share a name by their scope", () => {
-    // Both "Diagnostics" pages match "diagnostics" — the results have to carry
-    // enough to tell them apart, which is what the scope label is for.
+    // Host Diagnostics retired into the host's Diagnostics tab, so a section
+    // result for "diagnostics" is only the Application page. The host tab is
+    // a group on Hosts, not a second page.
     const scopes = searchSettings("diagnostics", DESKTOP)
       .filter((result) => result.entry.kind === "section")
       .map((result) => result.scopeLabel);
-    expect(scopes).toContain("Application");
-    expect(scopes).toContain("Host");
+    expect(scopes).toEqual(["Application"]);
   });
 
   it("labels each regrouped page with the scope the sidebar files it under", () => {
@@ -287,10 +287,15 @@ describe("settings search", () => {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
     expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
-    expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBe("Host");
+    // Worktrees retired into the host's Worktrees tab. It is not a page, so
+    // it has no section scope; the word still lands on that tab.
+    expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBeUndefined();
+    expect(landingsFor("Worktrees", DESKTOP)).toContain(
+      "host#host-overview-tab-worktrees",
+    );
   });
 
-  it("leads a search for skills to the Skills page under Account", () => {
+  it("leads a search for skills to the Skills page under Environment", () => {
     const page = searchSettings("skills", DESKTOP).find(
       (result) =>
         result.entry.kind === "section" &&
@@ -298,7 +303,7 @@ describe("settings search", () => {
         result.entry.label === "Skills",
     );
 
-    expect(page?.scopeLabel).toBe("Account");
+    expect(page?.scopeLabel).toBe("Environment");
   });
 
   it("finds the Members page when searching for the viewer role", () => {
@@ -701,11 +706,15 @@ describe("settings search", () => {
     });
 
     it("sends the old-host-gated cards' vocabulary to their pages", () => {
-      // A host too old for the config RPC replaces host Diagnostics' Log detail
-      // and both Shell cards with a notice, so none of them is a target; their
-      // words land on the top of the page instead.
+      // Host Diagnostics retired into the host's Diagnostics tab. Log-level
+      // words land on that tab. A host too old for the config RPC still
+      // replaces both Shell cards with a notice, so those words land on the
+      // top of Shell.
       for (const query of ["log level", "verbosity", "host log level"]) {
         expect(landingsFor(query, DESKTOP), query).toContain(
+          "host#host-overview-tab-diagnostics",
+        );
+        expect(landingsFor(query, DESKTOP), query).not.toContain(
           "diagnostics#<top>",
         );
       }

@@ -1,3 +1,4 @@
+import { isGuestCookie } from "@traycer/protocol/host/browser/connector-guest-policy";
 import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import {
   readCookieDomain,
@@ -58,7 +59,7 @@ export function classifyImportCookie(
 ): ImportCookieScope | null {
   // A nameless cookie is legal on the wire but not in this jar: the desktop
   // schema keys a cookie by its name and refuses an empty one.
-  if (row.name.length === 0) return null;
+  if (!isGuestCookie(row) || row.name.length === 0) return null;
   if (row.expires >= 0 && row.expires <= nowSeconds) return null;
   let scope: { readonly domain: string; readonly canonicalDomain: string };
   let path: string;

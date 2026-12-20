@@ -1,7 +1,6 @@
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   useCallback,
-  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -32,7 +31,6 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -90,7 +88,7 @@ import { useMcpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
 import {
   claimFullscreen,
   holdFullscreenBlocker,
-  isFullscreenBlocked,
+  isAppFullscreenBlocked,
   releaseFullscreen,
   yieldFullscreen,
   type FullscreenClaim,
@@ -151,12 +149,11 @@ function grantedPermissions(
  */
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   // Shown again, as the account now signed in, when that account changes.
   const account = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  if (scope === null || readOnly) return props.fallback;
+  if (scope === null) return props.fallback;
   return (
     <LiveMcpApp
       key={account}
@@ -298,6 +295,7 @@ function LiveMcpApp(props: LiveMcpAppProps) {
     // exactly that item mounted. A row outside the transcript list (a
     // subagent conversation) carries no list key and falls back to its id.
     const claim: FullscreenClaim = {
+      kind: "app",
       // A yield has already released the claim; this only drops the mode.
       exit: () => {
         claimRef.current = null;
@@ -307,10 +305,6 @@ function LiveMcpApp(props: LiveMcpAppProps) {
         row?.getAttribute("data-row-key") ??
         row?.getAttribute("data-message-id") ??
         null,
-      // Nothing about this surface is exempt: the approval and download
-      // confirms are siblings of it, not children, so every dialog in the
-      // document must keep blocking the app.
-      surface: null,
     };
     if (!claimFullscreen(claim)) return false;
     claimRef.current = claim;
@@ -729,7 +723,7 @@ function useFullscreenSurface(
         surface === null ||
         !(target instanceof Node) ||
         surface.contains(target) ||
-        isFullscreenBlocked()
+        isAppFullscreenBlocked()
       ) {
         return;
       }
