@@ -2066,12 +2066,293 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toMatchObject({ content: pending, selection });
   });
 
-  it("leaves an undecided legacy draft intact when no exclusive claim is available", async ({
+  function withoutWebLocks(): void {
+    const locks = installFakeWebLocks();
+    afterCase(locks.restore);
+    locks.remove();
+  }
+
+  it("keeps a window card live through an inline claim, typing and reload without Web Locks", async () => {
+    withoutWebLocks();
+    const tab = await loadPhoneModules();
+    const card = makeAnnotation("cafe11", "Legacy session");
+    localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          ownerlessClaim: ACCT_A,
+          drafts: {
+            [stampedKey(ACCT_A, CHAT_KEY)]: rawComposerRow(
+              "claimed",
+              "A claimed draft",
+            ),
+          },
+        },
+      }),
+    );
+    sessionStorage.setItem(
+      composerCanvasAnnotationsKey("session"),
+      JSON.stringify({ [CHAT_KEY]: [card] }),
+    );
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const store = tab.composerMod.useComposerDraftStore;
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    store.getState().setSnapshot(ADDRESS, typed("after the claim"), null);
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    await store.persist.rehydrate();
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    const reloaded = next.composerMod.useComposerDraftStore.getState().drafts;
+    expect(reloaded[CHAT_KEY]?.content).toEqual(typed("after the claim"));
+    expect(cardIdsAt(reloaded)).toEqual([card.annotationId]);
+    signInVerified(next.useAuthStore, ACCT_B, EMAIL_B);
+    expect(
+      cardIdsAt(next.composerMod.useComposerDraftStore.getState().drafts),
+    ).toEqual([]);
+  });
+
+  async function refusedCardClaim(schedule: "first" | "until edit") {
+    withoutWebLocks();
+    const tab = await loadPhoneModules();
+    const card = makeAnnotation("cafe12", "Only a legacy card");
+    const slot = composerCanvasAnnotationsKey("session");
+    sessionStorage.setItem(slot, JSON.stringify({ [CHAT_KEY]: [card] }));
+    const local = localStorage.setItem.bind(localStorage);
+    const session = sessionStorage.setItem.bind(sessionStorage);
+    let refused = 0;
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (
+          this === sessionStorage &&
+          key === slot &&
+          (schedule === "until edit" ||
+            (refused === 0 &&
+              value.includes(stampedKey(ACCT_A, CHAT_KEY)) &&
+              value.includes("unassigned")))
+        ) {
+          refused++;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === localStorage ? local : session)(key, value);
+      });
+    afterCase(() => {
+      write.mockRestore();
+    });
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const store = tab.composerMod.useComposerDraftStore;
+
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    write.mockRestore();
+    return { card, store, refused };
+  }
+
+  it("promotes the live card when the inline claim cannot write its session record without Web Locks", async () => {
+    const { card, store, refused } = await refusedCardClaim("first");
+    expect(refused).toBe(1);
+    store.getState().setSnapshot(ADDRESS, typed("after recovery"), null);
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    expect(readSessionCanvasRecord()[CHAT_KEY]).toBeUndefined();
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    const reloaded = next.composerMod.useComposerDraftStore.getState().drafts;
+    expect(reloaded[CHAT_KEY]?.content).toEqual(typed("after recovery"));
+    expect(cardIdsAt(reloaded)).toEqual([card.annotationId]);
+    signInVerified(next.useAuthStore, ACCT_B, EMAIL_B);
+    expect(
+      cardIdsAt(next.composerMod.useComposerDraftStore.getState().drafts),
+    ).toEqual([]);
+  });
+
+  it("does not resurrect the removed card after the first session migration write fails", async () => {
+    const { card, store, refused } = await refusedCardClaim("first");
+    expect(refused).toBe(1);
+    store.getState().removeBrowserAnnotation(ADDRESS, card.annotationId);
+    expect(cardIdsAt(store.getState().drafts)).toEqual([]);
+    expect(readSessionCanvasRecord()[CHAT_KEY]).toBeUndefined();
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      cardIdsAt(next.composerMod.useComposerDraftStore.getState().drafts),
+    ).toEqual([]);
+  });
+
+  it("retains the claimed card when every session write fails until the next edit", async () => {
+    const { card, store, refused } = await refusedCardClaim("until edit");
+    expect(refused).toBeGreaterThan(0);
+    store.getState().setSnapshot(ADDRESS, typed("recovered"), null);
+    expect(cardIdsAt(store.getState().drafts)).toEqual([card.annotationId]);
+    expect(readSessionCanvasRecord()[CHAT_KEY]).toBeUndefined();
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      cardIdsAt(next.composerMod.useComposerDraftStore.getState().drafts),
+    ).toEqual([card.annotationId]);
+  });
+
+  it("claims a legacy draft and saves a different chat across reload without Web Locks", async () => {
+    withoutWebLocks();
+    const tab = await loadPhoneModules();
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        version: 1,
+        state: { drafts: { [CHAT_KEY]: rawComposerRow("held", "unclaimed") } },
+      }),
+    );
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const other = { ...ADDRESS, chatId: "other" };
+    tab.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(other, typed("new text"), { from: 1, to: 1 });
+    await withAccountStorageLock(() => undefined);
+    expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    expect(next.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("unclaimed"),
+    );
+    expect(next.composerMod.readStoredComposerDraftContent(other)).toEqual(
+      typed("new text"),
+    );
+    signInVerified(next.useAuthStore, ACCT_B, EMAIL_B);
+    expect(next.composerMod.readStoredComposerDraftContent(other)).toBeNull();
+  });
+
+  it("claims an interview during its first store read after sign-in without Web Locks", async () => {
+    withoutWebLocks();
+    vi.resetModules();
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    const key = interviewDraftKey(EPIC_ID, CHAT_ID, BLOCK_ID);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        pageIndex: 0,
+        answers: [{ selected: ["Alpha"], otherText: "", otherSelected: false }],
+      }),
+    );
+    const interview = await import("@/stores/composer/interview-draft-store");
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    await withAccountStorageLock(() => undefined);
+    expect(
+      interview.readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]
+        ?.selected,
+    ).toEqual(["Alpha"]);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("saves a plain edit before reload without Web Locks or an unsaved warning", async () => {
+    withoutWebLocks();
+    const tab = await loadPhoneModules();
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const report = vi.spyOn(
+      await import("@/lib/reportable-error-toast"),
+      "reportableErrorToast",
+    );
+    afterCase(() => {
+      report.mockRestore();
+    });
+    tab.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("durable"), null);
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    await withAccountStorageLock(() => undefined);
+    expect(tab.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("durable"),
+    );
+    expect(report.mock.calls.map(([title]) => title)).not.toContain(
+      "Your draft hasn't been saved.",
+    );
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    expect(next.composerMod.readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      typed("durable"),
+    );
+  });
+
+  it("retries the writable modal even if the earlier composer journal still refuses without Web Locks", async () => {
+    withoutWebLocks();
+    const tab = await loadPhoneModules();
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const { phoneDraftRowKey } = await import("../phone-draft-journal");
+    const composerKey = phoneDraftRowKey(
+      COMPOSER_KEY,
+      ACCT_A,
+      "pending",
+      "active",
+    );
+    const modalKey = phoneDraftRowKey(
+      NEW_CONVERSATION_KEY,
+      ACCT_A,
+      "pending",
+      "active",
+    );
+    const report = vi.spyOn(
+      await import("@/lib/reportable-error-toast"),
+      "reportableErrorToast",
+    );
+    afterCase(() => {
+      report.mockRestore();
+    });
+    let refuseModal = true;
+    const local = localStorage.setItem.bind(localStorage);
+    const session = sessionStorage.setItem.bind(sessionStorage);
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (
+          this === localStorage &&
+          (key === composerKey || (refuseModal && key === modalKey))
+        )
+          throw new DOMException("quota", "QuotaExceededError");
+        (this === localStorage ? local : session)(key, value);
+      });
+    afterCase(() => {
+      spy.mockRestore();
+    });
+    expect(() =>
+      tab.composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, typed("still full"), null),
+    ).toThrow("quota");
+    expect(() =>
+      tab.newChatMod.useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, typed("can save")),
+    ).toThrow("quota");
+    refuseModal = false;
+    const action = report.mock.calls.find(
+      ([title]) => title === "Your draft hasn't been saved.",
+    )?.[1]?.action;
+    clickSaveRetry(action);
+    expect(tab.composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
+    const persisted = readZustandMap(
+      recordMapStorageKey(
+        recordMapStorageKey(NEW_CONVERSATION_KEY, ACCT_A),
+        JSON.stringify(["draftPatchesByEpicId", stampedKey(ACCT_A, EPIC_ID)]),
+      ),
+      "draftPatchesByEpicId",
+    );
+    expect(persisted[stampedKey(ACCT_A, EPIC_ID)]).toMatchObject({
+      content: typed("can save"),
+    });
+    spy.mockRestore();
+    clickSaveRetry(action);
+    expect(tab.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("still full"),
+    );
+  });
+
+  it("leaves an undecided legacy draft intact when the exclusive claim is refused", async ({
     onTestFinished,
   }) => {
     const locks = installFakeWebLocks();
     onTestFinished(locks.restore);
-    locks.remove();
+    const allow = locks.refuseRequests();
     const { useAuthStore, composerMod } = await loadPhoneModules();
     const record = JSON.stringify({
       version: 1,
@@ -2085,8 +2366,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       .getState()
       .setSnapshot(other, typed("new text"), { from: 1, to: 1 });
     expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(record);
-    const safe = installFakeWebLocks();
-    onTestFinished(safe.restore);
+    const id = composerMod.readComposerDraftSnapshot(other).draftId;
+    if (id === null) throw new Error("Expected the edited draft");
+    const { pendingPhoneDraftWrite } = await import("../phone-draft-commits");
+    expect(await pendingPhoneDraftWrite(id)).toBe(false);
+    allow();
     // The first edit was unsaved until the interrupted writer could retry.
     await composerMod.useComposerDraftStore.persist.rehydrate();
     await navigator.locks.request(
@@ -2540,7 +2824,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
   }) => {
     const locks = installFakeWebLocks();
     onTestFinished(locks.restore);
-    locks.remove();
+    const allow = locks.refuseRequests();
     const stale = await loadPhoneModules();
     const legacy = JSON.stringify({
       version: 1,
@@ -2554,8 +2838,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       stale.composerMod.readStoredComposerDraftContent(ADDRESS),
     ).toBeNull();
 
-    const safeLocks = installFakeWebLocks();
-    onTestFinished(safeLocks.restore);
+    await navigator.locks
+      .request("traycer-account-retirement", () => undefined)
+      .catch(() => undefined);
+    allow();
     const fresh = await loadPhoneModules();
     signInVerified(fresh.useAuthStore, ACCT_A, EMAIL_A);
     await navigator.locks.request(

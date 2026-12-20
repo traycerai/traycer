@@ -65,31 +65,23 @@ function runAsWindow(windowId: string): void {
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
 }
 
-function storedEntries(): ReadonlyArray<readonly [string, string]> {
-  const entries: Array<readonly [string, string]> = [];
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index);
-    const value = key === null ? null : window.localStorage.getItem(key);
-    if (key !== null && value !== null) entries.push([key, value]);
-  }
-  return entries;
+function signIn(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-canvas-windows",
+      username: "user-canvas-windows",
+    },
+  });
 }
 
-/**
- * A fresh launch of the window: nothing in memory, then hydrate from
- * localStorage. Clearing the in-memory store writes through the persist
- * middleware, so what the previous launch left on disk is put back first.
- */
+// Drain the old window and reset memory without issuing a draft deletion.
+// The owner transition rehydrates the new window from the same disk.
 async function relaunchAs(windowId: string): Promise<void> {
-  const onDisk = storedEntries();
+  await withAccountStorageLock(() => undefined);
+  useAuthStore.getState().setSignedOut();
   runAsWindow(windowId);
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
-  window.localStorage.clear();
-  for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
-  await useComposerDraftStore.persist.rehydrate();
+  signIn();
   await withAccountStorageLock(() => undefined);
 }
 
@@ -104,13 +96,7 @@ beforeEach(() => installFakeWebLocks().restore);
 
 beforeEach(() => {
   window.localStorage.clear();
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: {
-      userId: "user-canvas-windows",
-      username: "user-canvas-windows",
-    },
-  });
+  signIn();
 });
 
 afterEach(() => {

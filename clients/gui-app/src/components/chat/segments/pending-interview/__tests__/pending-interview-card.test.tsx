@@ -1,3 +1,4 @@
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   act,
   cleanup,
@@ -1987,7 +1988,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
-  it("restores page, selected options, and free-text from per-key storage on cold start", () => {
+  it("restores page, selected options, and free-text from per-key storage on cold start", async () => {
     const questions = [
       multiSelect("q1", "Pick some", ["Alpha", "Beta"]),
       singleSelect("q2", "Describe it", []),
@@ -2023,6 +2024,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       },
     });
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     renderCard(questions, vi.fn(), null);
 
@@ -2037,7 +2039,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeTruthy();
   });
 
-  it("enforces single-select mutual exclusivity when a stored answer has both a selected option and Other", () => {
+  it("enforces single-select mutual exclusivity when a stored answer has both a selected option and Other", async () => {
     const questions = [singleSelect("q1", "Pick one", ["Alpha", "Beta"])];
     const draft = {
       pageIndex: 0,
@@ -2066,6 +2068,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       },
     });
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     renderCard(questions, vi.fn(), null);
 

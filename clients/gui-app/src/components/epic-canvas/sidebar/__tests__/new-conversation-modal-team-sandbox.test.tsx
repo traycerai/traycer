@@ -2052,6 +2052,7 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
     >("@/lib/sandboxes/staged-sandbox-run");
     const deps = {
       ...pending.deps,
+      userId: "modal-user",
       readSettings: () => {
         settingsRequested.resolve();
         return settingsAnswer.promise;

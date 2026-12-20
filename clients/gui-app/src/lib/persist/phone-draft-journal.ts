@@ -30,7 +30,10 @@ import {
   releaseUnassignedCanvas,
 } from "./phone-draft-lifetime";
 export { phoneDraftLifetimeKey } from "./phone-draft-lifetime";
-import { PhoneDraftCommits } from "./phone-draft-commits";
+import {
+  PhoneDraftCommits,
+  type DraftSaveFailure,
+} from "./phone-draft-commits";
 
 const MODAL = "draftPatchesByEpicId";
 const FENCES = "pendingSubmittedDraftDeletes";
@@ -87,6 +90,32 @@ export function installPhoneDraftReturn(
     install();
   } finally {
     installingReturn = previous;
+  }
+}
+
+// A composer replacement stages its journal batch before returning. Only
+// that batch owns the notice, even if another edit precedes its grant.
+interface FollowUp {
+  readonly key: string;
+  readonly report: DraftSaveFailure;
+}
+let placingFollowUp: FollowUp | null = null;
+
+export function withFollowUpNotice(
+  owner: string,
+  address: ChatDraftAddress,
+  report: DraftSaveFailure,
+  replace: () => void,
+): void {
+  const previous = placingFollowUp;
+  placingFollowUp = {
+    key: stampDraftKey(owner, chatDraftKey(address)),
+    report,
+  };
+  try {
+    replace();
+  } finally {
+    placingFollowUp = previous;
   }
 }
 
@@ -838,7 +867,7 @@ export class PhoneDraftJournal {
     for (const batch of this.deferred.splice(0)) {
       const ids = affectedIds(batch);
       let durable = false;
-      this.commits.enqueue(() => {
+      const commit = () => {
         this.applying = true;
         try {
           if (!durable) {
@@ -856,7 +885,19 @@ export class PhoneDraftJournal {
         } finally {
           this.applying = false;
         }
-      }, ids);
+      };
+      const followUp = placingFollowUp;
+      if (
+        followUp &&
+        batch.changes.some(
+          (change) => change.field === DRAFTS && change.key === followUp.key,
+        )
+      ) {
+        placingFollowUp = null;
+        this.commits.enqueue({ commit, report: followUp.report }, ids);
+      } else {
+        this.commits.enqueue(commit, ids);
+      }
     }
   }
   settle(

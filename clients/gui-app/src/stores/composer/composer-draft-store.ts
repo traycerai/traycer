@@ -842,17 +842,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [key]: {
-                ...current,
-                draftId,
-                draftEditId: undefined,
-                hostRevision: 0,
-                ownerHostId: null,
-                origin: null,
-                supersedes: previousId,
-                publication: null,
-                generation: current.generation + 1,
-              },
+              [key]: forkedDraft(current, draftId, previousId),
             },
           };
         });
@@ -1807,6 +1797,43 @@ export function restorePhoneComposerDraft(
   notifyDraftLocalEdit(draftId);
 }
 
+function forkedDraft(
+  current: DraftState,
+  draftId: string,
+  previousId: string,
+): DraftState {
+  return {
+    ...current,
+    draftId,
+    draftEditId: undefined,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: previousId,
+    publication: null,
+    generation: current.generation + 1,
+  };
+}
+
+/** A follow-up on a foreign draft must install both the new identity and
+ * the joined text before storage can refuse the write. */
+export function replaceForeignComposerDraft(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  selection: DraftSelection | null,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const draftId = touchLocalComposerDraft(key, {
+    content,
+    selection,
+    bumpRevision: true,
+    bumpResetEpoch: true,
+    fork: true,
+  });
+  notifyDraftLocalEdit(draftId);
+}
+
 function touchLocalComposerDraft(
   key: string,
   patch: {
@@ -1814,10 +1841,15 @@ function touchLocalComposerDraft(
     readonly selection: DraftSelection | null;
     readonly bumpRevision: boolean;
     readonly bumpResetEpoch: boolean;
+    readonly fork?: boolean;
   },
 ): string {
   const lifetime = phoneStorage === null ? null : captureDraftOwnerLifetime();
-  const held = ensureDraft(useComposerDraftStore.getState().drafts, key);
+  const row = ensureDraft(useComposerDraftStore.getState().drafts, key);
+  const held =
+    patch.fork && row.draftId !== null
+      ? forkedDraft(row, mintDraftId(), row.draftId)
+      : row;
   const replacement =
     held.draftId === null
       ? null

@@ -282,7 +282,58 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
-  it.each(["missing", "denied", "quota"])(
+  it("clears the durable draft and reloads when the browser has no Web Locks API", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const key = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(key, "unsent");
+    locks.remove();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(localStorageMock.getItem(key)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toEqual(
+      expect.any(String),
+    );
+    expect(availablePhoneDraftLifetime()).toBe(
+      localStorageMock.getItem(phoneDraftLifetimeKey),
+    );
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a save arriving during Clear behind its sweep without Web Locks", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    locks.remove();
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
+    const key = persistKey("composer-drafts-by-task");
+    localStorageMock.setItem(key, "before");
+    const active = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    retireCanvasBrowserStorage.mockImplementationOnce(() => {
+      active.resolve();
+      return gate.promise;
+    });
+    const clearing = clearAllPersistedStores({ hostClear: null });
+    await Promise.race([active.promise, clearing]);
+    const save = withAccountStorageLock(() => {
+      const lifetime = localStorageMock.getItem(phoneDraftLifetimeKey);
+      localStorageMock.setItem(key, "after");
+      return lifetime;
+    });
+    const held = localStorageMock.getItem(key);
+    gate.resolve();
+    await clearing;
+    expect(held).toBe("before");
+    expect(await save).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(key)).toBe("after");
+  });
+
+  it.each(["denied", "quota"])(
     "leaves the durable draft intact when Clear admission is %s",
     async (failure) => {
       const locks = installFakeWebLocks();
@@ -292,7 +343,6 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
         "owner",
       );
       localStorageMock.setItem(key, "unsent");
-      if (failure === "missing") locks.remove();
       if (failure === "denied") locks.refuseRequests();
       if (failure === "quota") {
         const write = localStorageMock.setItem.bind(localStorageMock);

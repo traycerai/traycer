@@ -257,7 +257,7 @@ export function composerDraftStorage(local: Storage): PhoneDraftStorage {
     () => {
       if (
         local.getItem(persistKey(STORE_KEYS.composerDraft)) !== null &&
-        !mayMigratePhoneDrafts()
+        !mayMigratePhoneDrafts(COMPOSER_DRAFTS_KEY)
       )
         return;
       if (adoptLegacyComposerDrafts(local) === "none")

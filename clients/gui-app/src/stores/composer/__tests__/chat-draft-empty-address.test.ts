@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import {
   insertAppMessageDraft,
   useAppMessageDraftName,
@@ -18,6 +23,13 @@ import {
   useInterviewDraftStore,
 } from "../interview-draft-store";
 
+const COMPOSER_ROOT = "traycer-gui-app:composer-drafts-by-task";
+function storedComposerBytes(): string {
+  return storedKeys()
+    .filter((k) => k.startsWith(COMPOSER_ROOT))
+    .map((k) => localStorage.getItem(k))
+    .join("");
+}
 const INTERVIEW_PREFIX = "traycer-gui-app:interview-drafts-by-task";
 const NO_TASK: ChatDraftAddress = { epicId: "", chatId: "chat-1" };
 const NO_CHAT: ChatDraftAddress = { epicId: "task-1", chatId: "" };
@@ -94,6 +106,7 @@ describe.each([
       window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
         "",
     ).not.toContain("typed");
+    expect(storedComposerBytes()).not.toContain("typed");
   });
 
   it("is saved by no interview draft write, in the store or in storage", () => {
@@ -176,8 +189,21 @@ describe("a host chat-composer document", () => {
       1,
     );
     expect(
-      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task"),
+      window.localStorage.getItem(
+        phoneDraftRowKey(
+          COMPOSER_ROOT,
+          "user-empty-address",
+          "drafts",
+          stampDraftKey(
+            "user-empty-address",
+            chatDraftKey({ epicId: "task-1", chatId: "chat-1" }),
+          ),
+        ),
+      ),
     ).toContain("composer-doc");
+    expect(localStorage.getItem(COMPOSER_ROOT) ?? "").not.toContain(
+      "composer-doc",
+    );
   });
 
   it.each([
@@ -193,6 +219,7 @@ describe("a host chat-composer document", () => {
       window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
         "",
     ).not.toContain("composer-doc");
+    expect(storedComposerBytes()).not.toContain("composer-doc");
   });
 });
 

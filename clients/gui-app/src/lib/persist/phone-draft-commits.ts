@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { requireAccountStorageLock } from "./account-storage-lock";
 
@@ -12,29 +12,42 @@ export function observePhoneDraftCommits() {
 }
 
 const pending = new Set<PhoneDraftCommits>();
-const failures = new Set<PhoneDraftCommits>();
+const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
+let displayed: DraftSaveFailure | null = null;
 const failureToast = "phone-draft-save-failed";
 function preventLoss(event: BeforeUnloadEvent): void {
   if (pending.size > 0) event.preventDefault();
 }
 function retry(): void {
-  for (const writes of [...pending]) writes.retry();
+  for (const writes of [...pending]) writes.retry(null);
 }
 
-function reportFailure(): void {
+export type DraftSaveFailure = (options: ExternalToast) => void;
+interface Work {
+  readonly commit: () => void;
+  readonly report: DraftSaveFailure;
+}
+
+function retryOptions(): ExternalToast {
+  return {
+    id: failureToast,
+    duration: Infinity,
+    action: {
+      label: "Retry",
+      onClick: (event) => {
+        event.preventDefault();
+        retry();
+      },
+    },
+  };
+}
+
+function reportFailure(options: ExternalToast): void {
   reportableErrorToast(
     "Your draft hasn't been saved.",
     {
-      id: failureToast,
+      ...options,
       description: "Keep this tab open and try saving again.",
-      duration: Infinity,
-      action: {
-        label: "Retry",
-        onClick: (event) => {
-          event.preventDefault();
-          retry();
-        },
-      },
     },
     {
       title: "Could not save a draft",
@@ -45,10 +58,22 @@ function reportFailure(): void {
   );
 }
 
+// All writers share one Retry action. A specific warning stays visible
+// until that work clears, even if another writer fails in the meantime.
+function updateNotice(): void {
+  const report =
+    [...failures.values()].find((show) => show !== reportFailure) ??
+    (failures.size ? reportFailure : null);
+  if (report === displayed) return;
+  displayed = report;
+  if (report === null) toast.dismiss(failureToast);
+  else report(retryOptions());
+}
+
 /** An unsaved edit stays in this document until the account grant. Never
  * acknowledge queued work, or let it outlive its sign-in or a Clear. */
 export class PhoneDraftCommits {
-  private readonly work: Array<() => void> = [];
+  private readonly work: Work[] = [];
   // Durable work leaves the queue immediately. IDs stay held until the
   // matching view has been installed, even if a later append or read fails.
   private readonly heldIds = new Set<string>();
@@ -75,13 +100,15 @@ export class PhoneDraftCommits {
     if (this.failed) return Promise.resolve(false);
     return new Promise((resolve) => this.waiters.add(resolve));
   }
-  enqueue(commit: () => void, ids: ReadonlySet<string>): void {
-    this.work.push(commit);
+  enqueue(commit: (() => void) | Work, ids: ReadonlySet<string>): void {
+    const item =
+      typeof commit === "function" ? { commit, report: reportFailure } : commit;
+    this.work.push(item);
     for (const id of ids) this.heldIds.add(id);
     if (pending.size === 0)
       window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
-    this.retry();
+    this.retry(item);
   }
   private finish(saved: boolean): void {
     this.running = false;
@@ -98,8 +125,7 @@ export class PhoneDraftCommits {
     if (!pending.size) {
       window.removeEventListener("beforeunload", preventLoss);
     }
-    if (failures.delete(this) && failures.size === 0)
-      toast.dismiss(failureToast);
+    if (failures.delete(this)) updateNotice();
     this.failed = false;
   }
   cancel(): void {
@@ -109,11 +135,11 @@ export class PhoneDraftCommits {
   }
   private refuse(): void {
     if (!this.unsaved) return;
-    const first = !this.failed;
+    const report = this.work[0]?.report ?? reportFailure;
     this.failed = true;
-    failures.add(this);
+    failures.set(this, report);
     this.finish(false);
-    if (first) reportFailure();
+    updateNotice();
   }
   commitGranted(): void {
     if (this.granted) return;
@@ -130,7 +156,7 @@ export class PhoneDraftCommits {
           this.needsRefresh = false;
           continue;
         }
-        next();
+        next.commit();
         this.work.shift();
         this.needsRefresh = true;
       }
@@ -139,7 +165,7 @@ export class PhoneDraftCommits {
       this.granted = false;
     }
   }
-  retry(): void {
+  retry(initiator: Work | null): void {
     if (this.running || !this.unsaved) return;
     this.running = true;
     let inline = true;
@@ -149,7 +175,14 @@ export class PhoneDraftCommits {
         this.commitGranted();
       } catch (error) {
         this.refuse();
-        if (inline)
+        // Only a caller whose own write failed inline can catch the error.
+        // A later enqueue or a Retry may be draining some earlier work.
+        if (
+          inline &&
+          initiator !== null &&
+          this.work[0] === initiator &&
+          initiator.report === reportFailure
+        )
           refused =
             error instanceof Error || error instanceof DOMException
               ? error

@@ -1,5 +1,6 @@
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
+  COMPOSER_DRAFTS_KEY,
   isStampedDraftKey,
   parseStampedDraftKey,
   stampDraftKey,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/persist";
 import {
   captureDraftOwnerLifetime,
+  readDraftOwnerLifetimeSnapshot,
   currentDraftOwner,
   draftOwnerLifetimeCurrent,
   ensurePhoneComposerClaim,
@@ -184,17 +186,81 @@ function parseRawCanvasRecord(raw: string | null): Record<string, unknown> {
   }
 }
 
+// A granted claim can bind a card even when the session write fails.
+// Keep that exact migration as the input to hydration and the next edit.
+// A change of sign-in, Clear, slot or source bytes invalidates it.
+const pendingClaims = new WeakMap<
+  DraftOwnerLifetime,
+  {
+    readonly storage: Storage;
+    readonly slot: string;
+    readonly before: string;
+    readonly after: string;
+  }
+>();
+
+function canvasInput(storage: Storage, slot: string, raw: string | null) {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  if (lifetime !== null) {
+    const pending = pendingClaims.get(lifetime);
+    if (pending?.storage === storage && pending.slot === slot) {
+      if (pending.before === raw) return parseRawCanvasRecord(pending.after);
+      pendingClaims.delete(lifetime);
+    }
+  }
+  return parseRawCanvasRecord(raw);
+}
+
+function saveCanvasClaim(
+  storage: Storage,
+  key: string,
+  {
+    owner,
+    grantedSource,
+  }: { readonly owner: string; readonly grantedSource: string | null },
+  claimed: Record<string, unknown>,
+): void {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  const after = JSON.stringify(claimed);
+  try {
+    storage.setItem(key, after);
+  } catch {
+    if (
+      grantedSource !== null &&
+      lifetime?.owner === owner &&
+      storage === window.sessionStorage &&
+      draftOwnerLifetimeCurrent(lifetime)
+    ) {
+      pendingClaims.set(lifetime, {
+        storage,
+        slot: key,
+        before: grantedSource,
+        after,
+      });
+    }
+  }
+}
+
 function claimWindowCanvasRecord(
   storage: Storage,
   key: string,
-  record: Record<string, unknown>,
+  raw: string | null,
   owner: string,
 ): Record<string, unknown> {
-  const next = new Map(Object.entries(record));
-  const unstamped = [...next.keys()].filter((name) => !isStampedDraftKey(name));
+  const record = canvasInput(storage, key, raw);
+  const unstamped = Object.keys(record).filter(
+    (name) => !isStampedDraftKey(name),
+  );
   const canClaim =
     unstamped.length > 0 &&
-    ensurePhoneComposerClaim(window.localStorage, owner);
+    ensurePhoneComposerClaim(window.localStorage, owner, COMPOSER_DRAFTS_KEY);
+  // A synchronous grant can rehydrate this store inside the request and
+  // bind its old cards. Never install or write back the pre-claim map.
+  const current =
+    unstamped.length > 0 && !canClaim
+      ? canvasInput(storage, key, storage.getItem(key))
+      : record;
+  const next = new Map(Object.entries(current));
   if (canClaim) {
     for (const rawKey of unstamped) {
       const stamped = stampDraftKey(owner, rawKey);
@@ -223,13 +289,14 @@ function claimWindowCanvasRecord(
     if (!next.has(location)) next.set(location, value);
     next.delete(name);
   }
-  if (!changed) return record;
+  if (!changed) return current;
   const claimed = Object.fromEntries(next);
-  try {
-    storage.setItem(key, JSON.stringify(claimed));
-  } catch {
-    // Keep the safe identity projection even if the migration must wait.
-  }
+  saveCanvasClaim(
+    storage,
+    key,
+    { owner, grantedSource: canClaim ? raw : null },
+    claimed,
+  );
   return claimed;
 }
 
@@ -296,7 +363,7 @@ export function prepareCanvasPromotion(
   if (target === null) throw new Error("Draft storage is unavailable");
   const { storage, key: slot } = target;
   const raw = storage.getItem(slot);
-  const entries = parseRawCanvasRecord(raw);
+  const entries = canvasInput(storage, slot, raw);
   const bound = stampDraftKey(lifetime.owner, boundCanvasKey(key, draftId));
   const cards = canvasAnnotations(current);
   if (cards.length) entries[bound] = cards;
@@ -326,7 +393,11 @@ export function saveBoundCanvasAnnotations(
     boundCanvasKey(chatDraftKey(address), draftId),
   );
   try {
-    const existing = parseRawCanvasRecord(target.storage.getItem(target.key));
+    const existing = canvasInput(
+      target.storage,
+      target.key,
+      target.storage.getItem(target.key),
+    );
     const saved = parseBrowserAnnotationRecords(existing[key]);
     const merged = mergeBrowserAnnotationRecords(saved, records);
     if (merged === saved) return true;
@@ -394,7 +465,12 @@ function persistWindowCanvasAnnotationsForLifetime(
     return;
   const { owner } = lifetime;
   try {
-    const existing = parseRawCanvasRecord(target.storage.getItem(target.key));
+    const existing = canvasInput(
+      target.storage,
+      target.key,
+      target.storage.getItem(target.key),
+    );
+    const active = readDraftOwnerLifetimeSnapshot();
     const merged = mergeWindowCanvasRecords(owner, existing, drafts);
     if (merged.size === 0) target.storage.removeItem(target.key);
     else
@@ -402,6 +478,7 @@ function persistWindowCanvasAnnotationsForLifetime(
         target.key,
         JSON.stringify(Object.fromEntries(merged)),
       );
+    if (active !== null) pendingClaims.delete(active);
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
   }
@@ -425,7 +502,7 @@ export function readWindowCanvasRecords(): CanvasAnnotationsByDraft {
   const target = windowStorage();
   if (target === null) return {};
   try {
-    const rawRecord = parseRawCanvasRecord(target.storage.getItem(target.key));
+    const rawRecord = target.storage.getItem(target.key);
     const claimed = claimWindowCanvasRecord(
       target.storage,
       target.key,

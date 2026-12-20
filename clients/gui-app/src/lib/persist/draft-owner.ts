@@ -9,7 +9,7 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
-import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { StateStorage } from "zustand/middleware";
 import {
   applyDraftEntryOperation,
@@ -364,36 +364,39 @@ const queuedPhoneClaims = new Set<number>();
 
 /**
  * A first claim changes shared legacy state. Re-read it under the same
- * exclusive lock as Clear, with the original sign-in still current. Without
- * a lock only already-owned entries can be read or saved.
+ * exclusive grant as Clear, with the original sign-in still current.
  */
-export function mayMigratePhoneDrafts(): boolean {
+export function mayMigratePhoneDrafts(
+  recordKey: ClaimableDraftRecordKey,
+): boolean {
   if (claimingPhoneDrafts) return true;
   observePhoneClear();
   const lifetime = captureDraftOwnerLifetime();
-  const browser: { readonly locks?: LockManager } = navigator;
-  if (lifetime === null || browser.locks === undefined) return false;
+  if (lifetime === null) return false;
   const epoch = lifetime.transitionEpoch;
   if (queuedPhoneClaims.has(epoch)) return false;
   queuedPhoneClaims.add(epoch);
-  void Promise.resolve(
-    withAccountStorageLock(() => {
-      if (!draftOwnerLifetimeCurrent(lifetime)) return;
-      claimingPhoneDrafts = true;
-      try {
-        for (const participant of participants.values()) {
-          if (!draftOwnerLifetimeCurrent(lifetime)) break;
-          participant.rehydrate();
-        }
-      } finally {
-        claimingPhoneDrafts = false;
+  const claim = (): void => {
+    if (!draftOwnerLifetimeCurrent(lifetime)) return;
+    claimingPhoneDrafts = true;
+    try {
+      for (const participant of participants.values()) {
+        if (!draftOwnerLifetimeCurrent(lifetime)) break;
+        participant.rehydrate();
       }
-    }),
-  )
-    .catch(() => {
-      // A refused lock leaves all pre-update rows for a later load.
-    })
-    .finally(() => queuedPhoneClaims.delete(epoch));
+    } finally {
+      claimingPhoneDrafts = false;
+    }
+  };
+  const finished = () => {
+    queuedPhoneClaims.delete(epoch);
+  };
+  void requireAccountStorageLock(() => {
+    // A store's initial read can run before it registers. In that case
+    // hold the grant through registration before rehydrating the stores.
+    if (!participants.has(recordKey)) return Promise.resolve().then(claim);
+    claim();
+  }).then(finished, finished);
   return false;
 }
 
@@ -405,6 +408,7 @@ export function mayMigratePhoneDrafts(): boolean {
 export function ensurePhoneComposerClaim(
   local: Storage,
   owner: string,
+  recordKey: ClaimableDraftRecordKey,
 ): boolean {
   try {
     const raw = local.getItem(COMPOSER_DRAFTS_KEY);
@@ -414,7 +418,7 @@ export function ensurePhoneComposerClaim(
     if (existing !== null && existing !== owner) return false;
     // A previous composer claim establishes ownership only. The caller
     // still needs the grant for the dependent record's read and mutation.
-    if (!mayMigratePhoneDrafts()) return false;
+    if (!mayMigratePhoneDrafts(recordKey)) return false;
     if (
       existing === owner &&
       record !== null &&
@@ -453,7 +457,7 @@ export function claimPhoneRecordIfDue(
     if (record === null || !recordHasUnstampedDrafts(record, recordKey)) return;
     const existing = recordOwnerlessClaim(record);
     if (existing !== null && existing !== owner) return;
-    if (!ensurePhoneComposerClaim(local, owner)) return;
+    if (!ensurePhoneComposerClaim(local, owner, recordKey)) return;
     if (recordKey === COMPOSER_DRAFTS_KEY) return;
     const next = applyDraftEntryOperation(record, {
       kind: "drafts-claim-ownerless",

@@ -1,3 +1,4 @@
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
@@ -103,14 +104,24 @@ describe("interview draft store", () => {
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
   });
 
-  it("drops malformed persisted drafts during hydration", () => {
+  it("drops malformed persisted drafts during hydration", async () => {
+    window.localStorage.setItem(
+      stampedInterviewKey("epic-1", "chat-1", "broken-owned"),
+      JSON.stringify({ pageIndex: "first", answers: "not-an-array" }),
+    );
     window.localStorage.setItem(
       interviewDraftKey("epic-1", "chat-1", "broken"),
       JSON.stringify({ pageIndex: "first", answers: "not-an-array" }),
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
+    expect(
+      window.localStorage.getItem(
+        interviewDraftKey("epic-1", "chat-1", "broken"),
+      ),
+    ).toBeNull();
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
   });
 
@@ -341,7 +352,7 @@ describe("interview draft store", () => {
     expect(readInterviewDraftSnapshot(epic1Chat("other"), "block")).toBeNull();
   });
 
-  it("hydrates special ids from per-key storage without prototype pollution", () => {
+  it("hydrates special ids from per-key storage without prototype pollution", async () => {
     const draft = {
       pageIndex: 2,
       answers: [
@@ -354,6 +365,7 @@ describe("interview draft store", () => {
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     // Pollution would put a draft-shaped own property on every plain object.
     // `Object.prototype` always exposes `__proto__` as a language accessor, so
@@ -385,7 +397,7 @@ describe("interview draft store", () => {
 });
 
 describe("host-mirror bookkeeping", () => {
-  it("persists a minted id and keeps generation across rehydration", () => {
+  it("persists a minted id and keeps generation across rehydration", async () => {
     // A row written before drafts carried ids.
     window.localStorage.setItem(
       interviewDraftKey("epic-1", "chat-legacy", "block-legacy"),
@@ -396,6 +408,7 @@ describe("host-mirror bookkeeping", () => {
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
     const first = readInterviewDraftSnapshot(
       epic1Chat("chat-legacy"),
       "block-legacy",

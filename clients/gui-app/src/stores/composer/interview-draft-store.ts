@@ -249,7 +249,7 @@ function claimPhoneInterviewDrafts(storage: Storage, owner: string): void {
       key.startsWith(prefix) && !isStampedDraftKey(key.slice(prefix.length)),
   );
   if (unstampedKeys.length === 0) return;
-  if (!ensurePhoneComposerClaim(storage, owner)) return;
+  if (!ensurePhoneComposerClaim(storage, owner, INTERVIEW_RECORD_KEY)) return;
   for (const key of unstampedKeys) {
     const target = `${prefix}${stampDraftKey(owner, key.slice(prefix.length))}`;
     try {
@@ -381,7 +381,7 @@ function readAllStoredDraftsUnguarded(
       storageKeys(storage).some((key) =>
         key.startsWith(retiredInterviewDraftKeyPrefix()),
       ) &&
-      mayMigratePhoneDrafts()
+      mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)
     )
       adoptRetiredInterviewDrafts(storage);
     claimPhoneInterviewDrafts(window.localStorage, owner);
