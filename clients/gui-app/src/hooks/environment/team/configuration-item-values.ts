@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-export const configurationTextValueSchema = z.object({
+export const configurationTextValueSchema = z.object({ value: z.string() });
+export const configurationVariableValueSchema = z.object({
   value: z.string().nullable(),
 });
 export const configurationShellValueSchema = z.object({

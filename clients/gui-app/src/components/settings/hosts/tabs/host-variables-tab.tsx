@@ -25,6 +25,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   configurationShellValueSchema,
   configurationTextValueSchema,
+  configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -102,8 +103,13 @@ function omitRecordKey<T>(
   return next;
 }
 
-function readTextValue(value: unknown): string | null {
+function readTextValue(value: unknown): string {
   const parsed = configurationTextValueSchema.safeParse(value);
+  return parsed.success ? parsed.data.value : "";
+}
+
+function readVariableValue(value: unknown): string | null {
+  const parsed = configurationVariableValueSchema.safeParse(value);
   return parsed.success ? parsed.data.value : "";
 }
 
@@ -137,7 +143,7 @@ function HostInheritedVariableRow(props: {
   const effectiveValue =
     overrideRow !== null
       ? readTextValue(overrideRow.value)
-      : readTextValue(item.value);
+      : readVariableValue(item.value);
   const dirty = currentValue !== effectiveValue;
   const field: SaveAndNextField = {
     providerId: null,
@@ -241,7 +247,7 @@ function HostAddedVariableRow(props: {
   readonly onRemove: () => void;
 }): ReactNode {
   const { row, currentValue, canEdit, pending } = props;
-  const effectiveValue = readTextValue(row.value) ?? "";
+  const effectiveValue = readTextValue(row.value);
   const dirty = currentValue !== effectiveValue;
   const field: SaveAndNextField = {
     providerId: null,
@@ -1193,7 +1199,7 @@ function HostVariablesTabBody(
               const effectiveValue =
                 overrideRow !== null
                   ? readTextValue(overrideRow.value)
-                  : readTextValue(item.value);
+                  : readVariableValue(item.value);
               const draftKey = `variable:${item.key}`;
               const effective = {
                 value: effectiveValue,
@@ -1235,7 +1241,7 @@ function HostVariablesTabBody(
             })}
 
             {addedVars.map((row) => {
-              const effectiveValue = readTextValue(row.value) ?? "";
+              const effectiveValue = readTextValue(row.value);
               const draftKey = `host_variable:${row.key}`;
               const effective = {
                 value: effectiveValue,
