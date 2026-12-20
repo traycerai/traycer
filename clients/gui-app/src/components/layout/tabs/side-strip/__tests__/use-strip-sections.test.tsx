@@ -272,9 +272,7 @@ describe("useStripSections", () => {
             "epic-done": { ...NO_FLAGS, unreadDone: true },
             "epic-split-failed": { ...NO_FLAGS, unreadFailure: true },
           },
-          new Set(
-            tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-          ),
+          new Set(tabs.map((tab) => tab.epicId)),
         ),
       },
     );
