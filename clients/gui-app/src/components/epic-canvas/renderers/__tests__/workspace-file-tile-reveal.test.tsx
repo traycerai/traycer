@@ -20,6 +20,7 @@ import {
   setWorkspaceFileRevealTarget,
   useWorkspaceFileRevealStore,
 } from "@/stores/epics/canvas/workspace-file-reveal-store";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 interface RevealTestState {
   readFile: {
@@ -69,11 +70,6 @@ vi.mock("@/hooks/workspace/use-workspace-write-file-mutation", () => ({
   useWorkspaceWriteFile: () => ({ isPending: false, mutateAsync: vi.fn() }),
 }));
 
-vi.mock("@tanstack/react-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
-
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark" }),
 }));
@@ -109,6 +105,7 @@ function renderTile(node: WorkspaceFileRef, viewTabId: string): void {
     <TabHostProvider hostId="host-A">
       <WorkspaceFileTile node={node} viewTabId={viewTabId} isActive />
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 

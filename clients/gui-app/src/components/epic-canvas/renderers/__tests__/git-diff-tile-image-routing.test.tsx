@@ -19,6 +19,7 @@ import type {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
 import { makeGitFileDiffTile } from "@/lib/git/git-diff-tile";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const PREFERENCES: DiffViewerPreferences = {
   mode: "split",
@@ -93,14 +94,6 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
   const { StreamRuntimeContext } =
     await import("@/lib/host/stream-runtime-context");
   return { useSurfaceHostStreamBinding: () => use(StreamRuntimeContext) };
-});
-
-vi.mock("@tanstack/react-query", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
-  return {
-    ...actual,
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-  };
 });
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
@@ -430,6 +423,7 @@ function renderTile(file: GitChangedFile): RenderResult {
   const node = tileFor(file.path, file.stage);
   return render(
     <GitDiffTile node={node} viewTabId="view-1" tileId={node.id} isActive />,
+    { wrapper: WithTestQueryClient },
   );
 }
 
