@@ -49,8 +49,7 @@ export function ChatMarkdownLinkProvider({
   // timeout) that settles asynchronously. Retain its cancel handle so a
   // superseding click or an unmount tears it down — otherwise it can fire into
   // a torn-down tab. `disposedRef` additionally suppresses the deferred opens
-  // (the resolve `.then` and the wait's `onUnavailable`) once unmounted, since
-  // cancelling the wait itself drives `onUnavailable` → the file preview.
+  // and error reports once unmounted.
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
   const disposedRef = useRef(false);
   // Monotonic supersession token: each click bumps it so a slow earlier RPC
