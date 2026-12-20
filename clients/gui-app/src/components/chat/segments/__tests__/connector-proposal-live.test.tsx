@@ -37,12 +37,6 @@ import {
   type UnifiedConnectorConnect,
   type UnifiedConnectorConnectInput,
 } from "@/components/chat/segments/connector-proposal-connect";
-import {
-  bindUnifiedConnectorConnectRuntime,
-  connectUnifiedConnectorService,
-  type UnifiedConnectorConnectRuntime,
-} from "@/components/settings/environment/unified-connector-connect";
-import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type {
   ProposalEnvironmentAnswer,
   ProposalEnvironmentResolver,
@@ -76,21 +70,6 @@ import {
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
 
-/** The mounted runtime opens its hand-off through `useOpenLink`. */
-const openedLinks = vi.hoisted(() => ({
-  open: vi.fn(() => Promise.resolve()),
-}));
-
-vi.mock("@/lib/links/open-link", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => openedLinks.open,
-}));
-
-vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
-  useRunnerHostOrNull: () => ({ signInUrl: "https://authn.example.test" }),
-}));
-
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const HOST_ID = "host-1";
@@ -99,6 +78,21 @@ const ENVIRONMENT_ID = "env-1";
 const VIEWER_ID = "user-1";
 const CATALOGUE_ID = "slack";
 const SERVER_ID = "11111111-1111-4111-8111-111111111111";
+const proposalDirectory: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "user",
+      ownerId: VIEWER_ID,
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
 
 const ENVIRONMENT_QUERY = {
   taskId: EPIC_ID,
@@ -123,6 +117,8 @@ let servicesRoute: (
   nth: number,
 ) => Response | Promise<Response> | undefined = () => undefined;
 
+let focusedConnectRegistration: (() => void) | null = null;
+
 function releaseRegistration(): void {
   const unregister = registerUnifiedConnectorConnect(() => undefined);
   unregister();
@@ -141,7 +137,7 @@ beforeEach(async () => {
   };
   transport = installOwnEnvironmentTransport(
     (request) => servicesAnswer(request),
-    { environments: [] },
+    { environments: proposalDirectory.environments },
   );
   runtime = createOwnEnvironmentAuthRuntime();
   await signInOwnEnvironment(runtime);
@@ -151,6 +147,8 @@ afterEach(() => {
   cleanup();
   queryClient?.clear();
   queryClient = null;
+  focusedConnectRegistration?.();
+  focusedConnectRegistration = null;
   releaseRegistration();
   transport?.restore();
   transport = null;
@@ -283,8 +281,6 @@ function renderLive(props: {
     | undefined;
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
-  /** Mounts the signed-in app's own Connect runtime, watcher included. */
-  readonly mountRuntime?: boolean;
   readonly catalogueId?: string;
   readonly canEdit?: boolean;
   readonly viewer?: boolean;
@@ -378,9 +374,6 @@ function renderLive(props: {
           <ChatViewerContext value={shown.viewer}>
             <ChatTileSessionContext value={chatSession}>
               <TranscriptHost hostId={hostHolder.hostId}>
-                {props.mountRuntime === true ? (
-                  <UnifiedConnectorConnectMount />
-                ) : null}
                 {shown.primary ? primaryProposal() : null}
                 {props.peerBlockId === undefined
                   ? null
@@ -483,22 +476,6 @@ function environmentAnswer(environmentId: string): ProposalEnvironmentResolver {
   };
 }
 
-const githubTeam: EnvironmentListResponseV11 = {
-  environments: [
-    {
-      environmentId: ENVIRONMENT_ID,
-      ownerKind: "organization",
-      ownerId: "team-1",
-      roomId: "room-github",
-      label: "Acme",
-      effectiveRole: "owner",
-      kind: "team",
-      hostCount: 1,
-      providerHandle: "acme",
-    },
-  ],
-};
-
 const PERSONAL_ID = "env-personal";
 const TEAM_A_ID = "env-team-a";
 const TEAM_B_ID = "env-team-b";
@@ -594,6 +571,11 @@ function renderFocusedConnectorLive(options: {
   readonly viewer: boolean;
   readonly toolsStatus: "connected" | "disconnected";
 }): LiveRender {
+  // A page without a runner registers no Connect of its own, so the Focused
+  // card holds a stub for the length of its test.
+  focusedConnectRegistration = registerUnifiedConnectorConnect(() =>
+    Promise.resolve(),
+  );
   serveListed(CATALOGUE_ID, options.toolsStatus);
   serveDirectory(personalDirectory, (url, method) => {
     if (url.pathname.endsWith("/hosts") && method === "GET") {
@@ -612,7 +594,6 @@ function renderFocusedConnectorLive(options: {
     dismiss: undefined,
     canEdit: options.canEdit,
     viewer: options.viewer,
-    mountRuntime: true,
     transcriptHostId: WINDOW_HOST,
     focusedSegment: focusedConnectorSegment(),
     binding: placementBinding(
@@ -654,7 +635,7 @@ function expectConnectArguments(
     (connector) => connector.catalogueId === CATALOGUE_ID,
   );
   if (row === undefined) throw new Error("expected the rendered connector row");
-  expect(input.actionSnapshot).toBe(row.actionSnapshot);
+  expect(input.row.actionSnapshot).toBe(row.actionSnapshot);
 }
 
 interface HeldConnect {
@@ -772,7 +753,7 @@ describe("ConnectorProposalLive", () => {
 
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
@@ -836,7 +817,7 @@ describe("ConnectorProposalLive", () => {
       expect(reads.some((query) => query.state.status === "error")).toBe(true);
     });
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -863,7 +844,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -887,7 +868,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -909,66 +890,6 @@ describe("ConnectorProposalLive", () => {
   });
 
   it.each([
-    ["discord", "Discord", "https://discord.com/oauth2/authorize"],
-    ["teams", "Teams", "https://login.microsoftonline.com/common/adminconsent"],
-  ])(
-    "connects the offered service-only %s proposal",
-    async (catalogueId, name, url) => {
-      const writes: OwnEnvironmentTransportRequest[] = [];
-      const actionSnapshot = { tools: null, install: null };
-      servicesRoute = () =>
-        jsonResponse(200, {
-          connectors: [
-            {
-              catalogueId,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot,
-            },
-          ],
-        });
-      transport?.restore();
-      transport = installOwnEnvironmentTransport(
-        (request) => {
-          const services = servicesAnswer(request);
-          if (services !== undefined) return services;
-          if (request.method !== "POST") return undefined;
-          writes.push(request);
-          return jsonResponse(200, { url });
-        },
-        { environments: [] },
-      );
-      renderLive({
-        catalogueId,
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: undefined,
-        dismiss: vi.fn(),
-        mountRuntime: true,
-      });
-
-      const button = await screen.findByRole("button", { name: "Connect" });
-      expect(screen.getByText(name)).toBeTruthy();
-      openedLinks.open.mockClear();
-      fireEvent.click(button);
-      await waitFor(() =>
-        expect(openedLinks.open).toHaveBeenCalledWith(url, "auth", null),
-      );
-      expect(
-        writes.map((request) => [request.url.pathname, request.body]),
-      ).toEqual([
-        [
-          "/api/v3/environments/" +
-            ENVIRONMENT_ID +
-            "/connector-installs/" +
-            catalogueId +
-            "/start",
-          JSON.stringify({ actionSnapshot }),
-        ],
-      ]);
-    },
-  );
-
-  it.each([
     ["telegram", "Telegram"],
     ["webhook", "Webhook"],
   ])(
@@ -986,7 +907,7 @@ describe("ConnectorProposalLive", () => {
       });
 
       await waitFor(() => expect(servicesCalls).toEqual([ENVIRONMENT_ID]));
-      expect(screen.getByText("Slack")).toBeTruthy();
+      expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
       expect.soft(screen.queryByText(name)).toBeNull();
 
       await act(async () => {
@@ -1021,8 +942,8 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeTruthy();
     });
-    expect(screen.getByText("Slack")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
@@ -1084,9 +1005,13 @@ describe("ConnectorProposalLive", () => {
     }
     const request = within(card);
     expect(await request.findByText("Needs you")).toBeTruthy();
-    expect(
-      await request.findByRole("button", { name: "Connect" }),
-    ).toBeTruthy();
+    expect(await request.findByText("Connect Slack to Personal")).toBeTruthy();
+    await waitFor(() =>
+      expect(request.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
     expect(request.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(servicesCalls).toContain(PERSONAL_ID);
   });
@@ -1095,13 +1020,17 @@ describe("ConnectorProposalLive", () => {
     { name: "a viewer", canEdit: true, viewer: true },
     { name: "a non-editor", canEdit: false, viewer: false },
   ])("keeps a Focused connector informational for $name", async (access) => {
-    renderFocusedConnectorLive({
+    const live = renderFocusedConnectorLive({
       canEdit: access.canEdit,
       viewer: access.viewer,
       toolsStatus: "disconnected",
     });
 
     expect(await screen.findByText("Slack")).toBeTruthy();
+    // Zero fetches can precede the first read: wait for it, then for it to end.
+    await waitFor(() => expect(servicesCalls).toContain(PERSONAL_ID));
+    await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
@@ -1138,6 +1067,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     const button = await screen.findByRole("button", { name: "Connect" });
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -1149,497 +1079,6 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999999";
-
-  /** Slack's own events, flipped to connected by `connected()`. */
-  function serveSlackEvents(connected: () => boolean): void {
-    servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          connected()
-            ? {
-                catalogueId: CATALOGUE_ID,
-                tools: null,
-                events: {
-                  status: "connected",
-                  installs: [
-                    {
-                      id: SLACK_INSTALL_KEY,
-                      environmentId: ENVIRONMENT_ID,
-                      provider: "slack",
-                      vendorAccountId: null,
-                      vendorAccountLabel: null,
-                      botAddress: null,
-                      status: "connected",
-                      statusReason: null,
-                    },
-                  ],
-                },
-                actionSnapshot: {
-                  tools: null,
-                  install: {
-                    installKey: SLACK_INSTALL_KEY,
-                    ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                    credentialRevision: 1,
-                  },
-                },
-              }
-            : {
-                catalogueId: CATALOGUE_ID,
-                tools: null,
-                events: { status: "disconnected", installs: [] },
-                actionSnapshot: { tools: null, install: null },
-              },
-        ],
-      });
-  }
-
-  /** The press and its hand-off, driven through the mounted runtime's own watcher. */
-  async function pressMountedConnect(input: {
-    readonly connected: () => boolean;
-  }): Promise<{
-    readonly live: LiveRender;
-    readonly botRefreshes: () => number;
-    readonly focusWindow: () => void;
-  }> {
-    const startPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (request.method === "POST" && request.url.pathname === startPath) {
-          return jsonResponse(200, {
-            url: "https://slack.com/oauth/v2/authorize?client_id=1",
-          });
-        }
-        return undefined;
-      },
-      { environments: [] },
-    );
-    serveSlackEvents(input.connected);
-    const live = renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      // The mount registers the real Connect, so the card presses it.
-      connect: undefined,
-      dismiss: vi.fn(),
-      mountRuntime: true,
-    });
-    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
-    const button = await screen.findByRole("button", { name: "Connect" });
-    openedLinks.open.mockClear();
-    fireEvent.click(button);
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-    expect(openedLinks.open).toHaveBeenCalledWith(
-      "https://slack.com/oauth/v2/authorize?client_id=1",
-      "auth",
-      null,
-    );
-    return {
-      live,
-      botRefreshes: () =>
-        invalidate.mock.calls.filter((call) => {
-          const key = call[0]?.queryKey;
-          return Array.isArray(key) && key[0] === "bot-connector-settings";
-        }).length,
-      focusWindow: () => {
-        act(() => {
-          window.dispatchEvent(new Event("focus"));
-        });
-      },
-    };
-  }
-
-  /**
-   * The mounted runtime over GitHub's row, whose events are finished in GitHub:
-   * a tools write there leaves the team step owed, and the whole service is
-   * never connected on the return that answers it.
-   */
-  function mountGithubToolsPress(input: {
-    readonly tools: () => "connected" | "disconnected";
-    readonly toolsServerId: () => string;
-  }): {
-    readonly botRefreshes: () => number;
-    readonly focusWindow: () => void;
-  } {
-    const connectPath = `/api/v3/environments/${ENVIRONMENT_ID}/mcp-servers/${SERVER_ID}/connect`;
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (request.method === "POST" && request.url.pathname === connectPath) {
-          return jsonResponse(200, {
-            server: {
-              id: SERVER_ID,
-              name: "GitHub",
-              transport: "http",
-              url: "https://api.githubcopilot.com/mcp/",
-              command: null,
-              args: [],
-              env: [],
-              toolToggles: {},
-              status: "CONNECTING",
-              authType: "OAUTH",
-              credentials: {
-                pat: { present: false, secretId: null },
-                customHeaders: { present: false, secretId: null },
-                oauth: { present: false },
-              },
-            },
-            authorizationUrl: "https://github.example.test/oauth/authorize",
-          });
-        }
-        if (request.url.pathname === "/api/environments") {
-          return jsonResponse(200, { environments: githubTeam.environments });
-        }
-        // The directory's rows are joined with each row's facts; a row whose
-        // facts went unread lists degraded, and names no team handle.
-        if (
-          request.method === "GET" &&
-          request.url.pathname.endsWith("/hosts")
-        ) {
-          return jsonResponse(200, { hosts: [] });
-        }
-        if (
-          request.method === "GET" &&
-          request.url.pathname.endsWith("/members")
-        ) {
-          return jsonResponse(200, { viewer: { effectiveRole: "admin" } });
-        }
-        return undefined;
-      },
-      { environments: githubTeam.environments },
-    );
-    servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          {
-            catalogueId: "github",
-            tools: {
-              status: input.tools(),
-              serverId: input.toolsServerId(),
-            },
-            events: {
-              kind: "managed_elsewhere",
-              status: "disconnected",
-              installs: [],
-            },
-            // A row's snapshot names the server its tools part selects: the
-            // reader rejects a row where the two disagree, so a moved
-            // selection moves the snapshot with it.
-            actionSnapshot: {
-              tools: {
-                serverId: input.toolsServerId(),
-                updatedAt: UPDATED_AT,
-              },
-              install: null,
-            },
-          },
-        ],
-      });
-    // The team page is named by the team's slug from the person's account.
-    useAuthStore.setState({
-      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
-    });
-    const live = renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect: undefined,
-      dismiss: vi.fn(),
-      mountRuntime: true,
-      catalogueId: "github",
-    });
-    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
-    openedLinks.open.mockClear();
-    return {
-      botRefreshes: () =>
-        invalidate.mock.calls.filter((call) => {
-          const key = call[0]?.queryKey;
-          return Array.isArray(key) && key[0] === "bot-connector-settings";
-        }).length,
-      focusWindow: () => {
-        act(() => {
-          window.dispatchEvent(new Event("focus"));
-        });
-      },
-    };
-  }
-
-  /** One Connect press on the mounted card, through to the page it opens. */
-  async function pressGithubConnect(opened: number): Promise<void> {
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(opened));
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      "https://github.example.test/oauth/authorize",
-      "auth",
-      null,
-    );
-  }
-
-  it("starts the GitHub step the service still owes on the return that connected its tools", async () => {
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => SERVER_ID,
-    });
-
-    await pressGithubConnect(1);
-
-    // Still disconnected: the watch holds, and the owed step does not start.
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-
-    toolsConnected = true;
-    press.focusWindow();
-
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(2));
-    // The team's own GitHub page, where the install is finished.
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      expect.stringContaining("/team/acme/environment/github"),
-      "account",
-      null,
-    );
-    expect(press.botRefreshes()).toBe(1);
-  });
-
-  it("starts nothing on a later return once a return read the selection moved to another server", async () => {
-    const OTHER_SERVER_ID = "22222222-2222-4222-8222-222222222222";
-    let selected = SERVER_ID;
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => selected,
-    });
-
-    await pressGithubConnect(1);
-
-    // The row now selects another server, connected: whatever connected it,
-    // this press did not, so its hand-off is finished.
-    selected = OTHER_SERVER_ID;
-    toolsConnected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-
-    // The selection moves back, still connected, which is what this press's
-    // own write finishing would have read. The watch retired on the move, so
-    // this focus reads nothing, the owed page stays shut, and no bot read is
-    // refreshed.
-    selected = SERVER_ID;
-    const readsMoved = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(servicesCalls.length).toBe(readsMoved);
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-    expect(press.botRefreshes()).toBe(0);
-  });
-
-  it("opens the owed team page once when two presses on one card wait for the same return", async () => {
-    let toolsConnected = false;
-    const press = mountGithubToolsPress({
-      tools: () => (toolsConnected ? "connected" : "disconnected"),
-      toolsServerId: () => SERVER_ID,
-    });
-
-    // Two attempts, one card: the proposal they were pressed on is the same,
-    // so neither press's lifetime ends the other's watch.
-    await pressGithubConnect(1);
-    await pressGithubConnect(2);
-
-    toolsConnected = true;
-    press.focusWindow();
-
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(3));
-    expect(openedLinks.open).toHaveBeenLastCalledWith(
-      expect.stringContaining("/team/acme/environment/github"),
-      "account",
-      null,
-    );
-
-    // The later attempt superseded the earlier watch, so the return that
-    // connected the tools opened the owed page once and refreshed bot reads
-    // once.
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(openedLinks.open).toHaveBeenCalledTimes(3);
-    expect(press.botRefreshes()).toBe(1);
-  });
-
-  it("refreshes bot reads on the mounted watcher's return that reads Slack connected", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    // An early focus reads it disconnected: the watch holds and nothing else
-    // runs.
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-
-    connected = true;
-    press.focusWindow();
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-
-    // The watch retired on that return: a further focus reads nothing.
-    const readsAfter = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(servicesCalls.length).toBe(readsAfter);
-    expect(press.botRefreshes()).toBe(1);
-  });
-
-  it("confirms nothing on a return once the card that pressed Connect is dismissed", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    press.live.dismissPrimary();
-    connected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // The press's own lifetime ended with its proposal: the watcher reads no
-    // combined list and refreshes nothing.
-    expect(servicesCalls.length).toBe(readsBefore);
-    expect(press.botRefreshes()).toBe(0);
-  });
-
-  it("confirms nothing on a return once the card shows another proposal block", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    press.live.replacePrimaryBlock("block-2");
-    connected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(servicesCalls.length).toBe(readsBefore);
-    expect(press.botRefreshes()).toBe(0);
-  });
-
-  it("presses a real connect through its write, its own refresh, and the return hand-off", async () => {
-    if (runtime === null) throw new Error("auth runtime was not started");
-    const slackStartPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
-    const openLink = vi.fn<UnifiedConnectorConnectRuntime["openLink"]>(() =>
-      Promise.resolve(),
-    );
-    const invalidateBotConnectorSettings =
-      vi.fn<UnifiedConnectorConnectRuntime["invalidateBotConnectorSettings"]>();
-    let connected = false;
-    let focusListener: (() => void) | null = null;
-    const watchReturn: UnifiedConnectorConnectRuntime["watchReturn"] = () => {
-      focusListener = () => {
-        if (!connected) return;
-        focusListener = null;
-        invalidateBotConnectorSettings();
-      };
-    };
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (
-          request.method === "POST" &&
-          request.url.pathname === slackStartPath
-        ) {
-          return jsonResponse(200, {
-            url: "https://slack.com/oauth/v2/authorize?client_id=1",
-          });
-        }
-        return undefined;
-      },
-      { environments: [] },
-    );
-    const unbindRuntime = bindUnifiedConnectorConnectRuntime(() => ({
-      cloud: () => runtime?.auth.environmentCloud() ?? null,
-      openLink,
-      signInUrl: null,
-      teamHandle: () => null,
-      stillCurrent: () => true,
-      invalidate: () => undefined,
-      invalidateBotConnectorSettings,
-      watchReturn,
-    }));
-    // Slack's own events, so the press is the one start this service takes.
-    servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          {
-            catalogueId: CATALOGUE_ID,
-            tools: null,
-            events: { status: "disconnected", installs: [] },
-            actionSnapshot: { tools: null, install: null },
-          },
-        ],
-      });
-
-    try {
-      renderLive({
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: (input) => connectUnifiedConnectorService(input),
-        dismiss: vi.fn(),
-      });
-
-      const button = await screen.findByRole("button", { name: "Connect" });
-      fireEvent.click(button);
-
-      await waitFor(() => expect(openLink).toHaveBeenCalledTimes(1));
-      expect(openLink).toHaveBeenCalledWith(
-        "https://slack.com/oauth/v2/authorize?client_id=1",
-        "auth",
-      );
-      // The press's own refresh must not surface as a refusal.
-      expectNoUrlOrReason();
-      await waitFor(() => {
-        expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
-          "disabled",
-          false,
-        );
-      });
-
-      // An early focus still reads it disconnected: the wait holds, and the
-      // bot settings refresh does not run yet.
-      act(() => {
-        focusListener?.();
-      });
-      expect(invalidateBotConnectorSettings).not.toHaveBeenCalled();
-
-      // The completing focus, once it reads connected, ends the wait.
-      connected = true;
-      act(() => {
-        focusListener?.();
-      });
-      expect(invalidateBotConnectorSettings).toHaveBeenCalledTimes(1);
-    } finally {
-      unbindRuntime();
-    }
-  });
-
   it("does not connect when the rendered list no longer has the catalogue row", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveListed(CATALOGUE_ID, "disconnected");
@@ -1649,7 +1088,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     const mounted = mountedServicesQuery(live.queryClient);
     const answer = live.queryClient.getQueryData<{
       readonly value: {
@@ -1665,7 +1104,7 @@ describe("ConnectorProposalLive", () => {
       await Promise.resolve();
     });
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
 
@@ -1678,7 +1117,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     const signedIn = runtime;
     if (signedIn === null) throw new Error("auth runtime was not started");
     const era = signedIn.auth.currentAuthEra();
@@ -1689,7 +1128,7 @@ describe("ConnectorProposalLive", () => {
     fireEvent.click(button);
 
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1713,13 +1152,13 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -1743,14 +1182,14 @@ describe("ConnectorProposalLive", () => {
       peerBlockId: "block-peer",
     });
 
-    const buttons = await screen.findAllByRole("button", { name: "Connect" });
+    const buttons = await screen.findAllByRole("button", { name: /^Connect/ });
     expect(buttons).toHaveLength(2);
     fireEvent.click(buttons[0]);
     await waitFor(() => {
       expect(entered).toBe(true);
     });
     live.unmountPrimary();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     const readsAtRefusal = servicesCalls.length;
 
     await act(async () => {
@@ -1758,10 +1197,10 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     expect(servicesCalls).toHaveLength(readsAtRefusal);
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -1788,7 +1227,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -1819,12 +1258,14 @@ describe("ConnectorProposalLive", () => {
     const refused = mountedServicesQuery(live.queryClient);
     expect(refused.state.status).toBe("error");
     expect(readRefusalKind(refused.state.error)).toBe("not_readable");
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     const restored = live.queryClient.getQueryData<{
       readonly sequence: number;
     }>(refused.queryKey);
@@ -1856,7 +1297,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    await screen.findByRole("button", { name: "Connect" });
+    await screen.findByRole("button", { name: /^Connect/ });
     phase = "held";
     void live.queryClient
       .refetchQueries({ queryKey: scopeKey() })
@@ -1864,9 +1305,9 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(servicesCalls).toHaveLength(2);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     const readsAtRefusal = servicesCalls.length;
 
@@ -1878,7 +1319,7 @@ describe("ConnectorProposalLive", () => {
       await Promise.resolve();
     });
     expect(servicesCalls).toHaveLength(readsAtRefusal);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     const refused = mountedServicesQuery(live.queryClient);
     expect(refused.state.data).toBeUndefined();
@@ -1901,16 +1342,18 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
       rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
       await rotated.promise;
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -1933,20 +1376,20 @@ describe("ConnectorProposalLive", () => {
 
     await waitFor(() => {
       expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
@@ -1963,12 +1406,12 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     bumpCachedServicesSequence(live.queryClient);
     fireEvent.click(button);
 
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBe(button);
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1992,7 +1435,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -2007,12 +1450,12 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(2);
     });
@@ -2041,7 +1484,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -2051,7 +1494,7 @@ describe("ConnectorProposalLive", () => {
     });
     await waitFor(() => {
       expect(servicesCalls.length).toBeGreaterThan(readsAtPress);
-      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     });
 
     await act(async () => {
@@ -2059,12 +1502,12 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(2);
     });
@@ -2080,11 +1523,11 @@ describe("ConnectorProposalLive", () => {
       dismiss,
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
     fireEvent.click(button);
     expect(dismiss).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBe(button);
     expectNoUrlOrReason();
   });
 
@@ -2122,7 +1565,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
 
     const older = vi.fn<UnifiedConnectorConnect>();
@@ -2132,7 +1575,7 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterOlder = registerUnifiedConnectorConnect(older);
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       false,
     );
@@ -2143,12 +1586,12 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterOlder();
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       false,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(newer).toHaveBeenCalledTimes(1);
     });
@@ -2156,7 +1599,7 @@ describe("ConnectorProposalLive", () => {
     expectConnectArguments(newer.mock.calls, ENVIRONMENT_ID);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
@@ -2164,7 +1607,7 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterNewer();
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       true,
     );
@@ -2189,7 +1632,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
 
@@ -2261,7 +1704,9 @@ describe("ConnectorProposalLive", () => {
       fresh.resolve(listed(CATALOGUE_ID, "disconnected"));
       await fresh.promise;
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2295,7 +1740,9 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2324,13 +1771,15 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(403, { code: "environment_action_forbidden" }));
       await older;
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2360,14 +1809,16 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(401, { code: "unauthorized" }));
       await held.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     });
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
@@ -2431,7 +1882,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(servicesCalls).toEqual([PERSONAL_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -2479,7 +1930,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2512,7 +1963,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2545,7 +1996,7 @@ describe("ConnectorProposalLive", () => {
       transcriptHostId: WINDOW_HOST,
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2581,7 +2032,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2603,9 +2054,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       true,
     );
@@ -2621,10 +2072,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
     live.dismissPrimary();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(await held.release()).toBe(false);
   });
 
@@ -2637,7 +2088,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    const connect = await screen.findByRole("button", { name: /^Connect/ });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(connect);
     await held.entered();
     live.makeViewer();
     expect(await held.release()).toBe(false);
@@ -2652,7 +2106,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(connect);
     await held.entered();
     live.makeNonEditor();
     expect(await held.release()).toBe(false);
@@ -2667,7 +2124,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
     live.replacePrimaryBlock("block-2");
     expect(await held.release()).toBe(false);
@@ -2711,7 +2168,7 @@ describe("ConnectorProposalLive", () => {
       binding: { ...named, hostId: HOST_ID },
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(servicesCalls).toEqual([TEAM_B_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -2765,7 +2222,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -2781,7 +2238,7 @@ describe("ConnectorProposalLive", () => {
     expect(await screen.findByText("Slack")).toBeTruthy();
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2812,7 +2269,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
 });

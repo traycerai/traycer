@@ -1,18 +1,26 @@
 import { useCanEditProposals } from "./trigger-proposal-context";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { connectRefusalLine } from "@/components/settings/environment/connector-refusal";
+import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
+import { ConnectorReturnControls } from "@/components/settings/environment/connector-return-controls";
 import {
   queryOptions,
   useQuery,
   useQueryClient,
   type Query,
   type QueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
-  ConnectorServiceActionSnapshot,
+  EnvironmentConnectorSummary,
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   useChatTileSession,
   type ChatTileSessionValue,
@@ -79,12 +87,12 @@ function environmentReadOf(
   return query.data;
 }
 
-function renderedActionSnapshot(input: {
+function renderedService(input: {
   readonly client: QueryClient;
   readonly query: Query;
   readonly catalogueId: string;
   readonly sequence: number;
-}): ConnectorServiceActionSnapshot | null {
+}): EnvironmentConnectorSummary | null {
   const answer = input.client.getQueryData<{
     readonly value: EnvironmentConnectorsResponse;
     readonly sequence: number;
@@ -100,7 +108,7 @@ function renderedActionSnapshot(input: {
     (connector) => connector.catalogueId === input.catalogueId,
   );
   if (row === undefined) return null;
-  return row.actionSnapshot;
+  return row;
 }
 
 function proposalServicesOf(
@@ -264,13 +272,13 @@ async function runConnectPress(
     if (!captured.current()) {
       throw new Error("Could not connect.");
     }
-    const actionSnapshot = renderedActionSnapshot({
+    const row = renderedService({
       client,
       query: captured.continuation.query,
       catalogueId: captured.catalogueId,
       sequence: captured.continuation.answer.sequence,
     });
-    if (actionSnapshot === null) {
+    if (row === null) {
       throw new Error("Could not connect.");
     }
     await Promise.resolve(
@@ -280,7 +288,7 @@ async function runConnectPress(
         current: captured.current,
         lifetime: captured.lifetime,
         captured: captured.continuation,
-        actionSnapshot,
+        row,
       }),
     );
     if (!captured.lifetime()) {
@@ -300,6 +308,113 @@ async function runConnectPress(
   } finally {
     settle();
   }
+}
+
+function proposalWorkspace(
+  data: EnvironmentConnectorsResponse | undefined,
+  catalogueId: string,
+) {
+  const service = data?.connectors.find(
+    (row) => row.catalogueId === catalogueId,
+  );
+  return service?.events?.installs.find(
+    (install) =>
+      install.id === service.actionSnapshot.install?.installKey &&
+      install.status === "connected",
+  )?.vendorAccountLabel;
+}
+
+function proposalPlacement(input: {
+  readonly livePlacement: boolean;
+  readonly placed: ProposalEnvironmentRead;
+  readonly injected: ProposalEnvironmentRead;
+  readonly authorized: boolean;
+}) {
+  const environment = input.livePlacement ? input.placed : input.injected;
+  const environmentId =
+    environment.kind === "environment" ? environment.environmentId : null;
+  return {
+    environment,
+    environmentId,
+    listEnabled: input.authorized && environmentId !== null,
+  };
+}
+
+function proposalDestination(input: {
+  readonly environmentId: string | null;
+  readonly environments: UseQueryResult<
+    EnvironmentListResponseV11,
+    HostRpcError
+  >;
+  readonly view: ProposalCardView;
+  readonly readOnly: boolean;
+}) {
+  const { environmentId, environments, view, readOnly } = input;
+  const environmentLabel = environments.isSuccess
+    ? environments.data.environments.find(
+        (item) => item.environmentId === environmentId,
+      )?.label
+    : undefined;
+  const missingLabel =
+    !readOnly &&
+    view.kind === "connect" &&
+    !environmentLabel &&
+    (environments.isError || environments.isSuccess);
+  if (!missingLabel) return { environmentLabel, labelRefusal: null };
+  return {
+    environmentLabel,
+    labelRefusal: environments.isError
+      ? "connector_return_unavailable"
+      : "environment_not_found",
+  };
+}
+
+function proposalReturnPresentation(input: {
+  readonly connection: ReturnView | null;
+  readonly view: ProposalCardView;
+  readonly services: ProposalServicesRead;
+  readonly readOnly: boolean;
+}) {
+  const { connection, view, services, readOnly } = input;
+  const active = connection !== null && connection.state.kind !== "failed";
+  return {
+    active,
+    connected: !active && view.kind === "connected",
+    controls:
+      (active || view.kind !== "connected") &&
+      !readOnly &&
+      services.kind === "success"
+        ? connection
+        : null,
+  };
+}
+
+function proposalActions(input: {
+  readonly readOnly: boolean;
+  readonly dismissPending: boolean;
+  readonly connecting: boolean;
+  readonly session: ChatTileSessionValue | null;
+  readonly dismiss:
+    | ((request: ChatConnectorProposalRequest) => void)
+    | undefined;
+  readonly hostCanDismiss: boolean;
+  readonly active: boolean;
+  readonly environmentLabel: string | undefined;
+  readonly view: ProposalCardView;
+}) {
+  const busy = input.readOnly || input.dismissPending || input.connecting;
+  return {
+    dismissDisabled: proposalDismissDisabled(
+      busy,
+      input.session,
+      input.dismiss,
+      input.hostCanDismiss,
+    ),
+    connectDisabled: proposalConnectDisabled(
+      busy || input.active || !input.environmentLabel,
+      input.view,
+    ),
+  };
 }
 
 export function ConnectorProposalLive(props: {
@@ -348,9 +463,14 @@ export function ConnectorProposalLive(props: {
     props.catalogueId,
     props.environmentResolver,
   );
-  const environment = livePlacement ? placed : injected;
-  const environmentId =
-    environment.kind === "environment" ? environment.environmentId : null;
+  const { environment, environmentId, listEnabled } = proposalPlacement({
+    livePlacement,
+    placed,
+    injected,
+    authorized,
+  });
+  const environments = useEnvironmentListQuery(listEnabled);
+  const connection = useConnectorReturn(environmentId, props.catalogueId, null);
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
   const committedRef = useRef<CommittedProposal | null>(null);
@@ -406,14 +526,29 @@ export function ConnectorProposalLive(props: {
     },
   });
 
-  const busy = readOnly || dismissMutation.isPending || connecting;
-  const dismissDisabled = proposalDismissDisabled(
-    busy,
+  const { environmentLabel, labelRefusal } = proposalDestination({
+    environmentId,
+    environments,
+    view,
+    readOnly,
+  });
+  const presentation = proposalReturnPresentation({
+    connection,
+    view,
+    services,
+    readOnly,
+  });
+  const { dismissDisabled, connectDisabled } = proposalActions({
+    readOnly,
+    dismissPending: dismissMutation.isPending,
+    connecting,
     session,
-    props.dismiss,
-    client !== null && dismissSupported,
-  );
-  const connectDisabled = proposalConnectDisabled(busy, view);
+    dismiss: props.dismiss,
+    hostCanDismiss: client !== null && dismissSupported,
+    active: presentation.active,
+    environmentLabel,
+    view,
+  });
 
   function onDismiss(): void {
     if (dismissDisabled || session === null) return;
@@ -495,12 +630,26 @@ export function ConnectorProposalLive(props: {
       ? dismissedConnector(catalogueId, props.renderRequest)
       : null;
   }
+  let returnControls = null;
+  if (presentation.controls) {
+    returnControls = <ConnectorReturnControls view={presentation.controls} />;
+  } else if (labelRefusal) {
+    returnControls = (
+      <span role="alert" className="text-destructive-foreground">
+        {connectRefusalLine(labelRefusal)}
+      </span>
+    );
+  }
   return (
     <ConnectorProposalCard
       readOnly={readOnly}
       renderRequest={props.renderRequest}
       name={view.name}
-      connected={view.kind === "connected"}
+      environmentLabel={environmentLabel}
+      returnControls={returnControls}
+      workspace={proposalWorkspace(connectorServices.data, catalogueId)}
+      waiting={presentation.active}
+      connected={presentation.connected}
       dismissed={false}
       showConnect={view.kind === "connect"}
       connectDisabled={connectDisabled}

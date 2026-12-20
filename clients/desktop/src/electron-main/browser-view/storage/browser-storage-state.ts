@@ -1,3 +1,4 @@
+import { isGuestCookie } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type {
   ClearStorageDataOptions,
   Cookie,
@@ -147,6 +148,7 @@ export async function captureBrowserPrimaryProfile(
   const browserSession = dependencies.getSession();
   await browserSession.cookies.flushStore();
   const cookies = (await browserSession.cookies.get({}))
+    .filter(isGuestCookie)
     .map(toStorageCookie)
     .map(toProtocolStorageCookie);
   return {
@@ -472,7 +474,7 @@ export function browserStorageCookies(
  */
 export function safeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
   try {
-    return toStorageCookie(cookie);
+    return isGuestCookie(cookie) ? toStorageCookie(cookie) : null;
   } catch {
     return null;
   }
@@ -522,6 +524,7 @@ export async function mergeObservedProfileCookies(
   let applied = 0;
   const refused: BrowserCookieKey[] = [];
   for (const cookie of cookies) {
+    if (!isGuestCookie(cookie)) continue;
     // The key as the CALLER claimed it, not as the schema would normalise it:
     // the claim the applier recorded was spelled this way, so a release has to
     // be spelled the same way to find it.
@@ -817,7 +820,10 @@ function originHost(origin: string): string | null {
 }
 
 function parseStorageState(value: ProtocolStorageState): DesktopStorageState {
-  return desktopStorageStateSchema.parse(value);
+  return desktopStorageStateSchema.parse({
+    ...value,
+    cookies: value.cookies.filter(isGuestCookie),
+  });
 }
 
 export function toCookieSetDetails(

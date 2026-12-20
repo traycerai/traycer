@@ -402,6 +402,9 @@ function createBaseRunnerHost(): IRunnerHost {
     openFullDiskAccessSettings: () => Promise.resolve(),
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
+    connectorReturnScheme: null,
+    connectorReturnStore: null,
+    onConnectorReturn: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),

@@ -233,6 +233,37 @@ describe("BrowserCookieChangeObserver coalescing", () => {
     observer.dispose();
   });
 
+  it("never reports or attributes the connector-return binding, while its neighbours in the same window still flow", async () => {
+    const source = new FakeCookieChangeSource();
+    const binding = makeCookie({
+      name: "__Host-connector-return-binding",
+      domain: "example.com",
+    });
+    const reset = makeCookie({
+      name: "__Host-connector-return-reset",
+      domain: "example.com",
+    });
+    source.seed(reset);
+    const deltas: BrowserPrimaryProfileDelta[] = [];
+    const observer = makeObserver(source, deltas);
+
+    source.set(binding);
+    source.remove(reset);
+    source.set(makeCookie({ name: "a", domain: "example.com" }));
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]?.cookies.map((cookie) => cookie.name)).toEqual(["a"]);
+    expect(deltas[0]?.removedKeys).toEqual([]);
+    expect(
+      localWrites.some((key) =>
+        key.name.startsWith("__Host-connector-return-"),
+      ),
+    ).toBe(false);
+
+    observer.dispose();
+  });
+
   it("reports only the final state of a scope after a remove-then-reset within the same window", async () => {
     const source = new FakeCookieChangeSource();
     const goneCookie = makeCookie({ name: "gone", domain: "example.com" });

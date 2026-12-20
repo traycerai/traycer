@@ -1,3 +1,9 @@
+import {
+  connectorGuestAction,
+  CONNECTOR_GUEST_REFUSAL,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions } from "electron";
@@ -526,6 +532,17 @@ export class BrowserViewManager {
       );
     });
     this.popups = new BrowserViewPopups({
+      reportConnectorRefusal: (entry) => {
+        if (
+          entry.internalNavigation ||
+          entry.status === "dead" ||
+          this.readLiveWebContents(entry) === null
+        )
+          return;
+        this.nativeCapture.showConnectorRefusal(entry);
+        if (entry.surface !== null)
+          this.publishStatus(entry, "connector-refusal");
+      },
       createPopupWindowOptions: options.createPopupWindowOptions,
       createPopupWindow: options.createPopupWindow,
       registerPopupWebContents: options.registerPopupWebContents,
@@ -1237,7 +1254,10 @@ export class BrowserViewManager {
         ok: false,
         error: {
           kind: "cdp_error",
-          message: "Browser tabs can only open http, https or about:blank.",
+          message:
+            connectorGuestAction(input.command.url, config) === "deny"
+              ? CONNECTOR_GUEST_REFUSAL
+              : "Browser tabs can only open http, https or about:blank.",
           code: null,
         },
       };
@@ -1511,6 +1531,8 @@ export class BrowserViewManager {
       ? isAllowedHostInitiatedNavigationUrl(url)
       : isAllowedGuestNavigationUrl(url);
     if (allowed) return;
+    if (connectorGuestAction(url, config) === "deny")
+      throw new Error(CONNECTOR_GUEST_REFUSAL);
     traceRefusedGuestNavigation(url, "navigate");
     throw new Error(
       coLocated
@@ -1531,11 +1553,9 @@ export class BrowserViewManager {
     this.emitStatus(entry);
     try {
       await entry.webContents.loadURL(url);
-    } catch (err: unknown) {
-      log.warn("[browser-view] loadURL failed", {
-        error: describeLogError(err),
-        url,
-      });
+    } catch {
+      // Electron errors can embed a redirect URL, including its callback query.
+      log.warn("[browser-view] loadURL failed");
       // Settle only the attempt that failed. `loadURL` rejects for the OLDER
       // of two overlapping navigations (ERR_ABORTED) after the newer one has
       // already set `loading`; an entry-identity check alone would report
@@ -1551,7 +1571,7 @@ export class BrowserViewManager {
       ) {
         this.setStatus(entry, "ready", "Navigation failed");
       }
-      throw err;
+      throw new Error("Navigation failed");
     }
   }
 
@@ -1840,6 +1860,13 @@ export class BrowserViewManager {
   }
 
   private emitStatus(entry: BrowserViewEntry): void {
+    this.publishStatus(entry, "reading");
+  }
+
+  private publishStatus(
+    entry: BrowserViewEntry,
+    kind: "reading" | "connector-refusal",
+  ): void {
     // Every edge of `viewed` ends in this call, so the chooser interception
     // that reads it is brought in line here, ahead of the returns below:
     // those suppress a report, not the reading. The window's own edges arrive
@@ -1853,10 +1880,17 @@ export class BrowserViewManager {
     const change: BrowserViewNativeTabStatusChange = {
       ...entry.identity.key,
       registrationId: entry.identity.registrationId,
-      url: entry.currentUrl,
-      title: entry.currentTitle === "" ? null : entry.currentTitle,
+      url: guestVisibleUrl(entry.currentUrl, config),
+      title:
+        entry.currentTitle === "" ||
+        connectorGuestAction(entry.currentUrl, config) !== "allow"
+          ? null
+          : entry.currentTitle,
       status: entry.status,
-      reason: entry.statusReason,
+      reason:
+        kind === "connector-refusal"
+          ? CONNECTOR_GUEST_REFUSAL
+          : entry.statusReason,
       canGoBack: readings.canGoBack,
       canGoForward: readings.canGoForward,
       zoomPercent: readings.zoomPercent,
@@ -1869,6 +1903,8 @@ export class BrowserViewManager {
       RunnerHostEvent.browserViewNativeTabStatusChange,
       change,
     );
+    // Refusing a link is a local notice. The tab did not change state.
+    if (kind === "connector-refusal") return;
     // The same reading, to the process that owns the host stream. It becomes
     // `electronTabState` there (H10); the renderer's copy above is tile chrome.
     for (const listener of this.nativeTabStatusListeners) listener(change);

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSystemWake } from "../../ipc-contracts/host-types";
+import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
 import type {
   HostControllerStatus,
   HostLifecycleSetRequest,
@@ -111,6 +112,9 @@ interface FakeBridgeHandle {
   emitSystemSuspended(): void;
   emitPqConflict(entry: HostPqKeySignal): void;
   pqConflictBridgeSubscriptionCount(): number;
+  emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
+  connectorReturnBridgeSubscriptionCount(): number;
+  connectorReturnOwnerSnapshots(): readonly (readonly string[])[];
 }
 
 function buildFakeBridge(
@@ -125,6 +129,10 @@ function buildFakeBridge(
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
   const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
+  const connectorReturnHandlers = new Set<
+    (delivery: ConnectorReturnDelivery) => void
+  >();
+  const connectorReturnOwners: Array<readonly string[]> = [];
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -339,6 +347,16 @@ function buildFakeBridge(
     openMicrophoneSettings: async () => undefined,
     openFullDiskAccessSettings: async () => undefined,
     beginAuthAttempt: () => undefined,
+    connectorReturnScheme: "traycer-dev-test-slot",
+    onConnectorReturn: (
+      handler: (delivery: ConnectorReturnDelivery) => void,
+    ) => {
+      connectorReturnHandlers.add(handler);
+      return { dispose: () => connectorReturnHandlers.delete(handler) };
+    },
+    setConnectorReturnOwners: (attemptIds: readonly string[]) => {
+      connectorReturnOwners.push([...attemptIds]);
+    },
     onAuthCallback: (_handler: () => void) => ({
       dispose: () => undefined,
     }),
@@ -1080,8 +1098,49 @@ function buildFakeBridge(
     pqConflictBridgeSubscriptionCount(): number {
       return pqConflictHandlers.size;
     },
+    emitConnectorReturn(delivery: ConnectorReturnDelivery): void {
+      for (const handler of connectorReturnHandlers) handler(delivery);
+    },
+    connectorReturnBridgeSubscriptionCount(): number {
+      return connectorReturnHandlers.size;
+    },
+    connectorReturnOwnerSnapshots(): readonly (readonly string[])[] {
+      return connectorReturnOwners;
+    },
   };
 }
+
+describe("DesktopRunnerHost connector return bridge", () => {
+  it("exposes the registered scheme, forwards delivery and disposes the preload subscription", () => {
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const observed: ConnectorReturnDelivery[] = [];
+    const delivery: ConnectorReturnDelivery = {
+      attemptId: "550e8400-e29b-41d4-a716-446655440000",
+      receipt: "recorded-fake-receipt",
+    };
+    const subscription = host.onConnectorReturn((value) =>
+      observed.push(value),
+    );
+
+    expect(host.connectorReturnScheme).toBe("traycer-dev-test-slot");
+    host.setConnectorReturnOwners([delivery.attemptId]);
+    expect(bridge.connectorReturnOwnerSnapshots()).toEqual([
+      [delivery.attemptId],
+    ]);
+    bridge.emitConnectorReturn(delivery);
+    expect(observed).toEqual([delivery]);
+
+    subscription.dispose();
+    bridge.emitConnectorReturn(delivery);
+    expect(observed).toEqual([delivery]);
+    expect(bridge.connectorReturnBridgeSubscriptionCount()).toBe(0);
+    host.dispose();
+  });
+});
 
 describe("DesktopRunnerHost post-quantum conflict fanout", () => {
   it("forwards the conflict event from each renderer to the shared fence and disposes each listener", () => {

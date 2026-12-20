@@ -629,6 +629,23 @@ describe("observed sign-in apply", () => {
     expect(harness.jar.flushes).toBe(0);
   });
 
+  it("drops the connector-return binding from a frame and applies the rest", async () => {
+    const harness = new ObservedApplyHarness();
+
+    const result = await harness.applyFrame([
+      observedCookie({ name: "sid", domain: "example.com", expires: -1 }),
+      observedCookie({
+        name: "__Host-connector-return-binding",
+        domain: "example.com",
+        expires: -1,
+      }),
+    ]);
+
+    expect(result.outcome).toBe("applied");
+    expect(result.appliedCookies).toBe(1);
+    expect(harness.jar.names()).toEqual(["sid"]);
+  });
+
   it("never removes: a frame whose every cookie is dropped leaves the jar exactly as it was", async () => {
     const harness = new ObservedApplyHarness();
     harness.jar.seed(
