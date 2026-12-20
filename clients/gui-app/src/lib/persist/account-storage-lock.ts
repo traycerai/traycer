@@ -7,3 +7,14 @@ export function withAccountStorageLock<T>(
     ? run()
     : browser.locks.request("traycer-account-retirement", run);
 }
+
+export function requireAccountStorageLock<T>(
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (browser.locks === undefined)
+    return Promise.reject(
+      new Error("Exclusive browser storage is unavailable"),
+    );
+  return browser.locks.request("traycer-account-retirement", run);
+}

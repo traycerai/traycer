@@ -167,6 +167,13 @@ async function ingest(
   });
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   resetCloudDraftImageRecoveryForTests();
@@ -991,7 +998,7 @@ describe("cloudDraftHeadReading", () => {
   it("still applies and settles a read whose account matches the window's", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     useAuthStore.setState({
-      contextMetadata: { userId: "user-a", username: "a" },
+      contextMetadata: { userId: "user-1", username: "a" },
     });
     beginCloudDraftHeadRead(summary);
 

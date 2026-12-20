@@ -317,6 +317,17 @@ function StoppedReceiptOwner(props: {
   );
 }
 
+function canOpenReturnedTask(receipt: StoppedSandboxSendReceipt): boolean {
+  if (receipt.returned.kind !== "task") return false;
+  if ((useAuthStore.getState().profile?.userId ?? null) !== receipt.userId)
+    return false;
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[
+      receipt.epicId
+    ];
+  return current?.draftId === receipt.returned.draftId;
+}
+
 function ReturnedSendReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
@@ -394,7 +405,12 @@ function ReturnedSendReceipt(props: {
   // Reopens the composer and keeps this line, unlike `openDraft`: the Stop's
   // actions are still the person's.
   const openAddBot = useCallback((): void => {
-    if (receipt.returned.kind !== "task" || props.tabId === null) return;
+    if (
+      receipt.returned.kind !== "task" ||
+      props.tabId === null ||
+      !canOpenReturnedTask(receipt)
+    )
+      return;
     useNewConversationModalOpenStore.getState().open({
       epicId: receipt.epicId,
       tabId: props.tabId,
@@ -410,7 +426,11 @@ function ReturnedSendReceipt(props: {
     if (receipt.returned.kind === "landing-draft") {
       useLandingDraftStore.getState().openDraft(receipt.returned.draftId);
       router?.navigateToTabIntent(draftTabIntent(receipt.returned.draftId));
-    } else if (receipt.returned.kind === "task" && props.tabId !== null) {
+    } else if (
+      receipt.returned.kind === "task" &&
+      props.tabId !== null &&
+      canOpenReturnedTask(receipt)
+    ) {
       useNewConversationModalOpenStore.getState().open({
         epicId: receipt.epicId,
         tabId: props.tabId,

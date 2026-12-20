@@ -3,6 +3,10 @@ import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
@@ -93,10 +97,15 @@ export async function captureAndAttachCanvasAnnotation(
     readonly address: ChatDraftAddress;
     readonly record: CanvasAnnotationRecord;
   },
-): Promise<CanvasAnnotationRecord> {
+): Promise<CanvasAnnotationRecord | null> {
+  const lifetime = captureDraftOwnerLifetime();
+  if (lifetime === null) return null;
+  const crop = await captureCanvasAnnotationCrop(input);
+  if (!draftOwnerLifetimeCurrent(lifetime)) return null;
   return attachCanvasAnnotation({
     address: input.address,
     record: input.record,
-    crop: await captureCanvasAnnotationCrop(input),
+    crop,
+    lifetime,
   });
 }

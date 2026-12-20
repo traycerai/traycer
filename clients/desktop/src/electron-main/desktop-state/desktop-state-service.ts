@@ -41,6 +41,10 @@ import {
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
 import {
   DRAFT_RECORD_KEYS,
+  parseStampedDraftKey,
+  recordOwnerlessClaim,
+  stampDraftKey,
+  stripDraftKeyOwner,
   withMissingDraftEntries,
 } from "@traycer-clients/shared/draft-entry-operations";
 import {
@@ -591,7 +595,9 @@ export class DesktopStateService {
   >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
-  private readonly pendingDraftSlots = new Set<string>();
+  // A later install can supersede the queued write before it has moved
+  // the pre-update slot. The winning write must still retire that raw ID.
+  private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -4362,7 +4368,7 @@ export class DesktopStateService {
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
     this.admittedDraftEdits.set(writer, edit.sequence);
-    this.installDraftTakeSlot(address, slot);
+    this.installDraftTakeSlot(address, slot, null);
     return slot;
   }
 
@@ -4418,7 +4424,7 @@ export class DesktopStateService {
       JSON.stringify([edit.editorId, address.kind, address.key]),
       edit.sequence,
     );
-    this.installDraftTakeSlot(address, slot);
+    this.installDraftTakeSlot(address, slot, null);
   }
 
   /**
@@ -4435,25 +4441,50 @@ export class DesktopStateService {
       readonly row: string;
     },
     earlierEditIds: ReadonlySet<string>,
+    hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded" {
-    const current = this.draftTakeSlot(restored.address);
+    const stamped = this.draftTakeSlot(restored.address);
+    // The receipt identifies the owner even if a later edit of this draft
+    // has already replaced the restored text at the pre-update key.
+    const preClaim =
+      stamped === null ? this.unstampedPreClaimSlot(restored.address) : null;
+    const current = stamped ?? preClaim;
+    // A take may already have advanced a rowless slot. Do not let an
+    // unrelated receipt hide the slot from its own restore in this pass.
+    if (
+      current !== null &&
+      current.draftId !== restored.draftId &&
+      (current.row !== null || hasReceipt(current.draftId))
+    )
+      return "superseded";
     if (current !== null && current.row !== null) {
-      if (current.draftId !== restored.draftId) return "superseded";
-      if (current.editId === restored.editId) return "present";
+      if (current.editId === restored.editId && preClaim === null)
+        return "present";
       // Only an earlier restore of this row landed; anything else is newer.
-      if (current.editId === null || !earlierEditIds.has(current.editId))
-        return "superseded";
+      if (
+        current.editId !== restored.editId &&
+        (current.editId === null || !earlierEditIds.has(current.editId))
+      ) {
+        if (preClaim === null) return "superseded";
+        this.installDraftTakeSlot(restored.address, preClaim, preClaim.draftId);
+        // Keep the receipt until a later load sees the stamped row on disk.
+        return "reinstalled";
+      }
     }
-    this.installDraftTakeSlot(restored.address, {
-      draftId: restored.draftId,
-      row: restored.row,
-      editId: restored.editId,
-      used: true,
-      leased:
-        current !== null &&
-        current.draftId === restored.draftId &&
-        current.leased,
-    });
+    this.installDraftTakeSlot(
+      restored.address,
+      {
+        draftId: restored.draftId,
+        row: restored.row,
+        editId: restored.editId,
+        used: true,
+        leased:
+          current !== null &&
+          current.draftId === restored.draftId &&
+          current.leased,
+      },
+      preClaim?.draftId === restored.draftId ? restored.draftId : null,
+    );
     return "reinstalled";
   }
 
@@ -4461,7 +4492,7 @@ export class DesktopStateService {
     if (clearRevision !== this.clearRevision) return;
     const slot = this.draftTakeSlot(address);
     if (slot?.leased === true && !slot.used)
-      this.installDraftTakeSlot(address, { ...slot, used: true });
+      this.installDraftTakeSlot(address, { ...slot, used: true }, null);
   }
 
   /**
@@ -4544,21 +4575,30 @@ export class DesktopStateService {
   applyChatDraftTake(take: DraftTake): void {
     if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return;
     this.takenDraftAddresses.set(take.draftId, take.address);
-    const current = this.draftTakeSlot(take.address);
+    const stamped = this.draftTakeSlot(take.address);
+    const unstamped =
+      stamped === null ? this.unstampedPreClaimSlot(take.address) : null;
+    const current = stamped ?? unstamped;
     if (current !== null && current.draftId !== take.draftId) return;
     const kept = parseMirroredDraftRow(take.kept);
-    this.installDraftTakeSlot(take.address, {
-      draftId: take.freshId,
-      row: take.kept,
-      editId: typeof kept?.draftEditId === "string" ? kept.draftEditId : null,
-      used: take.kept !== null,
-      leased: true,
-    });
+    this.installDraftTakeSlot(
+      take.address,
+      {
+        draftId: take.freshId,
+        row: take.kept,
+        editId: typeof kept?.draftEditId === "string" ? kept.draftEditId : null,
+        used: take.kept !== null,
+        leased: true,
+      },
+      unstamped !== null ? take.draftId : null,
+    );
   }
 
   canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return false;
-    const slot = this.draftTakeSlot(take.address);
+    const slot =
+      this.draftTakeSlot(take.address) ??
+      this.unstampedPreClaimSlot(take.address);
     return slot === null
       ? newAddress
       : slot.draftId === take.freshId && !slot.used;
@@ -4568,13 +4608,17 @@ export class DesktopStateService {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
-    this.installDraftTakeSlot(take.address, {
-      draftId: take.freshId,
-      row: moveDraftPayload(submitted, take.freshId, take.address.kind),
-      editId: null,
-      leased: true,
-      used: true,
-    });
+    this.installDraftTakeSlot(
+      take.address,
+      {
+        draftId: take.freshId,
+        row: moveDraftPayload(submitted, take.freshId, take.address.kind),
+        editId: null,
+        leased: true,
+        used: true,
+      },
+      null,
+    );
     return true;
   }
 
@@ -4633,13 +4677,65 @@ export class DesktopStateService {
     return lease?.draftId === draftId && lease.released === true;
   }
 
+  /** Move only a row the receipt identifies. A later edit of the same
+   * draft belongs to that account too, and its bytes must survive intact. */
+  sealRetiredDraftSlot(address: DraftTakeAddress, draftId: string): void {
+    const raw = this.unstampedPreClaimSlot(address);
+    if (raw === null || raw.draftId !== draftId) return;
+    this.installDraftTakeSlot(
+      address,
+      this.draftTakeSlot(address) ?? raw,
+      draftId,
+    );
+  }
+
+  /**
+   * Before pre-update ownerless draft rows have been claimed, check the raw
+   * unstamped slot corresponding to a stamped address so boot-time replay of
+   * pre-update takes or restore receipts never clobbers a newer unstamped edit.
+   */
+  private unstampedPreClaimSlot(
+    address: DraftTakeAddress,
+  ): DraftTakeSlot | null {
+    const parsed = parseStampedDraftKey(address.key);
+    if (parsed === null) return null;
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(address),
+      accountId: null,
+    });
+    if (
+      isFieldRecord(unit.current.value) &&
+      recordOwnerlessClaim(unit.current.value) !== null
+    )
+      return null;
+    return this.draftTakeSlot({ kind: address.kind, key: parsed.key });
+  }
+
   private installDraftTakeSlot(
     address: DraftTakeAddress,
     slot: DraftTakeSlot,
+    rawDraftId: string | null,
   ): void {
     const slotKey = draftTakeSlotKey(address);
+    const retireUnstampedDraftId =
+      rawDraftId ?? this.pendingDraftSlots.get(slotKey) ?? null;
+    const previousKey =
+      retireUnstampedDraftId === null
+        ? null
+        : parseStampedDraftKey(address.key);
+    if (
+      previousKey !== null &&
+      retireUnstampedDraftId === slot.draftId &&
+      this.draftSlotReleased(
+        { kind: address.kind, key: previousKey.key },
+        slot.draftId,
+      )
+    ) {
+      // The next edit can arrive before the preference write runs.
+      this.releasedDraftIds.set(slotKey, slot.draftId);
+    }
     this.draftTakeSlots.set(slotKey, slot);
-    this.pendingDraftSlots.add(slotKey);
+    this.pendingDraftSlots.set(slotKey, retireUnstampedDraftId);
     this.runTurn(() => {
       if (this.draftTakeSlots.get(slotKey) !== slot) return Promise.resolve();
       const unit = this.loadedRecord({
@@ -4654,20 +4750,60 @@ export class DesktopStateService {
       const rows = { ...asRecordValue(state?.[collection] ?? null) };
       const leases = { ...asRecordValue(state?.draftSlotsByAddress ?? null) };
       if (slot.leased)
-        leases[address.key] = { draftId: slot.draftId, used: slot.used };
+        leases[address.key] = {
+          draftId: slot.draftId,
+          used: slot.used,
+          ...(this.draftSlotReleased(address, slot.draftId)
+            ? { released: true }
+            : {}),
+        };
       if (draft === null) delete rows[address.key];
       else
         rows[address.key] = JSON.stringify({
           ...draft,
           draftEditId: slot.editId,
         });
+      let retiredUnstampedLease = false;
+      let moved: DesktopStateRecordValue | null = null;
+      if (
+        previousKey !== null &&
+        retireUnstampedDraftId !== null &&
+        (!isFieldRecord(value) || recordOwnerlessClaim(value) === null)
+      ) {
+        const { key, owner } = previousKey;
+        const rawRow = serializedDraftRow(
+          rows[key],
+          mirroredComposerChatId(unit, key),
+        );
+        const rawLease = asRecordValue(leases[key] ?? null);
+        if (rawRow?.draftId === retireUnstampedDraftId) delete rows[key];
+        if (rawLease?.draftId === retireUnstampedDraftId) {
+          delete leases[key];
+          retiredUnstampedLease = true;
+        }
+        if (
+          unit.route.file === "composer-drafts-by-task" &&
+          (rawRow?.draftId === retireUnstampedDraftId ||
+            (rawRow === null && retiredUnstampedLease))
+        ) {
+          moved = claimedComposerFields(
+            state,
+            owner,
+            key,
+            retireUnstampedDraftId,
+          );
+        }
+      }
       this.applyOrdinary(unit, {
         version: CURRENT_PERSIST_VERSION,
         ...value,
         state: {
           ...state,
+          ...moved,
           [collection]: rows,
-          ...(slot.leased ? { draftSlotsByAddress: leases } : {}),
+          ...(slot.leased || retiredUnstampedLease
+            ? { draftSlotsByAddress: leases }
+            : {}),
         },
       });
       this.pendingDraftSlots.delete(slotKey);
@@ -4835,10 +4971,15 @@ export class DesktopStateService {
       const { draftId } = parsed;
       if (draftId === null) return [[key, raw] as const];
       const admission = retirements.retiredState(draftId);
+      const owner = parseStampedDraftKey(key)?.owner ?? null;
+      const fenced =
+        fences?.[draftId] !== undefined ||
+        (owner !== null &&
+          fences?.[stampDraftKey(owner, draftId)] !== undefined);
       if (
         admission === "live" &&
         parsed.neverTyped &&
-        fences?.[draftId] === undefined &&
+        !fenced &&
         leases?.[key] === undefined &&
         !this.draftTakeSlots.has(
           draftTakeSlotKey({ kind: "chat-composer", key }),
@@ -5128,6 +5269,42 @@ function draftTakeSlotKey(address: DraftTakeAddress): string {
   return JSON.stringify([address.kind, address.key]);
 }
 
+/** Canvas entries alone can recreate a draft. Move them in the same write
+ * as their row, without replacing anything the owner has already saved. */
+function claimedComposerFields(
+  state: DesktopStateRecordValue | null,
+  owner: string,
+  key: string,
+  draftId: string,
+): DesktopStateRecordValue {
+  const moved: Record<string, JsonValue> = {};
+  const windows = asRecordValue(state?.canvasByWindow ?? null);
+  if (windows !== null) {
+    const canvas = new Map(Object.entries(windows));
+    for (const [windowId, value] of canvas) {
+      const entries = asRecordValue(value);
+      if (entries !== null && Object.hasOwn(entries, key))
+        canvas.set(windowId, claimEntry(entries, key));
+    }
+    moved.canvasByWindow = Object.fromEntries(canvas);
+  }
+  const fences = asRecordValue(state?.pendingSubmittedDraftDeletes ?? null);
+  if (fences !== null && Object.hasOwn(fences, draftId))
+    moved.pendingSubmittedDraftDeletes = claimEntry(fences, draftId);
+  return moved;
+
+  function claimEntry(
+    entries: DesktopStateRecordValue,
+    raw: string,
+  ): DesktopStateRecordValue {
+    const stamped = stampDraftKey(owner, raw);
+    const claimed = { ...entries };
+    if (!Object.hasOwn(claimed, stamped)) claimed[stamped] = claimed[raw];
+    delete claimed[raw];
+    return claimed;
+  }
+}
+
 function mirroredDraftField(unit: RecordUnit): string | null {
   switch (unit.route.file) {
     case "new-conversation-drafts":
@@ -5145,7 +5322,7 @@ function mirroredComposerChatId(
   key: string,
 ): string | undefined {
   return unit.route.file === "composer-drafts-by-task"
-    ? chatDraftAddressFromKey(key)?.chatId
+    ? chatDraftAddressFromKey(stripDraftKeyOwner(key))?.chatId
     : undefined;
 }
 
