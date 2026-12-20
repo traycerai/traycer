@@ -787,7 +787,7 @@ export function useEpicRouteSynchronization(
     records,
   ]);
 
-  const lastAutoOpenKey = useRef<string | null>(null);
+  const lastAutoOpenSpend = useRef<AutoOpenSpend>(UNSPENT_AUTO_OPEN);
   /** The most recent return this effect has already released a key for. */
   const honouredReturnSeq = useRef(0);
   const agentRequest = useMemo(
@@ -818,6 +818,9 @@ export function useEpicRouteSynchronization(
     const autoOpenRequestId =
       agentAnswer === null ? routeRequestedArtifactId : requestKeyId;
     const key = `${epicId}|${autoOpenRequestId ?? ""}|${focusedAt ?? ""}`;
+    const spendKey = (): void => {
+      lastAutoOpenSpend.current = { key, visit: focusRequestBaseline };
+    };
     const hasExplicitFocus = requestedArtifactId !== undefined;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
@@ -827,22 +830,19 @@ export function useEpicRouteSynchronization(
     // reopen the artifact endlessly.
     if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
       honouredReturnSeq.current = lastReturnSeq;
-      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
+      if (lastAutoOpenSpend.current.key === key) {
+        lastAutoOpenSpend.current = UNSPENT_AUTO_OPEN;
+      }
       setAgentFocusRequestApplied(agentRequest, false);
     }
     const gate = gateLegacyAutoOpen({
       hasExplicitFocus,
       canvasHoldsTiles,
-      keyAlreadySpent: lastAutoOpenKey.current === key,
-      anyKeySpent: lastAutoOpenKey.current !== null,
+      key,
+      visit: focusRequestBaseline,
+      spent: lastAutoOpenSpend.current,
     });
-    if (
-      autoOpenGateStops(gate, () => {
-        lastAutoOpenKey.current = key;
-      })
-    ) {
-      return;
-    }
+    if (autoOpenGateStops(gate, spendKey)) return;
 
     // A task with no saved layout opens one tab per bot chat, before the
     // single-target opener, so the two cannot both fire. `true` means this
@@ -858,9 +858,7 @@ export function useEpicRouteSynchronization(
         tabId,
         handle,
         session: { epicId, sessionHostId, servingWitnessPresent },
-        spendKey: () => {
-          lastAutoOpenKey.current = key;
-        },
+        spendKey,
       })
     ) {
       return;
@@ -909,7 +907,7 @@ export function useEpicRouteSynchronization(
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
-      lastAutoOpenKey.current = key;
+      spendKey();
       return;
     }
     if (target === null) {
@@ -919,7 +917,7 @@ export function useEpicRouteSynchronization(
       // created on another device moments before the click - and it arrives on
       // this effect's own `records` dependency, so the next run resolves it.
       // Spending the key here would drop the request for good: every later run
-      // returns at `lastAutoOpenKey.current === key`.
+      // stops at the spent key for this visit.
       //
       // Nothing is retried on a schedule: there is no timer and no poll, only
       // the re-evaluation this effect already did. A request naming a record
@@ -936,7 +934,7 @@ export function useEpicRouteSynchronization(
           landingChatsAnswered,
         })
       ) {
-        lastAutoOpenKey.current = key;
+        spendKey();
       }
       return;
     }
@@ -989,7 +987,7 @@ export function useEpicRouteSynchronization(
       alreadyActive,
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
       spend: (applied) => {
-        lastAutoOpenKey.current = key;
+        spendKey();
         if (applied) setAgentFocusRequestApplied(agentRequest, true);
       },
       open: (authorizedIntent) =>
@@ -1064,6 +1062,7 @@ export function useEpicRouteSynchronization(
     tabId,
     nestedFocusEnabled,
     nestedRouteTarget,
+    focusRequestBaseline,
     focusRequestRetired,
     focusRequestRestored,
     lastReturnSeq,
@@ -1657,8 +1656,8 @@ function useCanvasAwaitsLanding(
  *
  * Extracted from the effect because it is the one part of that decision which
  * is pure bookkeeping over the key - a LANDING fires once per epic and an
- * explicit REQUEST once per key - and reading it as four flags here keeps the
- * effect itself about what to open.
+ * explicit REQUEST once per visit - and keeps the effect itself about what
+ * to open.
  */
 type LegacyAutoOpenGate = "skip" | "spend-key" | "resolve";
 
@@ -1678,18 +1677,19 @@ function autoOpenGateStops(
 function gateLegacyAutoOpen(args: {
   readonly hasExplicitFocus: boolean;
   readonly canvasHoldsTiles: boolean;
-  readonly keyAlreadySpent: boolean;
-  readonly anyKeySpent: boolean;
+  readonly key: string;
+  readonly visit: FocusRequestBaseline | null;
+  readonly spent: AutoOpenSpend;
 }): LegacyAutoOpenGate {
-  const { hasExplicitFocus, canvasHoldsTiles, keyAlreadySpent, anyKeySpent } =
-    args;
+  const { hasExplicitFocus, canvasHoldsTiles, key, visit, spent } = args;
   if (hasExplicitFocus) {
-    return keyAlreadySpent ? "skip" : "resolve";
+    // A nested target can handle an intervening visit without spending its key.
+    return spent.key === key && spent.visit === visit ? "skip" : "resolve";
   }
   // A canvas with tiles already shows what the person left open, so a landing
   // records its key and chooses nothing. Empty seeded panes are still openers.
   if (canvasHoldsTiles) return "spend-key";
-  return anyKeySpent ? "skip" : "resolve";
+  return spent.key === null ? "resolve" : "skip";
 }
 
 /**
@@ -1913,6 +1913,13 @@ function nullResolveSpendsKey(args: {
   );
 }
 
+interface AutoOpenSpend {
+  readonly key: string | null;
+  readonly visit: FocusRequestBaseline | null;
+}
+
+const UNSPENT_AUTO_OPEN: AutoOpenSpend = { key: null, visit: null };
+
 interface FocusRequestBaseline {
   readonly key: string;
   readonly lastIntentSeq: number;
@@ -1943,7 +1950,7 @@ interface FocusRequestState {
    *
    * Needed because retirement is otherwise permanent for the life of the key,
    * in two reinforcing ways: the baseline it is measured against is never
-   * recut, and {@link lastAutoOpenKey} is SPENT on retirement so a late record
+   * recut, and the visit's placement key is SPENT on retirement so a late record
    * cannot revive it. Together those mean a person who asks for an artifact,
    * has tiles open automatically over it, and presses Back twice to get back to
    * it would find their own first Back had cancelled it for good.

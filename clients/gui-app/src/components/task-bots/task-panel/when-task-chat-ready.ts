@@ -10,8 +10,7 @@ import {
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
-  lastExplicitNestedFocusIntentSeq,
-  lastReturnedToNestedFocusRequestSeq,
+  lastUserNestedFocusNavigationSeq,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -74,8 +73,7 @@ export function whenTaskChatReady(
   let unwatchRegistry: (() => void) | null = null;
   let unwatchCanvas: (() => void) | null = null;
   let unwatchFocus: (() => void) | null = null;
-  let focusBaseline = 0;
-  let returnBaseline = 0;
+  let navigationBaseline = 0;
   let readById = false;
   const stop = (): void => {
     clearTimeout(timer);
@@ -95,8 +93,7 @@ export function whenTaskChatReady(
         canvas.tabsById[activeTabId]?.epicId === taskId
       ) {
         boundTabId = activeTabId;
-        focusBaseline = lastExplicitNestedFocusIntentSeq(taskId, activeTabId);
-        returnBaseline = lastReturnedToNestedFocusRequestSeq(
+        navigationBaseline = lastUserNestedFocusNavigationSeq(
           taskId,
           activeTabId,
         );
@@ -121,8 +118,7 @@ export function whenTaskChatReady(
   /** Whether the person navigated within the bound tab during a partial wait. */
   const focusSuperseded = (tabId: string, state: OpenEpicState): boolean =>
     state.chatListCoverage !== "whole" &&
-    (lastExplicitNestedFocusIntentSeq(taskId, tabId) > focusBaseline ||
-      lastReturnedToNestedFocusRequestSeq(taskId, tabId) > returnBaseline);
+    lastUserNestedFocusNavigationSeq(taskId, tabId) > navigationBaseline;
   const check = (): void => {
     if (!stillBound()) {
       stop();

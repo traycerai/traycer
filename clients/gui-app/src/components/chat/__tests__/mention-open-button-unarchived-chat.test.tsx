@@ -14,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -26,6 +27,8 @@ import {
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   forgetExplicitNestedFocusIntents,
   markExplicitNestedFocusIntent,
@@ -557,20 +560,33 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("still opens once read when the tab's earlier pick is forgotten while the read is out", async () => {
+  /** Back, through a real history observer, from a later focus request of the tab to an earlier bare one. */
+  function observedBackToEarlierRequest(): void {
+    const history = createMemoryHistory({
+      initialEntries: [
+        `/epics/${TASK}/${tabId}?focusArtifactId=artifact-earlier&focusedAt=1`,
+        `/epics/${TASK}/${tabId}?focusArtifactId=artifact-later&focusedAt=2`,
+      ],
+      initialIndex: 1,
+    });
+    onTestFinished(observeNestedFocusTraversals(history));
+    history.back();
+  }
+
+  it("opens nothing, and says nothing, when Back returns to an earlier focus request of the tab before the read answers", async () => {
     const gate = Promise.withResolvers<LookupReply>();
     host.answer = () => gate.promise;
-    const chip = await drawn("chat-archived-bot");
-    markExplicitNestedFocusIntent(TASK, tabId);
+    const chip = await drawn("chat-archived");
     await userEvent.click(chip);
-    await expect.poll(() => host.requests).toEqual([["chat-archived-bot"]]);
+    await expect.poll(() => host.requests).toEqual([["chat-archived"]]);
 
-    forgetExplicitNestedFocusIntents(TASK, tabId);
+    observedBackToEarlierRequest();
     gate.resolve({
       kind: "rows",
       chats: [
-        lookupRow("chat-archived-bot", {
-          chatKind: "bot",
+        lookupRow("chat-archived", {
+          chatKind: "agent",
+          parentChatId: BOT.id,
           archived: true,
           archivedAt: 5,
         }),
@@ -578,12 +594,54 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
       absent: [],
       notChat: [],
     });
-
     await expect
-      .poll(() => paneLayout(canvas()))
-      .toEqual([{ role: "bots", tabs: ["bot", "chat-archived-bot"] }]);
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
+      )
+      .toBe(true);
+
+    expect(tileOf("chat-archived")).toBeUndefined();
     expect(toastError).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "pick",
+      () => {
+        markExplicitNestedFocusIntent(TASK, tabId);
+      },
+    ],
+    ["return to a request", observedBackToEarlierRequest],
+  ] as const)(
+    "still opens once read when the tab's earlier %s is forgotten while the read is out",
+    async (_name, stamp) => {
+      const gate = Promise.withResolvers<LookupReply>();
+      host.answer = () => gate.promise;
+      const chip = await drawn("chat-archived-bot");
+      stamp();
+      await userEvent.click(chip);
+      await expect.poll(() => host.requests).toEqual([["chat-archived-bot"]]);
+
+      forgetExplicitNestedFocusIntents(TASK, tabId);
+      gate.resolve({
+        kind: "rows",
+        chats: [
+          lookupRow("chat-archived-bot", {
+            chatKind: "bot",
+            archived: true,
+            archivedAt: 5,
+          }),
+        ],
+        absent: [],
+        notChat: [],
+      });
+
+      await expect
+        .poll(() => paneLayout(canvas()))
+        .toEqual([{ role: "bots", tabs: ["bot", "chat-archived-bot"] }]);
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
 
   it("says nothing at the wait once the person chose the focused tile again while the read was out", async () => {
     host.answer = () => new Promise<LookupReply>(() => undefined);

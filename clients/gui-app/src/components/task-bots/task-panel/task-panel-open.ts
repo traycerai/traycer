@@ -78,7 +78,7 @@ import {
 } from "@/stores/auth/viewer-generation";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
-  lastExplicitNestedFocusIntentSeq,
+  lastUserNestedFocusNavigationSeq,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
@@ -455,18 +455,18 @@ function canvasFocusKey(): string {
 }
 
 /**
- * The active header tab's last explicit choice of a tile, which re-selecting
- * the tile already focused moves while {@link canvasFocusKey} stays the same.
- * Compared with `>`: a stamp dropped to `0` is no new choice.
+ * The active header tab's last tile choice or return to a request. Either can
+ * happen while {@link canvasFocusKey} stays the same. A forgotten stamp reads
+ * as zero, so only a strictly newer stamp supersedes the wait.
  */
-function activeTabPickSeq(): number {
+function activeTabNavigationSeq(): number {
   const canvas = useEpicCanvasStore.getState();
   const tabId = canvas.activeTabId;
   if (tabId === null) return 0;
   const tabEpicId = canvas.tabsById[tabId]?.epicId ?? null;
   return tabEpicId === null
     ? 0
-    : lastExplicitNestedFocusIntentSeq(tabEpicId, tabId);
+    : lastUserNestedFocusNavigationSeq(tabEpicId, tabId);
 }
 
 /**
@@ -477,10 +477,10 @@ function activeTabPickSeq(): number {
  * click opens nothing: the task has no chat of the id (`gone`), the id names
  * no chat (`notChat`), or the read failed or the chat did not open within
  * {@link CHAT_READ_WAIT_MS} (`failed`). The click ends without a word once
- * the person moves on: another open in the task, another tile focused or
- * the focused one chosen again, or another session of the task or viewer. `false`, holding nothing, while
- * the task lists every chat, is not open, or has already said the chat
- * cannot open.
+ * the person moves on: another open in the task, a tile choice, a return to
+ * an earlier focus request, or another session of the task or viewer.
+ * `false`, holding nothing, while the task lists every chat, is not open,
+ * or has already said the chat cannot open.
  */
 export function whenTaskChatRead(
   taskId: string,
@@ -497,7 +497,7 @@ export function whenTaskChatRead(
   if (verdict !== "unknown" && verdict !== "held") return false;
   supersedeTaskChatRead(taskId);
   const focus = canvasFocusKey();
-  const pick = activeTabPickSeq();
+  const navigation = activeTabNavigationSeq();
   const viewer = currentViewerGeneration();
   const unsubscribes: Array<() => void> = [];
   let ended = false;
@@ -517,7 +517,7 @@ export function whenTaskChatRead(
       registry.peek(taskId) !== handle ||
       currentViewerGeneration() !== viewer ||
       canvasFocusKey() !== focus ||
-      activeTabPickSeq() > pick
+      activeTabNavigationSeq() > navigation
     ) {
       end();
       return;
