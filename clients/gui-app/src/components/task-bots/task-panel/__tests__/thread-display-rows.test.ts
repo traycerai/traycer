@@ -158,70 +158,51 @@ describe("threadDisplayRows", () => {
     ]);
   });
 
-  it("rejects a source with a conflicting known host or owner, but allows incomplete identity", () => {
-    const conflicts = [
-      [
-        "different host",
-        withIdentity(thread("source-host", 2, null), "host-a", "viewer"),
-        withIdentity(
-          thread("child-host", 1, "source-host"),
-          "host-b",
-          "viewer",
-        ),
-      ],
-      [
-        "different owner",
-        withIdentity(thread("source-owner", 2, null), "host", "owner-a"),
-        withIdentity(
-          thread("child-owner", 1, "source-owner"),
-          "host",
-          "owner-b",
-        ),
-      ],
-    ] as const;
-    for (const [label, source, child] of conflicts) {
-      expect(
-        rows([source, child]).map(({ id, depth }) => ({ id, depth })),
-        label,
-      ).toEqual(
-        expect.arrayContaining([
-          { id: source.chat.id, depth: 1 },
-          { id: child.chat.id, depth: 1 },
-        ]),
-      );
-    }
-
-    const incompleteSources = [
-      withIdentity(thread("unknown-host", 2, null), null, "viewer"),
-      withIdentity(thread("unknown-owner", 2, null), "host", null),
-    ];
-    const incompleteChildren = [
-      withIdentity(
-        thread("child-of-unknown-host", 1, "unknown-host"),
-        "other-host",
-        "viewer",
-      ),
-      withIdentity(
-        thread("child-of-unknown-owner", 1, "unknown-owner"),
-        "host",
-        "other-owner",
-      ),
-    ];
-    expect(
-      rows([...incompleteSources, ...incompleteChildren]).map(
-        ({ id, depth }) => ({
-          id,
-          depth,
-        }),
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        { id: "unknown-host", depth: 1 },
-        { id: "child-of-unknown-host", depth: 2 },
-        { id: "unknown-owner", depth: 1 },
-        { id: "child-of-unknown-owner", depth: 2 },
-      ]),
+  it("rejects a known identity conflict when the other identity field is missing", () => {
+    const sourceHostOnly = withIdentity(
+      thread("source-host", 2, null),
+      "host-a",
+      null,
     );
+    const childHostAndOwner = withIdentity(
+      thread("child-host", 1, "source-host"),
+      "host-b",
+      "owner-u",
+    );
+    expect(rows([sourceHostOnly, childHostAndOwner])).toEqual([
+      { id: "source-host", depth: 1, startsAtParent: true, rails: [] },
+      { id: "child-host", depth: 1, startsAtParent: false, rails: [] },
+    ]);
+
+    const sourceOwnerOnly = withIdentity(
+      thread("source-owner", 2, null),
+      null,
+      "owner-u",
+    );
+    const childHostAndDifferentOwner = withIdentity(
+      thread("child-owner", 1, "source-owner"),
+      "host-h",
+      "owner-v",
+    );
+    expect(rows([sourceOwnerOnly, childHostAndDifferentOwner])).toEqual([
+      { id: "source-owner", depth: 1, startsAtParent: true, rails: [] },
+      { id: "child-owner", depth: 1, startsAtParent: false, rails: [] },
+    ]);
+
+    const compatibleSource = withIdentity(
+      thread("compatible-source", 2, null),
+      "host-a",
+      null,
+    );
+    const compatibleChild = withIdentity(
+      thread("compatible-child", 1, "compatible-source"),
+      "host-a",
+      "owner-u",
+    );
+    expect(rows([compatibleSource, compatibleChild])).toEqual([
+      { id: "compatible-source", depth: 1, startsAtParent: true, rails: [] },
+      { id: "compatible-child", depth: 2, startsAtParent: true, rails: [] },
+    ]);
   });
 
   it("keeps absent and null origins flat alongside nested threads", () => {
@@ -271,7 +252,7 @@ describe("threadDisplayRows", () => {
       { id: "branch-b", depth: 1, startsAtParent: false, rails: [] },
     ]);
     expect(
-      rows([thread("branch-a", 1, null), thread("branch-b", 2, null)]),
+      rows([thread("branch-b", 2, null), thread("branch-a", 1, null)]),
     ).toEqual([
       { id: "branch-b", depth: 1, startsAtParent: true, rails: [] },
       { id: "branch-a", depth: 1, startsAtParent: false, rails: [] },

@@ -339,11 +339,31 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
  * - `flat`: none;
  * - `archived`: as `tree`, with the billing question archived;
  * - `mine`: as `tree`, with the rollback steps started by a teammate, so My
- *   threads hides it.
+ *   threads hides it;
+ * - `deep`: as `tree`, with a chain of seven older threads started one from
+ *   the next under who signs off, "Sign-off follow-up at depth 4" to "… 10".
  */
 const NESTED = PARAMS.get("nested");
 const NESTED_BOT_ID = "bot-nested";
-const NESTED_THREADS = [
+
+interface NestedThread {
+  readonly id: string;
+  readonly title: string;
+  /** The thread it was started from. */
+  readonly from: string | null;
+}
+
+const DEEP_THREADS: ReadonlyArray<NestedThread> =
+  NESTED === "deep"
+    ? Array.from({ length: 7 }, (_, index) => ({
+        id: `thread-depth-${String(index + 4)}`,
+        title: `Sign-off follow-up at depth ${String(index + 4)}`,
+        from:
+          index === 0 ? "thread-signoff" : `thread-depth-${String(index + 3)}`,
+      }))
+    : [];
+
+const NESTED_THREADS: ReadonlyArray<NestedThread> = [
   {
     id: "thread-signoff",
     title: "Who signs off the rollback?",
@@ -365,12 +385,10 @@ const NESTED_THREADS = [
     title: "When can the billing rollout start?",
     from: null,
   },
-] as const;
+  ...DEEP_THREADS,
+];
 
-function nestedThreadRow(
-  thread: (typeof NESTED_THREADS)[number],
-  position: number,
-): TaskChatRow {
+function nestedThreadRow(thread: NestedThread, position: number): TaskChatRow {
   const startedAt = NOW - (position + 1) * 600_000;
   return {
     ...threadRow(thread.id, thread.title, NESTED_BOT_ID),

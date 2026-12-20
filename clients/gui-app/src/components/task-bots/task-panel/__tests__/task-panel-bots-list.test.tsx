@@ -181,6 +181,10 @@ function startedThread(
   return { ...thread(id, parentId, updatedAt), createdAt };
 }
 
+function botWithStart(id: string, updatedAt: number, createdAt: number) {
+  return { ...bot(id, updatedAt), createdAt };
+}
+
 /** Every row of the panel that stands for a chat, by the chat id it carries. */
 function chatIdsDrawn(): string[] {
   return Array.from(
@@ -409,12 +413,15 @@ describe("the Bots panel lists bots and threads only", () => {
         .filter((row) => row.hasAttribute("data-sidebar-node-id"))
         .map((row) => row.getAttribute("data-sidebar-node-id")),
     ).toEqual(["th-parent", "th-child", "th-sibling"]);
-    expect(threadPlace(rows[1]).getAttribute("style")).toContain(
-      "padding-left",
+    expect(
+      threadPlace(rows[1]).classList.contains("ps-(--thread-indent)"),
+    ).toBe(true);
+    expect(threadPlace(rows[1]).style.getPropertyValue("--thread-indent")).toBe(
+      "calc(var(--spacing) * 6.75)",
     );
   });
 
-  it("reveals and focuses a depth-three thread by its node id", () => {
+  it("keeps focus and node identity on a thread across reveal", () => {
     botsListState.origins = {
       "th-middle": "th-root",
       "th-deep": "th-middle",
@@ -454,6 +461,7 @@ describe("the Bots panel lists bots and threads only", () => {
         .querySelector('[data-sidebar-reveal-highlighted="true"]')
         ?.getAttribute("data-sidebar-node-id"),
     ).toBe("th-deep");
+    expect(document.activeElement).toBe(deepRow);
   });
 
   it("reveals an offscreen depth-three thread across My threads and search", async () => {
@@ -471,10 +479,11 @@ describe("the Bots panel lists bots and threads only", () => {
       ...Array.from({ length: 40 }, (_, index) =>
         bot(`filler-${String(index).padStart(2, "0")}`, 100 + index),
       ),
-      bot("botA", 1),
+      botWithStart("botA", 1, 2),
       thread("th-root", "botA", 800),
       thread("th-middle", "botA", 700),
       thread("th-deep", "botA", 600),
+      botWithStart("bot-trailing", 3, 3),
     ]);
     taskPanelLayout.scrollTo(0);
     expect(
@@ -503,6 +512,15 @@ describe("the Bots panel lists bots and threads only", () => {
       useTaskPanelStore.getState().threadFilterByTabId[botsListState.tabId],
     ).toBe("all");
     expect(search).toHaveProperty("value", "");
+    expect(taskPanelLayout.scrollRequests().some((offset) => offset > 0)).toBe(
+      true,
+    );
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .find((row) => row.getAttribute("data-sidebar-node-id") === "th-deep")
+        ?.getAttribute("data-sidebar-node-id"),
+    ).toBe("th-deep");
     expect(
       screen
         .getAllByTestId("task-panel-thread-row")
@@ -544,7 +562,12 @@ describe("the Bots panel lists bots and threads only", () => {
     );
     expect(movedChild).toBe(child);
     expect(document.activeElement).toBe(child);
-    expect(threadPlace(child).getAttribute("style")).toContain("padding-left");
+    expect(threadPlace(child).classList.contains("ps-(--thread-indent)")).toBe(
+      true,
+    );
+    expect(threadPlace(child).style.getPropertyValue("--thread-indent")).toBe(
+      "calc(var(--spacing) * 6.75)",
+    );
   });
 
   it("lists a thread with an empty title as New thread, with or without an anchor message", () => {
@@ -582,6 +605,7 @@ describe("the Bots panel lists bots and threads only", () => {
     for (const row of rows) {
       const wrapper = threadPlace(row);
       expect(wrapper.getAttribute("style")).toBeNull();
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
       expect(wrapper.classList.contains("ms-5.5")).toBe(true);
       expect(wrapper.classList.contains("me-1.5")).toBe(true);
       expect(row.classList.contains("text-start")).toBe(true);
@@ -982,7 +1006,9 @@ describe("the Bots panel in the phone's drawer", () => {
         .map((row) => row.getAttribute("data-sidebar-node-id")),
     ).toEqual(["th-child", "th-sibling", "th-parent"]);
     for (const row of rows) {
-      expect(threadPlace(row).getAttribute("style")).toBeNull();
+      const wrapper = threadPlace(row);
+      expect(wrapper.getAttribute("style")).toBeNull();
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
     }
     expect(
       screen

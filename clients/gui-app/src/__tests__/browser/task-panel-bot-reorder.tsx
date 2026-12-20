@@ -69,6 +69,8 @@ const BOT_A = "bot-reorder-a";
 const BOT_B = "bot-reorder-b";
 const BOT_C = "bot-reorder-c";
 const THREAD_ID = "bot-reorder-thread";
+const THREAD_CHILD_ID = "bot-reorder-thread-child";
+const THREAD_GRANDCHILD_ID = "bot-reorder-thread-grandchild";
 const TEAM_BOT = "bot-reorder-team";
 const TEAM_NAME = "Teammate builder";
 const BOT_A_NAME = "Alpha builder";
@@ -153,6 +155,42 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
     threads: [
       {
         chat: taskChat(THREAD_ID, "Alpha thread", NOW - 50_000, BOT_A),
+        botId: BOT_A,
+        activity: "idle",
+        workerActivity: "idle",
+        needsYou: null,
+        failed: false,
+        workerFailedHostIds: [],
+        failedHostIds: [],
+      },
+      {
+        chat: {
+          ...taskChat(
+            THREAD_CHILD_ID,
+            "Alpha child thread",
+            NOW - 49_000,
+            BOT_A,
+          ),
+          originThreadId: THREAD_ID,
+        },
+        botId: BOT_A,
+        activity: "idle",
+        workerActivity: "idle",
+        needsYou: null,
+        failed: false,
+        workerFailedHostIds: [],
+        failedHostIds: [],
+      },
+      {
+        chat: {
+          ...taskChat(
+            THREAD_GRANDCHILD_ID,
+            "Alpha grandchild thread",
+            NOW - 48_000,
+            BOT_A,
+          ),
+          originThreadId: THREAD_CHILD_ID,
+        },
         botId: BOT_A,
         activity: "idle",
         workerActivity: "idle",

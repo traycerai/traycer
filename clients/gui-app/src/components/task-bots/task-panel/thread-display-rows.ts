@@ -1,4 +1,4 @@
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import { sameChatIdentity } from "@/components/task-bots/chat-authority";
 import { compareNewestStarted } from "@/components/task-bots/chat-rows";
 import type { TaskThreadSummary } from "./task-bots-model";
 
@@ -25,29 +25,50 @@ export interface ThreadDisplayRow extends ThreadLine {
 
 const BOT = -1;
 
+/** `threads`, in their order, each directly under the bot. */
+export function flatThreadRows(
+  threads: ReadonlyArray<TaskThreadSummary>,
+): ReadonlyArray<ThreadDisplayRow> {
+  return threads.map((thread, index) => ({
+    thread,
+    depth: 1,
+    startsAtParent: index === 0,
+    rails: [],
+  }));
+}
+
 /**
  * A bot's shown threads (after the My threads filter) as a tree: each one
  * under the thread it was started from when that thread is in `threads` and
- * their known host and owner agree, else directly under the bot. A thread
- * whose chain of sources runs into a loop, itself included, goes under the
- * bot. Siblings come newest first by the newest start anywhere in their
- * branch, then by id; each thread's own threads follow it directly. Every
- * thread is returned once.
+ * can be the chat the child names (no known host or owner of the two differs),
+ * else directly under the bot. A thread whose chain of sources runs into a
+ * loop, itself included, goes under the bot. Siblings come newest first by the
+ * newest start anywhere in their branch, then by id; each thread's own threads
+ * follow it directly. Every thread is returned once. With no origin among
+ * `threads`, that is their own order ({@link flatThreadRows}).
  */
 export function threadDisplayRows(
   threads: ReadonlyArray<TaskThreadSummary>,
 ): ReadonlyArray<ThreadDisplayRow> {
+  if (threads.every(({ chat }) => (chat.originThreadId ?? null) === null)) {
+    return flatThreadRows(threads);
+  }
   const indexById = new Map<string, number>();
   threads.forEach((thread, index) => {
     if (!indexById.has(thread.chat.id)) indexById.set(thread.chat.id, index);
   });
+  // The id a thread names is read on its own host and owner.
   const origin = threads.map(({ chat }) => {
     const id = chat.originThreadId ?? null;
-    const source = id === null ? undefined : indexById.get(id);
-    return source === undefined ||
-      knownChatAuthorityMismatch(threads[source].chat, chat)
-      ? BOT
-      : source;
+    if (id === null) return BOT;
+    const source = indexById.get(id);
+    return source !== undefined &&
+      sameChatIdentity(
+        { id, hostId: chat.hostId, userId: chat.userId },
+        threads[source].chat,
+      )
+      ? source
+      : BOT;
   });
   const parent = parentsReachingBot(origin);
   const children = new Map<number, number[]>();
@@ -60,7 +81,7 @@ export function threadDisplayRows(
   // up from the bottom.
   const order: number[] = [...(children.get(BOT) ?? [])];
   for (let at = 0; at < order.length; at += 1) {
-    order.push(...(children.get(order[at]) ?? []));
+    for (const child of children.get(order[at]) ?? []) order.push(child);
   }
   const newest = threads.map((thread) => thread.chat.createdAt);
   for (let at = order.length - 1; at >= 0; at -= 1) {
@@ -77,7 +98,8 @@ export function threadDisplayRows(
     );
   }
   const rows: ThreadDisplayRow[] = [];
-  const stack = siblingsOnStack(children.get(BOT) ?? [], 1, []);
+  const stack: StackEntry[] = [];
+  pushSiblings(stack, children.get(BOT) ?? [], 1, []);
   for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
     rows.push({
       thread: threads[entry.index],
@@ -85,12 +107,11 @@ export function threadDisplayRows(
       startsAtParent: entry.first,
       rails: entry.rails,
     });
-    stack.push(
-      ...siblingsOnStack(
-        children.get(entry.index) ?? [],
-        entry.depth + 1,
-        entry.last ? entry.rails : [...entry.rails, entry.depth],
-      ),
+    pushSiblings(
+      stack,
+      children.get(entry.index) ?? [],
+      entry.depth + 1,
+      entry.last ? entry.rails : [...entry.rails, entry.depth],
     );
   }
   return rows;
@@ -128,19 +149,20 @@ interface StackEntry {
   readonly rails: ReadonlyArray<number>;
 }
 
-/** `siblings`, in order, as entries to pop from a stack's top. */
-function siblingsOnStack(
+/** Puts `siblings` on `stack` so that they pop off its top in order. */
+function pushSiblings(
+  stack: StackEntry[],
   siblings: ReadonlyArray<number>,
   depth: number,
   rails: ReadonlyArray<number>,
-): StackEntry[] {
-  return siblings
-    .map((index, position) => ({
-      index,
+): void {
+  for (let position = siblings.length - 1; position >= 0; position -= 1) {
+    stack.push({
+      index: siblings[position],
       depth,
       first: position === 0,
       last: position === siblings.length - 1,
       rails,
-    }))
-    .reverse();
+    });
+  }
 }
