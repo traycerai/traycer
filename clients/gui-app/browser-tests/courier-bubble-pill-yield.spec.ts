@@ -27,22 +27,25 @@ async function alignTop(
   if ((await target.count()) === 0) {
     const scroller = page.locator(SCROLLER);
     await scroller.evaluate((element) => (element.scrollTop = 0));
-    const steps = await scroller.evaluate(
-      (element) => Math.ceil(element.scrollHeight / element.clientHeight) + 1,
-    );
-    for (
-      let step = 0;
-      step < steps && (await target.count()) === 0;
-      step += 1
-    ) {
-      await scroller.evaluate((element) => {
-        element.scrollTop = Math.min(
-          element.scrollHeight,
-          element.scrollTop + element.clientHeight / 2,
-        );
-      });
-      await nextFrames(page, 2);
-    }
+    // The offset resets before the virtual list mounts its first rows.
+    await expect(
+      scroller.locator('[data-row-key][data-message-id="message-0"]').first(),
+    ).toBeInViewport();
+    await expect
+      .poll(
+        async () => {
+          if (await target.isVisible()) return true;
+          await scroller.evaluate((element) =>
+            element.scrollBy({ top: element.clientHeight / 2 }),
+          );
+          return false;
+        },
+        {
+          intervals: [100],
+          message: "The transcript did not render the target while scrolling",
+        },
+      )
+      .toBe(true);
   }
   await expect(target).toBeVisible();
   const delta = await target.evaluate((element, desiredTop) => {
@@ -53,16 +56,18 @@ async function alignTop(
   await page.locator(SCROLLER).evaluate((element, scrollBy) => {
     element.scrollTop += scrollBy;
   }, delta);
+  // Callers move the pointer by coordinates as soon as the row settles.
+  let previousTop: number | undefined;
   await expect
-    .poll(() =>
-      target.evaluate(
-        (element, desiredTop) =>
-          Math.abs(element.getBoundingClientRect().top - desiredTop) <= 1,
-        top,
-      ),
-    )
+    .poll(async () => {
+      const currentTop = await target.evaluate(
+        (element) => element.getBoundingClientRect().top,
+      );
+      const settled = currentTop === previousTop;
+      previousTop = currentTop;
+      return settled && Math.abs(currentTop - top) <= 1;
+    })
     .toBe(true);
-  await nextFrames(page, 3);
 }
 
 async function alignBubble(
