@@ -1,3 +1,7 @@
+import {
+  sandboxSetupListFailed,
+  useSetupSummary,
+} from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -581,7 +585,8 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configuration.kind === "team" ? configuration.environmentId : null;
   const automationRead = useSandboxAutomation(automationEnvironmentId);
   const automation = automationRead.data ?? null;
-  const podAccess = useTeamPodAccess(configuration, list.isError);
+  const listFailed = sandboxSetupListFailed(list);
+  const podAccess = useTeamPodAccess(configuration, listFailed);
   const configurationRows = useMemo(() => {
     if (allRows === null) return null;
     // Personal's rows are told apart from a team's only once every team's
@@ -731,6 +736,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               summary={row}
               podName={pod?.name ?? null}
               podLifecycle={pod?.lifecycle ?? false}
+              listFailed={listFailed}
               refetchList={list.refetch}
               configuration={configuration}
               credits={facts.credits}
@@ -1224,6 +1230,7 @@ interface SandboxListRowProps {
    */
   readonly podName: string | null;
   readonly podLifecycle: boolean;
+  readonly listFailed: boolean;
   readonly refetchList: UseQueryResult<SandboxListResponse | null>["refetch"];
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
@@ -1235,18 +1242,28 @@ interface SandboxListRowProps {
   readonly now: number;
 }
 
+function useSandboxRowSetup(props: SandboxListRowProps) {
+  const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
+  // Keep polling an awake host even when its setup evidence is withheld.
+  const settings = useSandboxSettingsStatus(props.summary);
+  const settingsItems = setup ? (settings.data?.items ?? []) : [];
+  return {
+    summary,
+    settingsItems,
+    settingsFailed: sandboxSettingsFailed(settingsItems),
+  };
+}
+
 /** Memoised: a list read, a keystroke or another row's change leaves it be. */
 const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
 ): ReactNode {
-  const { summary, configuration, viewerUserId, credits, now } = props;
+  const { configuration, viewerUserId, credits, now } = props;
+  const { summary, settingsItems, settingsFailed } = useSandboxRowSetup(props);
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
-  const settings = useSandboxSettingsStatus(summary);
-  const settingsItems = settings.data?.items ?? [];
-  const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
   const waiting = sandboxCapacityWait(summary) !== null;

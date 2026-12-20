@@ -53,6 +53,16 @@ import {
   type ConfigurationRole,
 } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const WINDOWS_SANDBOX_LIMITATION =
@@ -366,6 +376,7 @@ function costToday(millicredits: number): SandboxCost {
 }
 
 beforeEach(() => {
+  useSetupAfter.setState(new Map(), true);
   mocks.binding = createFakeSandboxBinding();
   mocks.catalogue = null;
   mocks.costs = null;
@@ -2462,6 +2473,71 @@ describe("secrets section", () => {
       ).toBe(true);
       expect(screen.getByTestId("sandbox-card-repair-spinner")).toBeTruthy();
     });
+  });
+});
+
+describe("host overview holds stale setup evidence", () => {
+  it("hides stale guest failure on a frozen row while keeping credits and lifecycle actions", () => {
+    const sandbox = sandboxOf("suspended", true, {
+      guestConfigured: false,
+      frozenAt: new Date(2026, 9, 9, 12).getTime(),
+    });
+    const summary = sandbox.summary;
+    if (summary === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    });
+
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toMatch(
+      /^Your credits ran out · Will be removed on /,
+    );
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("restores failure and Repair setup after the same pair has a fresh list read", () => {
+    mocks.supportsMethod = true;
+    const sandbox = sandboxOf("awake", false, {
+      phase: "ready",
+      guestConfigured: false,
+    });
+    const original = sandbox.summary;
+    if (original === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(original.hostId)], new Set());
+    });
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+
+    const fresh = { ...original, guestConfigured: false };
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry(original.hostId, null)], new Set());
+      const seq = nextListRead();
+      recordSetupRead([fresh], seq);
+    });
+    cleanup();
+    renderCard({ ...sandbox, summary: fresh });
+
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
   });
 });
 
