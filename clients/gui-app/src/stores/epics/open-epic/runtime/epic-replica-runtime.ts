@@ -111,6 +111,9 @@ import type {
   AttachmentId,
   OwedSource,
   RuntimeWriteAdoptionRequest,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ConfirmedStructuralWrite,
@@ -377,6 +380,10 @@ export interface EpicReplicaRuntime {
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyLookedUpChatRows(
     records: readonly CompatibleChatRecordSummary[],
@@ -2482,6 +2489,10 @@ export function createEpicReplicaRuntime(
     applyChatRecordDelta: (delta) => {
       records.applyChatRecordDelta(delta);
     },
+    applyScopedChatRecords: (request) =>
+      records.applyScopedChatRecords(request),
+    settleScopedChatRefresh: (request) =>
+      records.settleScopedChatRefresh(request),
     reprojectForViewerChange: () => {
       records.project();
     },

@@ -141,6 +141,7 @@ describe("useCourierExchangePeers", () => {
       userId: "me",
     });
     chatRecordRefs = {
+      ...EMPTY_CHAT_RECORD_REFS,
       byKey: {
         foreign: {
           chatId: "shared-bot",
@@ -153,9 +154,6 @@ describe("useCourierExchangePeers", () => {
           readById: null,
         },
       },
-      removedAt: {},
-      seq: 0,
-      viewerGeneration: 0,
     };
     const ambiguous = setup(BOT, BOT, [shared, sharedThread]);
     expect(ambiguous.has("shared-bot")).toBe(false);

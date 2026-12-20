@@ -28,6 +28,7 @@ import {
   lit,
 } from "@/components/notifications/__tests__/chat-indicator-host-scopes-fixture";
 import { useChatForkEventQuery } from "@/hooks/chats/use-chat-fork-queries";
+import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useTaskLookups } from "@/hooks/chats/use-task-chat-lookups";
@@ -42,6 +43,10 @@ import {
   invalidateCompleteNotificationIndicators,
   invalidateNotificationIndicators,
 } from "@/lib/notifications/notification-indicator-cache";
+import {
+  applyScoped,
+  listUnarchived,
+} from "@/lib/chats/__tests__/scoped-snapshot-fixture";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import {
@@ -954,6 +959,108 @@ describe("the fix: a host's discovery is asked again when its listed chats chang
     expect(readsOf(changed, HOST_A)).toBe(0);
     const last = await rec.after("settled once more", true);
     expect(last.taskIndicatorChats).toEqual([]);
+  });
+
+  it("F3c: a scoped list that omits a held row on B costs no discovery read while its read is out or after it settles", async () => {
+    const fork = oneChunk("unarchived");
+    const rec = recorder(fork.ready);
+    await rec.after("mount", false);
+    openFork(fork);
+    upsert(fork.ready.session, DISCOVERY_EPIC, worker(Y, HOST_B, BOT_B, 4));
+    await holding(Y, true);
+    await rec.after("Y arrives on B", true);
+    const answerRows = fork.ready.lookup.answer;
+    const release = deferred();
+    fork.ready.lookup.answer = async (ids) => {
+      await release.promise;
+      return answerRows(ids);
+    };
+    const mark = markOf(fork.ready);
+    const omitted = "worker-b2";
+    const listed = [...ON_B, worker(Y, HOST_B, BOT_B, 4)].filter(
+      (chat) => chat.id !== omitted,
+    );
+
+    await act(async () => {
+      expect(
+        await applyScoped(
+          fork.ready.session.store,
+          listUnarchived(
+            fork.ready.session.store,
+            listed.map((chat) => recordOf(chat, {})),
+            null,
+          ),
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(since(fork.ready, mark).readById).toEqual([[omitted]]);
+    });
+    expect(Object.hasOwn(held.current, omitted)).toBe(true);
+    expect(since(fork.ready, mark).taskIndicatorChats).toEqual([]);
+
+    release.release();
+    await settled(fork.ready);
+    const after = since(fork.ready, mark);
+    expect(after.readById).toEqual([[omitted]]);
+    expect(after.taskIndicatorChats).toEqual([]);
+    expect(Object.hasOwn(held.current, omitted)).toBe(true);
+  });
+
+  it("F3d: a listed A chat confirmed deleted, whose same owner and id then arrives only by an ordinary read on B, costs no second-host discovery read", async () => {
+    const gone = "worker-a1";
+    const fork = mountFork({
+      coverage: "unarchived",
+      onA: [bot(BOT_A, HOST_A), worker(gone, HOST_A, BOT_A, 6)],
+      onB: ON_B,
+      parent: BOT_A,
+      namesBAsTaskHost: true,
+      feed: "local",
+      extraHosts: [],
+      xOrigin: HOST_B,
+    });
+    const rec = recorder(fork.ready);
+    await rec.after("mount", false);
+    fork.ready.lookup.answer = (ids) => ({
+      kind: "rows",
+      chats: ids.map((id) =>
+        lookupRow(id, {
+          originHostId: HOST_B,
+          parentChatId: BOT_A,
+          chatKind: "agent",
+        }),
+      ),
+      absent: [],
+      notChat: [],
+    });
+    const mark = markOf(fork.ready);
+
+    act(() => {
+      fork.ready.session.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: LOOKUP_VIEWER,
+        originHostId: HOST_A,
+        chatId: gone,
+      });
+    });
+    await holding(gone, false);
+    act(() => {
+      ensureChatsHeld(fork.ready.session.store, [gone]);
+    });
+    await holding(gone, true);
+    await settled(fork.ready);
+
+    const after = since(fork.ready, mark);
+    expect(after.readById).toEqual([[gone]]);
+    expect(after.taskIndicatorChats.filter((host) => host === HOST_B)).toEqual(
+      [],
+    );
+    const refs = Object.values(
+      fork.ready.session.store.getState().chatRecordRefs.byKey,
+    ).filter((ref) => ref.chatId === gone);
+    expect(refs.map((ref) => [ref.hostId, ref.readById])).toEqual([
+      [HOST_B, "projected"],
+    ]);
   });
 
   it("F4: a change of content only costs no discovery read", async () => {

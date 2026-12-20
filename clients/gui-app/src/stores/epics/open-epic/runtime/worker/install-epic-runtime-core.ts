@@ -201,6 +201,10 @@ export function epicRuntimeCorePortSourceOf(
     applyChatRecordTouches: (patches) =>
       runtime.applyChatRecordTouches(patches),
     applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
+    applyScopedChatRecords: (request) =>
+      runtime.applyScopedChatRecords(request),
+    settleScopedChatRefresh: (request) =>
+      runtime.settleScopedChatRefresh(request),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
     applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) =>

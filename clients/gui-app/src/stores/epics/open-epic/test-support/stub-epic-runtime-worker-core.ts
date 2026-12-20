@@ -38,6 +38,8 @@ export function stubCore(
     awaitAttachmentBytes: () => Promise.resolve(null),
     cancelAttachmentAwait: () => false,
     readPendingChatCreations: () => [],
+    applyScopedChatRecords: () => null,
+    settleScopedChatRefresh: () => [],
     encodeRootState: () => Promise.resolve(new Uint8Array()),
     applyRootUpdate: () => Promise.resolve(false),
     dispose: () => {},

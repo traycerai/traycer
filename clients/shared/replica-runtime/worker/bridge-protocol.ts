@@ -197,8 +197,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 29 adds `apply-looked-up-chat-rows`. A v28 worker throws on the
  * unknown command, which is fatal for the runtime.
+ *
+ * Version 32 adds the scoped chat snapshot and refresh calls. Versions 30
+ * and 31 were used on the index lane.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1026,6 +1029,47 @@ export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "activate" }
   | { readonly phase: "cancel" };
 
+/** The exact retained row an unarchived snapshot omitted. */
+export interface ScopedChatRefreshTarget {
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly revision: number;
+  readonly rowSeq: number;
+  readonly token: number;
+}
+
+export type ScopedChatRefreshOutcome =
+  | {
+      readonly kind: "row";
+      readonly target: ScopedChatRefreshTarget;
+      readonly row: CompatibleChatRecordSummary;
+    }
+  | {
+      readonly kind: "absent" | "notChat";
+      readonly target: ScopedChatRefreshTarget;
+    };
+
+export interface ScopedChatSnapshotRequest {
+  readonly records: readonly CompatibleChatRecordSummary[];
+  readonly answerSequence: number;
+  readonly issuedAtSeq: number;
+  readonly answeredForViewer: string;
+  readonly replaceAuthority: boolean;
+}
+
+export interface ScopedChatSnapshotReceipt {
+  readonly omitted: readonly ScopedChatRefreshTarget[];
+  /** Indexes of the input rows current enough to supply list metadata. */
+  readonly observed: readonly number[];
+}
+
+export interface ScopedChatRefreshRequest {
+  readonly outcomes: readonly ScopedChatRefreshOutcome[];
+  readonly issuedAtSeq: number;
+  readonly answeredForViewer: string;
+}
+
 export interface RuntimeWorkerCallMap {
   /**
    * Attachment bytes, WAITING for a hash that has not replicated yet.
@@ -1075,6 +1119,16 @@ export interface RuntimeWorkerCallMap {
   "chat-creations/read": {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
+  };
+  "chat-records/apply-scoped-snapshot": {
+    request: ScopedChatSnapshotRequest;
+    /** Returned after publication. Null means the worker declined the answer. */
+    response: { readonly applied: ScopedChatSnapshotReceipt | null };
+  };
+  "chat-records/settle-scoped-refresh": {
+    request: ScopedChatRefreshRequest;
+    /** Only the outcomes the worker accepted after checking the retained row. */
+    response: { readonly accepted: readonly string[] };
   };
   /**
    * The root replica's encoded state, for a transfer into another session.
@@ -1902,6 +1956,8 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
+  "chat-records/apply-scoped-snapshot": true,
+  "chat-records/settle-scoped-refresh": true,
   "root/encode": true,
   "root/apply": true,
   "attachment/await": true,
@@ -1982,6 +2038,14 @@ const CALL_BUILDERS: {
   }),
   "chat-creations/read": (request) => ({
     kind: "chat-creations/read",
+    request,
+  }),
+  "chat-records/apply-scoped-snapshot": (request) => ({
+    kind: "chat-records/apply-scoped-snapshot",
+    request,
+  }),
+  "chat-records/settle-scoped-refresh": (request) => ({
+    kind: "chat-records/settle-scoped-refresh",
     request,
   }),
   "root/encode": (request) => ({ kind: "root/encode", request }),
@@ -2142,6 +2206,25 @@ export function isWorkerToMainFrame(
   );
 }
 
+function isScopedChatRefreshTarget(
+  value: unknown,
+): value is ScopedChatRefreshTarget {
+  return (
+    isRecord(value) &&
+    typeof value.chatId === "string" &&
+    typeof value.ownerUserId === "string" &&
+    typeof value.originHostId === "string" &&
+    typeof value.revision === "number" &&
+    Number.isFinite(value.revision) &&
+    typeof value.rowSeq === "number" &&
+    Number.isSafeInteger(value.rowSeq) &&
+    value.rowSeq > 0 &&
+    typeof value.token === "number" &&
+    Number.isSafeInteger(value.token) &&
+    value.token > 0
+  );
+}
+
 /**
  * Per-call response parsers, keyed by call kind.
  *
@@ -2177,6 +2260,36 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     const creations: unknown = value.creations;
     return Array.isArray(creations) ? { creations } : null;
+  },
+  "chat-records/apply-scoped-snapshot": (value) => {
+    if (!isRecord(value)) return null;
+    const applied: unknown = value.applied;
+    if (applied === null) return { applied: null };
+    if (!isRecord(applied)) return null;
+    const omitted: unknown = applied.omitted;
+    const observed: unknown = applied.observed;
+    if (
+      !Array.isArray(omitted) ||
+      !omitted.every(isScopedChatRefreshTarget) ||
+      !Array.isArray(observed) ||
+      !observed.every(
+        (index): index is number =>
+          typeof index === "number" &&
+          Number.isSafeInteger(index) &&
+          index >= 0,
+      )
+    ) {
+      return null;
+    }
+    return { applied: { omitted, observed } };
+  },
+  "chat-records/settle-scoped-refresh": (value) => {
+    if (!isRecord(value)) return null;
+    const accepted: unknown = value.accepted;
+    return Array.isArray(accepted) &&
+      accepted.every((id): id is string => typeof id === "string")
+      ? { accepted }
+      : null;
   },
   "root/encode": (value) => {
     if (!isRecord(value)) return null;

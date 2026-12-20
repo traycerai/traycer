@@ -1,6 +1,11 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The record plane: the root replica, the projector that reads it, the record
  * tables that union over it, and the local divergence the sync pill reports.
@@ -313,6 +318,10 @@ export interface EpicRecordsReplica extends Replica<
    * rows are still current and only their recency moved.
    */
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   /** Rows a read by id answered for `answeredForViewer`, applied as point reads. */
@@ -1976,6 +1985,40 @@ export function createEpicRecordsReplica(
         () => chatTable.applyTouches(patches),
         (publication) => ({ chatRecords: publication.chatRecords }),
       );
+    },
+
+    applyScopedChatRecords(request): ScopedChatSnapshotReceipt | null {
+      if (isDisposed()) return null;
+      let receipt: ScopedChatSnapshotReceipt | null = null;
+      publishRecordApply(
+        chatTable,
+        () => {
+          const applied = chatTable.applyScopedRecords(request);
+          receipt = applied?.receipt ?? null;
+          return applied?.publication ?? null;
+        },
+        chatRecordPatch,
+      );
+      return receipt;
+    },
+
+    settleScopedChatRefresh(request): readonly string[] {
+      if (isDisposed()) return [];
+      let accepted: readonly string[] = [];
+      publishRecordApply(
+        chatTable,
+        () => {
+          const applied = chatTable.settleScopedRefresh(
+            request.outcomes,
+            request.answeredForViewer,
+            request.issuedAtSeq,
+          );
+          accepted = applied.accepted;
+          return applied.publication;
+        },
+        chatRecordPatch,
+      );
+      return accepted;
     },
 
     applyConfirmedChatMutation(mutation): void {

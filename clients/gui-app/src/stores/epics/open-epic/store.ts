@@ -78,7 +78,13 @@ import type {
   ChatRecordHeadStamp,
   ChatRecordRemovalReason,
   CompatibleChatRecordSummary,
+  UnarchivedRecordListStamp,
 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  createScopedChatRecordApplication,
+  type ScopedChatRecordApplication,
+} from "./scoped-chat-records";
+import { refreshOmittedChats } from "@/lib/chats/ensure-chats-held";
 import {
   EMPTY_CHAT_RECORD_HEADS,
   applyChatRecordHeadRows,
@@ -501,7 +507,7 @@ const EMPTY_ABSENT_CHAT_IDS: ReadonlySet<string> = new Set();
 const NO_CONFIRMED_CHAT_DELETIONS: readonly ConfirmedChatDeletion[] =
   Object.freeze([]);
 
-export interface OpenEpicState {
+export interface OpenEpicState extends ScopedChatRecordApplication {
   readonly epicId: string;
   /**
    * React remount token for live-`Y` bindings, mapped from the runtime's
@@ -628,6 +634,12 @@ export interface OpenEpicState {
    * last viewer reset.
    */
   readonly chatRecordSnapshotSequence: number;
+  /** The stamp of an accepted unarchived snapshot, while its facts still hold. */
+  readonly scopedChatListStamp: UnarchivedRecordListStamp | null;
+  /** Scoped snapshots stamp the refs they name individually. */
+  readonly chatRecordRefsAreScoped: boolean;
+  /** A new scoped list authority has invalidated the old one and is landing. */
+  readonly scopedChatSnapshotReplacing: boolean;
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
@@ -1913,6 +1925,31 @@ function absentIdsLessHeld(
   return remaining.length === absentIds.size
     ? {}
     : { absentIds: new Set(remaining) };
+}
+
+/** A current scoped stream row can restore presence without being projected. */
+function scopedStreamPresence(
+  state: OpenEpicState,
+  delta: ChatRecordDelta,
+): Partial<Pick<OpenEpicState, "absentIds">> {
+  if (delta.kind !== "upsert" || state.chatListCoverage !== "unarchived")
+    return {};
+  const { chatId, ownerUserId, originHostId } = delta.record;
+  if (
+    !state.absentIds.has(chatId) ||
+    Object.hasOwn(state.chatRetractions, chatId) ||
+    Object.hasOwn(state.chatRecordRefs.removedAt, chatId) ||
+    state.confirmedChatDeletions.some(
+      (deletion) =>
+        deletion.chatId === chatId &&
+        deletion.ownerUserId === ownerUserId &&
+        deletion.originHostId === originHostId,
+    )
+  )
+    return {};
+  const absentIds = new Set(state.absentIds);
+  absentIds.delete(chatId);
+  return { absentIds };
 }
 
 /**
@@ -6055,8 +6092,38 @@ export function createOpenEpicStore(
     persist(
       (set, get, api) => {
         storeApi = api;
+        const scopedRecords = createScopedChatRecordApplication(
+          api,
+          {
+            applySnapshot: async (request) => {
+              chatCreationInputSeq += 1;
+              const answer = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "chat-records/apply-scoped-snapshot",
+                  request,
+                  NO_TRANSFER,
+                ),
+              );
+              return answer?.applied ?? null;
+            },
+            settleRefresh: async (request) => {
+              const answer = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "chat-records/settle-scoped-refresh",
+                  request,
+                  NO_TRANSFER,
+                ),
+              );
+              return answer?.accepted ?? [];
+            },
+          },
+          () => useAuthStore.getState().contextMetadata?.userId ?? "",
+          (targets, generation) =>
+            refreshOmittedChats(store, targets, generation),
+        );
         return {
           epicId,
+          ...scopedRecords,
           // The React remount token starts where the runtime's binding epoch
           // does; every later value IS that epoch, translated on delivery.
           bindingVersion: EMPTY_ROOMS_PROJECTION.bindingEpoch,
@@ -6188,6 +6255,9 @@ export function createOpenEpicStore(
           chatPublicationTargetCoverage: [],
           chatRecordListAnswerSequence: 0,
           chatRecordSnapshotSequence: 0,
+          scopedChatListStamp: null,
+          chatRecordRefsAreScoped: false,
+          scopedChatSnapshotReplacing: false,
           ingestFenceIdentity: mintedIngestFenceIdentity,
           lastFocusedArtifactId: null,
           lastFocusedThreadId: null,
@@ -6533,7 +6603,9 @@ export function createOpenEpicStore(
               issuedAtSeq,
               publicIdStated,
             );
-            if (next !== held) set({ chatRecordRefs: next });
+            if (next !== held || get().chatRecordRefsAreScoped) {
+              set({ chatRecordRefs: next, chatRecordRefsAreScoped: false });
+            }
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -6552,8 +6624,19 @@ export function createOpenEpicStore(
             });
           },
           setChatRecordListFailed: (failed) => {
-            if (get().chatRecordListFailed === failed) return;
-            set({ chatRecordListFailed: failed });
+            const current = get();
+            if (current.chatRecordListFailed === failed) {
+              if (failed && current.scopedChatListStamp !== null) {
+                set({ scopedChatListStamp: null });
+              }
+              return;
+            }
+            set({
+              chatRecordListFailed: failed,
+              ...(failed && current.scopedChatListStamp !== null
+                ? { scopedChatListStamp: null }
+                : {}),
+            });
             if (failed) {
               runtime.command({
                 kind: "retire-provisional-records",
@@ -6631,7 +6714,8 @@ export function createOpenEpicStore(
             });
           },
           applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
-            if (records.length === 0) return;
+            if (records.length === 0 || get().scopedChatSnapshotReplacing)
+              return;
             const viewer =
               useAuthStore.getState().contextMetadata?.userId ?? null;
             if (viewer === answeredForViewer) {
@@ -6663,21 +6747,26 @@ export function createOpenEpicStore(
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
+            const current = get();
             set({
+              ...scopedStreamPresence(current, delta),
               chatRecordRefs:
                 delta.kind === "upsert"
                   ? applyChatRecordRefUpsert(
-                      get().chatRecordRefs,
+                      current.chatRecordRefs,
                       delta.record,
                       Object.hasOwn(delta.record, "publicId"),
                     )
                   : applyChatRecordRefRemoval(
-                      get().chatRecordRefs,
+                      current.chatRecordRefs,
                       delta.chatId,
                     ),
             });
           },
           applyChatRecordDelta: (delta) => {
+            if (get().scopedChatListStamp !== null) {
+              set({ scopedChatListStamp: null });
+            }
             // The head plane's push half. An `upsert` folds its stamp in on
             // `publishedAt`, INDEPENDENTLY of the record table's revision
             // guard below - which is the whole point: a turn published with
@@ -7223,6 +7312,17 @@ export function createOpenEpicStore(
       chatPublicationTargetCoverage: [],
       chatRecordListAnswerSequence: 0,
       chatRecordSnapshotSequence: 0,
+      scopedChatListStamp: null,
+      chatRecordRefsAreScoped: false,
+      ...(store.getState().chatListCoverage === "unarchived"
+        ? {
+            chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
+            chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
+            chatRecordInitialPermissionModes:
+              EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
+            evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          }
+        : {}),
       // Every row the previous viewer's list served, and its public id, goes
       // now: the next viewer's chips match only what its own list serves.
       chatRecordRefs: chatRecordRefsForNewViewer(

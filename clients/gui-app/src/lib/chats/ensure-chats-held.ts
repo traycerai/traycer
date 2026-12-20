@@ -1,6 +1,10 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  ScopedChatRefreshOutcome,
+  ScopedChatRefreshTarget,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   HostRpcError,
@@ -13,6 +17,7 @@ import {
   LIST_CHAT_RECORDS_MAX_IDS,
   rowsAnswerForIds,
   type ChatRecordSummaryV112,
+  type ListChatRecordsResponseV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -22,7 +27,9 @@ import {
 } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
+import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
   currentViewerGeneration,
   subscribeViewerGeneration,
@@ -115,6 +122,8 @@ type Settlement =
       readonly sender: string;
     };
 
+type ChatLookupAnswer = Extract<ListChatRecordsResponseV113, { kind: "rows" }>;
+
 interface SentBatch {
   readonly ids: readonly string[];
   readonly sender: ChatLookupTransport;
@@ -138,6 +147,14 @@ interface SentBatch {
    * overtook is still needed, so it is read again.
    */
   readonly askedAgain: Set<string>;
+  readonly refreshes: ReadonlyMap<string, ScopedRefreshDemand>;
+}
+
+interface ScopedRefreshDemand {
+  readonly target: ScopedChatRefreshTarget;
+  readonly refsStamp: string;
+  failure: Extract<Settlement, { kind: "failed" | "refused" }> | null;
+  declined: boolean;
 }
 
 interface InFlightRead {
@@ -151,6 +168,8 @@ interface ChatLookupReader {
   readonly transports: ChatLookupTransport[];
   readonly queued: Set<string>;
   readonly settled: Map<string, Settlement>;
+  /** Latest omission evidence per held row, including a refresh already sent. */
+  readonly refreshes: Map<string, ScopedRefreshDemand>;
   /**
    * The viewer and epoch the state below was built under. A change of either
    * starts it afresh: what was asked, found or queued under one ends with it,
@@ -192,6 +211,7 @@ interface ChatLookupReader {
     ReadonlyMap<string, ReadonlyArray<readonly [string, ChatRecordRef]>>
   >;
   inFlight: InFlightRead | null;
+  applyingScopedRefresh: boolean;
   pumpScheduled: boolean;
   /**
    * Told when a read finds an id names no chat, fails, or cannot be sent:
@@ -210,6 +230,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     transports: [],
     queued: new Set(),
     settled: new Map(),
+    refreshes: new Map(),
     walkAuthority: "",
     bases: new Map(),
     levels: new Map(),
@@ -217,12 +238,30 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     askedAbove: new Set(),
     refsIndexes: new WeakMap(),
     inFlight: null,
+    applyingScopedRefresh: false,
     pumpScheduled: false,
     verdictListeners: new Set(),
   };
   store.subscribe((state, previous) => {
+    if (state.scopedChatSnapshotReplacing) syncWalkAuthority(reader, state);
+    if (
+      previous.scopedChatSnapshotReplacing &&
+      !state.scopedChatSnapshotReplacing
+    ) {
+      schedulePump(reader);
+    }
     noteMoved(reader, state, previous);
     noteJoined(reader, state, previous);
+    if (
+      state.chats.byId !== previous.chats.byId ||
+      state.chatRecordRefs.byKey !== previous.chatRecordRefs.byKey ||
+      state.confirmedChatDeletions !== previous.confirmedChatDeletions
+    ) {
+      for (const [id, refresh] of reader.refreshes) {
+        if (!holdsRefreshTarget(state, refresh.target))
+          reader.refreshes.delete(id);
+      }
+    }
   });
   readersByStore.set(store, reader);
   return reader;
@@ -330,10 +369,10 @@ function refsIndexOf(
  */
 function refsStampOf(
   reader: ChatLookupReader,
-  refs: ChatRecordRefs,
-  snapshotSequence: number,
+  state: OpenEpicState,
   id: string,
 ): string {
+  const refs = state.chatRecordRefs;
   const entries = refsIndexOf(reader, refs.byKey).get(id) ?? [];
   const removedAt = Object.hasOwn(refs.removedAt, id)
     ? refs.removedAt[id]
@@ -341,7 +380,10 @@ function refsStampOf(
   return JSON.stringify([
     entries,
     removedAt,
-    entries.some(([, ref]) => ref.deltaSeq === null) ? snapshotSequence : null,
+    !state.chatRecordRefsAreScoped &&
+    entries.some(([, ref]) => ref.deltaSeq === null)
+      ? state.chatRecordSnapshotSequence
+      : null,
   ]);
 }
 
@@ -350,16 +392,12 @@ function notChatEvidence(
   reader: ChatLookupReader,
   state: OpenEpicState,
   id: string,
+  sender: string,
 ): string {
   return JSON.stringify([
     authorityOf(state),
-    senderKeyOf(reader),
-    refsStampOf(
-      reader,
-      state.chatRecordRefs,
-      state.chatRecordSnapshotSequence,
-      id,
-    ),
+    sender,
+    refsStampOf(reader, state, id),
   ]);
 }
 
@@ -376,7 +414,10 @@ function settlementHolds(
         settlement.snapshotSequence === state.chatRecordSnapshotSequence
       );
     case "notChat":
-      return settlement.evidence === notChatEvidence(reader, state, id);
+      return (
+        settlement.evidence ===
+        notChatEvidence(reader, state, id, senderKeyOf(reader))
+      );
     case "failed":
       return (
         settlement.authority === authorityOf(state) &&
@@ -392,24 +433,39 @@ function settlementHolds(
 }
 
 /**
- * Whether a read of `id` could tell this task anything: the id is not held,
- * has no removal fact a read would only restate (an `absent` answer or a
- * retraction), is not on its way and is not settled under the facts as they
- * stand. A delete this app made names one owner and host, so it does not
- * stop a read: the id's visible winner may be another host's chat.
+ * Whether a read could add evidence. An omission can refresh a held row,
+ * and every demand for its id shares that refresh and its refusal.
  */
 function needsLookup(
   reader: ChatLookupReader,
   state: OpenEpicState,
   id: string,
 ): boolean {
-  if (id.length === 0) return false;
-  if (Object.hasOwn(state.chats.byId, id)) return false;
-  if (state.absentIds.has(id)) return false;
-  if (Object.hasOwn(state.chatRetractions, id)) return false;
-  if (reader.queued.has(id)) return false;
-  if (reader.inFlight?.sent.ids.includes(id) === true) return false;
+  if (
+    id.length === 0 ||
+    Object.hasOwn(state.chatRetractions, id) ||
+    reader.queued.has(id) ||
+    reader.inFlight?.sent.ids.includes(id) === true
+  )
+    return false;
   const settlement = reader.settled.get(id);
+  if (
+    settlement?.kind === "refused" &&
+    settlementHolds(reader, settlement, state, id)
+  )
+    return false;
+  const refresh = currentRefresh(reader, state, id);
+  if (refresh !== undefined) {
+    return (
+      !refresh.declined &&
+      (refresh.failure === null ||
+        !settlementHolds(reader, refresh.failure, state, id))
+    );
+  }
+  // An ordinary absence can leave a listed ref behind. Only its exact
+  // omission refresh can reconcile that ref, even with the absence held.
+  if (state.absentIds.has(id) || Object.hasOwn(state.chats.byId, id))
+    return false;
   if (settlement === undefined) return true;
   if (settlementHolds(reader, settlement, state, id)) return false;
   reader.settled.delete(id);
@@ -437,6 +493,85 @@ export function ensureChatsHeld(
   syncWalkAuthority(reader, state);
   for (const id of ids) askFor(reader, state, id, 0);
   enqueue(reader, [...ids.map((id) => [id, 0] as const), ...walkAsks(reader)]);
+}
+
+function holdsRefreshTarget(
+  state: OpenEpicState,
+  target: ScopedChatRefreshTarget,
+): boolean {
+  const { chatId, ownerUserId, originHostId } = target;
+  if (
+    Object.hasOwn(state.chatRetractions, chatId) ||
+    deletedHere(state, target)
+  ) {
+    return false;
+  }
+  if (Object.hasOwn(state.chats.byId, chatId)) {
+    const chat = state.chats.byId[chatId];
+    return (
+      chat.userId === ownerUserId &&
+      chat.hostId === originHostId &&
+      chat.archivedAt === null
+    );
+  }
+  const key = chatRecordKey(ownerUserId, chatId);
+  const { byKey } = state.chatRecordRefs;
+  return Object.hasOwn(byKey, key) && byKey[key].hostId === originHostId;
+}
+
+/** An omitted scoped row needs one refresh for its current evidence even when held. */
+export function refreshOmittedChats(
+  store: StoreApi<OpenEpicState>,
+  targets: readonly ScopedChatRefreshTarget[],
+  absentIdsGeneration: number,
+): void {
+  const state = store.getState();
+  if (
+    state.chatListCoverage === "whole" ||
+    state.writeSessionEnded ||
+    state.absentIdsGeneration !== absentIdsGeneration ||
+    targets.length === 0
+  ) {
+    return;
+  }
+  const reader = readerOf(store);
+  syncWalkAuthority(reader, state);
+  for (const target of targets) {
+    const { chatId } = target;
+    if (!holdsRefreshTarget(state, target)) continue;
+    const refsStamp = refsStampOf(reader, state, chatId);
+    const prior = reader.refreshes.get(chatId);
+    if (prior?.target.token === target.token && prior.refsStamp === refsStamp) {
+      if (
+        prior.failure !== null &&
+        !settlementHolds(reader, prior.failure, state, chatId)
+      ) {
+        reader.queued.add(chatId);
+      }
+      continue;
+    }
+    reader.refreshes.set(chatId, {
+      target,
+      refsStamp,
+      failure: null,
+      declined: false,
+    });
+    reader.queued.add(chatId);
+  }
+  if (reader.queued.size > 0) schedulePump(reader);
+}
+
+function currentRefresh(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  id: string,
+): ScopedRefreshDemand | undefined {
+  const refresh = reader.refreshes.get(id);
+  return refresh !== undefined &&
+    holdsRefreshTarget(state, refresh.target) &&
+    refresh.refsStamp === refsStampOf(reader, state, id)
+    ? refresh
+    : undefined;
 }
 
 /**
@@ -658,6 +793,8 @@ function syncWalkAuthority(
     });
   }
   reader.queued.clear();
+  reader.settled.clear();
+  reader.refreshes.clear();
   reader.bases.clear();
   reader.levels.clear();
   reader.walkDemand.clear();
@@ -789,18 +926,8 @@ function noteMoved(
     return;
   }
   for (const id of out.ids) {
-    const before = refsStampOf(
-      reader,
-      previous.chatRecordRefs,
-      previous.chatRecordSnapshotSequence,
-      id,
-    );
-    const after = refsStampOf(
-      reader,
-      state.chatRecordRefs,
-      state.chatRecordSnapshotSequence,
-      id,
-    );
+    const before = refsStampOf(reader, previous, id);
+    const after = refsStampOf(reader, state, id);
     if (before !== after) out.moved.add(id);
   }
 }
@@ -863,10 +990,16 @@ function servesLookups(readiness: ReactiveHostReadiness): boolean | null {
 
 function pump(reader: ChatLookupReader): void {
   syncWalkAuthority(reader, reader.store.getState());
-  if (reader.inFlight !== null || reader.queued.size === 0) return;
+  if (
+    reader.inFlight !== null ||
+    reader.applyingScopedRefresh ||
+    reader.queued.size === 0
+  )
+    return;
   const transport = sendingTransport(reader);
   if (transport === null) return;
   const state = reader.store.getState();
+  if (state.scopedChatSnapshotReplacing) return;
   if (state.chatListCoverage === "whole") {
     reader.queued.clear();
     return;
@@ -890,13 +1023,24 @@ function pump(reader: ChatLookupReader): void {
     const waiting = [...reader.queued];
     reader.queued.clear();
     for (const id of waiting) {
-      if (needsLookup(reader, state, id)) reader.settled.set(id, refused);
+      if (!needsLookup(reader, state, id)) continue;
+      const refresh = currentRefresh(reader, state, id);
+      if (refresh === undefined) reader.settled.set(id, refused);
+      else refresh.failure = refused;
     }
     tellVerdicts(reader);
     return;
   }
-  // Each queued id again, as the task stands now: one held or settled since
-  // it was queued leaves the queue.
+  const ids = takeReadBatch(reader, state);
+  if (ids.length === 0) return;
+  send(reader, transport, readiness, ids.sort());
+}
+
+/** Takes the next batch of ids that still need a read or an omission refresh. */
+function takeReadBatch(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+): string[] {
   const waiting = [...reader.queued];
   reader.queued.clear();
   const ids: string[] = [];
@@ -905,8 +1049,7 @@ function pump(reader: ChatLookupReader): void {
     if (ids.length < LIST_CHAT_RECORDS_MAX_IDS) ids.push(id);
     else reader.queued.add(id);
   }
-  if (ids.length === 0) return;
-  send(reader, transport, readiness, ids.sort());
+  return ids;
 }
 
 function send(
@@ -916,6 +1059,14 @@ function send(
   ids: readonly string[],
 ): void {
   const state = reader.store.getState();
+  const refreshes = new Map<string, ScopedRefreshDemand>();
+  for (const id of ids) {
+    const refresh = currentRefresh(reader, state, id);
+    if (refresh !== undefined) {
+      refresh.failure = null;
+      refreshes.set(id, refresh);
+    }
+  }
   const sent: SentBatch = {
     ids,
     sender: transport,
@@ -925,6 +1076,7 @@ function send(
     moved: new Set(),
     joined: new Set(),
     askedAgain: new Set(),
+    refreshes,
   };
   const options = hostQueryOptions<
     HostRpcRegistry,
@@ -965,8 +1117,12 @@ function send(
         }
         // Its answer is as new as this attempt, a retry's included.
         sent.issuedAtSeq = reader.store.getState().chatIngestSeq;
-        sent.moved.clear();
-        sent.joined.clear();
+        for (const id of sent.moved) {
+          if (!sent.refreshes.has(id)) sent.moved.delete(id);
+        }
+        for (const id of sent.joined) {
+          if (!sent.refreshes.has(id)) sent.joined.delete(id);
+        }
       },
       requiredHostMethodVersion: () => LOOKUP_FLOOR,
       mapResponse: ({ response }) => response,
@@ -1011,7 +1167,18 @@ function stillSending(reader: ChatLookupReader, sent: SentBatch): boolean {
     transport !== null &&
     sameSender(transport, sent.sender) &&
     sendsForViewer(transport, readHostReadiness(transport.client)) &&
-    state.chatListCoverage !== "whole" &&
+    !state.scopedChatSnapshotReplacing &&
+    acceptsLookupAuthority(state, sent)
+  );
+}
+
+function acceptsLookupAuthority(
+  state: OpenEpicState,
+  sent: SentBatch,
+): boolean {
+  return (
+    !state.writeSessionEnded &&
+    state.chatListCoverage === "unarchived" &&
     sent.authority === authorityOf(state)
   );
 }
@@ -1025,9 +1192,22 @@ function taken(reader: ChatLookupReader, sent: SentBatch): boolean {
   if (!isOut(reader, sent)) return false;
   reader.inFlight = null;
   const current = stillSending(reader, sent);
-  if (!current) requeue(reader, sent.ids);
+  if (!current) requeueSent(reader, sent);
   schedulePump(reader);
   return current;
+}
+
+function requeueSent(reader: ChatLookupReader, sent: SentBatch): void {
+  requeue(reader, sent.ids);
+  const state = reader.store.getState();
+  if (
+    sent.authority !== authorityOf(state) ||
+    state.chatListCoverage === "whole"
+  )
+    return;
+  for (const [id, refresh] of sent.refreshes) {
+    if (currentRefresh(reader, state, id) === refresh) reader.queued.add(id);
+  }
 }
 
 /**
@@ -1067,7 +1247,11 @@ function settle(
   // a row of an identity this app has deleted is one the record table leaves
   // out: neither a row nor a verdict is kept for such an id. It is read again
   // if it was asked for again while out, and is still unknown and wanted.
-  const unknown = new Set([...sent.moved, ...sent.joined]);
+  const unknown = new Set([
+    ...sent.moved,
+    ...sent.joined,
+    ...sent.refreshes.keys(),
+  ]);
   for (const row of answer.chats) {
     if (deletedHere(state, row)) unknown.add(row.chatId);
   }
@@ -1097,7 +1281,7 @@ function settle(
   for (const id of notChat) {
     reader.settled.set(id, {
       kind: "notChat",
-      evidence: notChatEvidence(reader, answered, id),
+      evidence: notChatEvidence(reader, answered, id, senderKeyOf(reader)),
     });
     reader.walkDemand.delete(id);
   }
@@ -1107,12 +1291,131 @@ function settle(
     reader,
     [...unknown].filter((id) => sent.askedAgain.has(id)),
   );
+  if (sent.refreshes.size > 0) {
+    reader.applyingScopedRefresh = true;
+    void settleScopedOutcomes(reader, sent, answer)
+      .catch((error: unknown) => {
+        captureReportIssueError({
+          error,
+          componentStack: null,
+          errorCode: null,
+          sourceAction: "scoped-chat-refresh",
+        });
+      })
+      .finally(() => {
+        reader.applyingScopedRefresh = false;
+        schedulePump(reader);
+      });
+  }
+}
+
+async function settleScopedOutcomes(
+  reader: ChatLookupReader,
+  sent: SentBatch,
+  answer: ChatLookupAnswer,
+): Promise<void> {
+  const state = reader.store.getState();
+  const outcomes: ScopedChatRefreshOutcome[] = [];
+  const eligible = (id: string): ScopedRefreshDemand | undefined => {
+    if (sent.moved.has(id) || sent.joined.has(id)) return undefined;
+    const refresh = sent.refreshes.get(id);
+    return refresh !== undefined &&
+      currentRefresh(reader, state, id) === refresh
+      ? refresh
+      : undefined;
+  };
+  for (const row of answer.chats) {
+    const refresh = eligible(row.chatId);
+    if (refresh !== undefined) {
+      outcomes.push({ kind: "row", target: refresh.target, row });
+    }
+  }
+  for (const id of answer.absent) {
+    const refresh = eligible(id);
+    if (refresh !== undefined)
+      outcomes.push({ kind: "absent", target: refresh.target });
+  }
+  for (const id of answer.notChat ?? []) {
+    const refresh = eligible(id);
+    if (refresh !== undefined)
+      outcomes.push({ kind: "notChat", target: refresh.target });
+  }
+  if (outcomes.length === 0 || !stillSending(reader, sent)) return;
+  const sender = senderKeyOf(reader);
+  await state.settleScopedChatRefresh(
+    {
+      outcomes,
+      issuedAtSeq: sent.issuedAtSeq,
+      answeredForViewer: sent.sender.viewerUserId,
+    },
+    (settled) => acceptScopedVerdicts(reader, sent, settled, sender),
+  );
+  const current = reader.store.getState();
+  if (!acceptsLookupAuthority(current, sent)) return;
+  for (const {
+    target: { chatId },
+  } of outcomes) {
+    // Accepted outcomes removed their demand. A worker decline, such as a
+    // different host winning the read, stands until this row's evidence moves.
+    const refresh = currentRefresh(reader, current, chatId);
+    if (refresh !== undefined && refresh === sent.refreshes.get(chatId)) {
+      refresh.declined = true;
+    }
+  }
+}
+
+function acceptScopedVerdicts(
+  reader: ChatLookupReader,
+  sent: SentBatch,
+  settled: readonly ScopedChatRefreshOutcome[],
+  sender: string,
+): void {
+  const answered = reader.store.getState();
+  // The sender was checked before the worker applied the outcome. A surface
+  // can unmount while its publication arrives without ending this authority.
+  if (!acceptsLookupAuthority(answered, sent)) return;
+  const absent: string[] = [];
+  for (const outcome of settled) {
+    const { chatId } = outcome.target;
+    if (reader.refreshes.get(chatId) === sent.refreshes.get(chatId)) {
+      reader.refreshes.delete(chatId);
+    }
+    if (outcome.kind === "row") {
+      // A projected row already prevents a duplicate. Its own delete can
+      // expose another host's winner within the same list period.
+      if (Object.hasOwn(answered.chats.byId, chatId)) {
+        reader.settled.delete(chatId);
+      } else {
+        reader.settled.set(chatId, {
+          kind: "row",
+          authority: sent.authority,
+          snapshotSequence: answered.chatRecordSnapshotSequence,
+        });
+      }
+      continue;
+    }
+    if (
+      Object.hasOwn(answered.chats.byId, chatId) ||
+      refsIndexOf(reader, answered.chatRecordRefs.byKey).has(chatId)
+    ) {
+      continue;
+    }
+    if (outcome.kind === "absent") absent.push(chatId);
+    if (outcome.kind === "notChat") {
+      reader.settled.set(chatId, {
+        kind: "notChat",
+        evidence: notChatEvidence(reader, answered, chatId, sender),
+      });
+    }
+  }
+  answered.recordAbsentChatIds(absent, sent.absentIdsGeneration);
+  tellVerdicts(reader);
 }
 
 /** Whether `row`'s identity is one this app's own delete removed. */
 function deletedHere(
   state: OpenEpicState,
-  row: ChatRecordSummaryV112,
+  row: Pick<ChatRecordSummaryV112, "chatId" | "ownerUserId" | "originHostId">,
 ): boolean {
   return state.confirmedChatDeletions.some(
     (deletion) =>
@@ -1173,7 +1476,7 @@ function markUnanswered(
   lasting: boolean,
 ): void {
   const state = reader.store.getState();
-  const settlement: Settlement = lasting
+  const settlement: ScopedRefreshDemand["failure"] = lasting
     ? {
         kind: "refused",
         authority: sent.authority,
@@ -1190,8 +1493,19 @@ function markUnanswered(
   // while out. A change to its record facts alone is no such sign, so the
   // attempts a failed batch has are not renewed by one.
   const unknown: string[] = [];
+  let retryNeedsSnapshot = false;
   for (const id of sent.ids) {
-    if (sent.joined.has(id) || Object.hasOwn(state.chats.byId, id)) {
+    const refresh = sent.refreshes.get(id);
+    if (
+      refresh !== undefined &&
+      currentRefresh(reader, state, id) === refresh
+    ) {
+      refresh.failure = settlement;
+      retryNeedsSnapshot ||= !lasting;
+      continue;
+    }
+    // Losing the exact refresh target does not change the bare ID that failed.
+    if (hasLiveEvidenceForFailure(state, sent, id)) {
       unknown.push(id);
     } else {
       reader.settled.set(id, settlement);
@@ -1201,7 +1515,28 @@ function markUnanswered(
     reader,
     unknown.filter((id) => sent.askedAgain.has(id)),
   );
+  // An unchanged reply carries no omissions to renew this failed refresh.
+  if (retryNeedsSnapshot && state.scopedChatListStamp !== null) {
+    reader.store.setState({ scopedChatListStamp: null });
+  }
   tellVerdicts(reader);
+}
+
+function hasLiveEvidenceForFailure(
+  state: OpenEpicState,
+  sent: SentBatch,
+  id: string,
+): boolean {
+  if (!Object.hasOwn(state.chats.byId, id)) return sent.joined.has(id);
+  const projected = state.chats.byId[id];
+  const target = sent.refreshes.get(id)?.target;
+  // Confirmation can reach the reader before the worker drops the old row.
+  return !(
+    target !== undefined &&
+    projected.userId === target.ownerUserId &&
+    projected.hostId === target.originHostId &&
+    deletedHere(state, target)
+  );
 }
 
 function tellVerdicts(reader: ChatLookupReader): void {
@@ -1220,7 +1555,7 @@ function reconcileSender(reader: ChatLookupReader): void {
     void out.sent.sender.queryClient.cancelQueries({
       queryKey: out.queryKey,
     });
-    requeue(reader, out.sent.ids);
+    requeueSent(reader, out.sent);
   }
   schedulePump(reader);
 }
