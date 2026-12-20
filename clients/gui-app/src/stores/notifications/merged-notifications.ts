@@ -3591,13 +3591,15 @@ function isTaskMoveRowPayload(
 
 /**
  * A move request opens the task with the request over it, to accept or
- * decline; a move's end opens the task, wherever it is now.
+ * decline; a move's end opens the task, wherever it is now, unless the
+ * reader can no longer open it.
  */
 function navigationPayloadForTaskMoveRow(
   known: TaskMoveRowPayload,
   epicId: string | null,
 ): NotificationPayload | null {
   if (epicId === null) return null;
+  if (known.kind === "task_move_ended" && known.readerLostAccess) return null;
   return known.kind === "task_move_requested"
     ? { kind: "taskMoveRequest", epicId, moveId: known.moveId }
     : { kind: "epic", epicId };

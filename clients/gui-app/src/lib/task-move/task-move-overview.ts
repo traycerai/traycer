@@ -1282,6 +1282,27 @@ function placeBlockers(
     });
 }
 
+/** Agents that already run on the computer the move would bring them to. */
+function onTargetBlockers(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+): ReadonlyArray<string> {
+  const reasons = new Map(
+    (inputs.preview?.blockingChats ?? []).map((blocking) => [
+      blocking.chatId,
+      blocking.reason,
+    ]),
+  );
+  return moving
+    .filter((chat) => reasons.get(chat.chatId) === "on-target-computer")
+    .map((chat) => {
+      const label =
+        inputs.sources.find((source) => source.hostId === chat.hostId)?.label ??
+        "its computer";
+      return `${chat.title} already runs on ${label}. Pick another computer.`;
+    });
+}
+
 type BlockingChatGroups = {
   readonly tooLarge: ReadonlyMap<string, number>;
   readonly unsettled: ReadonlySet<string>;
@@ -1305,6 +1326,7 @@ function blockingChatGroups(inputs: MoveInputs): BlockingChatGroups {
       held.add(blocking.chatId);
     } else if (
       blocking.reason !== "no-synced-copy" &&
+      blocking.reason !== "on-target-computer" &&
       blocking.reason !== "kind-unsettled"
     ) {
       unsettled.add(blocking.chatId);
@@ -1358,6 +1380,7 @@ function blockersOf(
   blockers.push(
     ...kindBlockers(inputs, moving),
     ...placeBlockers(inputs, moving),
+    ...onTargetBlockers(inputs, moving),
   );
   if (target === null) {
     blockers.push(noTargetBlocker(inputs, destination));

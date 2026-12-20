@@ -694,6 +694,18 @@ describe("buildMoveOverview blockers", () => {
     ]);
   });
 
+  it("tells an agent that already runs on the computer it would move to to pick another computer", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        blockingChats: [{ chatId: "c-api", reason: "on-target-computer" }],
+      }),
+      ANSWERED,
+    );
+    expect(overview.blockers).toEqual([
+      "Find the p99 regression already runs on MacBook Pro. Pick another computer.",
+    ]);
+  });
+
   it("drops the block of an agent of no stated kind once the person leaves it with them", () => {
     const inputs = withPreview({
       blockingChats: [{ chatId: "c-pool", reason: "kind-unsettled" }],

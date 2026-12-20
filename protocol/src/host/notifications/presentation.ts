@@ -353,6 +353,15 @@ function taskMoveEndedPresentation(
   }
   switch (known.endReason) {
     case "moved":
+      if (known.readerLostAccess) {
+        return {
+          title: "Task moved",
+          body:
+            known.to === "team"
+              ? "It moved to another team"
+              : "It moved to another person",
+        };
+      }
       return {
         title: "Task moved",
         body:
