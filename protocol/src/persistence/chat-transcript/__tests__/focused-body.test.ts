@@ -1107,6 +1107,40 @@ describe("focusedTurnBody versions", () => {
       false,
     ).slices.get(0)?.version;
 
+  it("invalidates a hidden slice when a sandbox card appears, without digesting the tool input", () => {
+    const call = toolCall({ blockId: "created", timestamp: 10 });
+    const sandbox = {
+      sandboxId: "sandbox-1",
+      hostId: "host-1",
+      name: "Workspace",
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    };
+    function layout(block: Record<string, unknown>) {
+      const slice = buildTurnBody(
+        [assistantTurnWith([block], "t-sandbox", {})],
+        [],
+        "t-sandbox",
+        false,
+      ).slices.get(0);
+      if (slice === undefined) throw new Error("Missing sandbox slice");
+      return slice;
+    }
+
+    const hidden = layout(call);
+    const visible = layout({ ...call, sandbox });
+    expect(hidden.focusedClass).toBe("none");
+    expect(visible.focusedClass).toBe("drawn");
+    expect(visible.version).not.toBe(hidden.version);
+    expect(layout({ ...call, sandbox, inputSummary: "private" }).version).toBe(
+      visible.version,
+    );
+    expect(
+      layout({ ...call, sandbox: { ...sandbox, name: "Renamed" } }).version,
+    ).not.toBe(visible.version);
+  });
+
   it("moves with the leading resume divider's time", () => {
     const withResumeAt = (timestamp: number) =>
       versionOfTurn([

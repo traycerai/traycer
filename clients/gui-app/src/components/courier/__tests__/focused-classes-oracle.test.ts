@@ -26,7 +26,10 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  courierSegmentTime,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -1250,7 +1253,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
   });
 
-  it("keeps only stamped trigger and connector proposals in the GUI and focused mirror", () => {
+  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
     const triggerProposal = (dismissed: boolean) => ({
       catalogueId: "sentry",
       scopeKey: "project:checkout-web",
@@ -1288,7 +1291,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         timestamp: nested ? 57 : 51,
         toolName,
         error: null,
-        parentBlockId: nested ? "proposal-card" : null,
+        parentBlockId: nested ? "proposal-child" : null,
+        inputSummary: "PRIVATE-FULL-INPUT",
+        inputDetail: { kind: "command", command: "PRIVATE-COMMAND" },
+        progress: "PRIVATE-PROGRESS",
         ...stamp,
       });
       return [
@@ -1300,7 +1306,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           connectorProposal: connectorProposal(!nested),
         }),
         call("setup", "Propose", { sandboxSetupProposal: setupProposal }),
+        call("raw-setup", "Propose", {}),
         call("sandbox", "CreateSandbox", { sandbox }),
+        call("raw-sandbox", "CreateSandbox", { sandbox: null }),
+        call("image", "image_generation", { sandbox }),
         call("raw-connector", "traycer_propose_connector", {}),
       ];
     }
@@ -1320,6 +1329,17 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           progressUpdates: [],
           result: null,
           spawnToolCallId: null,
+        },
+        {
+          type: "subagent",
+          blockId: "proposal-child",
+          parentBlockId: "proposal-card",
+          status: "completed",
+          timestamp: 56,
+          name: null,
+          task: "PRIVATE-SUBAGENT-TASK",
+          progressUpdates: [],
+          result: null,
         },
         ...calls(true),
       ],
@@ -1365,8 +1385,12 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     const expected = [
       "trigger-top",
       "connector-top",
+      "setup-top",
+      "sandbox-top",
       "trigger-nested",
       "connector-nested",
+      "setup-nested",
+      "sandbox-nested",
     ];
     const appRow = renderTurn(input);
     expect(appRow.segments.map((segment) => segment.id)).toEqual(expected);
@@ -1377,7 +1401,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(8);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(9);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1396,6 +1420,39 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       messages: reduced.records.map((record) => messageSchema.parse(record)),
     });
     expect(copied.segments.map((segment) => segment.id)).toEqual(expected);
+    for (const row of [appRow, copied]) {
+      expect(row.segments.map(courierSegmentTime)).toEqual([
+        51,
+        51,
+        51,
+        51,
+        57,
+        57,
+        null,
+        null,
+      ]);
+      for (const parentId of [null, "proposal-child"]) {
+        const where = parentId === null ? "top" : "nested";
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "setup-" + where,
+            parentId,
+            sandboxSetupProposal: setupProposal,
+          }),
+        );
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "sandbox-" + where,
+            parentId,
+            sandbox,
+          }),
+        );
+      }
+    }
+    const serialized = JSON.stringify(reduced.records);
+    expect(serialized).not.toContain("PRIVATE-");
+    expect(serialized).not.toContain("Private connector reason");
+    expect(serialized).not.toContain("Private trigger reason");
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

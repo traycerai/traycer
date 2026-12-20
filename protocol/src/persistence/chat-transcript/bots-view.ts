@@ -40,7 +40,41 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 8;
+export const BOTS_VIEW_RULE_VERSION = 9;
+
+type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
+type SandboxCardSource = Pick<
+  ToolBlock,
+  | "toolName"
+  | "sandboxSetupProposal"
+  | "artifact"
+  | "personReaction"
+  | "feedbackDraft"
+  | "mcpApp"
+> &
+  Partial<Pick<ToolBlock, "sandbox">>;
+
+/**
+ * After requests, sends, skills and connector/trigger proposals, setup draws
+ * directly in AssistantSegment. A created sandbox reaches ToolSegment only
+ * after the earlier card types. A mixed stamp must never promote a private
+ * tool's image, feedback draft or app into the conversation.
+ */
+export function focusedSandboxCard(
+  call: SandboxCardSource,
+): "sandboxSetup" | "sandbox" | null {
+  if (call.sandboxSetupProposal !== undefined) return "sandboxSetup";
+  if (
+    (call.sandbox ?? null) === null ||
+    (call.artifact ?? null) !== null ||
+    call.personReaction !== undefined ||
+    call.toolName === "image_generation" ||
+    (call.feedbackDraft ?? null) !== null ||
+    (call.mcpApp ?? null) !== null
+  )
+    return null;
+  return "sandbox";
+}
 
 export type FocusedRowClass =
   | "none"
