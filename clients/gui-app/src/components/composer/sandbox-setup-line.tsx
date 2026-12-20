@@ -48,7 +48,6 @@ import {
   SANDBOXES_UNAVAILABLE,
   STARTING_SANDBOX,
   STARTING_TAKING_LONGER,
-  STEP_BOOTING,
   STEP_CREATING,
   STEP_DELIVERING,
   STEP_OPENING_TERMINAL,
@@ -176,7 +175,7 @@ export interface SandboxSetupLineActions {
   readonly applyingError?: boolean;
   readonly onStop: (() => void) | null;
   /**
-   * A folderless terminal on the new host: Open terminal on the Starting up step
+   * A folderless terminal on the new host: Open terminal while the sandbox starts
    * and the settings branch, Open terminal instead on the no-provider
    * refusal. `null` until the host can open one, or where the surface cannot.
    */
@@ -1136,7 +1135,7 @@ function stepLabel(
     case "creating":
       return STEP_CREATING;
     case "booting":
-      return resuming ? STEP_RESUMING : STEP_BOOTING;
+      return resuming ? STEP_RESUMING : STARTING_SANDBOX;
     case "applying":
       return stepApplyingSettings(configuration);
     case "delivering":
