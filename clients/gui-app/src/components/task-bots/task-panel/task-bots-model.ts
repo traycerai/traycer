@@ -46,6 +46,11 @@ export interface TaskChatRow {
   readonly firstMessageAt?: number | null | undefined;
   /** The message a thread branched from; absent on every other chat. */
   readonly anchorMessageId?: string | undefined;
+  /**
+   * The chat id of the thread this thread was started from, which the Bots
+   * list draws it under; `null` or absent when it was not started from one.
+   */
+  readonly originThreadId?: string | null | undefined;
 }
 
 /** One chat that goes with a bot, and the host it is on. */
@@ -210,7 +215,17 @@ export function taskChatRowOf(
     pendingMove: chat.pendingMove,
     firstMessageAt: chat.firstMessageAt,
     anchorMessageId: chat.anchorMessageId,
+    originThreadId: threadOriginOf(chat),
   };
+}
+
+/**
+ * The id of the thread `chat` was started from; `null` when it was not
+ * started from one. The only place the app reads where that is stored.
+ */
+function threadOriginOf(_chat: ChatProjection): string | null {
+  // No chat record carries its origin yet; this reads it once one does.
+  return null;
 }
 
 /** The starter the task's records hold for an owner's chat; `null` for none. */

@@ -158,6 +158,7 @@ function threadRow(
     userId: null,
     starterUserId: threadOf === null ? null : VIEWER_ID,
     pendingMove: false,
+    originThreadId: null,
   };
 }
 
@@ -326,7 +327,106 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
   }),
 ];
 
-const BOTS: ReadonlyArray<TaskBotSummary> = STATES ? STATE_BOTS : DEFAULT_BOTS;
+/**
+ * `?nested=<case>` swaps the bots for one "Release helper" with five threads,
+ * started ten minutes apart, newest first: "Who signs off the rollback?",
+ * "Feature flag order for the rollout", "Invoice email wording", "Rollback
+ * steps for the payment worker" and "When can the billing rollout start?".
+ * Each row carries the thread it was started from:
+ *
+ * - `tree`: the rollback steps and the feature flags from the billing
+ *   question, and who signs off from the rollback steps;
+ * - `flat`: none;
+ * - `archived`: as `tree`, with the billing question archived;
+ * - `mine`: as `tree`, with the rollback steps started by a teammate, so My
+ *   threads hides it.
+ */
+const NESTED = PARAMS.get("nested");
+const NESTED_BOT_ID = "bot-nested";
+const NESTED_THREADS = [
+  {
+    id: "thread-signoff",
+    title: "Who signs off the rollback?",
+    from: "thread-rollback",
+  },
+  {
+    id: "thread-flags",
+    title: "Feature flag order for the rollout",
+    from: "thread-billing",
+  },
+  { id: "thread-invoice", title: "Invoice email wording", from: null },
+  {
+    id: "thread-rollback",
+    title: "Rollback steps for the payment worker",
+    from: "thread-billing",
+  },
+  {
+    id: "thread-billing",
+    title: "When can the billing rollout start?",
+    from: null,
+  },
+] as const;
+
+function nestedThreadRow(
+  thread: (typeof NESTED_THREADS)[number],
+  position: number,
+): TaskChatRow {
+  const startedAt = NOW - (position + 1) * 600_000;
+  return {
+    ...threadRow(thread.id, thread.title, NESTED_BOT_ID),
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    originThreadId: NESTED === "flat" ? null : thread.from,
+    starterUserId: nestedStarter(thread.id),
+  };
+}
+
+/**
+ * Who started each thread: the person, except the invoice thread, whose record
+ * names no starter (theirs by ownership), and under `mine` the rollback steps,
+ * which a teammate started.
+ */
+function nestedStarter(id: string): string | null {
+  if (id === "thread-invoice") return null;
+  if (NESTED === "mine" && id === "thread-rollback") return "bot-row-teammate";
+  return VIEWER_ID;
+}
+
+const NESTED_ROWS = NESTED_THREADS.map((thread, position) =>
+  nestedThreadRow(thread, position),
+);
+const NESTED_ARCHIVED = NESTED === "archived" ? ["thread-billing"] : [];
+
+const NESTED_BOTS: ReadonlyArray<TaskBotSummary> = [
+  {
+    chat: botRow(NESTED_BOT_ID, "Release helper"),
+    state: REST,
+    threads: NESTED_ROWS.filter(
+      (chat) => !NESTED_ARCHIVED.includes(chat.id),
+    ).map((chat) => ({
+      chat,
+      botId: NESTED_BOT_ID,
+      activity: "idle",
+      workerActivity: "idle",
+      needsYou: null,
+      failed: false,
+      workerFailedHostIds: [],
+      failedHostIds: [],
+    })),
+    archivedThreadIds: NESTED_ARCHIVED,
+    failedHostIds: [],
+    archivedThreads: NESTED_ROWS.filter((chat) =>
+      NESTED_ARCHIVED.includes(chat.id),
+    ).map((chat) => ({ ...chat, archivedAt: NOW })),
+  },
+];
+
+function fixtureBots(): ReadonlyArray<TaskBotSummary> {
+  if (NESTED !== null) return NESTED_BOTS;
+  return STATES ? STATE_BOTS : DEFAULT_BOTS;
+}
+
+const BOTS = fixtureBots();
 
 const clickedControls: string[] = [];
 document.addEventListener(
@@ -508,6 +608,25 @@ function seedSurfaceBot(): void {
 
 if (SURFACE !== null) {
   seedSurfaceBot();
+} else if (NESTED !== null) {
+  SESSION.store.setState({
+    chats: {
+      allIds: [NESTED_BOT_ID, ...NESTED_ROWS.map((chat) => chat.id)],
+      byId: Object.fromEntries(
+        NESTED_ROWS.map((chat): [string, ChatProjection] => [
+          chat.id,
+          chatProjection(chat.id, {
+            title: chat.title,
+            hostId: HOST_ID,
+            userId: OWNER_ID,
+            parentId: NESTED_BOT_ID,
+            threadOf: NESTED_BOT_ID,
+            chatKind: "thread",
+          }),
+        ]).concat([[NESTED_BOT_ID, labelledBot(NESTED_BOT_ID)]]),
+      ),
+    },
+  });
 } else if (STATES) {
   SESSION.store.setState({
     chats: {
