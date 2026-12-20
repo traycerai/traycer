@@ -228,6 +228,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // field. Named keys and typed text, not registered chords.
   "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   "gui-app/src/components/providers/profile-dropdown.tsx": 4,
+  "gui-app/src/components/providers/profile-picker-list.tsx": 7,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
