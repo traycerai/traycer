@@ -88,7 +88,7 @@ import { useMcpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
 import {
   claimFullscreen,
   holdFullscreenBlocker,
-  isFullscreenBlocked,
+  isAppFullscreenBlocked,
   releaseFullscreen,
   yieldFullscreen,
   type FullscreenClaim,
@@ -295,6 +295,7 @@ function LiveMcpApp(props: LiveMcpAppProps) {
     // exactly that item mounted. A row outside the transcript list (a
     // subagent conversation) carries no list key and falls back to its id.
     const claim: FullscreenClaim = {
+      kind: "app",
       // A yield has already released the claim; this only drops the mode.
       exit: () => {
         claimRef.current = null;
@@ -304,10 +305,6 @@ function LiveMcpApp(props: LiveMcpAppProps) {
         row?.getAttribute("data-row-key") ??
         row?.getAttribute("data-message-id") ??
         null,
-      // Nothing about this surface is exempt: the approval and download
-      // confirms are siblings of it, not children, so every dialog in the
-      // document must keep blocking the app.
-      surface: null,
     };
     if (!claimFullscreen(claim)) return false;
     claimRef.current = claim;
@@ -726,7 +723,7 @@ function useFullscreenSurface(
         surface === null ||
         !(target instanceof Node) ||
         surface.contains(target) ||
-        isFullscreenBlocked()
+        isAppFullscreenBlocked()
       ) {
         return;
       }
