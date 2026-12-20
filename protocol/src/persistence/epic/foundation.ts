@@ -32,7 +32,12 @@ export type ParentArtifactReference = z.infer<
 
 // ---- Token usage ----------------------------------------------------- //
 
-export const tokenUsageSchema = lazySchema(() =>
+/**
+ * Frozen copy of {@link tokenUsageSchema} as `chat.subscribe@1.0–1.52` shipped
+ * it, before `costEstimated`. Do NOT add new fields here - extend
+ * {@link tokenUsageSchema} below.
+ */
+export const tokenUsageSchemaPreCostEstimated = lazySchema(() =>
   z.object({
     inputTokens: z.number(),
     outputTokens: z.number(),
@@ -58,6 +63,11 @@ export const tokenUsageSchema = lazySchema(() =>
     // Omitted when unavailable; the cost row in the tooltip hides without it.
     // See `runtimeTokenUsageSchema.costUsd`.
     costUsd: z.number().optional(),
+  }),
+);
+
+export const tokenUsageSchema = lazySchema(() =>
+  tokenUsageSchemaPreCostEstimated.extend({
     // `true` when `costUsd` was estimated from public catalog rates rather
     // than reported directly by the provider SDK. Omitted for exact/provider-
     // reported costs and for records written before this field existed.

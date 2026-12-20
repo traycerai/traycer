@@ -6905,10 +6905,6 @@ export const epicSchemaSurfaceBaseline = {
                               },
                               "costUsd": {
                                 "type": "number"
-                              },
-                              "costEstimated": {
-                                "type": "boolean",
-                                "const": true
                               }
                             },
                             "required": [
@@ -18160,10 +18156,6 @@ export const epicSchemaSurfaceBaseline = {
                               },
                               "costUsd": {
                                 "type": "number"
-                              },
-                              "costEstimated": {
-                                "type": "boolean",
-                                "const": true
                               }
                             },
                             "required": [

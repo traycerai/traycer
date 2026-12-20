@@ -56,6 +56,7 @@ import {
 } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   autoJudgeNoticeRowSource,
   autoJudgeUnattendedDenialRowSource,
@@ -1924,21 +1925,33 @@ export function chatSubscribeHostHandlesPersonReaction(
 
 /**
  * Skeleton entries as the negotiated line carries them: below 1.53 without
- * the `personReaction` flag, which those lines' frozen entry does not have.
- * The host projects outbound skeleton frames AND its resume digest through
- * this one function, so a client agrees on every block its line can see.
+ * `personReaction` or `usage.costEstimated`, which those lines' frozen entry
+ * does not have. The host projects outbound skeleton frames AND its resume
+ * digest through this one function, so a client agrees on every block its
+ * line can see.
  */
-export function rowSkeletonEntriesForLine<
-  Entry extends { readonly personReaction?: true },
->(
-  entries: readonly Entry[],
+export function rowSkeletonEntriesForLine(
+  entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
-): readonly Omit<Entry, "personReaction">[] | readonly Entry[] {
+): readonly RowSkeletonEntry[] {
   if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
-  if (!entries.some((entry) => entry.personReaction !== undefined)) {
+  if (
+    !entries.some(
+      (entry) =>
+        entry.personReaction !== undefined ||
+        entry.usage?.costEstimated !== undefined,
+    )
+  ) {
     return entries;
   }
-  return entries.map(({ personReaction: _personReaction, ...entry }) => entry);
+  return entries.map((entry) => {
+    const { personReaction: _personReaction, ...rest } = entry;
+    if (entry.usage?.costEstimated === undefined) {
+      return rest;
+    }
+    const { costEstimated: _costEstimated, ...usage } = entry.usage;
+    return { ...rest, usage };
+  });
 }
 
 /**

@@ -77,6 +77,7 @@ import {
   toolCallBlockSchemaPreFeedbackDraft,
   toolCallBlockSchemaPreDelivery,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { tokenUsageSchemaPreCostEstimated } from "@traycer/protocol/persistence/epic/foundation";
 import {
   assistantMessageSchema,
   assistantMessageSchemaPreFeedbackOrigin,
@@ -645,6 +646,13 @@ export const openAssistantMessageSchema = lazySchema(() =>
 );
 export type OpenAssistantMessage = z.infer<typeof openAssistantMessageSchema>;
 
+/** Frozen open assistant row for `chat.subscribe@1.45–1.52`, before `costEstimated`. */
+const openAssistantMessageSchemaPreCostEstimated = lazySchema(() =>
+  openAssistantMessageSchema.extend({
+    usage: tokenUsageSchemaPreCostEstimated.nullable(),
+  }),
+);
+
 /**
  * The open assistant row `chat.subscribe@1.43` ships: no images on a trigger
  * and no `1.45` feedback draft projection.
@@ -702,7 +710,7 @@ export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
 export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
     }),
   ]),
@@ -711,7 +719,7 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
 export const openMessageSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreSandbox),
     }),
   ]),
@@ -720,7 +728,7 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
 export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
   ]),
@@ -729,7 +737,7 @@ export const openMessageSchemaPreRemoteShell = lazySchema(() =>
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
   ]),
@@ -738,7 +746,7 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
 export const openMessageSchemaPrePersonReaction = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchemaPreExternal,
-    openAssistantMessageSchema.extend({
+    openAssistantMessageSchemaPreCostEstimated.extend({
       blocks: z.array(openContentBlockSchemaPrePersonReaction),
     }),
   ]),
