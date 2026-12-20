@@ -351,7 +351,6 @@ function BackgroundStopButton(props: {
  * case is unchanged.
  */
 function HeldManagedCommandRow(props: {
-  readonly readOnly: boolean;
   readonly held: HeldManagedCommandUpdate;
   /** The live record when this shell is ALSO still running; null otherwise. */
   readonly command: ChatManagedCommand | null;
@@ -363,7 +362,6 @@ function HeldManagedCommandRow(props: {
   const { held, command, onOpen } = props;
   const noun = chatNoun(useTileChatTitleKind());
   const shellHostId = command?.hostId ?? null;
-  const { readOnly } = props;
   const content = (
     <>
       {command !== null && command.status.state === "running" ? (
@@ -401,17 +399,6 @@ function HeldManagedCommandRow(props: {
       </span>
     </>
   );
-  if (readOnly)
-    return (
-      <li className="m-0">
-        <div
-          className={CHAT_DOCK_PANEL_ROW}
-          style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
-        >
-          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-        </div>
-      </li>
-    );
   return (
     <li className="m-0">
       <div
@@ -502,7 +489,6 @@ function ManagedCommandRowState(props: {
  * menu to place it deliberately was the only reason to go there.
  */
 function ManagedCommandRow(props: {
-  readonly readOnly: boolean;
   readonly command: ChatManagedCommand;
   readonly epicId: string;
   readonly hostId: string;
@@ -514,7 +500,6 @@ function ManagedCommandRow(props: {
   const shellHostId = command.hostId ?? null;
   const effectiveHostId = shellHostId ?? hostId;
   const isStarting = command.starting === true;
-  const { readOnly } = props;
   const title = managedCommandTitle(command);
   const tile = useMemo(
     () =>
@@ -545,7 +530,7 @@ function ManagedCommandRow(props: {
       getManagedCommandOutputDragId(`${command.id}:${occurrenceId}`),
     ),
     data: dragData,
-    disabled: dragDisabled || readOnly,
+    disabled: dragDisabled,
   });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
 
@@ -572,21 +557,6 @@ function ManagedCommandRow(props: {
       <ManagedCommandRowState command={command} />
     </>
   );
-  if (readOnly)
-    return (
-      <li
-        className="m-0"
-        data-testid={`managed-command-background-row-${command.id}`}
-      >
-        <div
-          className={CHAT_DOCK_PANEL_ROW}
-          style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
-        >
-          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-        </div>
-      </li>
-    );
-
   return (
     <li className="m-0">
       <div
@@ -638,7 +608,7 @@ function ManagedCommandRow(props: {
 }
 
 function BackgroundTreeRows(props: {
-  readonly readOnly: boolean;
+  readonly stopHidden: boolean;
   readonly nodes: ReadonlyArray<BackgroundTreeNode>;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -650,7 +620,7 @@ function BackgroundTreeRows(props: {
     <>
       {props.nodes.map((node) => (
         <BackgroundTreeRow
-          readOnly={props.readOnly}
+          stopHidden={props.stopHidden}
           key={node.taskId}
           node={node}
           depth={props.depth}
@@ -665,7 +635,7 @@ function BackgroundTreeRows(props: {
 }
 
 function BackgroundTreeRow(props: {
-  readonly readOnly: boolean;
+  readonly stopHidden: boolean;
   readonly node: BackgroundTreeNode;
   readonly depth: number;
   readonly stoppable: boolean;
@@ -673,7 +643,6 @@ function BackgroundTreeRow(props: {
   readonly onItemClick: (item: BackgroundItem) => void;
   readonly onStopItem: (taskId: string) => string | null;
 }) {
-  const { readOnly } = props;
   const { node } = props;
   const item = node.item;
   // `now` matters only on the `fallback-wait` branch of
@@ -771,8 +740,9 @@ function BackgroundTreeRow(props: {
               sideOffset={undefined}
               align={undefined}
             >
-              <BackgroundItemTarget
-                readOnly={readOnly}
+              <button
+                type="button"
+                className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, "cursor-pointer")}
                 onClick={() => props.onItemClick(item)}
               >
                 <BackgroundKindIcon kind={item.kind} />
@@ -795,9 +765,9 @@ function BackgroundTreeRow(props: {
                 >
                   {backgroundKindLabel(item.kind)}
                 </span>
-              </BackgroundItemTarget>
+              </button>
             </TooltipWrapper>
-            <BackgroundTreeStop readOnly={readOnly}>
+            <BackgroundTreeStop stopHidden={props.stopHidden}>
               <BackgroundStopButton
                 label={
                   individualStopUnavailableLabel(item) ??
@@ -820,7 +790,7 @@ function BackgroundTreeRow(props: {
         <ul role="group" className="relative space-y-0.5">
           <TreeGroupGuide parentDepth={props.depth} />
           <BackgroundTreeRows
-            readOnly={props.readOnly}
+            stopHidden={props.stopHidden}
             nodes={node.children}
             depth={props.depth + 1}
             stoppable={props.stoppable}
@@ -834,29 +804,11 @@ function BackgroundTreeRow(props: {
   );
 }
 
-function BackgroundItemTarget(props: {
-  readonly readOnly: boolean;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  if (props.readOnly)
-    return <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{props.children}</div>;
-  return (
-    <button
-      type="button"
-      className={cn(CHAT_DOCK_PANEL_ROW_BUTTON, "cursor-pointer")}
-      onClick={props.onClick}
-    >
-      {props.children}
-    </button>
-  );
-}
-
 function BackgroundTreeStop(props: {
-  readonly readOnly: boolean;
+  readonly stopHidden: boolean;
   readonly children: ReactNode;
 }) {
-  if (props.readOnly) return null;
+  if (props.stopHidden) return null;
   return (
     <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       {props.children}
@@ -1215,7 +1167,6 @@ export function BackgroundItemsPanel(props: {
       ))}
       {heldManagedCommands.map((held) => (
         <HeldManagedCommandRow
-          readOnly={props.readOnly}
           key={`held-${held.commandId}`}
           held={held}
           command={runningManagedCommandById.get(held.commandId) ?? null}
@@ -1227,7 +1178,6 @@ export function BackgroundItemsPanel(props: {
       ))}
       {runningOnlyManagedCommands.map((command) => (
         <ManagedCommandRow
-          readOnly={props.readOnly}
           key={command.id}
           command={command}
           epicId={props.epicId}
@@ -1245,7 +1195,7 @@ export function BackgroundItemsPanel(props: {
         />
       ))}
       <BackgroundTreeRows
-        readOnly={props.readOnly}
+        stopHidden={props.readOnly}
         nodes={tree}
         depth={0}
         stoppable={stoppable}
