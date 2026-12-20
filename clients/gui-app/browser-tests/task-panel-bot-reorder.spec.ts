@@ -14,10 +14,12 @@ const EPIC_ID = "bot-reorder-task";
 const BOT_A = "bot-reorder-a";
 const BOT_B = "bot-reorder-b";
 const BOT_C = "bot-reorder-c";
+const THREAD_GRANDCHILD_ID = "bot-reorder-thread-grandchild";
 const TEAM_BOT = "bot-reorder-team";
 const BOT_B_NAME = "Bravo builder";
 const BOT_C_NAME = "Charlie builder";
 const TEAM_NAME = "Teammate builder";
+const TEAM_ROW_KEY = `teammate:cloud:${EPIC_ID}:teammate-user:${TEAM_BOT}`;
 const SHOTS_DIR = process.env.TASK_PANEL_BOT_REORDER_SHOTS_DIR;
 
 interface SaveRecord {
@@ -96,6 +98,14 @@ function threadRow(page: Page): Locator {
     .first()
     .getByTestId("task-panel-thread-row")
     .filter({ hasText: "Alpha thread" });
+}
+
+function grandchildThreadRow(page: Page): Locator {
+  return list(page)
+    .first()
+    .locator(
+      `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${THREAD_GRANDCHILD_ID}"]`,
+    );
 }
 
 function teammateRow(page: Page): Locator {
@@ -183,6 +193,17 @@ async function pointAtTop(
   return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + 2) };
 }
 
+async function pointAtBottom(
+  row: Locator,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const box = await row.boundingBox();
+  if (box === null) throw new Error("target row has no layout box");
+  return {
+    x: Math.round(box.x + box.width / 2),
+    y: Math.round(box.y + box.height - 2),
+  };
+}
+
 async function orderRowIds(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => {
     const rows = document.querySelectorAll<HTMLElement>(
@@ -197,6 +218,15 @@ async function orderRowIds(page: Page): Promise<ReadonlyArray<string>> {
         "",
     );
   });
+}
+
+async function rowKeysInOrder(page: Page): Promise<ReadonlyArray<string>> {
+  return list(page)
+    .first()
+    .locator("[data-row-key]")
+    .evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-row-key") ?? ""),
+    );
 }
 
 test("reorders an own bot through the gap and announces its place", async () => {
@@ -239,6 +269,75 @@ test("reorders an own bot through the gap and announces its place", async () => 
     `Moved ${BOT_B_NAME} to 1 of 4`,
   );
   await picture(page, info, "drag-4-saved");
+});
+
+test("drops on a depth-three thread and replays the saved bot block order", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  expect(await orderRowIds(page)).toEqual([BOT_A, BOT_B, BOT_C, TEAM_BOT]);
+  expect(await rowKeysInOrder(page)).toEqual([
+    `bot:${BOT_A}`,
+    "thread:bot-reorder-thread",
+    "thread:bot-reorder-thread-child",
+    `thread:${THREAD_GRANDCHILD_ID}`,
+    `bot:${BOT_B}`,
+    `bot:${BOT_C}`,
+    TEAM_ROW_KEY,
+  ]);
+
+  await startDrag(page, botRow(page, BOT_C), BOT_C_NAME);
+  const target = await pointAtBottom(grandchildThreadRow(page));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  const dropLine = line(page, BOT_B);
+  await expect(dropLine).toBeVisible();
+  await expect(dropLine.locator("..")).toHaveAttribute(
+    "data-bot-order-drop-edge",
+    "top",
+  );
+  const [lineBox, grandchildBox] = await Promise.all([
+    dropLine.boundingBox(),
+    grandchildThreadRow(page).boundingBox(),
+  ]);
+  if (lineBox === null || grandchildBox === null)
+    throw new Error("drop line or grandchild has no layout box");
+  expect(
+    Math.abs(
+      lineBox.y + lineBox.height / 2 - (grandchildBox.y + grandchildBox.height),
+    ),
+  ).toBeLessThanOrEqual(6);
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const saved = (await saves(page))[0];
+  expect(saved.entries.indexOf(`me:${BOT_C}`)).toBeLessThan(
+    saved.entries.indexOf(`me:${BOT_B}`),
+  );
+  await expect
+    .poll(() => rowKeysInOrder(page))
+    .toEqual([
+      `bot:${BOT_A}`,
+      "thread:bot-reorder-thread",
+      "thread:bot-reorder-thread-child",
+      `thread:${THREAD_GRANDCHILD_ID}`,
+      `bot:${BOT_C}`,
+      `bot:${BOT_B}`,
+      TEAM_ROW_KEY,
+    ]);
+
+  await page.evaluate(
+    (entries) =>
+      window.__taskPanelBotReorderProbe?.pushServedOrder(entries, "2"),
+    saved.entries,
+  );
+  await nextFrames(page, 2);
+  expect(await rowKeysInOrder(page)).toEqual([
+    `bot:${BOT_A}`,
+    "thread:bot-reorder-thread",
+    "thread:bot-reorder-thread-child",
+    `thread:${THREAD_GRANDCHILD_ID}`,
+    `bot:${BOT_C}`,
+    `bot:${BOT_B}`,
+    TEAM_ROW_KEY,
+  ]);
 });
 
 test("moves a teammate bot to the top using its t key", async () => {

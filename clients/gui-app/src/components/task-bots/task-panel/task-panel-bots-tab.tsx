@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
@@ -123,6 +124,12 @@ import {
 } from "./task-panel-bots-search";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotTab } from "./task-panel-open";
+import {
+  flatThreadRows,
+  threadDisplayRows,
+  type ThreadDisplayRow,
+  type ThreadLine,
+} from "./thread-display-rows";
 import {
   PanelEmpty,
   PanelGroupHeading,
@@ -324,6 +331,8 @@ function TaskBotsList(
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
   });
+  // The phone's drawer lists every thread directly under its bot.
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   const live = liveBotSection({
     epicId,
     tabId,
@@ -332,6 +341,7 @@ function TaskBotsList(
     viewerId,
     threadFilter,
     showArchived,
+    levels: inDrawer ? 1 : DESKTOP_THREAD_LEVELS,
   });
   const removed = showArchived
     ? archivedBotSection({
@@ -702,7 +712,11 @@ function pushArchivedThreads(
 /**
  * The task's bots, each with its threads under it: those the person started
  * under My threads, every one under All threads. Every bot is listed either
- * way, since its row is where a thread is started.
+ * way, since its row is where a thread is started. With more than one of
+ * `levels`, a thread is drawn under the thread it was started from while that
+ * one is listed too (`threadDisplayRows`), indented at most `levels - 1`
+ * levels; with one, every thread is directly under its bot, newest started
+ * first.
  */
 function liveBotSection(
   input: RowPlace & {
@@ -710,9 +724,10 @@ function liveBotSection(
     readonly viewerId: string | null;
     readonly threadFilter: TaskThreadFilter;
     readonly showArchived: boolean;
+    readonly levels: number;
   },
 ): LiveBotSection {
-  const { bots, viewerId, threadFilter, showArchived } = input;
+  const { bots, viewerId, threadFilter, showArchived, levels } = input;
   return sharedSection(
     liveSections,
     bots,
@@ -723,6 +738,7 @@ function liveBotSection(
       viewerId,
       threadFilter,
       showArchived,
+      levels,
     ],
     (): LiveBotSection => {
       const focusChats = new Map<string, TaskChatRow>();
@@ -738,6 +754,9 @@ function liveBotSection(
         const shown = threads.map((thread) =>
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
+        const displayRows =
+          levels > 1 ? threadDisplayRows(threads) : flatThreadRows(threads);
+        const inTree = displayRows.some((row) => row.depth > 1);
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         rows.push({
           key: `bot:${bot.chat.id}`,
@@ -750,18 +769,20 @@ function liveBotSection(
               sessionHostId={input.sessionHostId}
               bot={bot}
               threads={shown}
-              thread={null}
+              row={null}
+              inTree={inTree}
               first={false}
               last={threads.length === 0}
               hasArchived={hasArchived}
             />
           ),
         });
-        threads.forEach((thread, index) => {
-          focusChats.set(`thread:${thread.chat.id}`, thread.chat);
+        displayRows.forEach((row, index) => {
+          const { chat } = row.thread;
+          focusChats.set(`thread:${chat.id}`, chat);
           rows.push({
-            key: `thread:${thread.chat.id}`,
-            nodeId: thread.chat.id,
+            key: `thread:${chat.id}`,
+            nodeId: chat.id,
             estimate: 29,
             content: (
               <TaskBotFlatRow
@@ -770,9 +791,10 @@ function liveBotSection(
                 sessionHostId={input.sessionHostId}
                 bot={bot}
                 threads={shown}
-                thread={thread}
+                row={drawnAt(row, levels)}
+                inTree={inTree}
                 first={index === 0}
-                last={index === threads.length - 1}
+                last={index === displayRows.length - 1}
                 hasArchived={hasArchived}
               />
             ),
@@ -817,6 +839,29 @@ function liveBotSection(
       return withRestoreHostIds({ focusChats, restoreHosts, blocks });
     },
   );
+}
+
+/**
+ * How many levels of a bot's thread tree the desktop list draws, the bot's own
+ * threads being the first: a deeper thread is drawn at the last one, so its
+ * title keeps its room in a narrow column.
+ */
+const DESKTOP_THREAD_LEVELS = 4;
+
+/**
+ * `row` as a list drawing `levels` levels draws it. A deeper thread stays in
+ * its place but is drawn at the last level, as one more row there: its elbow
+ * runs on from the row above, which is drawn at that level too, and it carries
+ * no line at or past that level.
+ */
+function drawnAt(row: ThreadDisplayRow, levels: number): ThreadDisplayRow {
+  if (row.depth <= levels) return row;
+  return {
+    ...row,
+    depth: levels,
+    startsAtParent: false,
+    rails: row.rails.filter((level) => level < levels),
+  };
 }
 
 /** The Archived group: its heading, and each removed bot with its threads. */
@@ -1133,16 +1178,19 @@ function TaskBotFlatRow(props: {
   readonly bot: TaskBotSummary;
   /** The threads listed under the bot, as their rows stand for them. */
   readonly threads: ReadonlyArray<ChatIdentity>;
-  readonly thread: TaskThreadSummary | null;
+  /** The thread this row draws, with its place in the bot's tree; `null` on the bot's own row. */
+  readonly row: ThreadDisplayRow | null;
+  /** Whether any thread of the bot is drawn under another. */
+  readonly inTree: boolean;
   readonly first: boolean;
   readonly last: boolean;
   readonly hasArchived: boolean;
 }): ReactNode {
-  const { bot, thread } = props;
+  const { bot, row } = props;
   const front = use(FrontBotContext) === bot.chat.id;
   // The row's own chat's unread reply, a bot's or a thread's alike: read under
   // the chat's host, as its Failed is; a chat with none is not unread.
-  const rowChat = thread?.chat ?? bot.chat;
+  const rowChat = row?.thread.chat ?? bot.chat;
   const unread =
     useUnreadReply(
       { epicId: props.epicId, chatId: rowChat.id },
@@ -1160,7 +1208,7 @@ function TaskBotFlatRow(props: {
   const revealed = useTaskPanelDrawerClose() !== null;
   const botLit: boolean =
     front && (selected === null ? !threadInFront : selected === bot.chat.id);
-  if (thread === null) {
+  if (row === null) {
     return (
       <div className={cn(props.last && !props.hasArchived && "mb-px")}>
         <TaskBotRow
@@ -1178,26 +1226,74 @@ function TaskBotFlatRow(props: {
   }
   return (
     <div className={cn(props.last && !props.hasArchived && "mb-px")}>
-      <div
-        className={cn(
-          "ms-5.5 me-1.5 flex flex-col",
-          !props.first && "pt-px",
-          props.last && "pb-1",
-        )}
-      >
+      <ThreadRowPlace line={row} first={props.first} last={props.last}>
         <TaskThreadRow
           epicId={props.epicId}
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot.chat}
-          thread={thread}
+          thread={row.thread}
           unread={unread}
-          first={props.first}
-          outranked={selected !== null && selected !== thread.chat.id}
+          elbow={threadElbowClass(row.startsAtParent, props.inTree)}
+          outranked={selected !== null && selected !== row.thread.chat.id}
         />
-      </div>
+      </ThreadRowPlace>
     </div>
   );
+}
+
+/**
+ * A thread row's box under its bot: indented one level per thread above it,
+ * with the lines of its ancestors that run on past it (`ThreadLine.rails`).
+ * `first` and `last` are its place among all the bot's thread rows.
+ */
+function ThreadRowPlace(props: {
+  readonly line: ThreadLine;
+  readonly first: boolean;
+  readonly last: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { line } = props;
+  return (
+    <div
+      className={cn(
+        "ms-5.5 me-1.5 flex flex-col",
+        !props.first && "pt-px",
+        props.last && "pb-1",
+        line.depth > 1 && "ps-(--thread-indent)",
+        line.rails.length > 0 && "relative",
+      )}
+      style={
+        line.depth > 1
+          ? ({
+              "--thread-indent": threadLevelsIndent(line.depth - 1),
+            } as CSSProperties)
+          : undefined
+      }
+    >
+      {line.rails.map((level) => (
+        <span
+          key={level}
+          aria-hidden
+          className={THREAD_RAIL_CLASS}
+          style={
+            {
+              "--thread-rail": threadLevelsIndent(level - 1),
+            } as CSSProperties
+          }
+        />
+      ))}
+      {props.children}
+    </div>
+  );
+}
+
+/**
+ * How far in `levels` levels of a bot's thread tree draw, on the inline-start
+ * side as the row's elbow is.
+ */
+function threadLevelsIndent(levels: number): string {
+  return `calc(var(--spacing) * ${String(THREAD_LEVEL_SPACING * levels)})`;
 }
 
 /**
@@ -1470,7 +1566,8 @@ function TaskThreadRow(props: {
   readonly bot: TaskChatRow;
   readonly thread: TaskThreadSummary;
   readonly unread: boolean;
-  readonly first: boolean;
+  /** Its elbow and place under its parent ({@link threadElbowClass}). */
+  readonly elbow: string;
   /** Whether another row of its bot is the selected one, so it is not lit. */
   readonly outranked: boolean;
 }): ReactNode {
@@ -1516,8 +1613,7 @@ function TaskThreadRow(props: {
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
-          THREAD_ROW_ELBOW_CLASS,
-          props.first && THREAD_FIRST_CLASS,
+          props.elbow,
           THREAD_ROW_BODY_CLASS,
           threadToneClass(props.unread),
           cursorClass,
@@ -1547,7 +1643,7 @@ function TaskThreadRow(props: {
       chatId={thread.chat.id}
       chatTitle={thread.chat.title}
       displayTitle={title}
-      className={cn(THREAD_ROW_ELBOW_CLASS, props.first && THREAD_FIRST_CLASS)}
+      className={props.elbow}
     >
       <button
         ref={dragRef}
@@ -1833,13 +1929,51 @@ function ThreadRowTitle(props: {
 }
 
 /**
- * A thread row's place under its bot, with the elbow from the bot down to it:
- * the first one starts at the bot's row, each later one runs on from the
- * thread above. On the row's outermost element, which is its list's child.
+ * A thread row's place under its parent, the bot or a thread, with the elbow
+ * from the parent down to it: the first one under a parent starts at the
+ * parent's row, each later one runs on from the row above. On the row's
+ * outermost element, which is its list's child.
  */
 const THREAD_ROW_ELBOW_CLASS =
   "relative ms-3 before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border";
 const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
+
+/**
+ * A later row's elbow in a bot with nested threads, on a touch-sized row: it
+ * reaches up past the 1px gap to the middle of the 44px row above, as the
+ * rails beside it do, so the lines that run past a branch stay unbroken.
+ */
+const THREAD_TREE_TOUCH_REACH_CLASS =
+  "pointer-coarse:before:-top-6 pointer-coarse:before:h-[calc(50%+1.5rem)]";
+
+/**
+ * A live thread row's elbow: the first under its parent starts at the parent's
+ * row, a later one runs on from the row above, across a touch-sized row too
+ * when the bot's threads are nested (`inTree`).
+ */
+function threadElbowClass(startsAtParent: boolean, inTree: boolean): string {
+  return cn(
+    THREAD_ROW_ELBOW_CLASS,
+    startsAtParent
+      ? THREAD_FIRST_CLASS
+      : inTree && THREAD_TREE_TOUCH_REACH_CLASS,
+  );
+}
+
+/**
+ * One level of a bot's thread tree, in `--spacing` units: from a row's elbow
+ * to its thread mark, under which the elbows of its own threads stand.
+ */
+const THREAD_LEVEL_SPACING = 6.75;
+
+/**
+ * An ancestor's line carried past a row to that ancestor's later sibling: the
+ * upright of an elbow at the ancestor's level, without the turn, from the row
+ * above's middle to this row's, a touch-sized row's too. On the row's wrapper,
+ * below the `pt-px` every row after the first carries.
+ */
+const THREAD_RAIL_CLASS =
+  "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1rem)] h-[calc(50%+1rem-0.5px)] pointer-coarse:top-[calc(1px-1.5rem)] pointer-coarse:h-[calc(50%+1.5rem-0.5px)] border-s-[1.5px] border-border";
 
 /** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =
