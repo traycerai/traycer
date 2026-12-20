@@ -796,7 +796,6 @@ export const RESUMING_TAKING_LONGER =
   "Resuming sandbox is taking longer than usual";
 
 export const STEP_CREATING = "Creating sandbox";
-export const STEP_BOOTING = "Starting up";
 export const STEP_RESUMING = "Resuming";
 export function stepApplyingSettings(configuration: string): string {
   return `Applying ${configuration}'s settings`;
@@ -824,7 +823,7 @@ export function sandboxAwakeChargeSentence(
 }
 
 /**
- * The taking-longer detail: `Last step: Starting up, reported 3:50 ago · …`.
+ * The taking-longer detail: `Last step: Starting sandbox, reported 3:50 ago · …`.
  * `awake` once the sandbox has woken: charges start then.
  * `messageWaits` is `false` for a start that only opens a terminal.
  */

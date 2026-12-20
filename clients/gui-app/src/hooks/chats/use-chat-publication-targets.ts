@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   useQueryClient,
   type Query,
@@ -18,7 +24,6 @@ import {
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useProjectedRecordCounter } from "@/hooks/chats/use-record-list-stamp";
 import { queryKeys } from "@/lib/query-keys";
 import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -270,7 +275,7 @@ function useChatPublicationTargetsQuery(
     ) {
       return null;
     }
-    return records.chatRecordListAnswerSequence;
+    return records.chatRecordListAnswerSequence.getState();
   }, [
     args.chatIdsAuthoritative,
     args.publicationRedirectRevision,
@@ -359,7 +364,14 @@ function useChatPublicationTargetsQuery(
     (onChange: () => void) => {
       if (!needsRecovery || args.recordListStore === null)
         return () => undefined;
-      return args.recordListStore.subscribe(onChange);
+      const unsubscribe = args.recordListStore.subscribe(onChange);
+      const unsubscribeAnswers = args.recordListStore
+        .getState()
+        .chatRecordListAnswerSequence.subscribe(onChange);
+      return () => {
+        unsubscribe();
+        unsubscribeAnswers();
+      };
     },
     [args.recordListStore, needsRecovery],
   );
@@ -367,8 +379,11 @@ function useChatPublicationTargetsQuery(
     () => (needsRecovery ? (readMatchingAnswerSequence() ?? 0) : 0),
     [needsRecovery, readMatchingAnswerSequence],
   );
-  const answerSequence =
-    useProjectedRecordCounter(subscribe, readSequence) ?? 0;
+  const answerSequence = useSyncExternalStore(
+    subscribe,
+    readSequence,
+    readSequence,
+  );
   const recordGeneration =
     args.recordListStore?.getState().ingestFenceIdentity ?? 0;
 

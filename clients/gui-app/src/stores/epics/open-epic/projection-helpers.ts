@@ -504,6 +504,9 @@ export function chatProjectionFromRecord(
   answeredForViewer: string | null,
 ): ChatProjection {
   const botId = threadBotId(record.threadOf);
+  const archived = record.remoteArchive?.pending
+    ? record.remoteArchive.archived
+    : record.archived;
   return {
     id: record.chatId,
     title: record.title,
@@ -531,9 +534,7 @@ export function chatProjectionFromRecord(
         ? undefined
         : (knownHarnessId(record.runSettingsSummary) ?? undefined),
     runSettingsSummary: record.runSettingsSummary ?? undefined,
-    archivedAt: record.archived
-      ? (record.archivedAt ?? record.updatedAt)
-      : null,
+    archivedAt: archived ? (record.archivedAt ?? record.updatedAt) : null,
     pendingMove: record.pendingMove,
     appearance: record.appearance,
     threadOf: record.threadOf,

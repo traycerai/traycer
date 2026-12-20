@@ -25,6 +25,7 @@ import type {
 } from "@/lib/windows/types";
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
 import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
@@ -58,10 +59,6 @@ import {
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const HOST_ID = "host-caret";
 const DRAFT_ID = "caret-draft";
@@ -422,6 +419,7 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
   const session = acquireDraftMirrorSession({
     hostId: HOST_ID,
     client: withDraftTestRequestMethods({
+      getRequestContextUserId: () => "owner-user",
       request: async (method: string, params: unknown) => {
         if (method === "drafts.list") {
           const held = await list();
@@ -446,17 +444,11 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
   return { session, upserts, listingApplied: listingApplied.promise };
 }
 
-beforeEach(async () => {
-  installComposerWebLocks();
-  window.localStorage.removeItem("traycer-composer:v1");
-  await useComposerDraftStore.persist.rehydrate();
-});
-
-afterEach(() => {
-  removeComposerWebLocks();
-});
-
 function resetStores(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "owner-user", username: "owner-user" },
+  });
   bindLandingAdoptionHost(null);
   setLandingDraftDesktopProjectionBridge(null);
   resetDraftMirrorCoordinatorForTests();

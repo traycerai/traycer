@@ -1338,17 +1338,18 @@ export function AddProfileWaitingStep({
   readonly onOpenExternalLink: (url: string) => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const autoOpen = useAutoOpenLoginUrl(
+  const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
     isLocalHost,
     loginCapability,
     loginUrl,
-    onOpenExternalLink,
-  );
+    codePaste,
+    onOpen: onOpenExternalLink,
+  });
   const processingCode = codePaste.phase !== "idle";
   const deviceCode = userCode !== null;
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
-    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
+    antigravityCode,
     queuePending,
     startingCopy,
     cancelRequested,

@@ -92,7 +92,6 @@ export function makeEpicAgentActivity(
   return {
     working: new Set(working),
     turn: new Set(turn),
-    doing: new Map<string, string>(),
   };
 }
 

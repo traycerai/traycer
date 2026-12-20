@@ -33,6 +33,7 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -192,7 +193,7 @@ export function useDraftInventoryActions(
         );
         return;
       }
-      const outcome = deleteDraftRow(row, {
+      const result = deleteDraftRow(row, {
         surfaceHostId: hostId,
         surfaceClient,
         press,
@@ -201,48 +202,56 @@ export function useDraftInventoryActions(
             ? surfaceClient
             : resolveNamedHostClient(binding, row.ownerHostId),
       });
-      if (!outcome.deleted) {
-        if (outcome.busy === true) {
-          toast("This draft is still saving. Delete it once it's done.");
+      if (result instanceof Promise) {
+        void result.then((outcome) => {
+          if (!writePressEnded(press)) finishDelete(outcome);
+        });
+      } else finishDelete(result);
+
+      function finishDelete(outcome: DraftRowDeleteOutcome): void {
+        if (!outcome.deleted) {
+          if (outcome.busy === true) {
+            toast("This draft is still saving. Delete it once it's done.");
+          }
+          return;
         }
-        return;
-      }
-      const undo = outcome.undo;
-      recordDelete(undo !== null);
-      if (undo === null) return;
-      const expiry =
-        outcome.expireUndo === undefined
-          ? undefined
-          : watchUndoExpiry(outcome.expireUndo);
-      toast("Deleted", {
-        duration: UNDO_TOAST_MS,
-        ...(expiry === undefined
-          ? {}
-          : {
-              onAutoClose: expiry.expire,
-              onDismiss: expiry.expire,
-            }),
-        action: {
-          label: "Undo",
-          onClick: () => {
-            // A click that lands before the change has closed the toast.
-            if (writePressEnded(press)) {
-              expiry?.expire();
-              return;
-            }
-            if (!undo(takeWritePress())) {
-              expiry?.expire();
-              toast("Undo skipped. You typed something new here.");
-              return;
-            }
-            expiry?.release();
-            Analytics.getInstance().track(AnalyticsEvent.DraftDeleteUndone, {
-              surface,
-              draft_kind,
-            });
+        const undo = outcome.undo;
+        recordDelete(undo !== null);
+        if (undo === null) return;
+        const expiry =
+          outcome.expireUndo === undefined
+            ? undefined
+            : watchUndoExpiry(outcome.expireUndo);
+        toast("Deleted", {
+          duration: UNDO_TOAST_MS,
+          ...(expiry === undefined
+            ? {}
+            : {
+                onAutoClose: expiry.expire,
+                onDismiss: expiry.expire,
+              }),
+          action: {
+            label: "Undo",
+            onClick: () => {
+              // A click that lands before the change has closed the toast.
+              if (writePressEnded(press)) {
+                expiry?.expire();
+                return;
+              }
+              if (!undo(takeWritePress())) {
+                expiry?.expire();
+                toast("Undo skipped. You typed something new here.");
+                return;
+              }
+              expiry?.release();
+              Analytics.getInstance().track(AnalyticsEvent.DraftDeleteUndone, {
+                surface,
+                draft_kind,
+              });
+            },
           },
-        },
-      });
+        });
+      }
     },
     [binding, hostId, surfaceClient, surface, takeWritePress, removeFromPool],
   );
@@ -273,7 +282,7 @@ function deleteDraftRow(
     readonly press: WritePress;
     readonly ownerClient: HostClient<HostRpcRegistry> | null;
   },
-): DraftRowDeleteOutcome {
+): DraftRowDeleteOutcome | Promise<DraftRowDeleteOutcome> {
   const { surfaceHostId, surfaceClient, ownerClient } = context;
   if (row.kind === "landing") {
     // Re-read the row: the list is a memoised projection, and the routing
@@ -285,6 +294,12 @@ function deleteDraftRow(
     return deleteLandingDraftRow(draft, surfaceHostId, surfaceClient);
   }
   if (row.kind === "chat") {
+    const current = readComposerDraftSnapshot(row);
+    if (
+      current.content !== row.content ||
+      current.lastTouchedAt !== row.lastTouchedAt
+    )
+      return { deleted: false };
     return deleteComposerDraftRow(
       {
         epicId: row.epicId,

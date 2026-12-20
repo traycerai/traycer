@@ -22,6 +22,113 @@ export type DraftRecordKey = (typeof DRAFT_RECORD_KEYS)[number];
 /** The composer drafts' record, where submitted drafts' delete fences are kept. */
 export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 
+/** The new-conversation modal drafts' record. */
+export const NEW_CONVERSATION_DRAFTS_KEY = DRAFT_RECORD_KEYS[2];
+
+/** The interview drafts' record. */
+export const INTERVIEW_DRAFTS_KEY = DRAFT_RECORD_KEYS[3];
+
+/** The three task-draft records that participate in per-account owner stamping. */
+export const CLAIMABLE_DRAFT_RECORD_KEYS = [
+  COMPOSER_DRAFTS_KEY,
+  NEW_CONVERSATION_DRAFTS_KEY,
+  INTERVIEW_DRAFTS_KEY,
+] as const;
+
+export type ClaimableDraftRecordKey =
+  (typeof CLAIMABLE_DRAFT_RECORD_KEYS)[number];
+
+/** Prefix a draft entry key with its owner's encoded account id. */
+export function stampDraftKey(owner: string, key: string): string {
+  return `@${encodeURIComponent(owner)}/${key}`;
+}
+
+/** Decode an owner-stamped draft entry key, or `null` when it has no stamp. */
+export function parseStampedDraftKey(
+  key: string,
+): { readonly owner: string; readonly key: string } | null {
+  if (!key.startsWith("@")) return null;
+  const slash = key.indexOf("/");
+  if (slash <= 1 || slash >= key.length - 1) return null;
+  try {
+    const owner = decodeURIComponent(key.slice(1, slash));
+    if (owner.length === 0) return null;
+    return { owner, key: key.slice(slash + 1) };
+  } catch {
+    return null;
+  }
+}
+
+export function isStampedDraftKey(key: string): boolean {
+  return parseStampedDraftKey(key) !== null;
+}
+
+/** Remove an owner stamp when present, returning the raw entry key. */
+export function stripDraftKeyOwner(key: string): string {
+  return parseStampedDraftKey(key)?.key ?? key;
+}
+
+/** The account id recorded as having claimed pre-update ownerless drafts, if any. */
+export function stateOwnerlessClaim(state: unknown): string | null {
+  if (!isFieldRecord(state)) return null;
+  return typeof state.ownerlessClaim === "string" &&
+    state.ownerlessClaim.length > 0
+    ? state.ownerlessClaim
+    : null;
+}
+
+export function recordOwnerlessClaim(
+  record: PreferenceFieldRecord | null,
+): string | null {
+  return stateOwnerlessClaim(record?.state);
+}
+
+function hasUnstampedEntries(map: PreferenceFieldValue | undefined): boolean {
+  if (!isFieldRecord(map)) return false;
+  for (const key of Object.keys(map)) {
+    if (!isStampedDraftKey(key)) return true;
+  }
+  return false;
+}
+
+/** Whether `state` still holds any unstamped (pre-update) entries for `recordKey`. */
+export function stateHasUnstampedDrafts(
+  state: unknown,
+  recordKey: ClaimableDraftRecordKey,
+): boolean {
+  if (!isFieldRecord(state)) return false;
+  switch (recordKey) {
+    case COMPOSER_DRAFTS_KEY: {
+      if (
+        hasUnstampedEntries(state.drafts) ||
+        hasUnstampedEntries(state.pendingSubmittedDraftDeletes) ||
+        hasUnstampedEntries(state.draftSlotsByAddress)
+      ) {
+        return true;
+      }
+      if (!isFieldRecord(state.canvasByWindow)) return false;
+      for (const windowEntries of Object.values(state.canvasByWindow)) {
+        if (hasUnstampedEntries(windowEntries)) return true;
+      }
+      return false;
+    }
+    case NEW_CONVERSATION_DRAFTS_KEY:
+      return (
+        hasUnstampedEntries(state.draftPatchesByEpicId) ||
+        hasUnstampedEntries(state.draftSlotsByAddress)
+      );
+    case INTERVIEW_DRAFTS_KEY:
+      return hasUnstampedEntries(state.drafts);
+  }
+}
+
+export function recordHasUnstampedDrafts(
+  record: PreferenceFieldRecord | null,
+  recordKey: ClaimableDraftRecordKey,
+): boolean {
+  return stateHasUnstampedDrafts(record?.state, recordKey);
+}
+
 const fenceSchema = z.strictObject({
   hostId: z.string(),
   retract: z.boolean(),
@@ -105,6 +212,15 @@ export const draftEntryOperationSchemas = [
       )
       .readonly(),
   }),
+  // Pre-update unstamped rows claimed once by the first admitted account on
+  // this computer. If another owner already holds `state.ownerlessClaim`,
+  // nothing moves; an unstamped key never replaces a stamped row or a leased
+  // slot this owner already holds.
+  z.strictObject({
+    kind: z.literal("drafts-claim-ownerless"),
+    record: z.enum(CLAIMABLE_DRAFT_RECORD_KEYS),
+    owner: z.string().min(1),
+  }),
 ] as const;
 
 export type DraftEntryOperation = z.infer<
@@ -117,7 +233,10 @@ export function applyDraftEntryOperation(
   operation: DraftEntryOperation,
 ): PreferenceFieldRecord | null {
   const before = isFieldRecord(record?.state) ? record.state : {};
-  const state = withFencesMoved(before, operation.moves);
+  const state =
+    operation.kind === "draft-fences-move"
+      ? withFencesMoved(before, operation.moves)
+      : withOwnerlessClaimed(before, operation.record, operation.owner);
   if (state === before) return null;
   return { ...record, state };
 }
@@ -155,6 +274,123 @@ function withFencesMoved(
     moved = true;
   }
   return moved ? { ...state, pendingSubmittedDraftDeletes: fences } : state;
+}
+
+function claimMapEntries(
+  value: PreferenceFieldValue | undefined,
+  owner: string,
+  blockedStampedKeys: ReadonlySet<string> | null,
+): { readonly map: PreferenceFieldRecord; readonly changed: boolean } | null {
+  if (!isFieldRecord(value)) return null;
+  const next = new Map<string, PreferenceFieldValue>();
+  const unstamped: Array<readonly [string, PreferenceFieldValue]> = [];
+  for (const [key, entry] of Object.entries(value)) {
+    if (isStampedDraftKey(key)) {
+      next.set(key, entry);
+    } else {
+      unstamped.push([key, entry]);
+    }
+  }
+  if (unstamped.length === 0) return { map: value, changed: false };
+  for (const [key, entry] of unstamped) {
+    const stamped = stampDraftKey(owner, key);
+    if (!next.has(stamped) && !blockedStampedKeys?.has(stamped)) {
+      next.set(stamped, entry);
+    }
+  }
+  return { map: Object.fromEntries(next), changed: true };
+}
+
+function withOwnerlessClaimed(
+  state: PreferenceFieldRecord,
+  recordKey: ClaimableDraftRecordKey,
+  owner: string,
+): PreferenceFieldRecord {
+  const existingClaim = stateOwnerlessClaim(state);
+  if (existingClaim !== null && existingClaim !== owner) return state;
+
+  const stampedLeases = new Set<string>();
+  if (isFieldRecord(state.draftSlotsByAddress)) {
+    for (const key of Object.keys(state.draftSlotsByAddress)) {
+      if (isStampedDraftKey(key)) stampedLeases.add(key);
+    }
+  }
+
+  let changed = existingClaim !== owner;
+  const next: Record<string, PreferenceFieldValue> = {
+    ...state,
+    ownerlessClaim: owner,
+  };
+
+  if (recordKey === COMPOSER_DRAFTS_KEY) {
+    const drafts = claimMapEntries(state.drafts, owner, stampedLeases);
+    if (drafts?.changed) {
+      next.drafts = drafts.map;
+      changed = true;
+    }
+    const fences = claimMapEntries(
+      state.pendingSubmittedDraftDeletes,
+      owner,
+      null,
+    );
+    if (fences?.changed) {
+      next.pendingSubmittedDraftDeletes = fences.map;
+      changed = true;
+    }
+    if (isFieldRecord(state.canvasByWindow)) {
+      let canvasChanged = false;
+      const nextCanvas = new Map<string, PreferenceFieldValue>();
+      for (const [windowId, entries] of Object.entries(state.canvasByWindow)) {
+        const claimed = claimMapEntries(entries, owner, stampedLeases);
+        if (claimed?.changed) {
+          nextCanvas.set(windowId, claimed.map);
+          canvasChanged = true;
+        } else {
+          nextCanvas.set(windowId, entries);
+        }
+      }
+      if (canvasChanged) {
+        next.canvasByWindow = Object.fromEntries(nextCanvas);
+        changed = true;
+      }
+    }
+    const claimedLeases = claimMapEntries(
+      state.draftSlotsByAddress,
+      owner,
+      null,
+    );
+    if (claimedLeases?.changed) {
+      next.draftSlotsByAddress = claimedLeases.map;
+      changed = true;
+    }
+  } else if (recordKey === NEW_CONVERSATION_DRAFTS_KEY) {
+    const patches = claimMapEntries(
+      state.draftPatchesByEpicId,
+      owner,
+      stampedLeases,
+    );
+    if (patches?.changed) {
+      next.draftPatchesByEpicId = patches.map;
+      changed = true;
+    }
+    const claimedLeases = claimMapEntries(
+      state.draftSlotsByAddress,
+      owner,
+      null,
+    );
+    if (claimedLeases?.changed) {
+      next.draftSlotsByAddress = claimedLeases.map;
+      changed = true;
+    }
+  } else {
+    const drafts = claimMapEntries(state.drafts, owner, null);
+    if (drafts?.changed) {
+      next.drafts = drafts.map;
+      changed = true;
+    }
+  }
+
+  return changed ? next : state;
 }
 
 function withMissingEntry(

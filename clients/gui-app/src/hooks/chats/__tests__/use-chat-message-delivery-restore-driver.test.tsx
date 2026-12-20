@@ -5,6 +5,7 @@ import {
   type RenderHookResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -13,7 +14,10 @@ import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
@@ -22,8 +26,19 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
   readComposerDraftSnapshot,
+  useComposerDraftProjection,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  COMPOSER_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  clickSaveRetry,
+  readZustandMap,
+} from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
+import * as reportableToast from "@/lib/reportable-error-toast";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 
 import {
@@ -260,6 +275,15 @@ async function settleRestore(): Promise<void> {
 beforeEach(async () => {
   window.localStorage.clear();
   locks = installComposerWebLocks();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+    profile: {
+      userId: OWNER_ID,
+      userName: OWNER_ID,
+      email: `${OWNER_ID}@example.test`,
+    },
+  });
   await useComposerDraftStore.persist.rehydrate();
   await locks.idle();
   handles = [];
@@ -267,6 +291,11 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   for (const handle of handles) handle.dispose();
   await locks.idle();
   removeComposerWebLocks();
@@ -599,26 +628,135 @@ describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes t
   });
 });
 
-it("leaves the withdrawal unacknowledged when the browser cannot save it", async () => {
-  const harness = createHarness();
-  handles.push(harness.handle);
-  emitSnapshot(harness.callbacks(), {
-    messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
-  });
-  const write = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementation(() => {
-      throw new DOMException("quota", "QuotaExceededError");
-    });
-  try {
-    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
-    await locks.idle();
-    expect(write).toHaveBeenCalled();
-    expect(harness.sent).toHaveLength(0);
-    expect(
-      harness.handle.store.getState().peekMessageDeliveryRestoration(),
-    ).not.toBeNull();
-  } finally {
-    write.mockRestore();
-  }
-});
+it.each(["admission", "receipt", "predecessor"])(
+  "leaves a withdrawal unacknowledged when the browser cannot save it at %s, then restores it once on Retry",
+  async (failure) => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    const typed = typedDraft("my typed draft");
+    // Reading through the store during a failure could enqueue recovery.
+    const stamped = stampDraftKey(OWNER_ID, chatDraftKey(ADDRESS));
+    const rowKey = phoneDraftRowKey(
+      COMPOSER_DRAFTS_KEY,
+      OWNER_ID,
+      "drafts",
+      stamped,
+    );
+    const storedRow = () => readZustandMap(rowKey, "drafts")[stamped];
+    const pendingKey = phoneDraftRowKey(
+      COMPOSER_DRAFTS_KEY,
+      OWNER_ID,
+      "pending",
+      "active",
+    );
+    const receiptKey = phoneDraftRowKey(
+      COMPOSER_DRAFTS_KEY,
+      OWNER_ID,
+      "drafts",
+      stampDraftKey(
+        OWNER_ID,
+        ":restore:" +
+          JSON.stringify([
+            "message-delivery",
+            HOST_ID,
+            EPIC_ID,
+            CHAT_ID,
+            "message-1",
+          ]),
+      ),
+    );
+    const refusedKey = failure === "receipt" ? receiptKey : pendingKey;
+    const merged = appendBlocks(RESTORED, typed.content ?? []);
+    const notices = vi.spyOn(reportableToast, "reportableErrorToast");
+    const local = localStorage.setItem.bind(localStorage);
+    const session = sessionStorage.setItem.bind(sessionStorage);
+    let refuse = failure === "predecessor";
+    let refusals = 0;
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (refuse && this === window.localStorage && name === refusedKey) {
+          refusals += 1;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === window.localStorage ? local : session)(name, value);
+      });
+    let unsubscribe: (() => void) | undefined;
+    try {
+      useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+      await settleRestore();
+      if (failure === "predecessor") {
+        expect(refusals).toBeGreaterThan(0);
+        expect(storedRow()).toBeUndefined();
+        expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(typed);
+      } else {
+        expect(storedRow()).toMatchObject({ content: typed });
+      }
+      const refusedBeforeMount = refusals;
+      emitSnapshot(harness.callbacks(), {
+        messageDelivery: withdrawnDelivery("message-1", 1, {
+          restore: RESTORED,
+        }),
+      });
+      refuse = true;
+      // An append refusal needs a wake before the driver can write the row.
+      // Break a feedback loop by disconnecting only after an extra projection.
+      const expectedProjections =
+        failure === "receipt" ? [merged] : [typed, merged];
+      const projections: JsonContent[] = [];
+      unsubscribe = useComposerDraftProjection.subscribe(() => {
+        projections.push(readComposerDraftSnapshot(ADDRESS).content);
+        if (projections.length > expectedProjections.length)
+          harness.handle.store.setState({ connectionStatus: "connecting" });
+      });
+      mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+      await settleRestore();
+
+      // A failed seed alone must not satisfy the withdrawal refusal.
+      expect(refusals).toBeGreaterThan(refusedBeforeMount);
+      expect(harness.sent).toHaveLength(0);
+      expect(
+        harness.handle.store.getState().peekMessageDeliveryRestoration(),
+      ).not.toBeNull();
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(typed);
+      // Only a receipt failure leaves a durable batch and a merged row.
+      expect(window.localStorage.getItem(pendingKey) !== null).toBe(
+        failure === "receipt",
+      );
+      expect(window.localStorage.getItem(receiptKey)).toBeNull();
+      if (failure === "predecessor") {
+        expect(storedRow()).toBeUndefined();
+      } else {
+        expect(storedRow()).toMatchObject({
+          content: failure === "admission" ? typed : merged,
+        });
+      }
+      expect(projections).toHaveLength(0);
+
+      const notice = notices.mock.calls.find(
+        ([message]) => message === "Your draft hasn't been saved.",
+      );
+      refuse = false;
+      act(() => clickSaveRetry(notice?.[1]?.action));
+      await settleRestore();
+
+      expect(window.localStorage.getItem(pendingKey)).toBeNull();
+      expect(window.localStorage.getItem(receiptKey)).not.toBeNull();
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(merged);
+      expect(storedRow()).toMatchObject({ content: merged });
+      expect(harness.sent).toHaveLength(1);
+      expect(firstSentFrame(harness)).toMatchObject({
+        messageId: "message-1",
+        expectedRevision: 1,
+      });
+      expect(
+        harness.handle.store.getState().peekMessageDeliveryRestoration(),
+      ).toBeNull();
+      expect(projections).toEqual(expectedProjections);
+    } finally {
+      unsubscribe?.();
+      write.mockRestore();
+      notices.mockRestore();
+    }
+  },
+);

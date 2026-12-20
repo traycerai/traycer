@@ -86,6 +86,7 @@ function BubbleOfBot(): React.ReactNode {
         scope={scope}
         author="Bot"
         anchor={{ messageId: ANCHOR, at: null, text: "hello" }}
+        rowId={ANCHOR}
         quoted={{ kind: "message", messageId: ANCHOR }}
         details={null}
         more={[]}

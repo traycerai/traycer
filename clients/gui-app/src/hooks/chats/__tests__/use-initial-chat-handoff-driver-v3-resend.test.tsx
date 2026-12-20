@@ -51,6 +51,11 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
+import {
+  COMPOSER_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -149,6 +154,12 @@ const CHAT_ID = "chat-v3-resend";
 const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const HOST_ID = "host-v3-resend";
 const USER_ID = "user-1";
+const ACK_SCOPE = {
+  accountId: USER_ID,
+  hostId: HOST_ID,
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+};
 
 const SCOPE: InitialChatHandoffScope = {
   hostId: HOST_ID,
@@ -408,6 +419,11 @@ beforeEach(async () => {
   installFreshIndexedDb();
   window.localStorage.clear();
   locks = installComposerWebLocks();
+  // `currentDraftBlobOwnerId()` reads `contextMetadata.userId` - NOT
+  // `profile.userId`. Seeding the wrong one leaves the owner `null`, which
+  // confirms nothing, which would make every by-hash assertion below pass
+  // vacuously by inlining.
+  signedInAs(USER_ID);
   await useComposerDraftStore.persist.rehydrate();
   await locks.idle();
   useInitialChatHandoffStore.getState().resetForTests();
@@ -415,25 +431,31 @@ beforeEach(async () => {
   useWorktreeIntentStagingStore.getState().resetForTests();
   handles = [];
   resetDraftBlobTransportForTests();
-  // `currentDraftBlobOwnerId()` reads `contextMetadata.userId` - NOT
-  // `profile.userId`. Seeding the wrong one leaves the owner `null`, which
-  // confirms nothing, which would make every by-hash assertion below pass
-  // vacuously by inlining.
-  signedInAs(USER_ID);
   hostSpine.contextUserId = USER_ID;
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  removeComposerWebLocks();
   for (const handle of handles) handle.dispose();
-  writePersistedDeliveryRestoreAck(ADDRESS, null);
+  writePersistedDeliveryRestoreAck(ACK_SCOPE, null);
   mainHandBack.current = null;
   desktopRelease.take.mockReset();
   desktopRelease.refuseRestore = false;
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
+  await locks.idle();
+  removeComposerWebLocks();
 });
 
 describe("follow-ups queued during task creation", () => {
@@ -1275,7 +1297,10 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
     mainHandBack.current = {
       outcome: "slot",
       returnedTo: {
-        address: { kind: "chat-composer", key: chatDraftKey(ADDRESS) },
+        address: {
+          kind: "chat-composer",
+          key: stampDraftKey(USER_ID, chatDraftKey(ADDRESS)),
+        },
         draftId: returnedId,
       },
       holdsReturn: true,
@@ -1802,10 +1827,16 @@ describe("an opening whose create answer was lost", () => {
       localStorage.setItem(key, saved);
       const mounted = mountReceiptDrivers(first, USER_ID);
       const write = localStorage.setItem.bind(localStorage);
+      const journalKey = phoneDraftRowKey(
+        COMPOSER_DRAFTS_KEY,
+        USER_ID,
+        "pending",
+        "active",
+      );
       const refusal = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((name, value) => {
-          if (name === "traycer-composer:v1")
+          if (name === journalKey)
             throw new DOMException("quota", "QuotaExceededError");
           write(name, value);
         });
@@ -1870,7 +1901,7 @@ describe("an opening whose create answer was lost", () => {
       cleanup();
       first.dispose();
       handles = [];
-      writePersistedDeliveryRestoreAck(ADDRESS, null);
+      writePersistedDeliveryRestoreAck(ACK_SCOPE, null);
       await useComposerDraftStore.persist.rehydrate();
       await useInitialChatHandoffStore.persist.rehydrate();
       const second = buildHandle(false, CHAT_ID);

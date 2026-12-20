@@ -42,6 +42,8 @@ export function isStagingOperation(
 }
 
 export interface StagingContents {
+  /** Browser landing picks that still belong to a particular unresolved Send. */
+  readonly openingActionBySlot?: Readonly<Record<string, string | undefined>>;
   readonly intentByKey: Readonly<Record<string, WorktreeIntent | undefined>>;
   /** The durable consume token of each slot a dispatch has taken. */
   readonly consumeIdBySlot: Readonly<Record<string, string | undefined>>;
@@ -334,6 +336,7 @@ export function applyStagingOperation(
 }
 
 const stagingRecordStateSchema = z.object({
+  openingActionBySlot: z.record(z.string(), z.string()).optional(),
   intentByKey: z.record(z.string(), worktreeIntentSchema),
   consumeIdBySlot: z.record(z.string(), z.string()).optional(),
 });
@@ -343,6 +346,9 @@ export function stagingContentsOfRecordState(state: unknown): StagingContents {
   const parsed = stagingRecordStateSchema.safeParse(state);
   if (!parsed.success) return EMPTY_STAGING_CONTENTS;
   return {
+    ...(parsed.data.openingActionBySlot
+      ? { openingActionBySlot: parsed.data.openingActionBySlot }
+      : {}),
     intentByKey: parsed.data.intentByKey,
     consumeIdBySlot: parsed.data.consumeIdBySlot ?? {},
   };

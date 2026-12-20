@@ -11,6 +11,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   installComposerWebLocks,
   removeComposerWebLocks,
@@ -99,6 +100,12 @@ let locks: ComposerWebLocks;
 
 beforeEach(async () => {
   locks = installComposerWebLocks();
+  window.localStorage.clear();
+  // Task drafts are kept per account: the person typing is signed in.
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
   await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState({
     drafts: {},
@@ -108,13 +115,15 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
   cleanup();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.getState().setSignedOut();
+  removeComposerWebLocks();
+  window.localStorage.clear();
 });
 
 describe("a draft saved for chat X in task A, and the composer of chat X in task B", () => {

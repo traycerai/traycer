@@ -1,4 +1,9 @@
-import { useEffect, type ReactNode } from "react";
+import {
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import {
   EPIC_CREATE_INTENT_STREAM_METHOD,
   epicCreateIntentServerFrameSchema,
@@ -59,11 +64,16 @@ function OpeningIntentStream({
   readonly actionId: string;
   readonly intentId: string;
 }): ReactNode {
+  const lifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
   const target = useHostDirectoryEntry(hostId);
   const auth = useStreamAuthRevalidator();
   const client = useHostStreamClientFor(target, auth);
   useEffect(() => {
-    if (client === null) return;
+    if (client === null || lifetime?.owner !== userId) return;
     const scope = { hostId, userId, epicId };
     const session = client.subscribe(EPIC_CREATE_INTENT_STREAM_METHOD, {
       intentId,
@@ -72,6 +82,7 @@ function OpeningIntentStream({
     session.onServerFrame((frame, binary) => {
       if (
         !active ||
+        !draftOwnerLifetimeCurrent(lifetime) ||
         binary !== null ||
         useAuthStore.getState().profile?.userId !== userId
       )
@@ -90,7 +101,10 @@ function OpeningIntentStream({
       void settleOpeningAnswer(
         row,
         { roomInfo: null, intent },
-        () => active && useAuthStore.getState().profile?.userId === userId,
+        () =>
+          active &&
+          draftOwnerLifetimeCurrent(lifetime) &&
+          useAuthStore.getState().profile?.userId === userId,
       ).catch(() => {
         // Storage refused the answer. The saved intent remains subscribed.
       });
@@ -99,6 +113,6 @@ function OpeningIntentStream({
       active = false;
       session.close();
     };
-  }, [actionId, client, epicId, hostId, intentId, userId]);
+  }, [actionId, client, epicId, hostId, intentId, lifetime, userId]);
   return null;
 }

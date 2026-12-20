@@ -1,4 +1,13 @@
-import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import {
+  type DraftOwnerLifetime,
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -189,6 +198,11 @@ export function useInitialChatHandoffDriver(
   );
   // The request context every stream of this window dials with.
   const sender = useHostBinding()?.hostClient ?? null;
+  const lifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
   const retryRevision = useDraftRestoreRetryRevision();
 
   useEffect(() => {
@@ -241,7 +255,7 @@ export function useInitialChatHandoffDriver(
       handoff?.opening &&
       !desktopUndeliveredSends()
     )
-      return consumeBrowserOpening(input, handoff);
+      return consumeBrowserOpening(input, handoff, lifetime);
     applyInitialChatHandoffStep(input);
   }, [
     acceptedActions,
@@ -254,6 +268,7 @@ export function useInitialChatHandoffDriver(
     handle.store,
     handoff,
     isQueueEditOpen,
+    lifetime,
     messages,
     nodeId,
     profileUserId,
@@ -718,16 +733,23 @@ function openingSettled(
 function consumeBrowserOpening(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
+  lifetime: DraftOwnerLifetime | null,
 ): (() => void) | undefined {
-  const browser: { readonly locks?: LockManager } = navigator;
-  if (!browser.locks || !openingSettled(input, handoff)) return undefined;
+  if (
+    !supportsExclusiveDraftWrites() ||
+    lifetime?.owner !== handoff.userId ||
+    !openingSettled(input, handoff)
+  )
+    return undefined;
   let active = true;
-  void browserComposerLocked(() => {
+  void requireAccountStorageLock(() => {
     // A sibling's append needs a fresh render to prepare its own image bytes.
     if (
       !active ||
+      !draftOwnerLifetimeCurrent(lifetime) ||
       !sendsAsQueueOwner(input.sender, handoff.userId) ||
-      refreshInitialHandoff(input.scope, false) !== handoff
+      refreshInitialHandoff(input.scope, false) !== handoff ||
+      !draftOwnerLifetimeCurrent(lifetime)
     )
       return;
     consumeOpening(input, null);

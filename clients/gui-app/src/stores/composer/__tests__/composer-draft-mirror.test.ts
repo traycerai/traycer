@@ -1,17 +1,33 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftWrite } from "@traycer/protocol/host";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
+  acquireDraftMirrorSession,
   bindComposerDraftHost,
   collectDraftMirrorDirtyWrites,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { documentFields } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { PhoneDraftCommits } from "@/lib/persist/phone-draft-commits";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  ACCT_A,
+  COMPOSER_KEY,
+  refuseSecondAppend,
+  typed,
+} from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
 import {
   collectComposerDirtyWrites,
+  readComposerDraftSnapshot,
   applyComposerHostDelete,
   dropComposerAbsentFromList,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
@@ -34,10 +50,24 @@ const TYPED = {
 
 let locks: ComposerWebLocks;
 
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-mirror", username: "user-mirror" },
+  });
+  await useComposerDraftStore.persist.rehydrate();
+});
+
+afterEach(() => {
+  useAuthStore.getState().setSignedOut();
+  removeComposerWebLocks();
+  window.localStorage.clear();
+});
+
 describe("composer draft host-mirror bookkeeping", () => {
-  beforeEach(async () => {
-    locks = installComposerWebLocks();
-    await useComposerDraftStore.persist.rehydrate();
+  beforeEach(() => {
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -46,7 +76,6 @@ describe("composer draft host-mirror bookkeeping", () => {
   });
 
   afterEach(() => {
-    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -167,9 +196,7 @@ describe("composer draft host-mirror bookkeeping", () => {
  * on serving the deleted content.
  */
 describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
-  beforeEach(async () => {
-    locks = installComposerWebLocks();
-    await useComposerDraftStore.persist.rehydrate();
+  beforeEach(() => {
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -177,7 +204,6 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   });
 
   afterEach(() => {
-    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -321,9 +347,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
     ],
   };
 
-  beforeEach(async () => {
-    locks = installComposerWebLocks();
-    await useComposerDraftStore.persist.rehydrate();
+  beforeEach(() => {
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -331,7 +355,6 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
   });
 
   afterEach(() => {
-    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -385,5 +408,94 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-pending");
+  });
+});
+
+describe("composer draft mirror publication", () => {
+  it("publishes a held edit once after the rejected save is retried", async ({
+    onTestFinished,
+  }) => {
+    const chat = epic1Chat("chat-1");
+    const sent: DraftWrite[] = [];
+    const published = Promise.withResolvers<void>();
+    const host = createAccountHost({
+      "drafts.list": () => ({
+        drafts: [],
+        tombstones: [],
+        snapshotSeq: 0,
+        scopeId: null,
+      }),
+      "drafts.upsert": ({ draft }) => {
+        sent.push(draft);
+        published.resolve();
+        return {
+          draft: {
+            ...documentFields(draft.draftId, 1, draft.target),
+            ...draft,
+            revision: 1,
+            ownerHostId: host.hostId,
+            adoption: { state: "adopted", hostId: host.hostId },
+          },
+        };
+      },
+    });
+    host.signIn(ACCT_A);
+    await locks.idle();
+    bindComposerDraftHost(chat, host.hostId);
+    const subscribed = Promise.withResolvers<void>();
+    const session = acquireDraftMirrorSession({
+      hostId: host.hostId,
+      client: host.client,
+      streamClient: signallingDraftStreamClient(subscribed.resolve),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    onTestFinished(() => resetDraftMirrorCoordinatorForTests());
+    await subscribed.promise;
+    await locks.idle();
+
+    const stored = phoneDraftRowKey(
+      COMPOSER_KEY,
+      ACCT_A,
+      "drafts",
+      stampDraftKey(ACCT_A, chatDraftKey(chat)),
+    );
+    const retryAfterRefusal = await refuseSecondAppend();
+    const held = locks.hold();
+    const waiting = Promise.withResolvers<void>();
+    const wait = vi.spyOn(PhoneDraftCommits.prototype, "wait");
+    wait.mockImplementationOnce(function (this: PhoneDraftCommits) {
+      wait.mockRestore();
+      waiting.resolve();
+      return this.wait();
+    });
+    useComposerDraftStore.getState().replaceDraft(chat, typed("one two"), null);
+    const id = readComposerDraftSnapshot(chat).draftId;
+    if (id === null) throw new Error("expected a draft id");
+    const flushing = session.flush([id]);
+    await waiting.promise;
+    expect(window.localStorage.getItem(stored)).toBeNull();
+    expect(sent).toEqual([]);
+    expect(readComposerDraftSnapshot(chat).content).toEqual(typed("one two"));
+    held.release();
+    await flushing;
+    expect(window.localStorage.getItem(stored)).toBeNull();
+    expect(sent).toEqual([]);
+    expect(readComposerDraftSnapshot(chat).hostRevision).toBe(0);
+
+    const retry = retryAfterRefusal(1);
+    retry();
+    await published.promise;
+    expect(window.localStorage.getItem(stored)).toContain("one two");
+    await session.drainWrites([id]);
+    await locks.idle();
+    expect(sent).toMatchObject([
+      {
+        draftId: id,
+        kind: "chat-composer",
+        target: chat,
+        portable: { content: typed("one two") },
+      },
+    ]);
+    expect(readComposerDraftSnapshot(chat).hostRevision).toBe(1);
   });
 });

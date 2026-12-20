@@ -83,6 +83,7 @@ import {
 } from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
+  updateOpeningPick,
   readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
   type WorktreeStagingKey,
@@ -161,7 +162,15 @@ import {
   landingImagePartition,
   sessionImageBytes,
 } from "@/lib/composer/landing-image-store";
-import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
@@ -654,28 +663,43 @@ function openingSource(draftId: string, hostId: string): TaskOpening["source"] {
   };
 }
 
-// The launch can capture the landing slot before a draft ID is minted.
-// Its revision is window-local, so check the original selection on reload.
+// A launch may capture the global landing slot before a draft ID is minted.
 function releaseRecoveredPick(
   pick: NonNullable<TaskOpening["source"]>["stagedPick"],
   hostId: string,
   userId: string,
+  actionId: string | null,
 ): boolean {
   if (!pick) return true;
   const key = { surface: "landing", hostId, draftId: pick.draftId } as const;
-  if (
-    stagedWorktreeIntentRevision(key) !== pick.revision ||
-    !jsonValuesEqual(readStagedWorktreeIntent(key), pick.intent)
-  )
-    return false;
   const lifetime = captureAccountWriteLifetime();
-  if (lifetime.accountId !== null) {
-    if (lifetime.accountId !== userId) return false;
-    if (accountPreferencesServedByMainProcess()) return true;
+  if (lifetime.accountId !== null && lifetime.accountId !== userId)
+    return false;
+  if (lifetime.accountId !== null && accountPreferencesServedByMainProcess()) {
+    return (
+      stagedWorktreeIntentRevision(key) === pick.revision &&
+      jsonValuesEqual(readStagedWorktreeIntent(key), pick.intent)
+    );
   }
-  return applyWorktreeStagingWrite(lifetime, (staging) => {
-    staging.releaseIntentForDispatch(key, pick.revision);
-  });
+  return (
+    actionId !== null &&
+    updateOpeningPick(lifetime, key, pick.intent, { kind: "release", actionId })
+  );
+}
+
+// When the pick preceded draft creation it belongs to the global slot. The
+// newly minted draft may since have acquired a different pick of its own.
+function submittedDraftUnchanged(
+  draftId: string,
+  source: NonNullable<TaskOpening["source"]>,
+  live: NonNullable<TaskOpening["source"]>,
+): boolean {
+  return (
+    (source.stagedPick?.draftId === draftId ||
+      source.stagedRevision === live.stagedRevision) &&
+    source.generation === live.generation &&
+    source.editId === live.editId
+  );
 }
 
 /** A late confirmation owns the original submission only, never a later edit. */
@@ -697,10 +721,13 @@ function retireConfirmedOpening(
   // Typing keeps the draft but the confirmed task used its pick. Compare
   // against the snapshot above because releasing the pick bumps its revision.
   if (
-    !releaseRecoveredPick(source.stagedPick, hostId, userId) ||
-    source.stagedRevision !== live.stagedRevision ||
-    source.generation !== live.generation ||
-    source.editId !== live.editId
+    !releaseRecoveredPick(
+      source.stagedPick,
+      hostId,
+      userId,
+      row.clientActionId,
+    ) ||
+    !submittedDraftUnchanged(draftId, source, live)
   )
     return;
   const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
@@ -737,9 +764,16 @@ function returnUncommittedOpening(
     ?.pendingTask.settleOpening(row.epicId, unsent);
 }
 
-function openingCanSettle(): boolean {
-  const browser: { readonly locks?: LockManager } = navigator;
-  return desktopUndeliveredSends() || browser.locks !== undefined;
+function openingCanSettle(
+  lifetime: DraftOwnerLifetime | null,
+  userId: string | null,
+): boolean {
+  return (
+    desktopUndeliveredSends() ||
+    (supportsExclusiveDraftWrites() &&
+      lifetime?.owner === userId &&
+      draftOwnerLifetimeCurrent(lifetime))
+  );
 }
 
 /** Apply the answer and its dependent effects in the same turn as the
@@ -778,11 +812,8 @@ async function applyOpeningAnswer(input: {
     return true;
   };
   if (desktop) return commit();
-  let applied = false;
-  await browserComposerLocked(() => {
-    applied = commit();
-  });
-  return applied;
+  if (!supportsExclusiveDraftWrites()) return false;
+  return requireAccountStorageLock(commit);
 }
 
 /** Both a deliberate Retry and a subscribed transition can answer an earlier press. */
@@ -1996,7 +2027,8 @@ export function useLandingComposerActions(
             const prepareHandoff = (): boolean => {
               if (!intentOpening)
                 return savedInitialChatHandoff(taskEnvironment, undefined);
-              if (openingCanSettle()) return true;
+              if (openingCanSettle(workspaceContext.draftLifetime, userId))
+                return true;
               stopUnissued(reportMessageNotSaved);
               return false;
             };
@@ -2133,6 +2165,7 @@ export function useLandingComposerActions(
                 ? undefined
                 : currentStagedIssue;
             const currentOpeningPress = (): boolean =>
+              openingCanSettle(workspaceContext.draftLifetime, userId) &&
               sameSendingAccount() &&
               sendsAsQueueOwner(submitClient, userId) &&
               !clearPassed() &&
@@ -2177,6 +2210,26 @@ export function useLandingComposerActions(
                     handoffContent,
                   ).filter((hash) => !bare.has(hash));
                   const pick = workspaceContext.stagedPick;
+                  if (
+                    pick !== null &&
+                    !(
+                      workspaceContext.lifetime.accountId !== null &&
+                      accountPreferencesServedByMainProcess()
+                    ) &&
+                    !updateOpeningPick(
+                      workspaceContext.lifetime,
+                      pick.key,
+                      pick.intent,
+                      {
+                        kind: "bind",
+                        revision: pick.revision,
+                        actionId: clientActionId,
+                      },
+                    )
+                  ) {
+                    stopUnissued(reportMessageNotSaved);
+                    return false;
+                  }
                   return savedInitialChatHandoff(taskEnvironment, {
                     draftId: attempt.draftId,
                     source:
@@ -2297,7 +2350,22 @@ export function useLandingComposerActions(
               // The server accepted the exact staged worktree intent. Failed
               // preparation and rejected create paths leave it intact for retry.
               useFirstTaskGuideStore.getState().dismiss();
-              clearConsumedLandingWorktreeIntent(workspaceContext);
+              if (intentOpening && workspaceContext.stagedPick !== null) {
+                const pick = workspaceContext.stagedPick;
+                if (
+                  !(
+                    workspaceContext.lifetime.accountId !== null &&
+                    accountPreferencesServedByMainProcess()
+                  )
+                )
+                  updateOpeningPick(
+                    workspaceContext.lifetime,
+                    pick.key,
+                    pick.intent,
+                    { kind: "release", actionId: clientActionId },
+                  );
+              } else if (!intentOpening)
+                clearConsumedLandingWorktreeIntent(workspaceContext);
               // Re-anchor the create-race window on COMPLETION - see the terminal
               // flow's copy for why. This flow needs it most: the tab is opened
               // below, INSIDE this handler, so a create slower than the window
@@ -2336,6 +2404,7 @@ export function useLandingComposerActions(
                 // while this host answers the already issued request.
                 const current = () =>
                   !finished &&
+                  openingCanSettle(workspaceContext.draftLifetime, userId) &&
                   sameSendingAccount() &&
                   !writePressEnded(input.press) &&
                   !clearPassed() &&
@@ -3717,7 +3786,9 @@ export function useLandingComposerActions(
       )
         return;
       const press = takeWritePress();
+      const lifetime = captureDraftOwnerLifetime();
       const held = (): InitialChatHandoff | null =>
+        openingCanSettle(lifetime, userId) &&
         !writePressEnded(press) &&
         sendsAsQueueOwner(submitClient, userId) &&
         useAuthStore.getState().profile?.userId === userId
@@ -3726,7 +3797,6 @@ export function useLandingComposerActions(
       const current = (): boolean =>
         submitClient?.getActiveHostId() === hostId &&
         supportsOpeningIntent(hostId) &&
-        openingCanSettle() &&
         held() !== null;
       if (!current()) {
         toast.error("Reconnect to the computer where you started the task.");

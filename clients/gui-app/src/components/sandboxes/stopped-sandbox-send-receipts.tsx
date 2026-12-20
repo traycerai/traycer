@@ -1,3 +1,4 @@
+import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
@@ -317,6 +318,21 @@ function StoppedReceiptOwner(props: {
   );
 }
 
+function canOpenReturnedTask(receipt: StoppedSandboxSendReceipt): boolean {
+  if (receipt.returned.kind !== "task") return false;
+  if ((useAuthStore.getState().profile?.userId ?? null) !== receipt.userId)
+    return false;
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[
+      receipt.epicId
+    ];
+  return (
+    current !== undefined &&
+    newChatDraftSlotId(receipt.userId, receipt.epicId, current) ===
+      receipt.returned.draftId
+  );
+}
+
 function ReturnedSendReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
@@ -335,8 +351,14 @@ function ReturnedSendReceipt(props: {
   const sends = usePendingSandboxSendStore((state) => state.sends);
   const pins = useSurfaceHostSelectionStore((state) => state.selections);
   const stages = useStagedSandboxStore((state) => state.bySurface);
-  const taskDraftId = useNewConversationModalStore(
-    (state) => state.draftPatchesByEpicId[receipt.epicId]?.draftId ?? null,
+  const taskDraftId = useNewConversationModalStore((state) =>
+    receipt.returned.kind === "task"
+      ? newChatDraftSlotId(
+          receipt.userId,
+          receipt.epicId,
+          state.draftPatchesByEpicId[receipt.epicId],
+        )
+      : null,
   );
   const chatDraftRevision = useComposerDraftStore((state) =>
     receipt.returned.kind === "chat"
@@ -394,7 +416,12 @@ function ReturnedSendReceipt(props: {
   // Reopens the composer and keeps this line, unlike `openDraft`: the Stop's
   // actions are still the person's.
   const openAddBot = useCallback((): void => {
-    if (receipt.returned.kind !== "task" || props.tabId === null) return;
+    if (
+      receipt.returned.kind !== "task" ||
+      props.tabId === null ||
+      !canOpenReturnedTask(receipt)
+    )
+      return;
     useNewConversationModalOpenStore.getState().open({
       epicId: receipt.epicId,
       tabId: props.tabId,
@@ -410,7 +437,11 @@ function ReturnedSendReceipt(props: {
     if (receipt.returned.kind === "landing-draft") {
       useLandingDraftStore.getState().openDraft(receipt.returned.draftId);
       router?.navigateToTabIntent(draftTabIntent(receipt.returned.draftId));
-    } else if (receipt.returned.kind === "task" && props.tabId !== null) {
+    } else if (
+      receipt.returned.kind === "task" &&
+      props.tabId !== null &&
+      canOpenReturnedTask(receipt)
+    ) {
       useNewConversationModalOpenStore.getState().open({
         epicId: receipt.epicId,
         tabId: props.tabId,

@@ -250,6 +250,18 @@ export function testDelayedSaves(
       expect(sibling.editorText()).toBe(text ?? "");
       if (!edit) expect(modal.draftText()).toBeNull();
       await launchDesktopDraftWindow(main, "reopened", null);
+      const { useAuthStore: reopenedAuth } =
+        await import("@/stores/auth/auth-store");
+      reopenedAuth.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-1", username: "tester" },
+        profile: {
+          userId: "user-1",
+          userName: "tester",
+          email: "tester@example.test",
+        },
+      });
+      await main.flush();
       const reopened =
         await import("@/stores/epics/new-conversation-modal-store");
       const row =

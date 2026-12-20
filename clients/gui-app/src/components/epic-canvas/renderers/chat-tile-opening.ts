@@ -14,7 +14,14 @@ import type {
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
-import { browserComposerLocked } from "@/stores/composer/browser-composer-storage";
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
@@ -342,14 +349,16 @@ async function appendBrowserFollowUp(
   handoff: InitialChatHandoff,
   item: TaskFollowUp,
 ): Promise<boolean> {
-  let saved = false;
+  if (!supportsExclusiveDraftWrites()) return false;
+  const lifetime = captureDraftOwnerLifetime();
+  if (!lifetime || lifetime.owner !== handoff.userId) return false;
   try {
-    await browserComposerLocked(() => {
+    return await requireAccountStorageLock(() => {
       if (
-        !handoff.userId ||
+        !draftOwnerLifetimeCurrent(lifetime) ||
         signedInUserId(useAuthStore.getState()) !== handoff.userId
       )
-        return;
+        return false;
       const row = refreshInitialHandoff(handoff, false);
       if (
         !row?.opening ||
@@ -358,10 +367,11 @@ async function appendBrowserFollowUp(
         row.clientActionId !== handoff.clientActionId ||
         row.messageId !== handoff.messageId ||
         row.chatId !== handoff.chatId ||
-        row.hostId !== handoff.hostId
+        row.hostId !== handoff.hostId ||
+        !draftOwnerLifetimeCurrent(lifetime)
       )
-        return;
-      saved = useInitialChatHandoffStore
+        return false;
+      return useInitialChatHandoffStore
         .getState()
         .attachFollowUps(row, row.chatId, row.messageId, [
           ...(row.followUps ?? []),
@@ -371,7 +381,6 @@ async function appendBrowserFollowUp(
   } catch {
     return false;
   }
-  return saved;
 }
 
 function queuedContent(

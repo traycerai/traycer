@@ -59,7 +59,7 @@ test.describe.skip("sectioned row motion", () => {
     await moveTask(page, "watcher", "to-review");
     await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
       "font-weight",
-      "600",
+      "700",
     );
 
     const slide = (await startedAnimations(page)).find(
@@ -131,7 +131,7 @@ test.describe.skip("sectioned row motion", () => {
     // counts it.
     await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
       "font-weight",
-      "600",
+      "700",
     );
     expect(await laneOf(watcher)).toBe("working");
     await expect(page.getByTestId("side-strip-section-working")).toHaveText(
@@ -158,7 +158,7 @@ test.describe.skip("sectioned row motion", () => {
 
     await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
       "font-weight",
-      "600",
+      "700",
     );
     expect(await laneOf(watcher)).toBe("working");
 

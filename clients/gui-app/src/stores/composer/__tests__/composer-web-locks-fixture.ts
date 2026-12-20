@@ -1,9 +1,8 @@
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
-
-const COMPOSER_LOCK_NAME = "traycer-composer:v1";
 
 export interface ComposerWebLocks {
   hold(): { release: () => void };
@@ -17,7 +16,7 @@ export function installComposerWebLocks(): ComposerWebLocks {
   active = locks;
   return {
     hold: () => ({ release: locks.holdGrants() }),
-    idle: () => navigator.locks.request(COMPOSER_LOCK_NAME, () => undefined),
+    idle: () => requireAccountStorageLock(() => undefined),
   };
 }
 

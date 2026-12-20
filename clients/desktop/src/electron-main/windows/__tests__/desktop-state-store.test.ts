@@ -750,6 +750,75 @@ describe("DesktopStateStore across an account switch", () => {
     await coldAlice.store.flush();
   });
 
+  it("leaves no task tab of the account that left in any window after a switch, a cold reload as the new account or a reopened window, and gives each back to its own account", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const openTabIds = (store: DesktopStateStore): Record<string, string[]> =>
+      Object.fromEntries(
+        Object.entries(store.getWindowSnapshots()).map(([id, snapshot]) => [
+          id,
+          snapshot.epicTabs.map((tab) => tab.id),
+        ]),
+      );
+
+    const asAlice = await mounted(alice);
+    await afterBatch(
+      asAlice.store.setWindowSnapshots(
+        {
+          first: snapshotWithTab("alice-first", "Alice first"),
+          second: snapshotWithTab("alice-second", "Alice second"),
+        },
+        [],
+        null,
+      ),
+    );
+    // The same window and a second window that both show the account's tasks.
+    await asAlice.store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    const afterSwitch = asAlice.store.getWindowSnapshots();
+    for (const snapshot of Object.values(afterSwitch)) {
+      expect(snapshot.epicTabs).toEqual([]);
+      expect(snapshot.activeTabId).toBeNull();
+      expect(JSON.stringify(snapshot)).not.toContain("alice-");
+    }
+    asAlice.stop();
+    await asAlice.store.flush();
+
+    // A window restored or reopened after the change.
+    const coldBob = await mounted(bob);
+    for (const snapshot of Object.values(coldBob.store.getWindowSnapshots())) {
+      expect(snapshot.epicTabs).toEqual([]);
+      expect(JSON.stringify(snapshot)).not.toContain("alice-");
+    }
+    coldBob.stop();
+    await coldBob.store.flush();
+
+    const coldAlice = await mounted(alice);
+    expect(openTabIds(coldAlice.store)).toEqual({
+      first: ["alice-first"],
+      second: ["alice-second"],
+    });
+    coldAlice.stop();
+    await coldAlice.store.flush();
+  });
+
   it("seals a retired account's task tabs, landing drafts, placements and lineage whole for its return, hidden from other accounts", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");

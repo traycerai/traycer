@@ -49,7 +49,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * the bot's tile body, as it does there, and the page draws both slots;
  * `&shown=1` starts with the agent already in the second slot.
  */
-seedWorkingLine("Running the integration suite");
+seedWorkingLine();
 setWorkingAgentsOpen(EPIC_ID, BOT_ID, true);
 
 const QUERY = new URLSearchParams(window.location.search);

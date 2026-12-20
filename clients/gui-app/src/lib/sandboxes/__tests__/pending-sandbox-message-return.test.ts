@@ -9,12 +9,12 @@ import {
   pendingSandboxRecoveryDraftId,
   returnPendingSandboxMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -115,10 +115,9 @@ const INTENT: WorktreeIntent = {
 };
 
 const EMPTY_DOC = { type: "doc" as const, content: [] };
+let locks: FakeWebLocks | null = null;
 
-async function ownedMessageSend(
-  request: Parameters<typeof pendingSend>[0]["request"],
-): Promise<() => void> {
+function signInAsOwner(): void {
   useAuthStore
     .getState()
     .setSignedIn(
@@ -126,6 +125,11 @@ async function ownedMessageSend(
       { userId: "user-1", username: "U" },
       [],
     );
+}
+
+async function ownedMessageSend(
+  request: Parameters<typeof pendingSend>[0]["request"],
+): Promise<() => void> {
   usePendingSandboxSendStore
     .getState()
     .add(pendingSend({ id: SEND_ID, request }));
@@ -134,23 +138,22 @@ async function ownedMessageSend(
   return owner.release;
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   handoff.mockReset();
+  locks = installFakeWebLocks();
   localStorage.clear();
-  const locks = installComposerWebLocks();
-  await useComposerDraftStore.persist.rehydrate();
+  signInAsOwner();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-  // clearDraft drops the annotation sidecar too: an earlier case's annotations
-  // would otherwise make this composer read as occupied.
-  useComposerDraftStore.getState().clearDraft(ADDRESS);
   useComposerDraftStore.getState().replaceDraft(ADDRESS, EMPTY_DOC, null);
-  await locks.idle();
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
+  // The same fixture send ID must not inherit a previous return's draft ID.
+  useAuthStore.getState().setSignedOut();
+  locks?.restore();
+  locks = null;
 });
 
 describe("returnPendingSandboxMessage into a free chat composer", () => {

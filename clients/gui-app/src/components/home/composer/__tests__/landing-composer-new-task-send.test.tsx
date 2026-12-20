@@ -4,6 +4,16 @@
  * wherever the computer picked in the composer belongs, so Send reads the
  * owner from that computer as it stands when it is pressed.
  */
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  COMPOSER_DRAFTS_KEY,
+  NEW_CONVERSATION_DRAFTS_KEY,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
@@ -65,6 +75,7 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readComposerDraftSnapshot,
+  readStoredComposerDraftContent,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -986,14 +997,94 @@ it("places the task and consumes the draft as the answer is handled, leaving no 
   expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
 });
 
+const followUpWarning = "Couldn't save your follow-up.";
+const ordinaryWarning = "Your draft hasn't been saved.";
+const warningId = "phone-draft-save-failed";
+
+function interceptJournal(task: ReservedTask) {
+  const owner = task.reservation.userId;
+  if (owner === null) throw new Error("Expected a signed-in owner");
+  const composer = phoneDraftRowKey(
+    COMPOSER_DRAFTS_KEY,
+    owner,
+    "pending",
+    "active",
+  );
+  const modal = phoneDraftRowKey(
+    NEW_CONVERSATION_DRAFTS_KEY,
+    owner,
+    "pending",
+    "active",
+  );
+  const denied = { composer: true, modal: false, onlyFollowUp: false };
+  const rejected: string[] = [];
+  const local = localStorage.setItem.bind(localStorage);
+  const session = sessionStorage.setItem.bind(sessionStorage);
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        this === localStorage &&
+        ((key === composer &&
+          denied.composer &&
+          (!denied.onlyFollowUp || value.includes("follow-up"))) ||
+          (key === modal && denied.modal))
+      ) {
+        rejected.push(key);
+        throw new DOMException("quota exceeded", "QuotaExceededError");
+      }
+      (this === localStorage ? local : session)(key, value);
+    });
+  onTestFinished(() => {
+    storage.mockRestore();
+  });
+  return { denied, rejected, composer, modal, storage };
+}
+
+function observeWarnings() {
+  const error = vi.spyOn(toast, "error").mockReturnValue("toast");
+  const dismiss = vi.spyOn(toast, "dismiss");
+  onTestFinished(() => {
+    error.mockRestore();
+    dismiss.mockRestore();
+  });
+  function retry() {
+    const action: unknown = error.mock.calls.at(-1)?.[1]?.action;
+    if (
+      !isRecord(action) ||
+      action.label !== "Retry" ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Expected a draft Retry action");
+    Reflect.apply(action.onClick, action, [
+      new MouseEvent("click", { cancelable: true }),
+    ]);
+  }
+  return { error, dismiss, retry };
+}
+
+const retryClick: unknown = expect.any(Function);
+const retryOptions = {
+  id: warningId,
+  duration: Infinity,
+  cancel: null,
+  action: { label: "Retry", onClick: retryClick },
+};
+const followUpOptions = {
+  ...retryOptions,
+  description:
+    "It is still in the message box. Send it before you close this window.",
+};
+const ordinaryOptions = {
+  ...retryOptions,
+  description: "Keep this tab open and try saving again.",
+};
+
 it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer, keeping the stored draft above it, its caret, and releasing the reserved record", async () => {
   const { answer, task } = await sendFromDraftInStrip();
   const { epicId, tabId } = task.reservation;
   // Where the caret is in the follow-up's own text.
   const caret = { from: 2, to: 4 };
-  const locks = installComposerWebLocks();
-  onTestFinished(removeComposerWebLocks);
-  await useComposerDraftStore.persist.rehydrate();
   // Another window stored a draft for the chat before this one's answer.
   useComposerDraftStore
     .getState()
@@ -1001,22 +1092,8 @@ it("places the task and tells the person the follow-up is still in the box when 
   holdPendingTaskText(epicId, textDoc("follow-up"));
   holdPendingTaskSelection(epicId, caret);
   // The composer drafts' storage is full; everything else writes.
-  await locks.idle();
-  const draftsKey = "traycer-composer:v1";
-  const write = Storage.prototype.setItem.bind(window.localStorage);
-  const storage = vi.spyOn(Storage.prototype, "setItem");
-  onTestFinished(() => {
-    storage.mockRestore();
-  });
-  storage.mockImplementation((key: string, value: string) => {
-    if (key === draftsKey)
-      throw new DOMException("quota exceeded", "QuotaExceededError");
-    write(key, value);
-  });
-  const error = vi.spyOn(toast, "error").mockReturnValue("toast");
-  onTestFinished(() => {
-    error.mockRestore();
-  });
+  const { storage, rejected, composer } = interceptJournal(task);
+  const { error, retry } = observeWarnings();
   const state = useComposerDraftStore.getState();
   const replace = vi.spyOn(state, "replaceDraft");
   onTestFinished(() => {
@@ -1029,7 +1106,6 @@ it("places the task and tells the person the follow-up is still in the box when 
   });
 
   await answerCreate(answer);
-  await locks.idle();
 
   expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
   expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
@@ -1048,7 +1124,10 @@ it("places the task and tells the person the follow-up is still in the box when 
   // Both positions sit after "other window" (12 characters) and the two block
   // boundaries around it.
   expect(kept.selection).toEqual({ from: caret.from + 14, to: caret.to + 14 });
+  expect(rejected).toContain(composer);
+  expect(error).toHaveBeenCalledTimes(1);
   expect(error).toHaveBeenCalledWith("Couldn't save your follow-up.", {
+    ...retryOptions,
     description:
       "It is still in the message box. Send it before you close this window.",
   });
@@ -1056,7 +1135,174 @@ it("places the task and tells the person the follow-up is still in the box when 
     "Couldn't create task.",
   );
   expect(pendingTaskText(epicId)).toBeNull();
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(kept.content);
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(error).toHaveBeenCalledTimes(1);
 });
+
+it("keeps a foreign draft and the follow-up under a fresh identity on inline quota refusal", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  const key = chatDraftKey(task.address);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(task.address, textDoc("replica"), null);
+  const row = readComposerDraftSnapshot(task.address);
+  expect(row.draftId).toEqual(expect.any(String));
+  useComposerDraftStore.setState((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: { ...row, origin: "replica", ownerHostId: "foreign-host" },
+    },
+  }));
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  holdPendingTaskSelection(task.reservation.epicId, { from: 1, to: 3 });
+  const { storage, rejected, composer } = interceptJournal(task);
+  const { error, retry } = observeWarnings();
+  await answerCreate(answer);
+  const kept = readComposerDraftSnapshot(task.address);
+  expect(kept.draftId).toEqual(expect.any(String));
+  expect(kept.draftId).not.toBe(row.draftId);
+  expect(kept).toMatchObject({
+    supersedes: row.draftId,
+    ownerHostId: null,
+    origin: null,
+    selection: { from: 10, to: 12 },
+  });
+  expect(kept.content.content).toEqual([
+    ...(textDoc("replica").content ?? []),
+    ...(textDoc("follow-up").content ?? []),
+  ]);
+  expect(rejected).toContain(composer);
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    followUpWarning,
+    followUpOptions,
+  );
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(kept.content);
+});
+
+it("keeps one follow-up warning and Retry when Web Locks refuses the answer", async () => {
+  const locks = installFakeWebLocks();
+  onTestFinished(locks.restore);
+  const { answer, task } = await sendFromDraftInStrip();
+  await withAccountStorageLock(() => undefined);
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  const { error, retry, dismiss } = observeWarnings();
+  const allow = locks.refuseRequests();
+  await answerCreate(answer);
+  expect(readComposerDraftSnapshot(task.address).content).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(readStoredComposerDraftContent(task.address)).toBeNull();
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    followUpWarning,
+    followUpOptions,
+  );
+  allow();
+  retry();
+  await withAccountStorageLock(() => undefined);
+  expect(readStoredComposerDraftContent(task.address)).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(dismiss).toHaveBeenCalledWith(warningId);
+  expect(error).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the older ordinary failure until Retry reaches the follow-up", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  const other = { ...task.address, chatId: "unrelated" };
+  const { denied, storage } = interceptJournal(task);
+  const { error, retry, dismiss } = observeWarnings();
+  expect(() =>
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(other, textDoc("elsewhere"), null),
+  ).toThrow("quota exceeded");
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    ordinaryWarning,
+    ordinaryOptions,
+  );
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  await answerCreate(answer);
+  expect(error).toHaveBeenCalledTimes(1);
+  expect(readComposerDraftSnapshot(task.address).content).toEqual(
+    textDoc("follow-up"),
+  );
+  denied.onlyFollowUp = true;
+  retry();
+  expect(readStoredComposerDraftContent(other)).toEqual(textDoc("elsewhere"));
+  expect(readStoredComposerDraftContent(task.address)).toBeNull();
+  expect(error).toHaveBeenNthCalledWith(2, followUpWarning, followUpOptions);
+  expect(dismiss).not.toHaveBeenCalledWith(warningId);
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(dismiss).toHaveBeenCalledWith(warningId);
+  expect(error).toHaveBeenCalledTimes(2);
+});
+
+it.each(["modal", "follow-up"])(
+  "retains the outstanding warning after selective recovery when %s fails first",
+  async (first) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { answer, task } = await sendFromDraftInStrip();
+    await withAccountStorageLock(() => undefined);
+    holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+    const { error, retry, dismiss } = observeWarnings();
+    const { denied, rejected, composer, modal } = interceptJournal(task);
+    denied.modal = true;
+    const writeModal = async () => {
+      useNewConversationModalStore
+        .getState()
+        .setContent("modal-" + DRAFT_ID, textDoc("modal edit"));
+      await withAccountStorageLock(() => undefined);
+    };
+    const putModalFirst = first === "modal";
+    if (putModalFirst) await writeModal();
+    await answerCreate(answer);
+    await withAccountStorageLock(() => undefined);
+    if (!putModalFirst) await writeModal();
+    expect(rejected).toContain(composer);
+    expect(rejected).toContain(modal);
+    expect(error.mock.calls).toEqual(
+      putModalFirst
+        ? [
+            [ordinaryWarning, ordinaryOptions],
+            [followUpWarning, followUpOptions],
+          ]
+        : [[followUpWarning, followUpOptions]],
+    );
+    denied.composer = !putModalFirst;
+    denied.modal = putModalFirst;
+    retry();
+    await withAccountStorageLock(() => undefined);
+    expect(error.mock.calls.at(-1)).toEqual(
+      putModalFirst
+        ? [ordinaryWarning, ordinaryOptions]
+        : [followUpWarning, followUpOptions],
+    );
+    expect(error).toHaveBeenCalledTimes(putModalFirst ? 3 : 1);
+    expect(readStoredComposerDraftContent(task.address)).toEqual(
+      putModalFirst ? textDoc("follow-up") : null,
+    );
+    expect(dismiss).not.toHaveBeenCalledWith(warningId);
+    denied.modal = false;
+    denied.composer = false;
+    retry();
+    await withAccountStorageLock(() => undefined);
+    expect(readStoredComposerDraftContent(task.address)).toEqual(
+      textDoc("follow-up"),
+    );
+    expect(dismiss).toHaveBeenCalledWith(warningId);
+    expect(error).toHaveBeenCalledTimes(putModalFirst ? 3 : 1);
+  },
+);
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {
   const { answer, task } = await sendFromDraftInStrip();

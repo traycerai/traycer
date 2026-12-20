@@ -329,6 +329,45 @@ function stageSentPick(draftId: string): WorktreeStagingKey {
   return slot;
 }
 
+/**
+ * A restart: both stores lose their memory, including the staging revision
+ * counter, and only what already reached storage comes back.
+ */
+async function restartHandoffAndStaging(
+  locks: ComposerWebLocks,
+): Promise<void> {
+  await locks.idle();
+  const kept: Array<[string, string]> = [];
+  for (let index = 0; index < window.localStorage.length; index++) {
+    const key = window.localStorage.key(index);
+    const value = key === null ? null : window.localStorage.getItem(key);
+    if (key !== null && value !== null) kept.push([key, value]);
+  }
+  useInitialChatHandoffStore.getState().resetForTests();
+  useWorktreeIntentStagingStore.getState().resetForTests();
+  await locks.idle();
+  window.localStorage.clear();
+  for (const [key, value] of kept) window.localStorage.setItem(key, value);
+  await act(async () => {
+    await Promise.all([
+      useInitialChatHandoffStore.persist.rehydrate(),
+      useWorktreeIntentStagingStore.persist.rehydrate(),
+    ]);
+  });
+}
+
+/** Another window of the same person: its own module graph, so its own staging map over the same storage. */
+async function otherWindowStaging() {
+  vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  const { status, profile, contextMetadata } = useAuthStore.getState();
+  auth.useAuthStore.setState({ status, profile, contextMetadata });
+  const { useWorktreeIntentStagingStore: other } =
+    await import("@/stores/worktree/worktree-intent-staging-store");
+  await other.persist.rehydrate();
+  return other;
+}
+
 describe("useLandingComposerActions durable create intent", () => {
   setupLandingComposerActions();
 
@@ -928,6 +967,164 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   );
 
+  it.each([
+    {
+      before: "no change",
+      retained: false,
+      unrelated: null,
+      laterWrite: false,
+    },
+    {
+      before: "a direct identical setIntent",
+      retained: true,
+      unrelated: null,
+      laterWrite: false,
+    },
+    {
+      before: "a clear and the same pick staged again",
+      retained: true,
+      unrelated: null,
+      laterWrite: false,
+    },
+    {
+      before:
+        "another window selecting the same pick and an unrelated change here",
+      retained: true,
+      unrelated: pick("/repo/newer"),
+      laterWrite: false,
+    },
+    {
+      before: "another window already bound before Send changing only metadata",
+      retained: false,
+      unrelated: pick("/repo/newer"),
+      laterWrite: true,
+    },
+    {
+      before:
+        "another window already bound before Send changing metadata, then selecting the same pick",
+      retained: true,
+      unrelated: null,
+      laterWrite: false,
+    },
+  ] as const)(
+    "after a restart of both the staging store and the handoff, Retry leaves the pick retained only when it was restaged since Send: $before",
+    async ({ before, retained, unrelated, laterWrite }) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const draftId = "draft-cold-restart";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const slot = stageSentPick(draftId);
+      const elsewhere: WorktreeStagingKey = {
+        surface: "landing",
+        hostId: TEST_HOST_ID,
+        draftId: null,
+      };
+      useWorkspaceFoldersStore.getState().addResolvedFolders(TEST_HOST_ID, [
+        {
+          path: "/repo/newer",
+          name: "repo/newer",
+          repoIdentifier: null,
+          hostId: TEST_HOST_ID,
+        },
+      ]);
+      onTestFinished(() => {
+        useWorkspaceFoldersStore.setState({ byHost: {} });
+      });
+      const staging = useWorktreeIntentStagingStore.getState();
+      // The original pick, staged again after another one: past revision 1.
+      staging.setIntent(slot, pick("/repo/newer"));
+      staging.setIntent(slot, pick("/repo/sent"));
+      const sentRevision = stagedWorktreeIntentRevision(slot);
+      expect(sentRevision).toBeGreaterThan(1);
+      // Signed in and hydrated with the pick before Send binds it.
+      const bound = before.startsWith("another window already bound")
+        ? await otherWindowStaging()
+        : null;
+      const first = setupActionsHarness(draftId);
+
+      loseFirstAnswer();
+      pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(first.result.current.actions, draftId, SUBMITTED_PROMPT);
+      await waitFor(() => {
+        expect(first.result.current.actions.isPending).toBe(false);
+      });
+      const firstIds = sentIdsAt(0);
+      const sentRow = handoffOf(firstIds.epicId);
+      expect(sentRow?.opening?.source?.stagedRevision).toBe(sentRevision);
+      // The other window selects the sent pick itself: its choice, not this one's.
+      const other = before.startsWith("another window selecting")
+        ? await otherWindowStaging()
+        : null;
+      act(() => {
+        if (before === "a clear and the same pick staged again")
+          staging.clear(slot);
+        if (before !== "no change" && other === null && bound === null)
+          staging.setIntent(slot, pick("/repo/sent"));
+        if (bound !== null) {
+          bound
+            .getState()
+            .setSuspendedWorkspacePaths(elsewhere, ["/repo/newer"]);
+          if (retained) bound.getState().setIntent(slot, pick("/repo/sent"));
+        }
+        if (other !== null) {
+          other.getState().setIntent(slot, pick("/repo/sent"));
+          // Metadata only, and unrelated: it must not revive the invalidated action.
+          staging.setSuspendedWorkspacePaths(elsewhere, ["/repo/newer"]);
+          staging.setIntent(elsewhere, pick("/repo/newer"));
+        }
+      });
+
+      first.unmount();
+      first.runtime.pendingTask.dismiss();
+      draftRuntimeRegistry.detachRuntime(first.runtime);
+      vi.setSystemTime(Date.now() + 60_000);
+      await restartHandoffAndStaging(locks);
+      // Nothing of the old memory is left: the row is a fresh read of the
+      // saved one, and the staging counter starts again below the press.
+      const row = handoffOf(firstIds.epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      expect(row).not.toBe(sentRow);
+      expect(row.opening).toMatchObject({
+        draftId,
+        intent: null,
+        committed: false,
+      });
+      expect(stagedWorktreeIntentRevision(slot)).toBeLessThan(sentRevision);
+      expect(readStagedWorktreeIntent(slot)).toEqual(pick("/repo/sent"));
+
+      const cold = setupActionsHarness(draftId);
+      const newer = jsonContentForPrompt("newer words");
+      act(() => {
+        cold.runtime.setSnapshot(newer, null);
+        cold.runtime.flush();
+      });
+      await act(async () => {
+        await cold.result.current.actions.retryOpening(row);
+      });
+      await waitFor(() => {
+        expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
+      });
+      if (bound !== null && laterWrite) {
+        // That window still holds the pick A released, and now sets another slot.
+        act(() => {
+          bound.getState().setIntent(elsewhere, pick("/repo/newer"));
+        });
+        await act(() => useWorktreeIntentStagingStore.persist.rehydrate());
+      }
+      // Only the pick Send consumed, left unmodified, is released.
+      expect(readStagedWorktreeIntent(slot)).toEqual(
+        retained ? pick("/repo/sent") : null,
+      );
+      expect(readStagedWorktreeIntent(elsewhere)).toEqual(unrelated);
+      expect(cold.runtime.store.getState().content).toEqual(newer);
+    },
+  );
+
   it("Retry releases the pick made before the draft existed and keeps newer typing", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 7 },
@@ -995,6 +1192,68 @@ describe("useLandingComposerActions durable create intent", () => {
         ?.content,
     ).toEqual(newer);
     expect(runtime.store.getState().content).toEqual(newer);
+  });
+
+  it("keeps a pick selected in the sent draft's own slot after Send when the first answer commits the task", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "draft-selected-after-send";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    // Nothing is staged when Send is pressed; the folders are only resolvable.
+    useLandingDraftStore.getState().addDraftResolvedFolders(
+      draftId,
+      ["/repo/sent"].map((path) => ({
+        path,
+        name: path.slice(1),
+        repoIdentifier: null,
+        hostId: TEST_HOST_ID,
+      })),
+    );
+    const slot: WorktreeStagingKey = {
+      surface: "landing",
+      hostId: TEST_HOST_ID,
+      draftId,
+    };
+    const { result } = setupActionsHarness(draftId);
+    const issued = Promise.withResolvers<unknown>();
+    const reply = Promise.withResolvers<unknown>();
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      issued.resolve(payload);
+      return reply.promise;
+    });
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const payload = await issued.promise;
+    const ids = sentIdsAt(0);
+    // Chosen while the create is out, so Send never took it.
+    act(() => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(slot, pick("/repo/sent"));
+    });
+
+    await act(async () => {
+      reply.resolve(
+        createIntentAnswer(payload, 3, (epicId) => ({
+          kind: "chat-committed",
+          chatKind: "bot",
+          task: taskFixture(epicId),
+          permissionState: "verified",
+          retry: null,
+        })),
+      );
+      await reply.promise;
+    });
+    await act(() => locks.idle());
+
+    // The committed answer retired the sent draft, and the later pick stays.
+    expect(handoffOf(ids.epicId)?.opening?.committed).toBe(true);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).not.toContain(draftId);
+    expect(readStagedWorktreeIntent(slot)).toEqual(pick("/repo/sent"));
   });
 
   it.each(["stream frame", "Retry response"] as const)(
@@ -1242,6 +1501,86 @@ describe("useLandingComposerActions durable create intent", () => {
       );
     },
   );
+
+  it("keeps an answer held under the lock uncommitted when the account changes to another person and back before the grant runs", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "draft-account-round-trip";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    const issued = Promise.withResolvers<unknown>();
+    const reply = Promise.withResolvers<unknown>();
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      issued.resolve(payload);
+      return reply.promise;
+    });
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const payload = await issued.promise;
+    const ids = sentIdsAt(0);
+    const answer = createIntentAnswer(payload, 3, (epicId) => ({
+      kind: "chat-committed",
+      chatKind: "bot",
+      task: taskFixture(epicId),
+      permissionState: "verified",
+      retry: null,
+    }));
+    const signedIn = useAuthStore.getState();
+    const original = {
+      status: signedIn.status,
+      profile: signedIn.profile,
+      contextMetadata: signedIn.contextMetadata,
+    };
+    onTestFinished(() => {
+      useAuthStore.setState(original);
+    });
+
+    const holdAnswer = locks.hold();
+    try {
+      await act(async () => {
+        reply.resolve(answer);
+        await reply.promise;
+      });
+      expect(handoffOf(ids.epicId)?.opening?.committed).toBe(false);
+      // Another person signs in and the first signs back in before the saved
+      // answer's grant runs: the same owner, but not the lifetime it was made in.
+      act(() => {
+        useAuthStore.setState({
+          status: "signed-in",
+          profile: {
+            userId: "user-b",
+            userName: "user-b",
+            email: "user-b@example.test",
+          },
+          contextMetadata: { userId: "user-b", username: "user-b" },
+        });
+      });
+      act(() => {
+        useAuthStore.setState(original);
+      });
+    } finally {
+      holdAnswer.release();
+    }
+    await act(() => locks.idle());
+
+    expect(epicCreateCalls()).toHaveLength(1);
+    expect(handoffOf(ids.epicId)?.opening).toMatchObject({
+      draftId,
+      committed: false,
+    });
+    expect(handoffOf(ids.epicId)?.opening?.intent).toBeNull();
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(
+      Object.values(useEpicCanvasStore.getState().tabsById).map(
+        (tab) => tab?.epicId,
+      ),
+    ).not.toContain(ids.epicId);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
+  });
 
   it("keeps the draft without dispatch when the browser has no lock manager", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

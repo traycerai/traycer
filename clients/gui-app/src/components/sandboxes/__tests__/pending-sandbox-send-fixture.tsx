@@ -7,6 +7,7 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
@@ -20,6 +21,7 @@ import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -1854,9 +1856,12 @@ export function installImmediateExclusiveLocks(): () => void {
     value: {
       request: (
         _name: string,
-        _options: LockOptions,
+        options: LockOptions | (() => void),
         callback: () => Promise<void>,
-      ) => Promise.resolve().then(callback),
+      ) =>
+        Promise.resolve().then(
+          typeof options === "function" ? options : callback,
+        ),
     },
   });
   return () => {
@@ -2172,10 +2177,11 @@ export const navigateNowhere: UseNavigateResult<string> = () =>
 /** Rehydrates the task's new-agent drafts the way a new window does. */
 export async function reloadTaskDrafts(): Promise<void> {
   const key = persistKey(STORE_KEYS.newConversationDraft);
-  const saved = localStorage.getItem(key);
+  await withAccountStorageLock(() => undefined);
+  const saved = snapshotRecordMapStorage(key);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
-  if (saved === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, saved);
+  await withAccountStorageLock(() => undefined);
+  restoreRecordMapStorage(key, saved);
   await useNewConversationModalStore.persist.rehydrate();
 }
 
@@ -2231,7 +2237,12 @@ export function openTask(
   act(() => {
     handle.store.setState({
       snapshotLoaded,
-      chats: { allIds: [...chatIds], byId: {} },
+      chats: {
+        allIds: [...chatIds],
+        byId: Object.fromEntries(
+          chatIds.map((id) => [id, chatProjection(id, {})]),
+        ),
+      },
     });
   });
   return handle;

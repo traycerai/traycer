@@ -3,7 +3,17 @@ import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { acquireDraftMirrorSession } from "@/lib/drafts/draft-mirror-coordinator";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import {
+  COMPOSER_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { readZustandMap } from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import {
   useComposerDraftStore,
   type DraftState,
@@ -231,4 +241,31 @@ export function storedInterview(
     generation: 1,
     syncedGeneration: 1,
   };
+}
+
+export function savedDraftEntries(prefix: string): Map<string, string> {
+  const rows = new Map<string, string>();
+  for (let i = 0; i < window.localStorage.length; i++) {
+    const key = window.localStorage.key(i);
+    if (key === null || !key.startsWith(prefix + ":records:")) continue;
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) rows.set(key, raw);
+  }
+  return rows;
+}
+
+/** A sibling changes only the saved document, leaving this tab's view stale. */
+export function siblingComposerEdit(
+  address: ChatDraftAddress,
+  draftId: string,
+) {
+  const owner = "user-1";
+  const key = stampDraftKey(owner, chatDraftKey(address));
+  const rowKey = phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, "drafts", key);
+  const row = readZustandMap(rowKey, "drafts")[key];
+  if (!isRecord(row) || row.draftId !== draftId)
+    throw new Error("Expected a saved draft with the listed ID");
+  const edited = { ...row, content: typed("sibling edit") };
+  const bytes = JSON.stringify({ state: { drafts: { [key]: edited } } });
+  return { rowKey, bytes };
 }

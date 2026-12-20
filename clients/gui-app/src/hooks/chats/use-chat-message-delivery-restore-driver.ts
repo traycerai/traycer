@@ -1,4 +1,10 @@
-import { useEffect } from "react";
+import { supportsExclusiveDraftWrites } from "@/lib/persist/account-storage-lock";
+import {
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
+import { useEffect, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -91,6 +97,11 @@ export function useChatMessageDeliveryRestoreDriver(
     })),
   );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const lifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
   const retryRevision = useDraftRestoreRetryRevision();
 
   useEffect(() => {
@@ -112,6 +123,13 @@ export function useChatMessageDeliveryRestoreDriver(
     const { hostId, epicId, chatId } = claim;
     const scope = { hostId, epicId, userId: profileUserId };
     const { messageId, revision } = restoration;
+    const desktop = desktopLandingSends();
+    const ownsDraft = (): boolean =>
+      desktop ||
+      (supportsExclusiveDraftWrites() &&
+        lifetime?.owner === claim.accountId &&
+        draftOwnerLifetimeCurrent(lifetime));
+    if (!ownsDraft()) return;
     let active = true;
     const current = (): boolean => {
       const live = handle.store.getState();
@@ -119,6 +137,7 @@ export function useChatMessageDeliveryRestoreDriver(
       const delivery = live.messageDelivery;
       return (
         active &&
+        ownsDraft() &&
         target?.epicId === epicId &&
         target.chatId === chatId &&
         !queueEditOpenForChat(hostId, epicId, chatId) &&
@@ -172,7 +191,7 @@ export function useChatMessageDeliveryRestoreDriver(
           expectedRevision: revision,
         });
     };
-    if (!desktopLandingSends()) {
+    if (!desktop) {
       void restoreBrowserComposerDraft(address, merge, claim, current).then(
         settle,
       );
@@ -199,6 +218,7 @@ export function useChatMessageDeliveryRestoreDriver(
     connectionStatus,
     draftTarget,
     handle.store,
+    lifetime,
     messageDelivery,
     profileUserId,
     replaceDraft,

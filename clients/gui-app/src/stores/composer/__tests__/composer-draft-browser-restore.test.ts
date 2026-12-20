@@ -1,22 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import type { DraftState } from "../composer-draft-store";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "./composer-web-locks-fixture";
+  COMPOSER_KEY,
+  hashedImageDoc,
+  typed as doc,
+} from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
+import {
+  phoneDraftLifetimeKey,
+  phoneDraftRowKey,
+} from "@/lib/persist/phone-draft-journal";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
+import type { DraftState } from "../composer-draft-store";
 
-const NEW_KEY = "traycer-composer:v1";
-const PREVIOUS_KEY = "traycer-gui-app:composer-drafts-by-task";
+const OWNER = "account-1";
 const CHAT = epic1Chat("chat-1");
 const OTHER = epic1Chat("chat-2");
 const CLAIM: ChatDraftRestoreClaim = {
   hostId: "host-1",
-  accountId: "account-1",
+  accountId: OWNER,
   epicId: CHAT.epicId,
   chatId: CHAT.chatId,
   kind: "message-delivery",
@@ -24,26 +33,46 @@ const CLAIM: ChatDraftRestoreClaim = {
 };
 const always = () => true;
 
-function doc(text: string): DraftState["content"] {
-  return {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  };
-}
-
 function textOf(content: DraftState["content"]): string {
   return (content.content ?? [])
     .flatMap((block) => block.content ?? [])
-    .map((node) => node.text ?? "")
+    .flatMap((node) => node.text ?? [])
     .join("|");
 }
 
-let locks: ComposerWebLocks;
+function rowKey(field: string, address: ChatDraftAddress): string {
+  return phoneDraftRowKey(
+    COMPOSER_KEY,
+    OWNER,
+    field,
+    stampDraftKey(OWNER, chatDraftKey(address)),
+  );
+}
 
-/** A tab: a fresh module graph over the shared Local Storage and lock. */
-async function openTab() {
+let webLocks: FakeWebLocks;
+const idle = () => requireAccountStorageLock(() => undefined);
+
+// Model a completed browser sweep before the other Clear steps finish.
+function clearBrowser() {
+  return requireAccountStorageLock(() => {
+    window.localStorage.clear();
+    window.localStorage.setItem(phoneDraftLifetimeKey, "after-clear");
+  });
+}
+
+/**
+ * A tab: a fresh module graph over the shared Local Storage and lock, signed
+ * in as `owner` before the store hydrates.
+ */
+async function openTab(owner: string) {
   vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: owner, username: owner },
+  });
   const mod = await import("../composer-draft-store");
+  const commits = await import("@/lib/persist/phone-draft-commits");
   const store = mod.useComposerDraftStore;
   const tab = {
     // Restored prompt first, the draft after it, as the driver merges them.
@@ -60,20 +89,22 @@ async function openTab() {
       textOf(mod.readComposerDraftSnapshot(address).content),
     restore: (claim: ChatDraftRestoreClaim | null, current: () => boolean) =>
       mod.restoreBrowserComposerDraft(CHAT, tab.merge, claim, current),
+    typeDoc: (content: DraftState["content"]) =>
+      store.getState().replaceDraft(CHAT, content, null),
+    snapshot: () => mod.readComposerDraftSnapshot(CHAT),
+    complete: (draftId: string) =>
+      store.getState().completeSubmittedDraftDelete(draftId),
     draftId: () => mod.readComposerDraftSnapshot(CHAT).draftId,
-    fence: (draftId: string) =>
-      store.getState().fenceAndDetachSubmittedDraft(CHAT, draftId, "host-1"),
+    fence: (draftId: string, retract: boolean) =>
+      store.getState().fenceAndDetachSubmittedDraft(CHAT, draftId, {
+        hostId: "host-1",
+        retract,
+      }),
     fences: () => mod.pendingSubmittedDraftDeletesForHost("host-1"),
     dirty: () =>
       mod
         .collectComposerDirtyWrites()
         .map(({ draft }) => textOf(draft.content)),
-    clear: () => store.persist.clearStorage(),
-    // Clear's own browser step; a later step of Clear may still fail.
-    clearBrowser: () =>
-      import("../browser-composer-storage").then((m) =>
-        m.clearBrowserComposer(),
-      ),
     reread: () => store.persist.rehydrate(),
     seedFence: (draftId: string) =>
       store.setState({
@@ -81,18 +112,20 @@ async function openTab() {
           [draftId]: { hostId: "host-1", retract: true },
         },
       }),
-    record: (draftId: string) =>
-      store.getState().recordPendingSubmittedDraftRetract(draftId, "host-1"),
     fenceIds: () =>
       Object.keys(store.getState().pendingSubmittedDraftDeletes).sort(),
-    seedPrevious: (text: string) =>
+    settled: (draftId: string) => commits.pendingPhoneDraftWrite(draftId),
+    seedPrevious: (text: string, claim: string | null) =>
       window.localStorage.setItem(
-        PREVIOUS_KEY,
+        COMPOSER_KEY,
         JSON.stringify({
           version: 1,
           state: {
+            ...(claim === null ? {} : { ownerlessClaim: claim }),
             drafts: {
-              [chatDraftKey(CHAT)]: {
+              [claim === null
+                ? chatDraftKey(CHAT)
+                : stampDraftKey(claim, chatDraftKey(CHAT))]: {
                 ...mod.EMPTY_COMPOSER_DRAFT,
                 content: doc(text),
               },
@@ -102,7 +135,7 @@ async function openTab() {
       ),
     rehydrate: async () => {
       await store.persist.rehydrate();
-      await locks.idle();
+      await idle();
     },
   };
   await tab.rehydrate();
@@ -111,24 +144,24 @@ async function openTab() {
 
 beforeEach(() => {
   window.localStorage.clear();
-  locks = installComposerWebLocks();
+  webLocks = installFakeWebLocks();
 });
 afterEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
-  removeComposerWebLocks();
+  webLocks.restore();
 });
 
 describe("browser composer restore claim", () => {
   it("is not installed again after a restart that consumed it before the acknowledgement", async () => {
-    const first = await openTab();
+    const first = await openTab(OWNER);
     first.type("typed");
     await expect(first.restore(CLAIM, always)).resolves.toBe("restored");
     expect(first.text(CHAT)).toBe("prompt|typed");
     first.consume();
-    await locks.idle();
+    await idle();
 
-    const reloaded = await openTab();
+    const reloaded = await openTab(OWNER);
     await expect(reloaded.restore(CLAIM, always)).resolves.toBe(
       "unacknowledged",
     );
@@ -137,195 +170,299 @@ describe("browser composer restore claim", () => {
   });
 
   it("is left unclaimed by a failed save or a refusal, so a retry restores", async () => {
-    const tab = await openTab();
-    const setItem = vi
+    const tab = await openTab(OWNER);
+    // The claim is accepted only once its pending row is durable.
+    const claimRow = phoneDraftRowKey(COMPOSER_KEY, OWNER, "pending", "active");
+    const writeLocal = window.localStorage.setItem.bind(window.localStorage);
+    const writeSession = window.sessionStorage.setItem.bind(
+      window.sessionStorage,
+    );
+    const refusing = vi
       .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(() => {
-        throw new DOMException("full", "QuotaExceededError");
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === claimRow)
+          throw new DOMException("full", "QuotaExceededError");
+        (this === window.sessionStorage ? writeSession : writeLocal)(
+          key,
+          value,
+        );
       });
     await expect(tab.restore(CLAIM, always)).resolves.toBe("refused");
-    setItem.mockRestore();
+    expect(refusing).toHaveBeenCalledWith(claimRow, expect.any(String));
+    refusing.mockRestore();
     const flips = [true, false];
     await expect(tab.restore(null, always)).resolves.toBe("refused");
     await expect(tab.restore(CLAIM, () => false)).resolves.toBe("refused");
     await expect(
       tab.restore(CLAIM, () => flips.shift() ?? false),
     ).resolves.toBe("refused");
-    removeComposerWebLocks();
-    await expect(tab.restore(CLAIM, always)).resolves.toBe("refused");
-    locks = installComposerWebLocks();
-
     expect(tab.text(CHAT)).toBe("");
-    await expect((await openTab()).restore(CLAIM, always)).resolves.toBe(
+    await expect((await openTab(OWNER)).restore(CLAIM, always)).resolves.toBe(
       "restored",
     );
   });
 
-  it("repeats only for the identical claim and leaves other rows alone", async () => {
-    const tab = await openTab();
-    const sibling = await openTab();
+  it("repeats only for the identical claim, refuses another account, and leaves other rows and owners alone", async () => {
+    const tab = await openTab(OWNER);
+    const sibling = await openTab(OWNER);
     sibling.type("newer");
     tab.typeIn(OTHER, "other chat");
-    await tab.restore(CLAIM, always);
+    await expect(tab.restore(CLAIM, always)).resolves.toBe("restored");
 
-    const reloaded = await openTab();
+    const reloaded = await openTab(OWNER);
     expect(reloaded.text(CHAT)).toBe("prompt|newer");
-    for (const other of [{ id: "message-2" }, { accountId: "account-2" }]) {
-      await expect(
-        reloaded.restore({ ...CLAIM, ...other }, always),
-      ).resolves.toBe("restored");
-    }
+    await expect(
+      reloaded.restore({ ...CLAIM, id: "message-2" }, always),
+    ).resolves.toBe("restored");
+    await expect(
+      reloaded.restore({ ...CLAIM, accountId: "account-2" }, always),
+    ).resolves.toBe("refused");
     await expect(reloaded.restore(CLAIM, always)).resolves.toBe(
       "unacknowledged",
     );
     expect(reloaded.text(OTHER)).toBe("other chat");
+
+    const second = await openTab("account-2");
+    await expect(
+      second.restore({ ...CLAIM, accountId: "account-2" }, always),
+    ).resolves.toBe("restored");
+    await expect((await openTab(OWNER)).restore(CLAIM, always)).resolves.toBe(
+      "unacknowledged",
+    );
   });
 });
 
 describe("browser composer writes under the lock", () => {
-  it("keeps the winner on disk against a stale tab's typing and refuses its restore", async () => {
-    const stale = await openTab();
-    const winner = await openTab();
+  it("shows the winner and recovers the stale tab's text once after retirement", async () => {
+    const stale = await openTab(OWNER);
+    const winner = await openTab(OWNER);
     winner.type("winner");
-    await locks.idle();
+    await idle();
+    const allow = webLocks.refuseRequests();
     stale.type("stale");
+    const staleId = stale.draftId();
+    if (staleId === null) throw new Error("expected a draft id");
+    await expect(stale.settled(staleId)).resolves.toBe(false);
+    expect(stale.text(CHAT)).toBe("stale");
+    await expect(stale.restore(CLAIM, always)).resolves.toBe("refused");
+    expect(stale.merge).not.toHaveBeenCalled();
+    allow();
     stale.typeIn(OTHER, "unrelated");
-    await locks.idle();
+    await idle();
 
-    const reloaded = await openTab();
+    const reloaded = await openTab(OWNER);
     expect([reloaded.text(CHAT), reloaded.text(OTHER)]).toEqual([
       "winner",
       "unrelated",
     ]);
-    expect(stale.text(CHAT)).toBe("stale");
-    await expect(stale.restore(CLAIM, always)).resolves.toBe("refused");
-    expect(stale.merge).not.toHaveBeenCalled();
+    const conflict = rowKey("conflict", CHAT);
+    expect(window.localStorage.getItem(conflict)).toContain("stale");
+    expect(stale.text(CHAT)).toBe("winner");
     expect(stale.dirty()).not.toContain("stale");
     await stale.rehydrate();
-    expect(stale.text(CHAT)).toBe("stale");
+    expect(stale.text(CHAT)).toBe("winner");
     expect(stale.dirty()).not.toContain("stale");
-    expect((await openTab()).text(CHAT)).toBe("winner");
+
+    expect((await openTab(OWNER)).text(CHAT)).toBe("winner");
+    const winnerId = winner.draftId();
+    if (winnerId === null) throw new Error("expected a draft id");
+    winner.fence(winnerId, false);
+    await expect(winner.settled(winnerId)).resolves.toBe(true);
+    winner.complete(winnerId);
+    await idle();
+    const recovered = await openTab(OWNER);
+    expect(recovered.text(CHAT)).toBe("stale");
+    const recoveredId = recovered.draftId();
+    expect(recoveredId).not.toBeNull();
+    expect(recoveredId).not.toBe(winnerId);
+    await recovered.rehydrate();
+    expect(recovered.text(CHAT)).toBe("stale");
+    expect(recovered.draftId()).toBe(recoveredId);
+    expect(window.localStorage.getItem(conflict)).toBeNull();
   });
 
-  it("never offers an ordinary edit to the mirror when there is no lock to save it under", async () => {
-    const tab = await openTab();
-    removeComposerWebLocks();
-    tab.type("unsaved words");
+  it("offers an ordinary edit after the document queue saves it without Web Locks", async () => {
+    const tab = await openTab(OWNER);
+    webLocks.remove();
+    await expect(tab.restore(CLAIM, always)).resolves.toBe("refused");
+    expect(tab.text(CHAT)).toBe("");
+    tab.type("saved words");
+    await idle();
 
-    expect(tab.dirty()).not.toContain("unsaved words");
+    expect(tab.dirty()).toContain("saved words");
+    expect(window.localStorage.getItem(rowKey("drafts", CHAT))).toContain(
+      "saved words",
+    );
   });
 
-  it("records no fence for a submit whose slot another tab changed first, and a retry stays a no-op", async () => {
-    const loser = await openTab();
-    loser.type("sent text");
-    await locks.idle();
-    const submitted = loser.draftId();
-    const winner = await openTab();
-    winner.type("winner's text");
-    await locks.idle();
-
+  it("retires only the submitted identity when a sibling saved a newer draft with an image", async () => {
+    const sender = await openTab(OWNER);
+    sender.type("sent text");
+    await idle();
+    const submitted = sender.draftId();
     if (submitted === null) throw new Error("expected a draft id");
-    loser.fence(submitted);
-    await locks.idle();
-    loser.fence(submitted);
-    await locks.idle();
+    const sibling = await openTab(OWNER);
+    const edited = hashedImageDoc("winner's text", "paste", "ab".repeat(32));
+    sibling.typeDoc(edited);
+    await idle();
+    expect(sibling.draftId()).toBe(submitted);
 
-    expect(loser.fences()).toEqual([]);
-    const reloaded = await openTab();
+    const release = webLocks.holdGrants();
+    sender.fence(submitted, false);
+    const committed = sender.settled(submitted);
+    expect(sender.fences()).toEqual([]);
+    release();
+    await expect(committed).resolves.toBe(true);
+    expect(sender.fences()).toEqual([{ draftId: submitted, retract: false }]);
+
+    const reloaded = await openTab(OWNER);
+    const fresh = reloaded.draftId();
+    expect(fresh).not.toBeNull();
+    expect(fresh).not.toBe(submitted);
+    expect(reloaded.snapshot().content).toEqual(edited);
+    expect(reloaded.fenceIds()).toEqual([submitted]);
+    reloaded.complete(submitted);
+    await idle();
+    reloaded.complete(submitted);
+    await idle();
     expect(reloaded.fences()).toEqual([]);
-    expect(reloaded.text(CHAT)).toBe("winner's text");
+    expect(reloaded.draftId()).toBe(fresh);
+    expect(reloaded.dirty()).toContain("winner's text");
+
+    const next = await openTab(OWNER);
+    expect(next.fenceIds()).toEqual([]);
+    expect(next.draftId()).toBe(fresh);
+    expect(next.snapshot().content).toEqual(edited);
   });
 
   it("persists the later of two edits queued behind a sibling and keeps typing made while a restore waits", async () => {
-    const tab = await openTab();
-    const sibling = locks.hold();
+    const tab = await openTab(OWNER);
+    const release = webLocks.holdGrants();
     tab.type("first");
     tab.type("second");
-    sibling.release();
-    await locks.idle();
-    expect((await openTab()).text(CHAT)).toBe("second");
+    release();
+    await idle();
+    expect((await openTab(OWNER)).text(CHAT)).toBe("second");
 
-    const queued = locks.hold();
+    const releaseQueued = webLocks.holdGrants();
     const restoring = tab.restore(CLAIM, always);
     tab.type("typed while waiting");
-    queued.release();
+    releaseQueued();
     await expect(restoring).resolves.toBe("restored");
-    expect((await openTab()).text(CHAT)).toBe("prompt|typed while waiting");
+    expect((await openTab(OWNER)).text(CHAT)).toBe(
+      "prompt|typed while waiting",
+    );
   });
 });
 
 describe("browser composer record cutover", () => {
-  it("imports the previous record once under the lock and ignores older tabs afterwards", async () => {
-    const tab = await openTab();
-    tab.seedPrevious("from before");
-    const previous = window.localStorage.getItem(PREVIOUS_KEY);
-    window.localStorage.removeItem(NEW_KEY);
-    const sibling = locks.hold();
-    const importing = tab.rehydrate();
-    expect(window.localStorage.getItem(NEW_KEY)).toBeNull();
-    sibling.release();
-    await importing;
-    expect(window.localStorage.getItem(PREVIOUS_KEY)).toBe(previous);
+  it.each([
+    { shape: "unstamped", claim: null },
+    { shape: "already claimed", claim: OWNER },
+  ])(
+    "protects the $shape legacy record when another account opens first after an old tab overwrites it",
+    async ({ claim }) => {
+      const tab = await openTab(OWNER);
+      tab.seedPrevious("from before", claim);
+      const previous = window.localStorage.getItem(COMPOSER_KEY);
+      const release = webLocks.holdGrants();
+      const claiming = tab.rehydrate();
+      expect(window.localStorage.getItem(rowKey("drafts", CHAT))).toBeNull();
+      expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(previous);
+      release();
+      await claiming;
+      const claimed: unknown = JSON.parse(
+        window.localStorage.getItem(COMPOSER_KEY) ?? "null",
+      );
+      expect(claimed).toMatchObject({
+        state: {
+          ownerlessClaim: OWNER,
+          drafts: {
+            [stampDraftKey(OWNER, chatDraftKey(CHAT))]: {
+              content: doc("from before"),
+            },
+          },
+        },
+      });
+      expect(JSON.stringify(claimed)).toContain("from before");
 
-    tab.typeIn(OTHER, "new");
-    await locks.idle();
-    tab.seedPrevious("old tab");
-    const reloaded = await openTab();
-    expect([reloaded.text(CHAT), reloaded.text(OTHER)]).toEqual([
-      "from before",
-      "new",
-    ]);
-  });
+      expect(window.localStorage.getItem(rowKey("drafts", CHAT))).toContain(
+        "from before",
+      );
+      tab.typeIn(OTHER, "new");
+      await idle();
+      expect(window.localStorage.getItem(rowKey("drafts", OTHER))).toContain(
+        "new",
+      );
+      tab.seedPrevious("old tab", null);
+      const otherOwner = await openTab("account-2");
+      expect([otherOwner.text(CHAT), otherOwner.text(OTHER)]).toEqual(["", ""]);
+      expect(otherOwner.dirty()).not.toContain("old tab");
+      const reloaded = await openTab(OWNER);
+      expect([reloaded.text(CHAT), reloaded.text(OTHER)]).toEqual([
+        "from before",
+        "new",
+      ]);
+    },
+  );
 
   it("stays cleared after Clear, even against a stale tab that still holds the old row", async () => {
-    const stale = await openTab();
-    stale.seedPrevious("from before");
-    window.localStorage.removeItem(NEW_KEY);
+    const stale = await openTab(OWNER);
+    stale.seedPrevious("from before", null);
     await stale.rehydrate();
-    const clearing = await openTab();
-    clearing.clear();
-    await locks.idle();
+    expect(stale.text(CHAT)).toBe("from before");
 
-    await expect(stale.restore(CLAIM, always)).resolves.toBe("refused");
-    await locks.idle();
-    expect((await openTab()).text(CHAT)).toBe("");
+    // Clear queues ahead of the restore behind a held lock.
+    const release = webLocks.holdGrants();
+    const cleared = clearBrowser();
+    const restoring = stale.restore(CLAIM, always);
+    release();
+    await cleared;
+    await expect(restoring).resolves.toBe("refused");
+    await idle();
+    expect((await openTab(OWNER)).text(CHAT)).toBe("");
   });
 
   it("persists fresh typing without a reload after Clear's browser step succeeded and a later step failed, and resurrects no stale row", async () => {
-    const tab = await openTab();
+    const tab = await openTab(OWNER);
     tab.typeIn(OTHER, "stale other");
     tab.type("stale");
-    await locks.idle();
+    await idle();
 
-    await tab.clearBrowser();
+    await clearBrowser();
     tab.type("fresh");
-    await locks.idle();
+    await idle();
 
-    const reloaded = await openTab();
+    const reloaded = await openTab(OWNER);
     expect([reloaded.text(CHAT), reloaded.text(OTHER)]).toEqual(["fresh", ""]);
   });
 
   it("keeps a retract recorded under a held lock through a rehydrate, offers it only after the locked commit, and keeps stored fences", async () => {
-    const tab = await openTab();
+    const tab = await openTab(OWNER);
+    tab.type("recorded text");
+    const recorded = tab.draftId();
+    if (recorded === null) throw new Error("expected a draft id");
+    await idle();
     tab.seedFence("stored");
-    await locks.idle();
+    await idle();
 
-    const storage = await import("../browser-composer-storage");
-    const sibling = locks.hold();
-    tab.record("recorded");
-    const committed = storage.browserComposerSave;
+    const release = webLocks.holdGrants();
+    tab.fence(recorded, true);
+    const committed = tab.settled(recorded);
     await tab.reread();
-    expect(tab.fenceIds()).toEqual(["recorded", "stored"]);
+    expect(tab.fenceIds()).toEqual([recorded, "stored"].sort());
     expect(tab.fences().map(({ draftId }) => draftId)).toEqual(["stored"]);
 
-    sibling.release();
+    release();
     await expect(committed).resolves.toBe(true);
     expect(
       tab
         .fences()
         .map(({ draftId }) => draftId)
         .sort(),
-    ).toEqual(["recorded", "stored"]);
-    expect((await openTab()).fenceIds()).toEqual(["recorded", "stored"]);
+    ).toEqual([recorded, "stored"].sort());
+    expect((await openTab(OWNER)).fenceIds()).toEqual(
+      [recorded, "stored"].sort(),
+    );
   });
 });

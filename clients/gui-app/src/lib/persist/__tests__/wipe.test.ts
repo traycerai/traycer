@@ -1,4 +1,8 @@
 /// <reference types="node" />
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "../test-support/fake-web-locks";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -92,7 +96,8 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import { persistKey } from "@/lib/persist/keys";
+import { setMobileApp } from "@/lib/mobile-app";
+import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
@@ -175,9 +180,6 @@ function snapshotKeys(storage: Storage): string[] {
 // key that must survive because it is NOT on the `traycer-gui-app:` boundary.
 const LOCAL_SEED: Record<string, string> = {
   "traycer-gui-app:settings": "{}",
-  // The composer record is not under the swept prefix: its marker, which
-  // keeps a cleared record from being imported again, survives Clear.
-  "traycer-composer:v1": "{}",
   "traycer-gui-app:composer-run-settings:anon": "{}",
   "traycer-gui-app:open-epic:u1:e1": "{}",
   "traycer-gui-app:reading-position:u1:epic-1:view:native:tile-1": "{}",
@@ -242,10 +244,11 @@ function installIndexedDB(args: {
 let localStorageMock: Storage;
 let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
-let serialLocks: SerialLocks;
+let webLocks: FakeWebLocks;
 
 beforeEach(() => {
-  serialLocks = installSerialLocks(() => undefined);
+  webLocks = installFakeWebLocks();
+  onTestFinished(webLocks.restore);
   drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
@@ -280,12 +283,194 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  serialLocks.restore();
   vi.restoreAllMocks();
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
+  it("clears the durable draft and reloads in the installed phone app without Web Locks", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const key = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(key, "unsent");
+    webLocks.remove();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(localStorageMock.getItem(key)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toEqual(
+      expect.any(String),
+    );
+    expect(availablePhoneDraftLifetime()).toBe(
+      localStorageMock.getItem(phoneDraftLifetimeKey),
+    );
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues a phone app save behind Clear without Web Locks", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    webLocks.remove();
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
+    const key = persistKey("composer-drafts-by-task");
+    localStorageMock.setItem(key, "before");
+    const active = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    retireCanvasBrowserStorage.mockImplementationOnce(() => {
+      active.resolve();
+      return gate.promise;
+    });
+    const clearing = clearAllPersistedStores({ hostClear: null });
+    await Promise.race([active.promise, clearing]);
+    const save = withAccountStorageLock(() => {
+      const lifetime = localStorageMock.getItem(phoneDraftLifetimeKey);
+      localStorageMock.setItem(key, "after");
+      return lifetime;
+    });
+    const held = localStorageMock.getItem(key);
+    gate.resolve();
+    await clearing;
+    expect(held).toBe("before");
+    expect(await save).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(key)).toBe("after");
+  });
+
+  it.each(["denied", "quota"])(
+    "leaves the durable draft intact when Clear admission is %s",
+    async (failure) => {
+      const key = recordMapStorageKey(
+        persistKey("composer-drafts-by-task"),
+        "owner",
+      );
+      localStorageMock.setItem(key, "unsent");
+      if (failure === "denied") webLocks.refuseRequests();
+      if (failure === "quota") {
+        const write = localStorageMock.setItem.bind(localStorageMock);
+        vi.spyOn(localStorageMock, "setItem").mockImplementation(
+          (name, value) => {
+            if (name === persistKey("phone-draft-lifetime"))
+              throw new DOMException("quota", "QuotaExceededError");
+            write(name, value);
+          },
+        );
+      }
+      await expect(
+        clearAllPersistedStores({ hostClear: null }),
+      ).rejects.toThrow();
+      expect(localStorageMock.getItem(key)).toBe("unsent");
+      expect(reloadSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps draft storage closed when Clear cannot publish its final token and recovers on the next Clear", async () => {
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const row = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(row, "draft before sweep");
+    const write = localStorageMock.setItem.bind(localStorageMock);
+    let refusedFinalToken = false;
+    const refuse = vi
+      .spyOn(localStorageMock, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === phoneDraftLifetimeKey && !value.startsWith("clearing:")) {
+          refusedFinalToken = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    await expect(
+      clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow();
+    expect(refusedFinalToken).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(localStorageMock.getItem(row)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toMatch(
+      /^clearing:/,
+    );
+    expect(availablePhoneDraftLifetime()).toBeNull();
+    refuse.mockRestore();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(availablePhoneDraftLifetime()).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(row)).toBeNull();
+  });
+
+  it("keeps the pre-Clear writer out even when its pending lock request resumes after the sweep", async () => {
+    const { PhoneDraftJournal, phoneDraftChange, phoneDraftRowKey } =
+      await import("../phone-draft-journal");
+    const name = persistKey("composer-drafts-by-task");
+    const owner = "owner";
+    const key = "@owner/epic:chat";
+    const address = phoneDraftRowKey(name, owner, "drafts", key);
+    const journal = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const row = JSON.stringify({
+      state: { drafts: { [key]: { draftId: "prior", content: "old bytes" } } },
+    });
+    const change = phoneDraftChange({ field: "drafts", key }, row, null, null);
+    journal.stage([change]);
+    await clearAllPersistedStores({ hostClear: null });
+    journal.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(() => journal.stage([change])).toThrow();
+    expect(localStorageMock.getItem(address)).toBeNull();
+    expect(
+      snapshotKeys(localStorageMock).some((k) =>
+        localStorageMock.getItem(k)?.includes("old bytes"),
+      ),
+    ).toBe(false);
+    const fresh = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const next = JSON.stringify({
+      state: {
+        drafts: { [key]: { draftId: "current", content: "new bytes" } },
+      },
+    });
+    fresh.stage([phoneDraftChange({ field: "drafts", key }, next, null, null)]);
+    fresh.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(localStorageMock.getItem(address)).toBe(next);
+  });
+
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
+    for (const owner of ["a", "b"]) {
+      for (const record of [
+        "composer-drafts-by-task",
+        "new-conversation-drafts",
+      ]) {
+        localStorageMock.setItem(
+          recordMapStorageKey(
+            recordMapStorageKey(persistKey(record), owner),
+            JSON.stringify(["drafts", "row"]),
+          ),
+          "{}",
+        );
+      }
+    }
     await clearAllPersistedStores({ hostClear: null });
 
     expect(snapshotKeys(localStorageMock)).toEqual(
@@ -293,7 +478,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
         "traycer.token",
         "some-unrelated-key",
         "traycer-gui-appX:foo",
-        "traycer-composer:v1",
+        persistKey("phone-draft-lifetime"),
       ].sort(),
     );
     expect(localStorageMock.getItem(SKELETON_RESUME_PRESENT_KEY)).toBeNull();
@@ -381,7 +566,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
   });
 
   it("refuses a browser clear before touching host or local state without Web Locks", async () => {
-    serialLocks.restore();
+    webLocks.remove();
     const hostClear = vi.fn(() => Promise.resolve());
 
     await expect(clearAllPersistedStores({ hostClear })).rejects.toThrow(
@@ -1219,12 +1404,10 @@ class RefusingFs implements DesktopStateFs {
  * arrival order, calling `onRelease` as each holder lets go. `arrived`
  * settles once `count` requests for `name` came.
  */
-interface SerialLocks {
+function installSerialLocks(onRelease: (name: string) => void): {
   arrived(name: string, count: number): Promise<void>;
   restore(): void;
-}
-
-function installSerialLocks(onRelease: (name: string) => void): SerialLocks {
+} {
   const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   const tails = new Map<string, Promise<void>>();
   const arrivals: string[] = [];

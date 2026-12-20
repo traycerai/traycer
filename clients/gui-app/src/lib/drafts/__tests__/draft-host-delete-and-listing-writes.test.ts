@@ -1,3 +1,5 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -15,26 +17,32 @@ import {
   newChatDocument,
   OWNER_HOST_ID,
   seedComposerRow,
+  siblingComposerEdit,
   stashEntryDocument,
   storedInterview,
   typed,
+  savedDraftEntries,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import { appLogger } from "@/lib/logger";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  STORE_KEYS,
+  persistKey,
+  recordMapStorageKey,
+} from "@/lib/persist/keys";
 import {
   applyComposerHostDocument,
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const landingGate = vi.hoisted(() => ({
   held: null as { readonly polled: PromiseWithResolvers<void> } | null,
@@ -57,17 +65,27 @@ const HOST_ID = OWNER_HOST_ID;
 const OTHER_HOST_ID = "host-other";
 const ADDRESS = { epicId: "epic-delete", chatId: "chat-delete" };
 const KEY = chatDraftKey(ADDRESS);
-const COMPOSER_KEY = "traycer-composer:v1";
-let locks: ComposerWebLocks;
+const COMPOSER_KEY = recordMapStorageKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+);
 
 function writesTo(
   setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
   key: string,
 ): number {
-  return setItem.mock.calls.filter((call) => call[0] === key).length;
+  return setItem.mock.calls.filter(
+    (call) =>
+      typeof call[0] === "string" &&
+      call[0].startsWith(key + ":records:") &&
+      !call[0].startsWith(recordMapStorageKey(key, '["pending",')),
+  ).length;
 }
 
 interface HostLog {
+  lists: number;
+  deletes: number;
+  readonly resumed: PromiseWithResolvers<string>;
   readonly upserts: DraftWrite[];
   /** When set, `drafts.delete` parks until it resolves. */
   deleteGate: Promise<void> | null;
@@ -109,6 +127,9 @@ function parkBlobReads(): ParkedBlobReads {
 
 function hostLog(): HostLog {
   return {
+    lists: 0,
+    deletes: 0,
+    resumed: Promise.withResolvers<string>(),
     upserts: [],
     revisions: new Map(),
     deleteGate: null,
@@ -130,6 +151,7 @@ function mountHost(log: HostLog, hostId: string) {
     client: withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
+          log.lists++;
           return Promise.resolve({
             drafts: log.rows,
             tombstones: log.tombstones,
@@ -143,6 +165,11 @@ function mountHost(log: HostLog, hostId: string) {
         if (method === "drafts.upsert") {
           const write = (params as { draft: DraftWrite }).draft;
           log.upserts.push(write);
+          if (
+            log.upserts.length > 1 &&
+            log.upserts[0].draftId === write.draftId
+          )
+            log.resumed.resolve(write.draftId);
           const revision = (log.revisions.get(write.draftId) ?? 0) + 1;
           log.revisions.set(write.draftId, revision);
           const document: DraftDocument = {
@@ -161,6 +188,11 @@ function mountHost(log: HostLog, hostId: string) {
           return Promise.resolve({ draft: document });
         }
         if (method === "drafts.delete") {
+          log.deletes++;
+          if (
+            log.upserts[0]?.draftId === (params as { draftId: string }).draftId
+          )
+            log.resumed.resolve(log.upserts[0].draftId);
           if (log.deleteGate !== null) {
             log.deleteRequested.resolve();
             return log.deleteGate.then(() => ({ deleted: true }));
@@ -194,20 +226,23 @@ async function syncedRow(log: HostLog) {
   return { session, stream, draftId };
 }
 
-beforeEach(async () => {
-  locks = installComposerWebLocks();
-  window.localStorage.clear();
-  await useComposerDraftStore.persist.rehydrate();
+beforeEach(installDraftStorageLock);
+
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
   for (const release of parkedReads.splice(0)) release();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
+  useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
 
@@ -223,13 +258,11 @@ describe("a host delete landing on a synced composer row", () => {
     await session.refresh();
     const cleared = readRow();
     expect(cleared?.draftId).toBeNull();
-    await locks.idle();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
     stream.open();
     await session.refresh();
 
-    await locks.idle();
     expect(writesTo(setItem, COMPOSER_KEY)).toBe(0);
     expect(readRow()).toBe(cleared);
   });
@@ -280,11 +313,10 @@ describe("a host delete landing on a synced composer row", () => {
     const otherId =
       useComposerDraftStore.getState().drafts[chatDraftKey(other)]?.draftId;
     await listDrafts([], [draftId]);
-    await locks.idle();
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
 
     await useComposerDraftStore.persist.rehydrate();
 
@@ -296,6 +328,60 @@ describe("a host delete landing on a synced composer row", () => {
     ).toEqual([otherId]);
   });
 
+  it.each(["delete", "upsert"])(
+    "withholds a composer %s while its storage grant is refused",
+    async (operation) => {
+      const log = hostLog();
+      const { session, draftId } = await syncedRow(log);
+      const locks = installFakeWebLocks();
+      const report = vi.spyOn(
+        await import("@/lib/reportable-error-toast"),
+        "reportableErrorToast",
+      );
+      const release = locks.refuseRequests();
+      try {
+        if (operation === "delete") {
+          await submitComposerDraft(ADDRESS);
+          expect(log.deletes).toBe(0);
+          expect(
+            useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
+              draftId
+            ],
+          ).toEqual({ hostId: HOST_ID, retract: false });
+        } else {
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(ADDRESS, typed("unsaved edit"), null);
+          await session.flush([draftId]);
+          expect(log.upserts).toHaveLength(1);
+          expect(readRow()?.content).toEqual(typed("unsaved edit"));
+        }
+        const leave = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(leave);
+        expect(leave.defaultPrevented).toBe(true);
+        release();
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        if (
+          typeof action !== "object" ||
+          action === null ||
+          !("onClick" in action) ||
+          typeof action.onClick !== "function"
+        )
+          throw new Error("Missing save Retry");
+        Reflect.apply(action.onClick, action, [
+          new MouseEvent("click", { cancelable: true }),
+        ]);
+        expect(await log.resumed.promise).toEqual(draftId);
+        expect(log.deletes).toBe(operation === "delete" ? 1 : 0);
+        expect(log.upserts).toHaveLength(operation === "upsert" ? 2 : 1);
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
   it("leaves a submit in flight as it was: a tombstone landing during its delete RPC clears nothing", async () => {
     const log = hostLog();
     const { stream, draftId } = await syncedRow(log);
@@ -355,8 +441,7 @@ describe("a listing of several live composer rows", () => {
     const seeded = useComposerDraftStore.getState().drafts;
 
     await listDrafts(documents(), []);
-    await locks.idle();
-    const batched = window.localStorage.getItem(COMPOSER_KEY);
+    const batched = savedDraftEntries(COMPOSER_KEY);
 
     useComposerDraftStore.setState({ drafts: seeded });
     for (const document of documents()) {
@@ -369,9 +454,8 @@ describe("a listing of several live composer rows", () => {
       );
     }
 
-    await locks.idle();
-    expect(batched).not.toBeNull();
-    expect(window.localStorage.getItem(COMPOSER_KEY)).toBe(batched);
+    expect(batched.size).toBeGreaterThan(0);
+    expect(savedDraftEntries(COMPOSER_KEY)).toEqual(batched);
   });
 
   it("shows a reader every row installed, then every row acknowledged", async () => {
@@ -488,11 +572,10 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(0), "old-id", 1);
     await listDrafts([], ["old-id"]);
     expect(rowAt(0)?.draftId).toBeNull();
-    await locks.idle();
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
     await useComposerDraftStore.persist.rehydrate();
 
     bindComposerDraftHost(address(0), HOST_ID);
@@ -675,13 +758,12 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
-  it("saves alternating chat-composer and interview rows without rewriting identical acknowledgements", async () => {
+  it("writes each changed composer row once for chat-composer rows alternating with interview rows, and lands every row", async () => {
     const composerRows = [0, 1, 2, 3];
     for (const n of composerRows)
       seedComposerRow(address(n), `mixed-${String(n)}`, 1);
     const composer = (n: number) =>
       composerDocument(`mixed-${String(n)}`, 2, address(n));
-    await locks.idle();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
     await listDrafts(
@@ -696,8 +778,7 @@ describe("listed and streamed documents against a host delete", () => {
       [],
     );
 
-    await locks.idle();
-    expect(writesTo(setItem, COMPOSER_KEY)).toBe(1);
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(composerRows.length);
     for (const n of composerRows) {
       expect(rowAt(n)?.content).toEqual(typed("listed"));
       expect(rowAt(n)?.hostRevision).toBe(2);
@@ -873,16 +954,17 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
-  it("acknowledges the rows that landed before a later install failed, then fails the listing", async () => {
-    seedComposerRow(address(0), "landed", 1);
+  function seedAwaitingAck(id: string) {
+    const key = seedComposerRow(address(0), id, 1);
+    const row = rowAt(0);
+    if (!row) throw new Error("Missing composer row");
     useComposerDraftStore.setState((state) => ({
-      drafts: Object.fromEntries(
-        Object.entries(state.drafts).map(([key, row]) => [
-          key,
-          row === undefined ? row : { ...row, supersedes: "prior" },
-        ]),
-      ),
+      drafts: { ...state.drafts, [key]: { ...row, supersedes: "prior" } },
     }));
+  }
+
+  it("acknowledges the rows that landed before a later install failed, then fails the listing", async () => {
+    seedAwaitingAck("landed");
     const log = hostLog();
     const blob = parkBlobReads();
     blob.release();
@@ -894,14 +976,28 @@ describe("listed and streamed documents against a host delete", () => {
       withImage(newChatDocument("new-chat-b", 2, "epic-new-chat-b")),
       composerDocument("unreached", 2, address(2)),
     ];
-    await locks.idle();
-    let composerWrites = 0;
-    const setItem = window.localStorage.setItem.bind(window.localStorage);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
-      if (key === COMPOSER_KEY && ++composerWrites === 2)
-        throw new Error("composer store unwritable");
-      setItem(key, value);
-    });
+    const rowKey = (n: number) =>
+      phoneDraftRowKey(
+        persistKey(STORE_KEYS.composerDraftByTask),
+        "user-1",
+        "drafts",
+        stampDraftKey("user-1", chatDraftKey(address(n))),
+      );
+    const failedKey = rowKey(1);
+    let refused = false;
+    const save = localStorage.setItem.bind(localStorage);
+    const saveSession = sessionStorage.setItem.bind(sessionStorage);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(
+      function (this: Storage, key, value) {
+        // Refuse this install once. Later cleanup can drain the journal.
+        if (this === sessionStorage) return saveSession(key, value);
+        if (!refused && key === failedKey) {
+          refused = true;
+          throw new Error("composer store unwritable");
+        }
+        save(key, value);
+      },
+    );
     const listingFailed = Promise.withResolvers<void>();
     vi.spyOn(appLogger, "warn").mockImplementation((message) => {
       if (message.startsWith("[draft-mirror] drafts.list failed"))
@@ -910,9 +1006,78 @@ describe("listed and streamed documents against a host delete", () => {
     mountHost(log, HOST_ID);
     await listingFailed.promise;
 
+    expect(refused).toBe(true);
+    expect(localStorage.getItem(rowKey(0))).toContain("listed");
     expect(rowAt(0)?.content).toEqual(typed("listed"));
     expect(rowAt(0)?.supersedes).toBeNull();
     expect(rowAt(2)).toBeUndefined();
+  });
+
+  it.each([
+    { operation: "upsert", edited: true },
+    { operation: "tombstone", edited: true },
+    { operation: "tombstone", edited: false },
+  ])(
+    "checks a host $operation at grant time (sibling edited: $edited)",
+    async ({ operation, edited }) => {
+      seedAwaitingAck("same-id");
+      const { rowKey, bytes } = siblingComposerEdit(address(0), "same-id");
+      const log = hostLog();
+      if (operation === "upsert")
+        log.rows = [composerDocument("same-id", 2, address(0))];
+      else log.tombstones = [{ draftId: "same-id", revision: 3 }];
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        const { subscribed } = mountHost(log, HOST_ID);
+        await untilComposer(() =>
+          operation === "upsert"
+            ? rowAt(0)?.hostRevision === 2
+            : rowAt(0)?.draftId === null,
+        );
+        const saving = pendingPhoneDraftWrite("same-id");
+        if (edited) localStorage.setItem(rowKey, bytes);
+        release();
+        expect(await saving).toBe(true);
+        await subscribed;
+
+        if (edited) {
+          expect(localStorage.getItem(rowKey)).toBe(bytes);
+          expect(rowAt(0)).toMatchObject({
+            draftId: "same-id",
+            content: typed("sibling edit"),
+            hostRevision: 1,
+            supersedes: "prior",
+          });
+        } else expect(rowAt(0)?.draftId).toBeNull();
+
+        await useComposerDraftStore.persist.rehydrate();
+        if (edited) expect(rowAt(0)?.content).toEqual(typed("sibling edit"));
+        else expect(rowAt(0)?.draftId).toBeNull();
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
+
+  it("discards a listing interrupted by the same user's Clear and subscribes after a fresh list", async () => {
+    const { phoneDraftLifetimeKey } =
+      await import("@/lib/persist/phone-draft-journal");
+    const log = hostLog();
+    log.rows = [withImage(composerDocument("same-id", 2, address(0)))];
+    const blob = parkBlobReads();
+    log.blob = blob;
+    const { subscribed } = mountHost(log, HOST_ID);
+    await blob.requested;
+    localStorage.clear();
+    localStorage.setItem(phoneDraftLifetimeKey, "cleared-during-listing");
+    log.rows = [];
+    blob.release();
+    await subscribed;
+    expect(log.lists).toBe(2);
+    expect(rowAt(0)).toBeUndefined();
+    expect(savedDraftEntries(COMPOSER_KEY).size).toBe(0);
   });
 
   it("empties a row for its owner's delete at a lower revision than another host's earlier delete of the id", async () => {

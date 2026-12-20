@@ -969,18 +969,19 @@ function OAuthWaitingRow({
   readonly onCancel: () => void;
 }) {
   const openLink = useOpenLink();
-  const autoOpen = useAutoOpenLoginUrl(
+  const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
     isLocalHost,
     loginCapability,
     loginUrl,
-    (url) => {
+    codePaste,
+    onOpen: (url) => {
       void openLink(url, "auth", null);
     },
-  );
+  });
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
-    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
+    antigravityCode,
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,

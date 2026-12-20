@@ -1,21 +1,19 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   browserAnnotationRecordSchema,
   canvasAnnotationRecordSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "./composer-web-locks-fixture";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 
-let locks: ComposerWebLocks;
-
-const STORAGE_KEY = "traycer-composer:v1";
+const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 const CHAT_ID = "chat-1";
 const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 
@@ -67,33 +65,24 @@ function runAsWindow(windowId: string): void {
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
 }
 
-function storedEntries(): ReadonlyArray<readonly [string, string]> {
-  const entries: Array<readonly [string, string]> = [];
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index);
-    const value = key === null ? null : window.localStorage.getItem(key);
-    if (key !== null && value !== null) entries.push([key, value]);
-  }
-  return entries;
+function signIn(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-canvas-windows",
+      username: "user-canvas-windows",
+    },
+  });
 }
 
-/**
- * A fresh launch of the window: nothing in memory, then hydrate from
- * localStorage. Clearing the in-memory store writes through the persist
- * middleware, so what the previous launch left on disk is put back first.
- */
+// Drain the old window and reset memory without issuing a draft deletion.
+// The owner transition rehydrates the new window from the same disk.
 async function relaunchAs(windowId: string): Promise<void> {
-  await locks.idle();
-  const onDisk = storedEntries();
+  await withAccountStorageLock(() => undefined);
+  useAuthStore.getState().setSignedOut();
   runAsWindow(windowId);
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
-  await locks.idle();
-  window.localStorage.clear();
-  for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
-  await useComposerDraftStore.persist.rehydrate();
+  signIn();
+  await withAccountStorageLock(() => undefined);
 }
 
 function annotationIds(): readonly string[] {
@@ -103,15 +92,16 @@ function annotationIds(): readonly string[] {
   ).map((record) => record.annotationId);
 }
 
-beforeEach(async () => {
-  locks = installComposerWebLocks();
+beforeEach(() => installFakeWebLocks().restore);
+
+beforeEach(() => {
   window.localStorage.clear();
-  await useComposerDraftStore.persist.rehydrate();
+  signIn();
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
   Reflect.deleteProperty(globalThis, "runnerHost");
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -127,8 +117,14 @@ describe("canvas annotations in the shared composer drafts", () => {
     store.addBrowserAnnotation(ADDRESS, BROWSER);
     store.addBrowserAnnotation(ADDRESS, CANVAS);
 
-    await locks.idle();
-    const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
+    const browserRowKey = phoneDraftRowKey(
+      STORAGE_KEY,
+      "user-canvas-windows",
+      "drafts",
+      stampDraftKey("user-canvas-windows", chatDraftKey(ADDRESS)),
+    );
+    await withAccountStorageLock(() => undefined);
+    const shared = window.localStorage.getItem(browserRowKey) ?? "";
     expect(shared).toContain("browser-ann");
     expect(shared).not.toContain("canvas-ann");
     expect(shared).not.toContain("canvas note");

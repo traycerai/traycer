@@ -357,6 +357,11 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
 }));
+// Keep the auth store unified with the mocked composer-draft-store across
+// `vi.resetModules()`, since Vitest caches `vi.mock` factories per file.
+vi.mock("@/stores/auth/auth-store", async (importOriginal) =>
+  importOriginal<typeof import("@/stores/auth/auth-store")>(),
+);
 // The authored-edit seam is observed at the module boundary and still runs.
 vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
   const actual =
@@ -421,7 +426,6 @@ export let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
-/** The origin lock the web composer record is written under. */
 export let composerLocks: ComposerWebLocks;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
@@ -468,6 +472,11 @@ export function installChatTileStartupHandoffHooks(): void {
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
     composerLocks = installComposerWebLocks();
     window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
+      contextMetadata: { userId: USER, username: USER },
+    });
     await draftStore.useComposerDraftStore.persist.rehydrate();
     draftStore.useComposerDraftStore.setState({
       drafts: {},
@@ -484,10 +493,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.showToolbar = false;
     answers.openRequests = [];
     committedSettings = null;
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
-    });
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
     keys.bindStartupKeysToAccount(USER);
@@ -495,14 +500,19 @@ export function installChatTileStartupHandoffHooks(): void {
     window.addEventListener("keydown", noteKey);
   });
 
-  afterEach(() => {
-    removeComposerWebLocks();
+  afterEach(async () => {
     cleanup();
     keys.dropStartupKeys();
     window.removeEventListener("keydown", noteKey);
     resetDraftMirrorCoordinatorForTests();
     window.localStorage.clear();
-    useAuthStore.setState({ status: "signed-out", profile: null });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    await composerLocks.idle();
+    removeComposerWebLocks();
   });
 }
 

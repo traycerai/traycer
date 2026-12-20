@@ -1,4 +1,7 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { siblingComposerEdit } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   NavigateOptions,
@@ -53,11 +56,6 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 function currentWritePress(): WritePress {
   return {
@@ -179,13 +177,6 @@ function mountSession(log: HostLog) {
   });
 }
 
-let locks: ComposerWebLocks;
-
-beforeEach(async () => {
-  locks = installComposerWebLocks();
-  await useComposerDraftStore.persist.rehydrate();
-});
-
 /** A chat draft published to the host, with its composer then UNMOUNTED. */
 async function publishChatDraft(log: HostLog): Promise<string> {
   const session = mountSession(log);
@@ -197,7 +188,6 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   if (draftId === undefined || draftId === null) {
     throw new Error("expected a draft id");
   }
-  await locks.idle();
   await session.flush([draftId]);
   expect(log.rows.map((row) => row.draftId)).toEqual([draftId]);
   // The tile closes: the coordinator can no longer resolve a host for this
@@ -206,9 +196,26 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   return draftId;
 }
 
+beforeEach(installDraftStorageLock);
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+});
+
 afterEach(() => {
-  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   resetLandingDraftRetirementsForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -227,7 +234,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     releaseDraftMirrorSession(HOST_ID);
     const client = fakeClient(log);
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -238,7 +245,6 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       client as never,
     );
 
-    await locks.idle();
     expect(outcome.deleted).toBe(true);
     await vi.waitFor(() => {
       expect(log.deletes).toEqual([draftId]);
@@ -259,7 +265,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
 
-    deleteComposerDraftRow(
+    await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -285,7 +291,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     releaseDraftMirrorSession(HOST_ID);
     const client = fakeClient(log);
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -296,7 +302,6 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       client as never,
     );
 
-    await locks.idle();
     expect(outcome).toEqual({ deleted: true, undo: null });
     await vi.waitFor(() => {
       expect(log.retracts).toEqual([draftId]);
@@ -313,11 +318,10 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     useComposerDraftStore
       .getState()
       .setSnapshot(ADDRESS, typed("newer text"), null);
-    await locks.idle();
     const replaced =
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -327,7 +331,6 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       },
       fakeClient(log) as never,
     );
-    await locks.idle();
 
     expect(outcome).toEqual({ deleted: false });
     expect(log.retracts).toEqual([]);
@@ -338,6 +341,52 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(replaced?.content).toEqual(typed("newer text"));
   });
 
+  it.each([
+    { state: "changed", edited: true },
+    { state: "unchanged", edited: false },
+  ])(
+    "checks a $state saved document under the same ID when deletion gets the grant",
+    async ({ edited }) => {
+      const log = emptyLog();
+      const draftId = await publishChatDraft(log);
+      releaseDraftMirrorSession(HOST_ID);
+      const { rowKey, bytes } = siblingComposerEdit(ADDRESS, draftId);
+      const key = chatDraftKey(ADDRESS);
+      const listed = useComposerDraftStore.getState().drafts[key];
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        const deleting = deleteComposerDraftRow(
+          { ...ADDRESS, draftId, ownerHostId: HOST_ID, foreign: false },
+          fakeClient(log) as never,
+        );
+        if (edited) localStorage.setItem(rowKey, bytes);
+        expect(useComposerDraftStore.getState().drafts[key]).toBe(listed);
+        expect(log.deletes).toEqual([]);
+        release();
+        const outcome = await deleting;
+
+        if (edited) {
+          expect(outcome).toEqual({ deleted: false });
+          expect(localStorage.getItem(rowKey)).toBe(bytes);
+          expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
+          expect(log.deletes).toEqual([]);
+        } else {
+          expect(outcome.deleted).toBe(true);
+          expect(
+            useComposerDraftStore.getState().drafts[key]?.draftId,
+          ).toBeNull();
+          await vi.waitFor(() => {
+            expect(log.deletes).toEqual([draftId]);
+          });
+        }
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
+
   it("Undo restores the buffer and bumps resetEpoch so every mounted sibling sees it", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
@@ -346,7 +395,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
         ?.resetEpoch ?? 0;
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -356,7 +405,6 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       },
       fakeClient(log) as never,
     );
-    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -372,68 +420,417 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(after?.draftId).not.toBe(draftId);
   });
 
-  it("Undo of an unmounted chat publishes the replacement row on the owner host, so it lists again", async () => {
-    const log = emptyLog();
-    const draftId = await publishChatDraft(log);
-    releaseDraftMirrorSession(HOST_ID);
+  it.each(["initial save", "Retry"])(
+    "Undo of an unmounted chat publishes the replacement once on %s and lists it again",
+    async (mode) => {
+      const log = emptyLog();
+      const draftId = await publishChatDraft(log);
+      releaseDraftMirrorSession(HOST_ID);
 
-    const outcome = deleteComposerDraftRow(
-      {
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        draftId,
-        ownerHostId: HOST_ID,
-        foreign: false,
-      },
-      fakeClient(log) as never,
-    );
-    await locks.idle();
-    if (!outcome.deleted || outcome.undo === null) {
-      throw new Error("expected an undoable delete");
-    }
-    await vi.waitFor(() => {
-      expect(log.deletes).toEqual([draftId]);
-    });
+      const outcome = await deleteComposerDraftRow(
+        {
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          draftId,
+          ownerHostId: HOST_ID,
+          foreign: false,
+        },
+        fakeClient(log) as never,
+      );
+      if (!outcome.deleted || outcome.undo === null) {
+        throw new Error("expected an undoable delete");
+      }
+      await vi.waitFor(() => {
+        expect(log.deletes).toEqual([draftId]);
+      });
 
-    expect(outcome.undo(currentWritePress())).toBe(true);
+      if (mode === "Retry") {
+        const { pendingPhoneDraftWrite } =
+          await import("@/lib/persist/phone-draft-commits");
+        const report = vi.spyOn(
+          await import("@/lib/reportable-error-toast"),
+          "reportableErrorToast",
+        );
+        const locks = installFakeWebLocks();
+        const allow = locks.refuseRequests();
+        try {
+          expect(outcome.undo(currentWritePress())).toBe(true);
+          const replacement =
+            useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+              ?.draftId;
+          if (!replacement) throw new Error("Missing restored chat");
+          expect(await pendingPhoneDraftWrite(replacement)).toBe(false);
+          expect(log.upserts.map((write) => write.draftId)).toEqual([draftId]);
+          const action = report.mock.calls.find(
+            ([message]) => message === "Your draft hasn't been saved.",
+          )?.[1]?.action;
+          allow();
+          const retry = saveRetry(action);
+          retry();
+          retry();
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+        } finally {
+          allow();
+          locks.restore();
+          report.mockRestore();
+        }
+      } else expect(outcome.undo(currentWritePress())).toBe(true);
 
-    // The fence left the row with no owner and no route (the composer is
-    // unmounted, so `composerHostByDraftKey` has nothing for it). Without the
-    // explicit upsert the restored row would sit local forever.
-    await vi.waitFor(() => {
-      expect(log.upserts.map((write) => write.kind)).toEqual([
-        "chat-composer",
-        "chat-composer",
-      ]);
-    });
-    const restoredId =
-      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
-    expect(log.rows.map((row) => row.draftId)).toEqual([restoredId]);
-    await vi.waitFor(() => {
+      // The fence left the row with no owner and no route (the composer is
+      // unmounted, so `composerHostByDraftKey` has nothing for it). Without the
+      // explicit upsert the restored row would sit local forever.
+      await vi.waitFor(() => {
+        expect(log.upserts.map((write) => write.kind)).toEqual([
+          "chat-composer",
+          "chat-composer",
+        ]);
+      });
+      const restoredId =
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
+      expect(log.rows.map((row) => row.draftId)).toEqual([restoredId]);
+      await vi.waitFor(() => {
+        expect(
+          useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+            ?.ownerHostId,
+        ).toBe(HOST_ID);
+      });
       expect(
-        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
-          ?.ownerHostId,
-      ).toBe(HOST_ID);
-    });
-    expect(
-      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.origin,
-    ).toBe("own");
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.origin,
+      ).toBe("own");
 
-    // And with the owner back, the read model lists it again.
-    const rows = listDraftInventory({
-      scope: { surface: "landing", activeDraftId: null },
-      filter: "all",
-      landing: [],
-      composer: useComposerDraftStore.getState().drafts,
-      newChat: {},
-      openChatDraftKeys: new Set(),
-      liveSessionHostIds: new Set([HOST_ID]),
-    });
-    expect(rows.map((row) => row.id)).toEqual([restoredId]);
-  });
+      // And with the owner back, the read model lists it again.
+      const rows = listDraftInventory({
+        scope: { surface: "landing", activeDraftId: null },
+        filter: "all",
+        landing: [],
+        composer: useComposerDraftStore.getState().drafts,
+        newChat: {},
+        openChatDraftKeys: new Set(),
+        liveSessionHostIds: new Set([HOST_ID]),
+      });
+      expect(rows.map((row) => row.id)).toEqual([restoredId]);
+    },
+  );
 });
 
+function saveRetry(action: unknown): () => void {
+  if (
+    typeof action !== "object" ||
+    action === null ||
+    !("onClick" in action) ||
+    typeof action.onClick !== "function"
+  )
+    throw new Error("Missing save Retry");
+  const click = action.onClick;
+  return () => {
+    Reflect.apply(click, action, [
+      new MouseEvent("click", { cancelable: true }),
+    ]);
+  };
+}
+
+async function changeBeforeRetry(mode: string): Promise<void> {
+  const { phoneDraftLifetimeKey } =
+    await import("@/lib/persist/phone-draft-journal");
+  if (mode === "replacement")
+    useNewConversationModalStore
+      .getState()
+      .setContent(EPIC_ID, typed("newer work"));
+  if (mode === "Clear") {
+    localStorage.clear();
+    localStorage.setItem(phoneDraftLifetimeKey, "cleared-while-refused");
+  }
+  if (mode === "owner switch") {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-2", username: "user-2" },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+  }
+  await navigator.locks
+    .request("traycer-account-retirement", () => undefined)
+    .catch(() => undefined);
+}
+
 describe("deleteNewChatDraftRow reaches the host with the modal unmounted (critique C2)", () => {
+  it.each(["mounted", "unmounted", "unmounted with immediate Undo"])(
+    "withholds the delete when recovery supersedes removal (%s)",
+    async (mode) => {
+      const log = emptyLog();
+      const session = mountSession(log);
+      bindNewChatDraftHost(EPIC_ID, HOST_ID);
+      const store = useNewConversationModalStore;
+      store.getState().setContent(EPIC_ID, typed("first"));
+      const id = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+      if (!id) throw new Error("No draft");
+      await session.flush([id]);
+      if (mode !== "mounted") unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+      const {
+        phoneDraftRowKey,
+        phoneDraftChange,
+        availablePhoneDraftLifetime,
+      } = await import("@/lib/persist/phone-draft-journal");
+      const { NEW_CONVERSATION_DRAFTS_KEY: name } =
+        await import("@/stores/epics/new-conversation-modal-store");
+      const { stampDraftKey } =
+        await import("@traycer-clients/shared/draft-entry-operations");
+      const owner = "user-1";
+      const field = "draftPatchesByEpicId";
+      const key = stampDraftKey(owner, EPIC_ID);
+      const original = store.getState().draftPatchesByEpicId[EPIC_ID];
+      if (!original) throw new Error("No original");
+      const before = localStorage.getItem(
+        phoneDraftRowKey(name, owner, field, key),
+      );
+      const content = typed("recovered edit");
+      const value = JSON.stringify({
+        state: {
+          [field]: {
+            [key]: {
+              ...original,
+              content,
+              generation: original.generation + 1,
+            },
+          },
+        },
+      });
+      localStorage.setItem(
+        phoneDraftRowKey(name, owner, "pending", "active"),
+        JSON.stringify({
+          lifetime: availablePhoneDraftLifetime(),
+          changes: [phoneDraftChange({ field, key }, value, before, before)],
+        }),
+      );
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        await store.persist.rehydrate();
+        const outcome = deleteNewChatDraftRow(
+          { epicId: EPIC_ID, draftId: id, ownerHostId: HOST_ID },
+          fakeClient(log) as never,
+          currentWritePress(),
+        );
+        const press = currentWritePress();
+        const beforeUndo = log.upserts.slice();
+        const { pendingPhoneDraftWrite } =
+          await import("@/lib/persist/phone-draft-commits");
+        const blobs = draftBlobTransportMocks.putDraftBlobsForWrite;
+        const beforePreparation = blobs.mock.calls.length;
+        let attemptedId: string | null = null;
+        if (mode === "unmounted with immediate Undo") {
+          if (!outcome.deleted || !outcome.undo) throw new Error("No Undo");
+          expect(outcome.undo(press)).toBe(true);
+          attemptedId =
+            store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId ?? null;
+          expect(attemptedId).toBeTruthy();
+        }
+        const barrier = navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        const savedUndo =
+          attemptedId === null ? null : pendingPhoneDraftWrite(attemptedId);
+        release();
+        await barrier;
+        if (mode === "unmounted with immediate Undo") {
+          expect(await savedUndo).toBe(true);
+          const prepared = blobs.mock.calls
+            .slice(beforePreparation)
+            .map(([, , write]) => write.draftId);
+          expect(prepared).not.toContain(attemptedId);
+        }
+        expect(press.legs.mayHaveSent()).toBe(false);
+        expect(log.upserts).toEqual(beforeUndo);
+        expect(store.getState().draftPatchesByEpicId[EPIC_ID]).toMatchObject({
+          draftId: id,
+          content,
+        });
+        expect(log.deletes).toEqual([]);
+        if (mode === "unmounted with immediate Undo") {
+          store.getState().clearDraft(EPIC_ID, null);
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          const restored = store.getState().draftPatchesByEpicId[EPIC_ID];
+          if (!restored?.draftId) throw new Error("Missing recovered Undo");
+          expect(restored.content).toEqual(typed("first"));
+          expect([id, attemptedId]).not.toContain(restored.draftId);
+          store.getState().clearDraft(EPIC_ID, null);
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          expect(
+            store.getState().draftPatchesByEpicId[EPIC_ID],
+          ).toBeUndefined();
+        }
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
+  it.each(["mounted", "unmounted"])(
+    "delays a %s modal delete until local removal succeeds",
+    async (mode) => {
+      const log = emptyLog();
+      const session = mountSession(log);
+      bindNewChatDraftHost(EPIC_ID, HOST_ID);
+      useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, typed("keep until saved"));
+      const id =
+        useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+          ?.draftId;
+      if (!id) throw new Error("Missing modal draft");
+      await session.flush([id]);
+      if (mode === "unmounted") unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+      const locks = installFakeWebLocks();
+      const report = vi.spyOn(
+        await import("@/lib/reportable-error-toast"),
+        "reportableErrorToast",
+      );
+      const release = locks.refuseRequests();
+      try {
+        deleteNewChatDraftRow(
+          { epicId: EPIC_ID, draftId: id, ownerHostId: HOST_ID },
+          fakeClient(log) as never,
+          currentWritePress(),
+        );
+        await navigator.locks
+          .request("traycer-account-retirement", () => undefined)
+          .catch(() => undefined);
+        expect(log.deletes).toEqual([]);
+        release();
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        saveRetry(action)();
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        await vi.waitFor(() => expect(log.deletes).toEqual([id]));
+      } finally {
+        release();
+        locks.restore();
+        report.mockRestore();
+      }
+    },
+  );
+  it.each(["current", "replacement", "Clear", "owner switch"])(
+    "retries unmounted modal Undo only for its saved document (%s)",
+    async (mode) => {
+      const { afterPhoneDraftSave, pendingPhoneDraftWrite } =
+        await import("@/lib/persist/phone-draft-commits");
+      const log = emptyLog();
+      const store = useNewConversationModalStore;
+      const text = typed("unsent modal");
+      store.getState().setContent(EPIC_ID, text);
+      const current = () => store.getState().draftPatchesByEpicId[EPIC_ID];
+      const draftId = current()?.draftId;
+      if (!draftId) throw new Error("Missing initial modal");
+      const outcome = deleteNewChatDraftRow(
+        { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+        fakeClient(log) as never,
+        currentWritePress(),
+      );
+      if (!outcome.deleted || !outcome.undo)
+        throw new Error("No undoable modal");
+      expect(log.deletes).toEqual([draftId]);
+      const report = vi.spyOn(
+        await import("@/lib/reportable-error-toast"),
+        "reportableErrorToast",
+      );
+      const locks = installFakeWebLocks();
+      const allow = locks.refuseRequests();
+      const press = currentWritePress();
+      const blobs = draftBlobTransportMocks.putDraftBlobsForWrite;
+      const start = blobs.mock.calls.length;
+      const visible = () =>
+        listDraftInventory({
+          scope: { surface: "landing", activeDraftId: null },
+          filter: "all",
+          landing: [],
+          composer: {},
+          newChat: store.getState().draftPatchesByEpicId,
+          openChatDraftKeys: new Set(),
+          liveSessionHostIds: new Set([HOST_ID]),
+        });
+      const installed = Promise.withResolvers<void>();
+      const unsubscribe = store.subscribe((state) => {
+        if (state.draftPatchesByEpicId[EPIC_ID]?.ownerHostId === HOST_ID)
+          installed.resolve();
+      });
+      try {
+        expect(outcome.undo(press)).toBe(true);
+        const restoredId = current()?.draftId;
+        if (!restoredId) throw new Error("Missing replacement");
+        expect(restoredId).not.toBe(draftId);
+        expect(await pendingPhoneDraftWrite(restoredId)).toBe(false);
+        expect(visible()).toEqual([]);
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        const retry = saveRetry(action);
+        retry();
+        await navigator.locks
+          .request("traycer-account-retirement", () => undefined)
+          .catch(() => undefined);
+        expect(current()?.content).toEqual(text);
+        expect(blobs.mock.calls.slice(start)).toEqual([]);
+        expect(press.legs.mayHaveSent()).toBe(false);
+        const saved = Promise.withResolvers<void>();
+        afterPhoneDraftSave(restoredId, saved.resolve);
+        await changeBeforeRetry(mode);
+        allow();
+        retry();
+        retry();
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        if (mode === "current" || mode === "replacement") await saved.promise;
+        expect(pendingPhoneDraftWrite(restoredId)).toBeNull();
+        if (mode !== "current") {
+          expect(press.legs.mayHaveSent()).toBe(false);
+          expect(log.upserts).toEqual([]);
+          expect(blobs.mock.calls.slice(start)).toEqual([]);
+          if (mode === "replacement")
+            expect(current()?.content).toEqual(typed("newer work"));
+          return;
+        }
+        expect(
+          blobs.mock.calls.slice(start).map(([, , write]) => write.draftId),
+        ).toEqual([restoredId]);
+        await installed.promise;
+        retry();
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        expect(visible()).toMatchObject([
+          { id: restoredId, content: text, ownerHostId: HOST_ID },
+        ]);
+        expect(log.upserts).toMatchObject([
+          { draftId: restoredId, portable: { content: text } },
+        ]);
+      } finally {
+        unsubscribe();
+        allow();
+        locks.restore();
+        report.mockRestore();
+      }
+    },
+  );
+
   it("sends drafts.delete and the row does not come back on a later session", async () => {
     const log = emptyLog();
     const session = mountSession(log);
@@ -504,7 +901,6 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
       fakeClient(log) as never,
       currentWritePress(),
     );
-
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -937,12 +1333,213 @@ describe("openNewChatDraftRow requires the row's owner host (review finding 3)",
 });
 
 describe("Undo does not overwrite work typed after the delete (review finding 1)", () => {
+  it.each(["composer", "modal"])(
+    "refuses a stale %s delete after Clear before its storage event",
+    async (surface) => {
+      const { phoneDraftLifetimeKey } =
+        await import("@/lib/persist/phone-draft-journal");
+      const log = emptyLog();
+      const modal = useNewConversationModalStore;
+      const composer = useComposerDraftStore;
+      if (surface === "modal")
+        modal.getState().setContent(EPIC_ID, typed("before Clear"));
+      else
+        composer.getState().setSnapshot(ADDRESS, typed("before Clear"), null);
+      const current = () =>
+        surface === "modal"
+          ? modal.getState().draftPatchesByEpicId[EPIC_ID]
+          : composer.getState().drafts[chatDraftKey(ADDRESS)];
+      const draftId = current()?.draftId;
+      if (!draftId) throw new Error("No target");
+      localStorage.clear();
+      localStorage.setItem(phoneDraftLifetimeKey, "clear-before-delete");
+      expect(current()?.draftId).toBe(draftId);
+      const client = fakeClient(log);
+      const result =
+        surface === "modal"
+          ? deleteNewChatDraftRow(
+              { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+              client as never,
+              currentWritePress(),
+            )
+          : await deleteComposerDraftRow(
+              { ...ADDRESS, draftId, ownerHostId: HOST_ID, foreign: false },
+              client as never,
+            );
+      expect(result).toEqual({ deleted: false });
+      expect(current()).toBeUndefined();
+      expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
+      expect(log.deletes).toEqual([]);
+      expect(log.upserts).toEqual([]);
+    },
+  );
+
+  it.each(["composer", "modal"])(
+    "keeps a replacement when the requested %s ID no longer matches",
+    async (surface) => {
+      const log = emptyLog();
+      const modal = useNewConversationModalStore;
+      const composer = useComposerDraftStore;
+      const replacement = typed("replacement");
+      if (surface === "modal")
+        modal.getState().setContent(EPIC_ID, replacement);
+      else composer.getState().setSnapshot(ADDRESS, replacement, null);
+      const current = () =>
+        surface === "modal"
+          ? modal.getState().draftPatchesByEpicId[EPIC_ID]
+          : composer.getState().drafts[chatDraftKey(ADDRESS)];
+      const live = current();
+      if (!live?.draftId) throw new Error("No replacement");
+      const draftId = "superseded";
+      expect(live.draftId).not.toBe(draftId);
+      const client = fakeClient(log);
+      const result =
+        surface === "modal"
+          ? deleteNewChatDraftRow(
+              { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+              client as never,
+              currentWritePress(),
+            )
+          : await deleteComposerDraftRow(
+              { ...ADDRESS, draftId, ownerHostId: HOST_ID, foreign: false },
+              client as never,
+            );
+      expect(result).toEqual({ deleted: false });
+      expect(current()).toBe(live);
+      expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
+      expect(log.deletes).toEqual([]);
+      expect(log.upserts).toEqual([]);
+    },
+  );
+  it.each(["delivered", "delayed", "interrupted", "unreadable"])(
+    "denies modal Undo after a sibling Clear (%s)",
+    async (mode) => {
+      const { phoneDraftLifetimeKey } =
+        await import("@/lib/persist/phone-draft-journal");
+      const log = emptyLog();
+      const store = useNewConversationModalStore;
+      store.getState().setContent(EPIC_ID, typed("removed before Clear"));
+      const draftId = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+      if (!draftId) throw new Error("Missing draft");
+      const outcome = deleteNewChatDraftRow(
+        { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+        fakeClient(log) as never,
+        currentWritePress(),
+      );
+      if (!outcome.deleted || !outcome.undo) throw new Error("Missing Undo");
+      expect(store.getState().draftPatchesByEpicId[EPIC_ID]).toBeUndefined();
+      expect(log.deletes).toEqual([draftId]);
+      const token =
+        mode === "interrupted" ? "clearing:interrupted" : "next-lifetime";
+      if (mode !== "interrupted") localStorage.clear();
+      localStorage.setItem(phoneDraftLifetimeKey, token);
+      if (mode === "delivered")
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: phoneDraftLifetimeKey,
+            newValue: token,
+            storageArea: localStorage,
+          }),
+        );
+      const press = currentWritePress();
+      const read = localStorage.getItem.bind(localStorage);
+      const readSession = sessionStorage.getItem.bind(sessionStorage);
+      let denied = false;
+      const spy = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockImplementation(function (this: Storage, key) {
+          if (this === sessionStorage) return readSession(key);
+          if (mode === "unreadable" && key === phoneDraftLifetimeKey) {
+            denied = true;
+            throw new Error("Clear token unavailable");
+          }
+          return read(key);
+        });
+      try {
+        expect(outcome.undo(press)).toBe(false);
+        expect(denied).toBe(mode === "unreadable");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(store.getState().draftPatchesByEpicId[EPIC_ID]).toBeUndefined();
+      expect(press.legs.mayHaveSent()).toBe(false);
+      expect(log.upserts).toEqual([]);
+    },
+  );
+
+  it.each(["during upload", "same ID during upload", "before acknowledgement"])(
+    "protects the live modal when Undo is superseded %s",
+    async (mode) => {
+      const log = emptyLog();
+      const store = useNewConversationModalStore;
+      store.getState().setContent(EPIC_ID, typed("old content"));
+      const draftId = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+      if (!draftId) throw new Error("Missing draft");
+      const outcome = deleteNewChatDraftRow(
+        { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+        fakeClient(log) as never,
+        currentWritePress(),
+      );
+      if (!outcome.deleted || !outcome.undo) throw new Error("Missing Undo");
+      const press = currentWritePress();
+      const uploaded = Promise.withResolvers<never[]>();
+      const uploading = Promise.withResolvers<void>();
+      draftBlobTransportMocks.putDraftBlobsForWrite.mockImplementationOnce(
+        () => {
+          uploading.resolve();
+          return uploaded.promise;
+        },
+      );
+      const replacement = typed("newer text at the same address");
+      function install() {
+        const current = store.getState().draftPatchesByEpicId[EPIC_ID];
+        if (!current) throw new Error("No Undo candidate");
+        store.setState({
+          draftPatchesByEpicId: {
+            [EPIC_ID]: {
+              ...current,
+              draftId:
+                mode === "same ID during upload"
+                  ? current.draftId
+                  : "live-modal",
+              content: replacement,
+            },
+          },
+        });
+      }
+      const send = press.legs.send.bind(press.legs);
+      const answered = Promise.withResolvers<void>();
+      press.legs.send = <T>(leg: () => Promise<T>) => {
+        const pending = send(leg);
+        if (mode === "before acknowledgement") install();
+        answered.resolve(pending.then(() => undefined));
+        return pending;
+      };
+      expect(outcome.undo(press)).toBe(true);
+      await uploading.promise;
+      const attempted = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+      if (!attempted) throw new Error("Missing restored ID");
+      if (mode !== "before acknowledgement") install();
+      uploaded.resolve([]);
+      await uploaded.promise;
+      if (mode === "before acknowledgement") await answered.promise;
+      expect(log.upserts).toHaveLength(
+        mode === "before acknowledgement" ? 1 : 0,
+      );
+      expect(store.getState().draftPatchesByEpicId[EPIC_ID]).toMatchObject({
+        draftId: mode === "same ID during upload" ? attempted : "live-modal",
+        content: replacement,
+        ownerHostId: null,
+      });
+    },
+  );
+
   it("chat: a replacement typed before Undo is preserved, not stomped by the deleted snapshot", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
     releaseDraftMirrorSession(HOST_ID);
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -952,7 +1549,6 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
       },
       fakeClient(log) as never,
     );
-    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -1019,7 +1615,7 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
         }),
     );
 
-    const outcome = deleteComposerDraftRow(
+    const outcome = await deleteComposerDraftRow(
       {
         epicId: EPIC_ID,
         chatId: CHAT_ID,
@@ -1029,7 +1625,6 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
       },
       client as never,
     );
-    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -1088,7 +1683,6 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
       client as never,
       currentWritePress(),
     );
-
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }

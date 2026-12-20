@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
   applyComposerHostDocument,
@@ -19,7 +20,7 @@ import {
   installComposerWebLocks,
   removeComposerWebLocks,
   type ComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
+} from "./composer-web-locks-fixture";
 
 const DOC = {
   type: "doc" as const,
@@ -30,11 +31,27 @@ let locks: ComposerWebLocks;
 
 beforeEach(async () => {
   locks = installComposerWebLocks();
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   await useComposerDraftStore.persist.rehydrate();
 });
 
 afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   removeComposerWebLocks();
+  window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -175,7 +192,10 @@ describe("composer draft store: fenceAndDetachSubmittedDraft clears supersedes s
 
     useComposerDraftStore
       .getState()
-      .fenceAndDetachSubmittedDraft(epic1Chat(chatId), freshId, "host-a");
+      .fenceAndDetachSubmittedDraft(epic1Chat(chatId), freshId, {
+        hostId: "host-a",
+        retract: false,
+      });
 
     const fenced =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];

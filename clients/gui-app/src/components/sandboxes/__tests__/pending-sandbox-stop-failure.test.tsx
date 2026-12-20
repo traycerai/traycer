@@ -1,3 +1,4 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -27,7 +28,6 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
-import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 const SEND_ID = "pending-stop-credit";
@@ -35,7 +35,7 @@ const SANDBOX_ID = "sandbox-pending-stop";
 const SANDBOX_HOST_ID = "host-pending-stop";
 const CHAT_ID = "existing-chat";
 const SURFACE = pendingSendSurfaceKey(SEND_ID);
-let restoreLock = (): void => undefined;
+let restoreLock: () => void;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -206,12 +206,12 @@ function teamAllowanceRefusal(): Extract<
 beforeEach(async () => {
   restoreLock = installFakeWebLocks().restore;
   localStorage.clear();
-  await useComposerDraftStore.persist.rehydrate();
   sessionStorage.clear();
   mocks.binding = createFakeSandboxBinding();
   mocks.refreshHostFleet.mockReset();
   mocks.requestFleetRefresh.mockReset();
   signIn();
+  await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
 });

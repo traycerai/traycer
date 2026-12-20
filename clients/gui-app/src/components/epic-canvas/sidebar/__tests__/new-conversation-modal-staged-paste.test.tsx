@@ -208,6 +208,15 @@ async function waitForDropToLand(): Promise<void> {
 
 beforeEach(() => {
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "account-a", username: "account-a" },
+    profile: {
+      userId: "account-a",
+      userName: "account-a",
+      email: "account-a@example.com",
+    },
+  });
   useNewConversationModalStore.getState().resetForTests();
   setMobileApp(false);
   testState.placementHostId = "host-a";
@@ -225,6 +234,11 @@ afterEach(() => {
   cleanup();
   resetDraftMirrorCoordinatorForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   useNewConversationModalStore.getState().resetForTests();
   setMobileApp(false);
 });

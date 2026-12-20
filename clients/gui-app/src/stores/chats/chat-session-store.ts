@@ -5720,10 +5720,8 @@ export function createChatSessionStoreWithNotificationDependencies(
    * already there: this store answers that message by resending the
    * acknowledgement, never by taking the prompt again.
    */
-  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck({
-    epicId: options.epicId,
-    chatId: options.chatId,
-  });
+  const inheritedDeliveryRestoreAck =
+    readPersistedDeliveryRestoreAck(chatDraftScope);
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
@@ -5758,13 +5756,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     ) {
       return null;
     }
-    if (state.messageDelivery === null) return null;
+    if (
+      state.messageDelivery === null ||
+      state.access?.role !== "owner" ||
+      state.access.ownerUserId !== options.userId
+    )
+      return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
       set(() => ({ unacknowledgedDeliveryRestore: null }));
-      writePersistedDeliveryRestoreAck(
-        { epicId: options.epicId, chatId: options.chatId },
-        null,
-      );
+      writePersistedDeliveryRestoreAck(chatDraftScope, null);
       acknowledgeDeliveryRestoreClaim(marker.messageId);
       return null;
     }
@@ -5804,10 +5804,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const marker = get().unacknowledgedDeliveryRestore;
     if (marker === null || marker.clientActionId !== clientActionId) return;
     set(() => ({ unacknowledgedDeliveryRestore: null }));
-    writePersistedDeliveryRestoreAck(
-      { epicId: options.epicId, chatId: options.chatId },
-      null,
-    );
+    writePersistedDeliveryRestoreAck(chatDraftScope, null);
     acknowledgeDeliveryRestoreClaim(marker.messageId);
   };
 
@@ -16635,13 +16632,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Kept beside the persisted draft the prompt just went into, so a
           // reload before the host answers resends this rather than restoring
           // the prompt a second time.
-          writePersistedDeliveryRestoreAck(
-            { epicId: options.epicId, chatId: options.chatId },
-            {
-              messageId: input.messageId,
-              expectedRevision: input.expectedRevision,
-            },
-          );
+          writePersistedDeliveryRestoreAck(chatDraftScope, {
+            messageId: input.messageId,
+            expectedRevision: input.expectedRevision,
+          });
         }
         return flushUnacknowledgedDeliveryRestore(set, get);
       },
@@ -17578,22 +17572,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (withdrawn.phase !== "withdrawn") return null;
         const messageId = delivery.messageId;
         if (handledMessageDeliveryIds.has(messageId)) return null;
+        if (
+          state.access?.role !== "owner" ||
+          state.access.ownerUserId !== options.userId
+        )
+          return null;
         // Another store on this device already put this prompt back in this
         // chat's composer - a window that also watched it, or this window
         // before a reload - and the host has not answered yet. Taking it again
         // would merge it into that composer a second time.
         if (
-          readPersistedDeliveryRestoreAck({
-            epicId: options.epicId,
-            chatId: options.chatId,
-          })?.messageId === messageId
+          readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId ===
+          messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
           return null;
         }
-        // The owner's prompt, for the owner's composer. A viewer is shown the
-        // same view and must never pick it up - nor answer it for the owner.
-        if (state.access?.role !== "owner") return null;
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
           return null;

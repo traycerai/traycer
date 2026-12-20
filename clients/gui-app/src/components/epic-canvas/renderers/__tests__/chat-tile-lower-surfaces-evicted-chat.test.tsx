@@ -1,3 +1,6 @@
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
@@ -54,9 +58,15 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const COMPOSER_DRAFT_STORAGE_KEY = "traycer-composer:v1";
-let locks: ComposerWebLocks;
+const CHAT_ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
+const COMPOSER_DRAFT_STORAGE_KEY = phoneDraftRowKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+  "drafts",
+  stampDraftKey("user-1", chatDraftKey(CHAT_ADDRESS)),
+);
 const PERSONAL_SANDBOX_HOST_ID = "personal-sandbox-after-pool";
 const PERSONAL_SANDBOX_ID = "sandbox-after-pool";
 
@@ -281,11 +291,6 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
@@ -378,9 +383,8 @@ function props(
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState();
   return {
-    epicId: "epic-1",
+    ...CHAT_ADDRESS,
     viewTabId: "tab-1",
-    chatId: "chat-1",
     hostId: "host-1",
     // This component receives the loaded chat projection. T8's task-session
     // readiness and T10's chat transport are tested together in ChatTile.
@@ -606,10 +610,18 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
   ],
 );
 
-beforeEach(async () => {
-  locks = installComposerWebLocks();
+beforeEach(installDraftStorageLock);
+beforeEach(() => {
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
-  await useComposerDraftStore.persist.rehydrate();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   chatSandboxStateHarness.task = { kind: "other" };
   chatSandboxStateHarness.sandbox = null;
   chatSandboxStateHarness.entry = null;
@@ -643,8 +655,12 @@ function publishSandbox(entry: HostDirectoryEntry): void {
 }
 
 afterEach(() => {
-  removeComposerWebLocks();
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   composerProps.length = 0;
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1129,7 +1145,6 @@ describe("the composer of an evicted chat the pool serves", () => {
         content,
         null,
       );
-    await locks.idle();
     const persistedBytes = window.localStorage.getItem(
       COMPOSER_DRAFT_STORAGE_KEY,
     );
@@ -1148,16 +1163,24 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(screen.queryByTestId("composer-stub")).toBeNull();
 
     useComposerDraftStore.setState({ drafts: {} });
-    await locks.idle();
     window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshDraftStoreModule =
       await import("@/stores/composer/composer-draft-store");
     expect(freshDraftStoreModule.useComposerDraftStore).not.toBe(
       useComposerDraftStore,
     );
-    await freshDraftStoreModule.useComposerDraftStore.persist.rehydrate();
-    await locks.idle();
     expect(
       freshDraftStoreModule.useComposerDraftStore.getState().drafts[
         chatDraftKey({ epicId: owner.epicId, chatId: owner.chatId })

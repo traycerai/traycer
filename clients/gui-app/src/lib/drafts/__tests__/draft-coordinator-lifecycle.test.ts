@@ -30,6 +30,15 @@ import {
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import { siblingComposerEdit } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { storedPhoneComposerDraftId } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_COMPOSER_DRAFT,
   pendingSubmittedDraftDeletesForHost,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -42,11 +51,6 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const HOST_ID = "host-lifecycle";
 const CHAT_ID = "chat-1";
@@ -118,16 +122,16 @@ function mountSession(log: HostLog) {
   });
 }
 
-let locks: ComposerWebLocks;
-
-beforeEach(async () => {
-  window.localStorage.removeItem("traycer-composer:v1");
-  locks = installComposerWebLocks();
-  await useComposerDraftStore.persist.rehydrate();
+beforeEach(() => {
+  // Landing retirement receipts are kept per account, so start each case clean.
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -135,7 +139,9 @@ afterEach(() => {
   });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  // Reset while still signed in: a reset reaches only the current account's receipts.
   resetLandingDraftRetirementsForTests();
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("interview host binding", () => {
@@ -203,7 +209,6 @@ describe("submitComposerDraft", () => {
     expect(log.deletes).toEqual([submittedDraftId]);
     // The new content is still owed to the host - the tombstone above did not
     // mark it synced.
-    await locks.idle();
     expect(
       collectDraftMirrorDirtyWrites(HOST_ID).map(
         (entry) => entry.write.draftId,
@@ -390,6 +395,58 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
     });
     expect(log.deletes).toEqual([]);
   });
+
+  it.each([
+    { origin: "own", edited: false },
+    { origin: "own", edited: true },
+    { origin: "replica", edited: false },
+    { origin: "replica", edited: true },
+  ] as const)(
+    "retires only the submitted $origin ID after the grant (sibling edited: $edited)",
+    async ({ origin, edited }) => {
+      const log: ForeignSubmitLog = {
+        retracts: [],
+        deletes: [],
+        retractFailures: 0,
+      };
+      await mountTabHostSession(TAB_HOST, log).refresh();
+      bindComposerDraftHost(ADDRESS, TAB_HOST);
+      const draftId = "sibling-submit-row";
+      await applyForeignComposerDocument({
+        draftId,
+        ownerHostId: origin === "own" ? TAB_HOST : "host-owner",
+        origin,
+      });
+      const { rowKey, bytes } = siblingComposerEdit(ADDRESS, draftId);
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        const submitting = submitComposerDraft(ADDRESS);
+        if (edited) window.localStorage.setItem(rowKey, bytes);
+        expect([log.deletes, log.retracts]).toEqual([[], []]);
+        release();
+        await submitting;
+        expect(log.deletes).toEqual(origin === "own" ? [draftId] : []);
+        expect(log.retracts).toEqual(origin === "replica" ? [draftId] : []);
+
+        const savedId = storedPhoneComposerDraftId(
+          "user-1",
+          chatDraftKey(ADDRESS),
+        );
+        if (edited) {
+          expect(readDraft().content).toEqual(typed("sibling edit"));
+          expect(readDraftId()).not.toBe(draftId);
+          expect(savedId).toBe(readDraftId());
+        } else {
+          expect(readDraft().content).toEqual(EMPTY_COMPOSER_DRAFT.content);
+          expect(savedId).toBeNull();
+        }
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
 
   it("a failed retract stays pending and is retried by the session", async () => {
     const log: ForeignSubmitLog = {
@@ -631,50 +688,43 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
         origin: "replica",
       });
       if (fork) useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
-      await locks.idle();
-      const write = Storage.prototype.setItem.bind(window.localStorage);
-      const quota = vi
-        .spyOn(Storage.prototype, "setItem")
-        .mockImplementation((key: string, value: string) => {
-          if (key === "traycer-composer:v1")
-            throw new DOMException("full", "QuotaExceededError");
-          write(key, value);
-        });
 
+      const locks = installFakeWebLocks();
+      const allow = locks.refuseRequests();
       try {
         await submitComposerDraft(ADDRESS);
-        await locks.idle();
-      } finally {
-        quota.mockRestore();
-      }
-      expect(
-        Object.keys(
-          useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
-        ),
-      ).toContain("ancestor-row");
-      // Nothing is durable, so nothing is offered to the host, even to a
-      // session that reconnects.
-      releaseDraftMirrorSession(TAB_HOST);
-      mountTabHostSession(TAB_HOST, log);
-      await locks.idle();
-      expect(pendingSubmittedDraftDeletesForHost(TAB_HOST)).toEqual([]);
-      expect([log.retracts, log.deletes]).toEqual([[], []]);
+        expect(await pendingPhoneDraftWrite("ancestor-row")).toBe(false);
+        expect(
+          Object.keys(
+            useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
+          ),
+        ).toContain("ancestor-row");
 
-      useComposerDraftStore
-        .getState()
-        .setSnapshot(ADDRESS, typed("typed after"), null);
-      await locks.idle();
-      expect(
-        pendingSubmittedDraftDeletesForHost(TAB_HOST).map(
-          ({ draftId }) => draftId,
-        ),
-      ).toContain("ancestor-row");
+        releaseDraftMirrorSession(TAB_HOST);
+        await mountTabHostSession(TAB_HOST, log).refresh();
+        expect(pendingSubmittedDraftDeletesForHost(TAB_HOST)).toEqual([]);
+        expect([log.retracts, log.deletes]).toEqual([[], []]);
+        // A mounted session could drain the receipt as soon as the edit saves.
+        releaseDraftMirrorSession(TAB_HOST);
+        allow();
 
-      releaseDraftMirrorSession(TAB_HOST);
-      mountTabHostSession(TAB_HOST, log);
-      await vi.waitFor(() => {
+        const saved = Promise.withResolvers<void>();
+        afterPhoneDraftSave("ancestor-row", saved.resolve);
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("typed after"), null);
+        await saved.promise;
+        expect(
+          pendingSubmittedDraftDeletesForHost(TAB_HOST).map(
+            ({ draftId }) => draftId,
+          ),
+        ).toContain("ancestor-row");
+
+        await mountTabHostSession(TAB_HOST, log).refresh();
         expect(log.retracts).toContain("ancestor-row");
-      });
+      } finally {
+        locks.restore();
+      }
     },
   );
 

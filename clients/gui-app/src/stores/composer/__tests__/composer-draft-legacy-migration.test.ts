@@ -1,7 +1,11 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   composerCanvasAnnotationsKey,
@@ -9,25 +13,23 @@ import {
   retiredComposerCanvasAnnotationsKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import { adoptLegacyComposerDrafts } from "../composer-draft-legacy-migration";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-  type ComposerWebLocks,
-} from "./composer-web-locks-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "../composer-draft-store";
 
-let locks: ComposerWebLocks;
 const RETIRED_KEY = "traycer-gui-app:composer-drafts";
 const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
-const NEW_KEY = "traycer-composer:v1";
 const TASK_A = "task-a";
 const TASK_B = "task-b";
 const CHAT = "chat-1";
 const WINDOW = "window-a";
+const USER_ID = "user-legacy-migration";
+
+function stamped(key: string): string {
+  return stampDraftKey(USER_ID, key);
+}
 
 function doc(text: string): JsonContent {
   return {
@@ -59,15 +61,9 @@ function seedRetired(rows: Record<string, Record<string, unknown>>): void {
   );
 }
 
-/** The first load after the old records were adopted: no v1 record yet. */
 async function rehydrate(): Promise<void> {
-  const result = adoptLegacyComposerDrafts(window.localStorage);
-  const saved = window.localStorage.getItem(BY_TASK_KEY);
-  if (saved === null) return;
-  if (result === "failed") window.localStorage.setItem(NEW_KEY, saved);
-  else window.localStorage.removeItem(NEW_KEY);
   await useComposerDraftStore.persist.rehydrate();
-  await locks.idle();
+  await withAccountStorageLock(() => undefined);
 }
 
 function textOf(address: { epicId: string; chatId: string }): string | null {
@@ -161,10 +157,15 @@ function rowWithDraftId(
   return draftId === "missing" ? rest : { ...rest, draftId };
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(() => {
-  locks = installComposerWebLocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER_ID, username: USER_ID },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -172,9 +173,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  removeComposerWebLocks();
   vi.restoreAllMocks();
   Reflect.deleteProperty(globalThis, "runnerHost");
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   window.sessionStorage.clear();
   useComposerDraftStore.setState({
@@ -202,7 +203,7 @@ describe("a chat draft saved by today's build, keyed by chat id alone", () => {
     expect(textOf({ epicId: TASK_B, chatId: CHAT })).toBeNull();
     expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
     expect(savedDraftKeys()).toEqual([
-      chatDraftKey({ epicId: TASK_A, chatId: CHAT }),
+      stamped(chatDraftKey({ epicId: TASK_A, chatId: CHAT })),
     ]);
     expect(window.localStorage.getItem(BY_TASK_KEY)).not.toContain(
       "targetEpicId",
@@ -231,7 +232,7 @@ describe("a chat draft saved by today's build, keyed by chat id alone", () => {
       await rehydrate();
 
       expect(savedDraftKeys()).toEqual([
-        chatDraftKey({ epicId: TASK_A, chatId: CHAT }),
+        stamped(chatDraftKey({ epicId: TASK_A, chatId: CHAT })),
       ]);
       expect(Object.keys(useComposerDraftStore.getState().drafts)).toEqual([
         chatDraftKey({ epicId: TASK_A, chatId: CHAT }),
@@ -365,13 +366,27 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(savedRecord().fences).toEqual({
-      "draft-both": { hostId: "host-saved", retract: false },
-      "draft-only-retired": { hostId: "host-retired", retract: true },
+      [stamped("draft-both")]: { hostId: "host-saved", retract: false },
+      [stamped("draft-only-retired")]: {
+        hostId: "host-retired",
+        retract: true,
+      },
     });
     expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
   });
 
   it("removes a malformed retired record without writing the destination", async () => {
+    window.localStorage.setItem(
+      BY_TASK_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          ownerlessClaim: USER_ID,
+          drafts: {},
+          pendingSubmittedDraftDeletes: {},
+        },
+      }),
+    );
     window.localStorage.setItem(RETIRED_KEY, "{ not json");
     const store = window.localStorage;
     const setItem = vi.spyOn(Storage.prototype, "setItem");
@@ -386,7 +401,7 @@ describe("the rest of the retired record", () => {
         ),
       ).toBe(false);
       expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
-      expect(window.localStorage.getItem(BY_TASK_KEY)).toBeNull();
+      expect(savedRecord().drafts).toEqual({});
       expect(useComposerDraftStore.getState().drafts).toEqual({});
     } finally {
       setItem.mockRestore();
@@ -473,7 +488,7 @@ describe("a window's canvas annotations saved under a chat id alone", () => {
             ),
           ),
       ),
-    ).toEqual([chatDraftKey({ epicId: TASK_A, chatId: CHAT })]);
+    ).toEqual([stamped(`/draft-a/${chatDraftKey(ADDRESS_X)}`)]);
   });
 
   it("moves a web tab's retired sidecar in session storage onto its saved draft, since a web tab has no window id", async () => {
@@ -511,18 +526,76 @@ describe("a window's canvas annotations saved under a chat id alone", () => {
             ),
           ),
       ),
-    ).toEqual([chatDraftKey({ epicId: TASK_A, chatId: CHAT })]);
+    ).toEqual([stamped(`/draft-a/${chatDraftKey(ADDRESS_X)}`)]);
+  });
+
+  it("keeps a web tab's stamped entry for another chat whole beside the retired entry it moves onto a saved draft", async () => {
+    const other = { epicId: TASK_B, chatId: "chat-2" };
+    const otherCard = canvasAnnotationRecordSchema.parse({
+      ...CANVAS,
+      annotationId: "canvas-ann-2",
+    });
+    // A card the tab saved for a chat with no saved row: stamped, unassigned.
+    const keptKey = stamped(chatDraftKey(other));
+    seedRetired({
+      [CHAT]: retiredRow({
+        text: "web tab",
+        draftId: "draft-a",
+        targetEpicId: TASK_A,
+      }),
+    });
+    window.sessionStorage.setItem(
+      composerCanvasAnnotationsKey("session"),
+      JSON.stringify({ [keptKey]: { unassigned: [otherCard] } }),
+    );
+    window.sessionStorage.setItem(
+      retiredComposerCanvasAnnotationsKey("session"),
+      JSON.stringify({ [CHAT]: [CANVAS] }),
+    );
+
+    await rehydrate();
+
+    const record = (): Record<string, unknown> =>
+      z
+        .record(z.string(), z.unknown())
+        .parse(
+          JSON.parse(
+            window.sessionStorage.getItem(
+              composerCanvasAnnotationsKey("session"),
+            ) ?? "{}",
+          ),
+        );
+    const movedKey = stamped(`/draft-a/${chatDraftKey(ADDRESS_X)}`);
+    // Both entries are kept, each under its owner's stamp, the first as saved.
+    expect(Object.keys(record()).sort()).toEqual([keptKey, movedKey].sort());
+    expect(record()[keptKey]).toEqual({ unassigned: [otherCard] });
+    expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+    expect(annotationIds(other)).toEqual(["canvas-ann-2"]);
+    expect(
+      window.sessionStorage.getItem(
+        retiredComposerCanvasAnnotationsKey("session"),
+      ),
+    ).toBeNull();
+
+    // A second read of the same session changes nothing.
+    await rehydrate();
+    expect(Object.keys(record()).sort()).toEqual([keptKey, movedKey].sort());
+    expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+    expect(annotationIds(other)).toEqual(["canvas-ann-2"]);
   });
 
   it("is kept after a half-finished move: the saved row is the retired row's own draft, moved by an earlier read that never removed the retired record", async () => {
     const savedRecord = JSON.stringify({
       version: 1,
       state: {
+        ownerlessClaim: USER_ID,
         drafts: {
-          [chatDraftKey({ epicId: TASK_A, chatId: CHAT })]: retiredRow({
-            text: "moved already",
-            draftId: "draft-a",
-          }),
+          [stamped(chatDraftKey({ epicId: TASK_A, chatId: CHAT }))]: retiredRow(
+            {
+              text: "moved already",
+              draftId: "draft-a",
+            },
+          ),
         },
       },
     });
@@ -558,7 +631,7 @@ describe("a window's canvas annotations saved under a chat id alone", () => {
             ),
           ),
       ),
-    ).toEqual([chatDraftKey({ epicId: TASK_A, chatId: CHAT })]);
+    ).toEqual([stamped(`/draft-a/${chatDraftKey(ADDRESS_X)}`)]);
   });
 
   it("is deleted when its row was dropped because the address already held a saved row", async () => {
@@ -660,7 +733,9 @@ describe("every window's retired canvas annotations, moved with the retired draf
 
     await rehydrate();
 
-    expect(sidecarKeys(window.localStorage, "w1")).toEqual([KEY_X]);
+    expect(sidecarKeys(window.localStorage, "w1")).toEqual([
+      stamped(`/draft-x/${KEY_X}`),
+    ]);
     expect(sidecarKeys(window.localStorage, "w2")).toEqual([KEY_Y]);
     expect(
       window.localStorage.getItem(retiredComposerCanvasAnnotationsKey("w1")),
@@ -721,7 +796,9 @@ describe("every window's retired canvas annotations, moved with the retired draf
 
     await rehydrate();
 
-    expect(sidecarKeys(window.localStorage, "w1")).toEqual([KEY_X]);
+    expect(sidecarKeys(window.localStorage, "w1")).toEqual([
+      stamped(`/draft-x/${KEY_X}`),
+    ]);
     expect(
       window.localStorage.getItem(retiredComposerCanvasAnnotationsKey("w1")),
     ).toBeNull();
@@ -779,7 +856,9 @@ describe("every window's retired canvas annotations, moved with the retired draf
       expect(annotationIds({ epicId: TASK_A, chatId: CHAT })).toEqual([
         "canvas-ann",
       ]);
-      expect(sidecarKeys(window.sessionStorage, "session")).toEqual([KEY_X]);
+      expect(sidecarKeys(window.sessionStorage, "session")).toEqual([
+        stamped(`/${SAVED_SAME_DRAFT}/${KEY_X}`),
+      ]);
     });
 
     it("are deleted, not attached, when the saved row is a different draft", async () => {
@@ -835,7 +914,10 @@ describe("every window's retired canvas annotations, moved with the retired draf
       asWindow(WINDOW);
       const saved = JSON.stringify({
         version: 1,
-        state: { drafts: { [KEY_X]: rowWithDraftId("saved", draftId) } },
+        state: {
+          ownerlessClaim: USER_ID,
+          drafts: { [stamped(KEY_X)]: rowWithDraftId("saved", draftId) },
+        },
       });
       window.localStorage.setItem(BY_TASK_KEY, saved);
       seedRetired({
@@ -865,7 +947,7 @@ describe("a retired draft with no draft id", () => {
   function seedSaved(row: Record<string, unknown>): string {
     const record = JSON.stringify({
       version: 1,
-      state: { drafts: { [KEY_X]: row } },
+      state: { ownerlessClaim: USER_ID, drafts: { [stamped(KEY_X)]: row } },
     });
     window.localStorage.setItem(BY_TASK_KEY, record);
     return record;
@@ -883,7 +965,7 @@ describe("a retired draft with no draft id", () => {
 
     await rehydrate();
 
-    expect(savedDraftKeys()).toEqual([KEY_X]);
+    expect(savedDraftKeys()).toEqual([stamped(KEY_X)]);
     expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
     expect(
       window.localStorage.getItem(retiredComposerCanvasAnnotationsKey(WINDOW)),
@@ -977,8 +1059,18 @@ describe("a retired draft with no draft id", () => {
       epicId: string;
       chatId: string;
     }): Record<string, unknown> | undefined {
-      const row = savedRecord().drafts[chatDraftKey(address)];
-      return z.record(z.string(), z.unknown()).optional().parse(row);
+      const key = stamped(chatDraftKey(address));
+      const storageKey = phoneDraftRowKey(BY_TASK_KEY, USER_ID, "drafts", key);
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw === null) return undefined;
+      const record = z
+        .object({
+          state: z.object({
+            drafts: z.record(z.string(), z.record(z.string(), z.unknown())),
+          }),
+        })
+        .parse(JSON.parse(raw));
+      return record.state.drafts[key];
     }
 
     async function loadWithRefusedAnnotationWrite(): Promise<{
@@ -996,22 +1088,21 @@ describe("a retired draft with no draft id", () => {
       return refusal;
     }
 
-    it("keeps its annotation when another chat's edit rewrites the saved drafts between the refused write and the retry", async () => {
+    it("keeps its annotation when another chat is edited between the refused write and the retry", async () => {
       const refusal = await loadWithRefusedAnnotationWrite();
-      const before = savedRow(ADDRESS_X);
+      const before = savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))];
+      expect(before).toMatchObject({ draftId: null });
 
       useComposerDraftStore
         .getState()
         .setSnapshot(OTHER, doc("elsewhere"), null);
+      await withAccountStorageLock(() => undefined);
 
-      await locks.idle();
-      const changed = window.localStorage.getItem(NEW_KEY);
-      if (!changed) throw new Error("Missing saved chat");
-      window.localStorage.setItem(BY_TASK_KEY, changed);
       expect(savedRow(OTHER)).toBeDefined();
-      const after = savedRow(ADDRESS_X);
-      expect(after?.draftId ?? null).toBeNull();
-      expect(after?.content).toEqual(before?.content);
+      expect(savedRow(ADDRESS_X)).toBeUndefined();
+      expect(savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))]).toEqual(
+        before,
+      );
       refusal.mockRestore();
 
       await rehydrate();
@@ -1027,16 +1118,15 @@ describe("a retired draft with no draft id", () => {
 
     it("keeps its annotation when the caret is placed in the draft between a refused annotation write and the retry", async () => {
       const refusal = await loadWithRefusedAnnotationWrite();
-      expect(savedRow(ADDRESS_X)?.draftId ?? null).toBeNull();
+      expect(
+        savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))],
+      ).toMatchObject({ draftId: null });
 
       useComposerDraftStore
         .getState()
         .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
+      await withAccountStorageLock(() => undefined);
 
-      await locks.idle();
-      const changed = window.localStorage.getItem(NEW_KEY);
-      if (!changed) throw new Error("Missing saved chat");
-      window.localStorage.setItem(BY_TASK_KEY, changed);
       expect(savedRow(ADDRESS_X)).toMatchObject({
         draftId: null,
         selection: { from: 1, to: 1 },

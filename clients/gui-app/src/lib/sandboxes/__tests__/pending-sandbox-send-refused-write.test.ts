@@ -4,6 +4,7 @@
  * fake is the browser's storage refusing the landing drafts' snapshot, the
  * way a full quota does.
  */
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   pendingSandboxRecoveryDraftId,
@@ -13,10 +14,6 @@ import {
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -49,6 +46,7 @@ const NEWER_DRAFT = {
     },
   ],
 };
+let restoreLocks: () => void;
 
 /** The landing drafts' snapshot does not fit; every other key does. */
 function refuseLandingDraftWrites(): () => void {
@@ -80,7 +78,8 @@ async function owned(): Promise<() => void> {
   return owner.release;
 }
 
-beforeEach(async () => {
+beforeEach(() => {
+  restoreLocks = installFakeWebLocks().restore;
   localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -92,12 +91,9 @@ beforeEach(async () => {
       { userId: "user-1", username: "U" },
       [],
     );
-  const locks = installComposerWebLocks();
-  await useComposerDraftStore.persist.rehydrate();
   // A message to an existing chat, on that chat's sandbox, whose composer
   // now holds newer text: Cancel saves it as a draft.
   useComposerDraftStore.getState().replaceDraft(ADDRESS, NEWER_DRAFT, null);
-  await locks.idle();
   usePendingSandboxSendStore.getState().add(
     pendingSend({
       id: SEND_ID,
@@ -114,7 +110,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  removeComposerWebLocks();
+  restoreLocks();
 });
 
 it("keeps the pending message and its return through a reload when its draft cannot be saved, and saves it once storage has room", async () => {

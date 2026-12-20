@@ -1,4 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -388,20 +390,32 @@ describe("useDraftInventoryActions", () => {
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 
-  it("shows a skip toast and fires no draft_delete_undone when Undo cannot apply", () => {
+  it("shows a skip toast and fires no draft_delete_undone when Undo cannot apply", async ({
+    onTestFinished,
+  }) => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "undo-owner", username: "undo-owner" },
+    });
+    onTestFinished(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    onTestFinished(installDraftStorageLock());
     const address = { epicId: "epic-undo-skip", chatId: "chat-undo-skip" };
     useComposerDraftStore
       .getState()
       .setSnapshot(address, typed("original"), null);
-    const draftId =
-      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.draftId;
-    if (draftId === undefined || draftId === null) {
+    const stored =
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)];
+    if (stored === undefined || stored.draftId === null) {
       throw new Error("expected a draft id");
     }
     const row = chatRow({
-      id: draftId,
+      id: stored.draftId,
       chatId: "chat-undo-skip",
       epicId: "epic-undo-skip",
+      content: stored.content,
+      lastTouchedAt: stored.lastTouchedAt,
     });
     const trackSpy = vi
       .spyOn(Analytics.getInstance(), "track")
@@ -412,6 +426,9 @@ describe("useDraftInventoryActions", () => {
 
     act(() => {
       result.current.deleteRow(row, "pointer");
+    });
+    await waitFor(() => {
+      expect(toastFn).toHaveBeenCalledWith("Deleted", expect.anything());
     });
     // The user reopens the chat and types before pressing Undo.
     act(() => {
