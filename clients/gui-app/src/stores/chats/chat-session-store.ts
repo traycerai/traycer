@@ -4734,6 +4734,12 @@ export function createChatSessionStoreWithNotificationDependencies(
   // connection last sent: `null` until it sends one, so each connection is told.
   const attendingSurfaces = new Set<string>();
   let attendingSent: boolean | null = null;
+  // Owner controls retain some past answers. Trigger reads require a grant
+  // on this subscription, from its snapshot or a later access publication.
+  const triggerGrant = (state: ChatSessionState): boolean =>
+    state.chatRole.kind === "bot" &&
+    connectionChatAccessVerdict(state).kind === "allowed";
+  let triggerMayAct = false;
   const waitingTriggers = new WaitingTriggers(
     { hostId: options.hostId, epicId: options.epicId, chatId: options.chatId },
     attendingSurfaces,
@@ -4742,7 +4748,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       namedOwner &&
       attendingSent !== null &&
       store.getState().deferredTriggerProtocolSupported &&
-      store.getState().subscriberMayAct === true
+      triggerMayAct
         ? streamClient
         : null,
   );
@@ -4951,6 +4957,7 @@ export function createChatSessionStoreWithNotificationDependencies(
    * `store` instead of simply counting.
    */
   const bumpConnectionEpoch = (): void => {
+    triggerMayAct = false;
     waitingTriggers.reset();
     connectionEpoch += 1;
     captureOwnerRefusalAtRead();
@@ -5125,15 +5132,16 @@ export function createChatSessionStoreWithNotificationDependencies(
 
   // A new connection is told the current attention once it opens.
   const noteAttentionConnection = (
-    status: StreamConnectionStatus,
+    { status, continuity }: ChatStreamStatus,
     get: () => ChatSessionState,
   ): void => {
     if (status === "open") {
       flushAttention(get);
-      waitingTriggers.refresh();
+      waitingTriggers.open(continuity === "continued");
     } else {
       attendingSent = null;
-      waitingTriggers.reset();
+      if (continuity === "held") waitingTriggers.hold();
+      else waitingTriggers.reset();
     }
   };
 
@@ -11235,11 +11243,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): void {
       if (proof?.connectionEpoch === connectionEpoch) {
         const { chat, access } = proof;
+        triggerMayAct = access.canAct && triggerGrant(get());
         waitingTriggers.accept(
           chat.id === options.chatId &&
             chat.hostId === servingHostId &&
-            chat.userId === access.ownerUserId &&
-            access.canAct
+            chat.userId === access.ownerUserId
             ? access.ownerUserId
             : null,
           messages,
@@ -12835,6 +12843,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             state.subscriberMayAct,
           ),
         }));
+        triggerMayAct = triggerGrant(get());
         waitingTriggers.refresh();
       },
       onChatHistoryChanged: (frame) => {
@@ -15102,7 +15111,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (status === "closed") {
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
-        noteAttentionConnection(status, get);
+        noteAttentionConnection(event, get);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null

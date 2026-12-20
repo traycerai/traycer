@@ -38,6 +38,7 @@ export class WaitingTriggers {
   private acceptedOwner: string | null = null;
   private generation = 0;
   private scheduled = false;
+  private held = false;
 
   constructor(
     private readonly address: Address,
@@ -68,7 +69,24 @@ export class WaitingTriggers {
     );
   }
 
+  // A held subscription resumes in order without a snapshot. Cancel the
+  // queued pass, but keep the owner and any dismissal awaiting a reply.
+  hold(): void {
+    this.held = true;
+    if (this.view.getState() === idle) return;
+    this.generation++;
+    this.scheduled = false;
+    this.view.setState({ active: false, statuses: new Map() });
+  }
+
+  open(continued: boolean): void {
+    if (this.held && !continued) this.reset();
+    this.held = false;
+    this.refresh();
+  }
+
   reset(): void {
+    this.held = false;
     this.acceptedOwner = null;
     this.clear();
   }
@@ -88,6 +106,7 @@ export class WaitingTriggers {
   }
 
   refresh(): void {
+    if (this.held) return;
     const eligible = [...this.editors].filter(
       ([, owner]) => owner === this.acceptedOwner,
     );

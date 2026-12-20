@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
+  type RuntimeEvent,
   runtimeEventSchema,
   toolCallCompletedEventSchemaPreDeferredTriggerProposal,
 } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -37,6 +38,28 @@ const PERSON_SEND = {
   expectReply: false,
 };
 
+const IMAGE = {
+  attachmentHash: "a".repeat(64),
+  mediaType: "image/png",
+  byteLength: 100,
+  width: 10,
+  height: 10,
+  alt: null,
+  revisedPrompt: null,
+  filePath: null,
+} as const;
+
+const TODO_ITEMS = [
+  {
+    id: "1",
+    text: "write tests",
+    status: "pending",
+    priority: null,
+    activeForm: null,
+    action: "create",
+  },
+];
+
 function event(blockId: string, extra: Record<string, unknown>) {
   return {
     type: "tool_call.completed",
@@ -68,7 +91,7 @@ function callOf(blocks: readonly ContentBlock[], blockId: string) {
 }
 
 describe("the waiting stamp on events and blocks", () => {
-  it("is refused beside any other card payload, and on a call that did not complete cleanly", () => {
+  it("requires a standalone completion without a competing card or tool result", () => {
     const waiting = { deferredTriggerProposal: WAITING };
     const others = [
       { triggerProposal: NORMAL },
@@ -80,6 +103,9 @@ describe("the waiting stamp on events and blocks", () => {
         },
       },
       { agentMessageSend: PERSON_SEND },
+      { imageResults: [IMAGE] },
+      { backgroundOutput: { stdout: "out", stderr: "", truncated: false } },
+      { backgroundTask: true },
     ];
     const block = (extra: Record<string, unknown>) =>
       toolCallBlockSchema.safeParse(
@@ -89,6 +115,13 @@ describe("the waiting stamp on events and blocks", () => {
       true,
     );
     expect(block(waiting)).toBe(true);
+    const { imageResults: _eventImages, ...noImages } = event("b", waiting);
+    const { imageResults: _blockImages, ...noBlockImages } = toolCallBlock(
+      "b",
+      { toolName: TOOL, ...waiting },
+    );
+    expect(runtimeEventSchema.safeParse(noImages).success).toBe(true);
+    expect(toolCallBlockSchema.safeParse(noBlockImages).success).toBe(true);
     // Each payload is valid alone, so only the waiting stamp can refuse it.
     for (const other of others) {
       expect(runtimeEventSchema.safeParse(event("b", other)).success).toBe(
@@ -101,10 +134,32 @@ describe("the waiting stamp on events and blocks", () => {
       ).toBe(false);
       expect(block({ ...waiting, ...other })).toBe(false);
     }
-    for (const other of [{ status: "streaming" }, { error: "failed" }]) {
+    const todo = { taskTodoItems: TODO_ITEMS };
+    for (const other of [
+      { status: "streaming" },
+      { error: "failed" },
+      todo,
+      { taskTodoItems: [] },
+    ]) {
       expect(block(other)).toBe(true);
       expect(block({ ...waiting, ...other })).toBe(false);
     }
+    expect(
+      Object.hasOwn(
+        runtimeEventSchema.parse(event("b", { ...waiting, ...todo })),
+        "taskTodoItems",
+      ),
+    ).toBe(false);
+    expect(
+      runtimeEventSchema.safeParse(
+        event("b", {
+          ...waiting,
+          backgroundOutput: null,
+          backgroundTask: false,
+        }),
+      ).success,
+    ).toBe(true);
+    expect(block({ ...waiting, backgroundTask: null })).toBe(true);
   });
 
   it("is dropped by the frozen leaves", () => {
@@ -128,6 +183,34 @@ describe("accumulating a waiting trigger", () => {
     );
     expect(call.deferredTriggerProposal).toEqual(WAITING);
     expect(Object.hasOwn(call, "triggerProposal")).toBe(false);
+  });
+
+  it("keeps only the image when a host-built completion also carries a waiting stamp", () => {
+    const unparsed: RuntimeEvent = {
+      type: "tool_call.completed",
+      blockId: "card",
+      timestamp: 1,
+      toolName: TOOL,
+      agentMessageSend: null,
+      imageResults: [IMAGE],
+      deferredTriggerProposal: WAITING,
+    };
+
+    for (const prior of [[], accumulate([], "card", {})]) {
+      const call = callOf(accumulateEvent(prior, unparsed), "card");
+      expect(call.imageResults).toEqual([IMAGE]);
+      expect(Object.hasOwn(call, "deferredTriggerProposal")).toBe(false);
+    }
+  });
+
+  it("preserves an earlier image when a waiting completion arrives later", () => {
+    const imaged = accumulate([], "card", { imageResults: [IMAGE] });
+    const after = accumulate(imaged, "card", {
+      deferredTriggerProposal: WAITING,
+    });
+
+    expect(after).toBe(imaged);
+    expect(callOf(after, "card").imageResults).toEqual([IMAGE]);
   });
 
   it("sets the stamp on a plain call in place, and moves its state only through refreshed rows", () => {

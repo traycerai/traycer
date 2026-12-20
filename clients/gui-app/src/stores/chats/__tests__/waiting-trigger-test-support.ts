@@ -3,7 +3,10 @@ import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import type {
+  ChatAccessVerdict,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
@@ -148,7 +151,16 @@ export function dismissFrames(session: WaitingSession): Dismissal[] {
   );
 }
 
+export const NOT_OWNER: ChatAccessVerdict = {
+  kind: "refused",
+  code: "not-owner",
+};
+export const ALLOWED: ChatAccessVerdict = { kind: "allowed" };
+
 export interface SnapshotShape {
+  readonly indexRevision: number | null;
+  readonly chatRole: ChatRoleFact;
+  readonly accessVerdict: ChatAccessVerdict | null;
   readonly access: typeof OWNER_ACCESS | typeof VIEWER_ACCESS;
   readonly chatHostId: string;
   readonly chatUserId: string;
@@ -158,11 +170,20 @@ export interface SnapshotShape {
 
 /** A snapshot this store accepts: chat and access name the store's own ids. */
 export const ACCEPTED: SnapshotShape = {
+  indexRevision: null,
   access: OWNER_ACCESS,
+  chatRole: { kind: "bot" },
+  accessVerdict: ALLOWED,
   chatHostId: HOST_ID,
   chatUserId: OWNER_ID,
   ownerUserId: OWNER_ID,
   messages: [],
+};
+
+export const VIEWER: SnapshotShape = {
+  ...ACCEPTED,
+  access: VIEWER_ACCESS,
+  accessVerdict: NOT_OWNER,
 };
 
 const DERIVED: ChatTranscriptDerived = {
@@ -199,6 +220,13 @@ export function snapshot(session: WaitingSession, shape: SnapshotShape): void {
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
       },
+      ...(shape.accessVerdict === null
+        ? {}
+        : {
+            chatRole: shape.chatRole,
+            accessVerdict: shape.accessVerdict,
+            publication: { kind: "published" as const },
+          }),
       access: { ...shape.access, ownerUserId: shape.ownerUserId },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
@@ -217,7 +245,7 @@ export function snapshot(session: WaitingSession, shape: SnapshotShape): void {
       portForwards: [],
       transcriptEpoch: 4,
       rowCount: shape.messages.length,
-      indexRevision: null,
+      indexRevision: shape.indexRevision,
       tail: { fromOrdinal: 0, messages: [...shape.messages], events: [] },
       derived: DERIVED,
       pendingFallback: undefined,
@@ -238,27 +266,37 @@ export function dropConnection(session: WaitingSession): void {
   session.callbacks().onConnectionStatus("reconnecting", null, null, null);
 }
 
+export function holdConnection(session: WaitingSession): void {
+  session.callbacks().onConnectionStatus("reconnecting", null, null, "held");
+}
+
+export function continueConnection(session: WaitingSession): void {
+  session.callbacks().onConnectionStatus("open", null, null, "continued");
+}
+
 /** The host's later word on what this subscriber may do in the chat. */
 export function changeAccess(
   session: WaitingSession,
   accessVerdict: ChatAccessVerdict,
+): void {
+  changeAccessAs(session, accessVerdict, { kind: "bot" });
+}
+
+export function changeAccessAs(
+  session: WaitingSession,
+  accessVerdict: ChatAccessVerdict,
+  chatRole: ChatRoleFact,
 ): void {
   session.callbacks().onAccessPublicationChanged({
     kind: "accessPublicationChanged",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
-    chatRole: { kind: "bot" },
+    chatRole,
     accessVerdict,
     publication: { kind: "published" },
   });
 }
-
-export const NOT_OWNER: ChatAccessVerdict = {
-  kind: "refused",
-  code: "not-owner",
-};
-export const ALLOWED: ChatAccessVerdict = { kind: "allowed" };
 
 export function register(session: WaitingSession): void {
   waitingTriggersOf(session).setEditor(SURFACE, EDITOR);

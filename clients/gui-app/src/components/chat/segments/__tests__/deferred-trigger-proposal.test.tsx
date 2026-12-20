@@ -40,6 +40,8 @@ import {
   disposeOpened,
   dismissFrames,
   dropConnection,
+  holdConnection,
+  continueConnection,
   emitStatus,
   emitStatusForOtherChat,
   EPIC_ID,
@@ -54,7 +56,7 @@ import {
   settle,
   snapshot,
   SURFACE,
-  VIEWER_ACCESS,
+  VIEWER,
   WAITING_STAMP,
   waitingTriggersOf,
   type WaitingSession,
@@ -153,12 +155,7 @@ async function mount(
 ): Promise<WaitingSession> {
   const session = openWaitingSession(FULL_LINE);
   if (options.attending) attend(session, SURFACE);
-  connect(
-    session,
-    options.role === "viewer"
-      ? { ...ACCEPTED, access: VIEWER_ACCESS }
-      : ACCEPTED,
-  );
+  connect(session, options.role === "viewer" ? VIEWER : ACCEPTED);
   render(
     <Tile session={session} person={options.role}>
       <DeferredTriggerProposal
@@ -430,6 +427,61 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       },
     );
 
+    it.each(["during", "after"] as const)(
+      "keeps the decline disabled when the accepted ack arrives %s a transport hold",
+      async (timing) => {
+        const session = await mount(WAITING_STAMP, {
+          role: "editor",
+          view,
+          attending,
+        });
+        fireEvent.click(declineOf(decline));
+        const [first] = dismissFrames(session);
+        change(() => holdConnection(session));
+        if (timing === "during")
+          ackDismissal(session, { status: "accepted", code: null });
+        expect(declineOf(decline).disabled).toBe(true);
+        change(() => continueConnection(session));
+        await flush();
+        if (timing === "after")
+          ackDismissal(session, { status: "accepted", code: null });
+        expect(declineOf(decline).disabled).toBe(true);
+        fireEvent.click(declineOf(decline));
+        expect(dismissFrames(session)).toEqual([first]);
+        expect(resolveFrames(session)).toHaveLength(2);
+      },
+    );
+
+    it.each(["during", "after"] as const)(
+      "does not replay a dismissal rejected as stale %s a transport hold",
+      async (timing) => {
+        const session = await mount(WAITING_STAMP, {
+          role: "editor",
+          view,
+          attending,
+        });
+        fireEvent.click(declineOf(decline));
+        const reject = () =>
+          ackDismissal(session, {
+            status: "rejected",
+            code: "WAITING_TRIGGER_STALE",
+          });
+        change(() => holdConnection(session));
+        if (timing === "during") reject();
+        expect(declineOf(decline).disabled).toBe(true);
+        change(() => continueConnection(session));
+        await flush();
+        if (timing === "after") reject();
+        expect(dismissFrames(session)).toHaveLength(1);
+        expect(declineOf(decline).disabled).toBe(false);
+        expect(screen.queryByText(COULD_NOT_DISMISS)).toBeNull();
+        fireEvent.click(declineOf(decline));
+        const sent = dismissFrames(session);
+        expect(sent).toHaveLength(2);
+        expect(sent[1].clientActionId).not.toBe(sent[0].clientActionId);
+      },
+    );
+
     it("holds the decline through a blur and an accepted ack, until the settled card arrives", async () => {
       const session = await mount(stamped("waiting", {}), {
         role: "editor",
@@ -658,7 +710,7 @@ describe("a waiting card in the assistant body", () => {
     "becomes the ordinary card in place on the same block (focused: %s)",
     (focused) => {
       const session = openWaitingSession(FULL_LINE);
-      connect(session, { ...ACCEPTED, access: VIEWER_ACCESS });
+      connect(session, VIEWER);
       const view = render(
         body(
           session,

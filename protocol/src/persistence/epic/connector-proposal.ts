@@ -54,6 +54,11 @@ export function canCarryDeferredTrigger(
     value.agentMessageDelivery == null &&
     value.botSendReceipt == null &&
     value.request == null &&
+    value.taskTodoItems == null &&
+    value.backgroundOutput == null &&
+    value.backgroundTask !== true &&
+    (value.imageResults === undefined ||
+      (Array.isArray(value.imageResults) && value.imageResults.length === 0)) &&
     value.artifact == null &&
     value.mcpApp == null &&
     value.managedCommand == null &&
