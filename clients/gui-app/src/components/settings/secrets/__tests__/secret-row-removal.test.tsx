@@ -719,6 +719,80 @@ describe("the Versions list", () => {
   });
 });
 
+describe("a GitHub secret", () => {
+  function rowNamed(name: string): HTMLElement {
+    const row = screen
+      .getAllByTestId("secret-row")
+      .find((candidate) => candidate.textContent.includes(name));
+    if (row === undefined) throw new Error(`No row for ${name}.`);
+    return row;
+  }
+
+  it("offers neither Replace nor Remove on GH_TOKEN, and leaves an ordinary key's alone", async () => {
+    mountRow(
+      freshHost({
+        secrets: [
+          secretRowFixture({
+            secretId: "sec-gh",
+            name: "GH_TOKEN",
+            kind: "github",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+          secretRowFixture({
+            secretId: "sec-2",
+            name: "STRIPE_KEY",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+        ],
+      }),
+    );
+    await screen.findAllByTestId("secret-row");
+
+    const github = rowNamed("GH_TOKEN");
+    expect(within(github).queryByTestId("secret-row-replace")).toBeNull();
+    expect(within(github).queryByTestId("secret-row-remove")).toBeNull();
+    const ordinary = rowNamed("STRIPE_KEY");
+    expect(within(ordinary).getByTestId("secret-row-replace")).toBeTruthy();
+    expect(within(ordinary).getByTestId("secret-row-remove")).toBeTruthy();
+  });
+
+  it("offers neither on a kind:github secret under any name", async () => {
+    mountRow(
+      freshHost({
+        secrets: [
+          secretRowFixture({
+            secretId: "sec-gh",
+            name: "MY_GITHUB_KEY",
+            kind: "github",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+        ],
+      }),
+    );
+    await screen.findByTestId("secret-row");
+
+    expect(screen.queryByTestId("secret-row-replace")).toBeNull();
+    expect(screen.queryByTestId("secret-row-remove")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const details = within(
+      await screen.findByTestId("secret-details-controls"),
+    );
+    expect(details.getByTestId("secret-row-verify")).toBeTruthy();
+    expect(details.queryByTestId("secret-versions")).toBeNull();
+    expect(details.queryByTestId("secret-recovery")).toBeNull();
+    expect(details.queryByTestId("secret-version-undo")).toBeNull();
+    expect(details.queryByTestId("secret-version-destroy")).toBeNull();
+  });
+});
+
 describe("a viewer", () => {
   it("reads the names, with no row, no write verb and no write call", async () => {
     const host = freshHost({});

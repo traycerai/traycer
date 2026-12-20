@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -9,10 +10,12 @@ const COPY = {
 
 export function ConnectorProposalCard(props: {
   readonly name: string;
+  readonly children?: ReactNode;
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
   readonly connectDisabled: boolean;
+  readonly connectPending?: boolean;
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
   readonly onDismiss: () => void;
@@ -43,8 +46,9 @@ export function ConnectorProposalCard(props: {
                 variant="outline"
                 size="sm"
                 disabled={props.connectDisabled}
+                aria-disabled={props.connectPending}
                 onClick={() => {
-                  if (props.connectDisabled) return;
+                  if (props.connectDisabled || props.connectPending) return;
                   props.onConnect();
                 }}
               >
@@ -67,6 +71,7 @@ export function ConnectorProposalCard(props: {
           </>
         )}
       </div>
+      {props.children}
     </div>
   );
 }

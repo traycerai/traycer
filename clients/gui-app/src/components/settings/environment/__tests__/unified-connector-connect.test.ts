@@ -13,6 +13,7 @@ import {
 } from "../unified-connector-connect";
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
 import type { ConnectorHandoff } from "@/hooks/environment/use-direct-connector-action";
+import { githubRow } from "./environment-connectors-support";
 
 const ENVIRONMENT_ID = "env-connectors";
 const VIEWER_ID = "user-1";
@@ -47,21 +48,11 @@ function slackRow(): unknown {
   };
 }
 
-function githubRow(): unknown {
+function notionRow(): unknown {
   return {
-    catalogueId: "github",
+    catalogueId: "notion",
     tools: { status: "disconnected", serverId: SERVER_ID },
     events: null,
-    actionSnapshot: SNAPSHOT,
-  };
-}
-
-/** A GitHub row whose events are managed elsewhere: tools connect still owes the team page. */
-function managedGithubRow(): unknown {
-  return {
-    catalogueId: "github",
-    tools: { status: "disconnected", serverId: SERVER_ID },
-    events: { kind: "managed_elsewhere", status: "disconnected", installs: [] },
     actionSnapshot: SNAPSHOT,
   };
 }
@@ -69,9 +60,9 @@ function managedGithubRow(): unknown {
 function mcpServer(): unknown {
   return {
     id: SERVER_ID,
-    name: "GitHub",
+    name: "notion",
     transport: "http",
-    url: "https://api.githubcopilot.com/mcp/",
+    url: "https://mcp.notion.com/mcp",
     command: null,
     args: [],
     env: [],
@@ -126,8 +117,6 @@ function runtimeFor(
       trace.push(`open ${url}`);
       return Promise.resolve();
     },
-    signInUrl: "https://authn.example.test",
-    teamHandle: () => "acme",
     stillCurrent: () => true,
     invalidate: () => undefined,
     invalidateBotConnectorSettings: () => undefined,
@@ -198,18 +187,18 @@ function sentryRow(): unknown {
   };
 }
 
-function absentGithubRow(): unknown {
+function absentNotionRow(): unknown {
   return {
-    catalogueId: "github",
+    catalogueId: "notion",
     tools: { status: "disconnected", serverId: null },
     events: null,
     actionSnapshot: ABSENT_SNAPSHOT,
   };
 }
 
-function createdGithubRow(snapshot: ConnectorServiceActionSnapshot): unknown {
+function createdNotionRow(snapshot: ConnectorServiceActionSnapshot): unknown {
   return {
-    catalogueId: "github",
+    catalogueId: "notion",
     tools: {
       status: "disconnected",
       serverId: snapshot.tools?.serverId ?? null,
@@ -219,19 +208,33 @@ function createdGithubRow(snapshot: ConnectorServiceActionSnapshot): unknown {
   };
 }
 
-function listedOrNull(request: RecordedRequest): {
+function listedServers(
+  request: RecordedRequest,
+  servers: readonly unknown[],
+): {
   readonly status: number;
   readonly body: unknown;
 } | null {
   if (request.method !== "GET") return null;
   if (request.path === MCP_SERVERS_PATH) {
-    return { status: 200, body: { servers: [] } };
+    return { status: 200, body: { servers } };
   }
   if (request.path === ITEMS_PATH) return { status: 200, body: { items: [] } };
   if (request.path === SECRETS_PATH) {
     return { status: 200, body: { secrets: [], removed: [] } };
   }
   return null;
+}
+
+/** The list a press that creates the server reads: the created server appears after the POST. */
+function listedOrNull(request: RecordedRequest, trace: readonly string[]) {
+  const created = trace.includes(`POST ${MCP_SERVERS_PATH}`);
+  return listedServers(request, created ? [mcpServer()] : []);
+}
+
+/** The list a press on an existing, non-managed server reads. */
+function listedExistingOrNull(request: RecordedRequest) {
+  return listedServers(request, [mcpServer()]);
 }
 
 /** The one hand-off a watch was registered with, for this environment. */
@@ -413,14 +416,6 @@ describe("connectUnifiedConnectorService", () => {
         reads.push("cloud");
         return cloud;
       },
-      teamHandle: (environmentId) => {
-        reads.push("team");
-        return runtime.teamHandle(environmentId);
-      },
-      get signInUrl() {
-        reads.push("signIn");
-        return "https://authn.example.test";
-      },
       stillCurrent: () => {
         reads.push("still");
         return false;
@@ -436,7 +431,7 @@ describe("connectUnifiedConnectorService", () => {
       ),
     );
 
-    expect(reads).toEqual(["cloud", "signIn", "team"]);
+    expect(reads).toEqual(["cloud"]);
     expect(trace).toEqual([
       `GET ${SERVICES_PATH}`,
       `POST ${SLACK_START_PATH}`,
@@ -530,19 +525,21 @@ describe("connectUnifiedConnectorService", () => {
   it("checks the rendered answer before a tools connect and its browser handoff", async () => {
     const trace: string[] = [];
     const cloud = cloudFor((request) => {
+      const listed = listedExistingOrNull(request);
+      if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
-        return { status: 200, body: { connectors: [githubRow()] } };
+        return { status: 200, body: { connectors: [notionRow()] } };
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         expect(request.body).toEqual({
-          catalogueId: "github",
+          catalogueId: "notion",
           actionSnapshot: SNAPSHOT,
         });
         return {
           status: 200,
           body: {
             server: mcpServer(),
-            authorizationUrl: "https://github.com/login/oauth/authorize",
+            authorizationUrl: "https://mcp.notion.com/authorize",
           },
         };
       }
@@ -552,7 +549,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await connectUnifiedConnectorService(
       renderedInput(
-        "github",
+        "notion",
         SNAPSHOT,
         () => {
           trace.push("current");
@@ -565,7 +562,13 @@ describe("connectUnifiedConnectorService", () => {
       ),
     );
 
-    expect(trace).toEqual([
+    // The read of the server list is the server's own preflight; the rendered
+    // answer is checked before the list, before the write and before the page.
+    const listReads = [MCP_SERVERS_PATH, ITEMS_PATH, SECRETS_PATH].map(
+      (path) => `GET ${path}`,
+    );
+    const write = trace.indexOf(`POST ${CONNECT_PATH}`);
+    expect(trace.filter((line) => !listReads.includes(line))).toEqual([
       "current",
       "lifetime",
       "current",
@@ -575,14 +578,18 @@ describe("connectUnifiedConnectorService", () => {
       "lifetime",
       "lifetime",
       "lifetime",
-      "open https://github.com/login/oauth/authorize",
+      "open https://mcp.notion.com/authorize",
     ]);
+    expect(trace.indexOf(`GET ${MCP_SERVERS_PATH}`)).toBeGreaterThan(
+      trace.indexOf(`GET ${SERVICES_PATH}`),
+    );
+    expect(trace.indexOf(`GET ${MCP_SERVERS_PATH}`)).toBeLessThan(write);
   });
 
   it("creates with the rendered absence snapshot and connects with the fresh row", async () => {
     const trace: string[] = [];
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         const created = trace.some(
@@ -592,28 +599,28 @@ describe("connectUnifiedConnectorService", () => {
           status: 200,
           body: {
             connectors: [
-              created ? createdGithubRow(CREATED_SNAPSHOT) : absentGithubRow(),
+              created ? createdNotionRow(CREATED_SNAPSHOT) : absentNotionRow(),
             ],
           },
         };
       }
       if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
         expect(request.body).toMatchObject({
-          catalogueId: "github",
+          catalogueId: "notion",
           actionSnapshot: ABSENT_SNAPSHOT,
         });
         return { status: 201, body: { server: mcpServer() } };
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         expect(request.body).toEqual({
-          catalogueId: "github",
+          catalogueId: "notion",
           actionSnapshot: CREATED_SNAPSHOT,
         });
         return {
           status: 200,
           body: {
             server: mcpServer(),
-            authorizationUrl: "https://github.com/login/oauth/authorize",
+            authorizationUrl: "https://mcp.notion.com/authorize",
           },
         };
       }
@@ -623,7 +630,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await connectUnifiedConnectorService(
       renderedInput(
-        "github",
+        "notion",
         ABSENT_SNAPSHOT,
         () => true,
         () => true,
@@ -639,17 +646,17 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads the captured query and does not connect when create conflicts", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       ABSENT_SNAPSHOT,
       () => true,
       () => true,
     );
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH) {
-        return { status: 200, body: { connectors: [absentGithubRow()] } };
+        return { status: 200, body: { connectors: [absentNotionRow()] } };
       }
       if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
         return { status: 409, body: { code: "revision_conflict" } };
@@ -673,7 +680,7 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads and does not write when the rendered snapshot is another server", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       ABSENT_SNAPSHOT,
       () => true,
       () => true,
@@ -683,7 +690,7 @@ describe("connectUnifiedConnectorService", () => {
       if (request.path === SERVICES_PATH && request.method === "GET") {
         return {
           status: 200,
-          body: { connectors: [createdGithubRow(CREATED_SNAPSHOT)] },
+          body: { connectors: [createdNotionRow(CREATED_SNAPSHOT)] },
         };
       }
       return { status: 500, body: {} };
@@ -710,7 +717,7 @@ describe("connectUnifiedConnectorService", () => {
       install: null,
     };
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         const created = trace.some(
@@ -719,7 +726,7 @@ describe("connectUnifiedConnectorService", () => {
         return {
           status: 200,
           body: {
-            connectors: [created ? createdGithubRow(other) : absentGithubRow()],
+            connectors: [created ? createdNotionRow(other) : absentNotionRow()],
           },
         };
       }
@@ -733,7 +740,7 @@ describe("connectUnifiedConnectorService", () => {
     await expect(
       connectUnifiedConnectorService(
         renderedInput(
-          "github",
+          "notion",
           ABSENT_SNAPSHOT,
           () => true,
           () => true,
@@ -752,10 +759,10 @@ describe("connectUnifiedConnectorService", () => {
     const trace: string[] = [];
     let open = true;
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH) {
-        return { status: 200, body: { connectors: [absentGithubRow()] } };
+        return { status: 200, body: { connectors: [absentNotionRow()] } };
       }
       if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
         open = false;
@@ -768,7 +775,7 @@ describe("connectUnifiedConnectorService", () => {
     await expect(
       connectUnifiedConnectorService(
         renderedInput(
-          "github",
+          "notion",
           ABSENT_SNAPSHOT,
           () => true,
           () => open,
@@ -791,14 +798,14 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads the captured query and does not resend when connect conflicts", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       ABSENT_SNAPSHOT,
       () => true,
       () => true,
     );
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         const created = trace.some(
@@ -808,7 +815,7 @@ describe("connectUnifiedConnectorService", () => {
           status: 200,
           body: {
             connectors: [
-              created ? createdGithubRow(CREATED_SNAPSHOT) : absentGithubRow(),
+              created ? createdNotionRow(CREATED_SNAPSHOT) : absentNotionRow(),
             ],
           },
         };
@@ -818,7 +825,7 @@ describe("connectUnifiedConnectorService", () => {
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         expect(request.body).toEqual({
-          catalogueId: "github",
+          catalogueId: "notion",
           actionSnapshot: CREATED_SNAPSHOT,
         });
         return { status: 409, body: { code: "revision_conflict" } };
@@ -842,7 +849,7 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads and does not write when the row has the same server but a newer stamp", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       SNAPSHOT,
       () => true,
       () => true,
@@ -852,7 +859,7 @@ describe("connectUnifiedConnectorService", () => {
       if (request.path === SERVICES_PATH && request.method === "GET") {
         return {
           status: 200,
-          body: { connectors: [createdGithubRow(NEWER_SNAPSHOT)] },
+          body: { connectors: [createdNotionRow(NEWER_SNAPSHOT)] },
         };
       }
       return { status: 500, body: {} };
@@ -872,21 +879,21 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads the spent absence when the read after a create cannot be used", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       ABSENT_SNAPSHOT,
       () => true,
       () => true,
     );
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         // The read taken after the create answers a body this build cannot
         // read: the create is committed, so the absence is spent either way.
         return trace.some((line) => line === `POST ${MCP_SERVERS_PATH}`)
           ? { status: 200, body: {} }
-          : { status: 200, body: { connectors: [absentGithubRow()] } };
+          : { status: 200, body: { connectors: [absentNotionRow()] } };
       }
       if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
         return { status: 201, body: { server: mcpServer() } };
@@ -910,14 +917,14 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads the spent absence when the Connect after a usable fresh read throws", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       ABSENT_SNAPSHOT,
       () => true,
       () => true,
     );
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedOrNull(request, trace);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         // The read after the create is usable and names the server it made,
@@ -925,9 +932,9 @@ describe("connectUnifiedConnectorService", () => {
         return trace.some((line) => line === `POST ${MCP_SERVERS_PATH}`)
           ? {
               status: 200,
-              body: { connectors: [createdGithubRow(CREATED_SNAPSHOT)] },
+              body: { connectors: [createdNotionRow(CREATED_SNAPSHOT)] },
             }
-          : { status: 200, body: { connectors: [absentGithubRow()] } };
+          : { status: 200, body: { connectors: [absentNotionRow()] } };
       }
       if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
         return { status: 201, body: { server: mcpServer() } };
@@ -959,7 +966,7 @@ describe("connectUnifiedConnectorService", () => {
   it("reloads the captured read when the row pressed is not in the read it answers", async () => {
     const trace: string[] = [];
     const input = renderedInput(
-      "github",
+      "notion",
       SNAPSHOT,
       () => true,
       () => true,
@@ -1027,8 +1034,10 @@ describe("connectUnifiedConnectorService", () => {
   it("refreshes bot reads once and watches nothing when a tools connect has no authorization URL", async () => {
     const trace: string[] = [];
     const cloud = cloudFor((request) => {
+      const listed = listedExistingOrNull(request);
+      if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
-        return { status: 200, body: { connectors: [githubRow()] } };
+        return { status: 200, body: { connectors: [notionRow()] } };
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         return {
@@ -1042,7 +1051,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await connectUnifiedConnectorService(
       renderedInput(
-        "github",
+        "notion",
         SNAPSHOT,
         () => true,
         () => true,
@@ -1057,15 +1066,17 @@ describe("connectUnifiedConnectorService", () => {
   it("watches for the return and leaves bot reads alone when a tools connect hands off to the browser", async () => {
     const trace: string[] = [];
     const cloud = cloudFor((request) => {
+      const listed = listedExistingOrNull(request);
+      if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
-        return { status: 200, body: { connectors: [githubRow()] } };
+        return { status: 200, body: { connectors: [notionRow()] } };
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         return {
           status: 200,
           body: {
             server: mcpServer(),
-            authorizationUrl: "https://github.com/login/oauth/authorize",
+            authorizationUrl: "https://mcp.notion.com/authorize",
           },
         };
       }
@@ -1075,7 +1086,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await connectUnifiedConnectorService(
       renderedInput(
-        "github",
+        "notion",
         SNAPSHOT,
         () => true,
         () => true,
@@ -1084,7 +1095,7 @@ describe("connectUnifiedConnectorService", () => {
 
     expect(spies.watchReturn).toHaveBeenCalledTimes(1);
     expect(registeredHandoff(spies.watchReturn)).toMatchObject({
-      catalogueId: "github",
+      catalogueId: "notion",
       part: "tools",
       serverId: SERVER_ID,
       owed: null,
@@ -1092,7 +1103,7 @@ describe("connectUnifiedConnectorService", () => {
     expect(spies.invalidateBotConnectorSettings).not.toHaveBeenCalled();
     expect(
       trace.filter((line) => line === "watch" || line.startsWith("open")),
-    ).toEqual(["watch", "open https://github.com/login/oauth/authorize"]);
+    ).toEqual(["watch", "open https://mcp.notion.com/authorize"]);
   });
 
   it("refuses a sentry row with only its events disconnected and sends nothing", async () => {
@@ -1185,58 +1196,75 @@ describe("connectUnifiedConnectorService", () => {
     expect(trace.filter((line) => line.startsWith("POST"))).toEqual([]);
   });
 
-  it("registers the owed github-team watch and opens nothing when lifetime ends before the link", async () => {
+  it("refuses a native GitHub row without a start, a create or a connect", async () => {
     const trace: string[] = [];
-    let lifetime = true;
     const cloud = cloudFor((request) => {
       if (request.path === SERVICES_PATH && request.method === "GET") {
-        return { status: 200, body: { connectors: [managedGithubRow()] } };
-      }
-      if (request.path === CONNECT_PATH && request.method === "POST") {
-        return {
-          status: 200,
-          body: {
-            server: mcpServer(),
-            authorizationUrl: "https://github.com/login/oauth/authorize",
-          },
-        };
+        return { status: 200, body: { connectors: [githubRow([], false)] } };
       }
       return { status: 500, body: {} };
     }, trace);
-    const watchReturn = vi.fn<UnifiedConnectorConnectRuntime["watchReturn"]>(
-      () => {
-        // The lifetime ends in the window between the watch registering and
-        // the page opening.
-        lifetime = false;
-      },
-    );
-    unbind = bindUnifiedConnectorConnectRuntime(() => ({
-      ...runtimeFor(cloud, trace),
-      watchReturn,
-    }));
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
 
     await expect(
       connectUnifiedConnectorService(
         renderedInput(
           "github",
-          SNAPSHOT,
+          ABSENT_SNAPSHOT,
           () => true,
-          () => lifetime,
+          () => true,
         ),
       ),
-    ).rejects.toMatchObject({ kind: "no_response" });
-
-    // The hand-off names the part that write connected and the step the
-    // service still owes, so the watch can read a fresh row for both.
-    expect(registeredHandoff(watchReturn)).toMatchObject({
-      catalogueId: "github",
-      part: "tools",
-      serverId: SERVER_ID,
-      owed: { kind: "github-team" },
+    ).rejects.toMatchObject({
+      kind: "no_response",
+      message: "Couldn't connect. Try again.",
     });
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([]);
     expect(trace.some((line) => line.startsWith("open"))).toBe(false);
   });
 
+  it.each([
+    { reason: "the server is missing from the list", servers: [] },
+    {
+      reason: "the listed server is a managed GitHub account",
+      servers: [
+        {
+          ...(mcpServer() as Record<string, unknown>),
+          managedGithub: {
+            linkId: "11111111-0000-4000-8000-000000000001",
+            ownershipGeneration: "22222222-0000-4000-8000-000000000001",
+            revision: 1,
+            nativeKey: "github_1",
+            accountLogin: "octo-1",
+          },
+        },
+      ],
+    },
+  ])("sends no connect when $reason", async ({ servers }) => {
+    const trace: string[] = [];
+    const cloud = cloudFor((request) => {
+      const listed = listedServers(request, servers);
+      if (listed !== null) return listed;
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [notionRow()] } };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await expect(
+      connectUnifiedConnectorService(
+        renderedInput(
+          "notion",
+          SNAPSHOT,
+          () => true,
+          () => true,
+        ),
+      ),
+    ).rejects.toBeInstanceOf(Error);
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([]);
+    expect(trace.some((line) => line.startsWith("open"))).toBe(false);
+  });
   it("does not automatically retry Jira after tools connect when the fresh row is awaiting approval", async () => {
     const trace: string[] = [];
     let serviceReads = 0;
@@ -1282,7 +1310,7 @@ describe("connectUnifiedConnectorService", () => {
       ENVIRONMENT_ID +
       "/connector-installs/jira/start";
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedExistingOrNull(request);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         serviceReads += 1;
@@ -1394,7 +1422,7 @@ describe("connectUnifiedConnectorService", () => {
       ENVIRONMENT_ID +
       "/connector-installs/jira/start";
     const cloud = cloudFor((request) => {
-      const listed = listedOrNull(request);
+      const listed = listedExistingOrNull(request);
       if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
         return { status: 200, body: { connectors: [pendingRow] } };
@@ -1440,8 +1468,10 @@ describe("connectUnifiedConnectorService", () => {
     const trace: string[] = [];
     let current = true;
     const cloud = cloudFor((request) => {
+      const listed = listedExistingOrNull(request);
+      if (listed !== null) return listed;
       if (request.path === SERVICES_PATH && request.method === "GET") {
-        return { status: 200, body: { connectors: [githubRow()] } };
+        return { status: 200, body: { connectors: [notionRow()] } };
       }
       if (request.path === CONNECT_PATH && request.method === "POST") {
         // The write's own refresh retires the rendered answer this attempt
@@ -1451,7 +1481,7 @@ describe("connectUnifiedConnectorService", () => {
           status: 200,
           body: {
             server: mcpServer(),
-            authorizationUrl: "https://github.com/login/oauth/authorize",
+            authorizationUrl: "https://mcp.notion.com/authorize",
           },
         };
       }
@@ -1461,13 +1491,13 @@ describe("connectUnifiedConnectorService", () => {
 
     await connectUnifiedConnectorService(
       renderedInput(
-        "github",
+        "notion",
         SNAPSHOT,
         () => current,
         () => true,
       ),
     );
 
-    expect(trace).toContain("open https://github.com/login/oauth/authorize");
+    expect(trace).toContain("open https://mcp.notion.com/authorize");
   });
 });

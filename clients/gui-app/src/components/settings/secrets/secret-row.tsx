@@ -1,3 +1,4 @@
+import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import { useState, type ReactNode } from "react";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -141,7 +142,7 @@ function SecretRowIdentity(props: {
 }
 
 function SecretRowControls(props: {
-  readonly revoked: boolean;
+  readonly writable: boolean;
   readonly hasVersion: boolean;
   readonly removing: boolean;
   readonly details: ReactNode;
@@ -150,7 +151,7 @@ function SecretRowControls(props: {
 }): ReactNode {
   return (
     <div className="flex shrink-0 flex-wrap gap-1">
-      {props.revoked || !props.hasVersion ? null : (
+      {!props.writable || !props.hasVersion ? null : (
         <Button
           type="button"
           size="sm"
@@ -161,7 +162,7 @@ function SecretRowControls(props: {
           Replace
         </Button>
       )}
-      {props.revoked ? null : (
+      {!props.writable ? null : (
         <Button
           type="button"
           size="sm"
@@ -247,13 +248,17 @@ function SecretDetailsControls(props: {
         secretId={props.secret.secretId}
         kind={props.secret.kind}
       />
-      <SecretVersionsList
-        secret={{ ...props.secret, revoked: props.revoked }}
-        client={props.client}
-        hostId={props.hostId}
-        onChanged={props.onChanged}
-      />
-      <RecoveryOrder />
+      {isManagedGithubSecret(props.secret) ? null : (
+        <>
+          <SecretVersionsList
+            secret={{ ...props.secret, revoked: props.revoked }}
+            client={props.client}
+            hostId={props.hostId}
+            onChanged={props.onChanged}
+          />
+          <RecoveryOrder />
+        </>
+      )}
     </div>
   );
 }
@@ -296,8 +301,7 @@ export function SecretRow(props: {
   readonly onChanged: () => void;
 }): ReactNode {
   const { secret } = props;
-  const [replacing, setReplacing] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const [dialog, setDialog] = useState<"replace" | "remove" | null>(null);
   // Each accepted replacement remounts the status, so it reads the new
   // rotation from the start and re-reads it until it settles.
   const [replacements, setReplacements] = useState(0);
@@ -308,11 +312,17 @@ export function SecretRow(props: {
   // Personal's values, and a computer's own, are all the person's; a team's
   // author is not on the wire.
   const byYou = source.kind === "host" || source.configuration === "personal";
-  const usedBy = secretUsedByLine(
-    useSecretMcpServerNames(addressed, secret.secretId, removing),
-  );
   const { current, first, removal } = secretRowVersions(actions.versions.data);
   const revoked = secret.revoked || removal !== null;
+  const writable = !revoked && !isManagedGithubSecret(secret);
+  const openDialog = writable ? dialog : null;
+  const usedBy = secretUsedByLine(
+    useSecretMcpServerNames(
+      addressed,
+      secret.secretId,
+      openDialog === "remove",
+    ),
+  );
   const line = verifyFeedback(
     actions.verify.data,
     actions.verify.error,
@@ -320,7 +330,7 @@ export function SecretRow(props: {
   );
   const removeError = removalFailure(actions.remove.data, actions.remove.error);
   const remove = (): void => {
-    if (actions.currentVersionId === null) return;
+    if (!writable || actions.currentVersionId === null) return;
     actions.remove.mutate(
       {
         secretId: secret.secretId,
@@ -329,7 +339,7 @@ export function SecretRow(props: {
       },
       {
         onSuccess: (answer) => {
-          if (answer.outcome !== "refused") setRemoving(false);
+          if (answer.outcome !== "refused") setDialog(null);
         },
       },
     );
@@ -352,7 +362,7 @@ export function SecretRow(props: {
           }
         />
         <SecretRowControls
-          revoked={revoked}
+          writable={writable}
           hasVersion={secret.currentVersionId !== null}
           removing={actions.remove.isPending}
           // Verify, Versions, Undo and Destroy need no environment id: only
@@ -385,10 +395,10 @@ export function SecretRow(props: {
               }
             />
           }
-          onReplace={() => setReplacing(true)}
+          onReplace={() => setDialog("replace")}
           onRemove={() => {
             actions.remove.reset();
-            setRemoving(true);
+            setDialog("remove");
           }}
         />
       </div>
@@ -413,15 +423,15 @@ export function SecretRow(props: {
         replacements={replacements}
       />
       <ReplaceSecretValueDialog
-        open={replacing}
+        open={openDialog === "replace"}
         secret={secret}
         client={props.client}
-        onOpenChange={setReplacing}
+        onOpenChange={(open) => setDialog(open ? "replace" : null)}
         onReplaced={() => setReplacements((count) => count + 1)}
       />
       <ConfirmDestructiveDialog
-        open={removing}
-        onOpenChange={setRemoving}
+        open={openDialog === "remove"}
+        onOpenChange={(open) => setDialog(open ? "remove" : null)}
         title={`Remove ${secret.name}?`}
         description={
           <>
@@ -433,7 +443,7 @@ export function SecretRow(props: {
                   variant="link"
                   size="inline-xs"
                   onClick={() => {
-                    setRemoving(false);
+                    setDialog(null);
                     navigateToSettingsSection("mcp-servers");
                   }}
                 >

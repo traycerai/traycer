@@ -631,6 +631,54 @@ describe("Secrets page where the environment takes keys by name", () => {
       ).toEqual([VERSION_1_ID, VERSION_1_ID]);
     });
 
+    it.each([
+      { accessMode: "environment", name: "GH_TOKEN" },
+      { accessMode: "fixed", name: "GH_TOKEN" },
+      { accessMode: "environment", name: "MY_GITHUB_KEY" },
+    ] as const)(
+      "never offers Replace for a taken managed GitHub key ($name in $accessMode mode)",
+      async ({ accessMode, name }) => {
+        const user = userEvent.setup();
+        const { state } = mountSecretsPage({
+          source: personalPoolSource(),
+          secrets: [makeSecret({ name, kind: "github", accessMode })],
+        });
+        await waitFor(() => {
+          expect(rowOf(name).getAttribute("data-secret-mode")).toBe(accessMode);
+        });
+        await user.click(await screen.findByTestId("secrets-add"));
+        const editor = await submitCreate(user, name);
+        expect(
+          (await within(editor).findByTestId("secret-editor-problem"))
+            .textContent,
+        ).toContain(secretNameTakenMessage(name));
+        expect(
+          within(editor).queryByTestId("secret-editor-replace-instead"),
+        ).toBeNull();
+        expect(state.createBodies).toHaveLength(1);
+        expect(state.replaceBodies).toEqual([]);
+      },
+    );
+
+    it("lets the server accept GH_TOKEN after Disconnect while the list still shows the managed key", async () => {
+      const user = userEvent.setup();
+      const { state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [
+          makeSecret({ name: "GH_TOKEN", kind: "github", accessMode: "fixed" }),
+        ],
+      });
+      await user.click(await screen.findByTestId("secrets-add"));
+      expect(rowOf("GH_TOKEN")).toBeTruthy();
+      state.secrets = [];
+      await submitCreate(user, "GH_TOKEN");
+      await waitFor(() => {
+        expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+      });
+      expect(state.createBodies).toHaveLength(1);
+      expect(state.replaceBodies).toEqual([]);
+    });
+
     it("says to use the row only while a row of that name is listed, and the generic taken-name line once the list drops it", async () => {
       const user = userEvent.setup();
       const { harness, state } = mountSecretsPage({

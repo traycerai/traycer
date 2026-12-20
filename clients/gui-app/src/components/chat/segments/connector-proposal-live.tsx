@@ -1,3 +1,12 @@
+import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import {
+  configurationRoleOf,
+  mayChangeConfiguration,
+  personalReadOnlyOnTeamComputer,
+} from "@/components/settings/environment/configuration-source";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useGithubConnect } from "@/hooks/environment/use-github-connect";
 import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   queryOptions,
@@ -382,7 +391,7 @@ export function ConnectorProposalLive(props: {
     dismissed: props.dismissed,
     environment,
     services,
-    connectReady: connect !== null,
+    connectReady: catalogueId === "github" || connect !== null,
   });
 
   // A host without the method is offered no Dismiss.
@@ -489,6 +498,24 @@ export function ConnectorProposalLive(props: {
   }
 
   if (view.kind === "hidden") return null;
+  if (catalogueId === "github" && environmentId !== null) {
+    return (
+      <GithubProposal
+        key={JSON.stringify([
+          blockId,
+          placementHostId,
+          connectorServices.viewKey,
+          readOnly,
+        ])}
+        services={connectorServices}
+        environmentId={environmentId}
+        view={view}
+        dismissDisabled={dismissDisabled}
+        busy={busy}
+        onDismiss={onDismiss}
+      />
+    );
+  }
   return (
     <ConnectorProposalCard
       name={view.name}
@@ -500,5 +527,55 @@ export function ConnectorProposalLive(props: {
       onConnect={onConnect}
       onDismiss={onDismiss}
     />
+  );
+}
+
+function GithubProposal(props: {
+  readonly services: ConnectorServicesResult;
+  readonly environmentId: string;
+  readonly view: Exclude<ProposalCardView, { kind: "hidden" }>;
+  readonly busy: boolean;
+  readonly dismissDisabled: boolean;
+  readonly onDismiss: () => void;
+}) {
+  const list = useEnvironmentListQuery(true);
+  const descriptor = list.data?.environments.find(
+    (item) => item.environmentId === props.environmentId,
+  );
+  const windowOwnership = useWindowHostOwnership();
+  const canEdit =
+    !props.busy &&
+    list.isSuccess &&
+    descriptor !== undefined &&
+    !personalReadOnlyOnTeamComputer(
+      descriptor.ownerKind === "user" ? "personal" : "team",
+      windowOwnership !== "not-team",
+    ) &&
+    mayChangeConfiguration(configurationRoleOf(descriptor));
+  const github = useGithubConnect(
+    props.services,
+    canEdit,
+    props.environmentId,
+    () => undefined,
+  );
+  const pending = github.busy || github.message !== null;
+  return (
+    <ConnectorProposalCard
+      name={props.view.name}
+      connected={props.view.kind === "connected" && !pending}
+      dismissed={false}
+      showConnect={canEdit ? github.row !== undefined || github.busy : false}
+      connectDisabled={!canEdit}
+      connectPending={github.busy}
+      dismissDisabled={props.dismissDisabled || github.busy}
+      onConnect={github.connect}
+      onDismiss={props.onDismiss}
+    >
+      {pending ? (
+        <div className="px-3 pb-2">
+          <GithubFeedback connection={github} />
+        </div>
+      ) : null}
+    </ConnectorProposalCard>
   );
 }

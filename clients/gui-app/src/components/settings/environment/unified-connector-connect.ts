@@ -36,29 +36,25 @@ import type {
   ConnectorHandoff,
   ConnectorOwedStep,
 } from "@/hooks/environment/use-direct-connector-action";
-import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 
 const REFUSED = "Couldn't connect. Try again.";
 
-export type OwnedCatalogueId = DirectDisconnectCatalogue;
+export type OwnedCatalogueId = Exclude<DirectDisconnectCatalogue, "github">;
 
 export type UnifiedConnectStep =
   | { readonly kind: "done" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "start"; readonly provider: DirectStartProvider }
-  | { readonly kind: "github-team" }
   | {
       readonly kind: "tools";
       readonly serverId: string | null;
-      readonly next: "github" | DirectStartProvider | null;
+      readonly next: DirectStartProvider | null;
     };
 
 /** What the signed-in app supplies. The card never passes these. */
 export interface UnifiedConnectorConnectRuntime {
   readonly cloud: () => EnvironmentCloud | null;
-  readonly openLink: (url: string, kind: "auth" | "account") => Promise<void>;
-  readonly signInUrl: string | null;
-  readonly teamHandle: (environmentId: string) => string | null;
+  readonly openLink: (url: string, kind: "auth") => Promise<void>;
   readonly stillCurrent: (cloud: EnvironmentCloud) => boolean;
   readonly invalidate: (environmentId: string) => void;
   readonly invalidateBotConnectorSettings: () => void;
@@ -81,8 +77,6 @@ interface ConnectAttempt {
   readonly lifetime: () => boolean;
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
-  readonly signInUrl: string | null;
-  readonly teamHandle: string | null;
   readonly runtime: UnifiedConnectorConnectRuntime;
   readonly captured: ConnectorServicesFencedRead;
 }
@@ -103,7 +97,6 @@ export function ownedCatalogueId(catalogueId: string): OwnedCatalogueId | null {
   if (
     catalogueId === "slack" ||
     catalogueId === "sentry" ||
-    catalogueId === "github" ||
     catalogueId === "linear" ||
     catalogueId === "gitlab" ||
     catalogueId === "atlassian" ||
@@ -139,17 +132,16 @@ function directProvider(
 
 function nextAfterTools(
   service: EnvironmentConnectorSummary,
-): "github" | DirectStartProvider | null {
+): DirectStartProvider | null {
   if (service.events === null || service.events.status !== "disconnected")
     return null;
-  if (service.catalogueId === "github" && isManagedElsewhere(service.events))
-    return "github";
   return directProvider(service);
 }
 
 export function unifiedConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
+  if (service.catalogueId === "github") return { kind: "unavailable" };
   if (
     CONNECTOR_SERVICE_ONLY_CATALOGUE.some(
       (entry) =>
@@ -172,7 +164,6 @@ export function unifiedConnectStep(
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools", serverId: service.tools.serverId, next };
   }
-  if (next === "github") return { kind: "github-team" };
   if (provider !== null) return { kind: "start", provider };
   return { kind: "unavailable" };
 }
@@ -282,12 +273,11 @@ interface HandoffSubject {
   readonly catalogueId: string;
   readonly part: "tools" | "events";
   readonly serverId: string | null;
-  readonly next: "github" | DirectStartProvider | null;
+  readonly next: DirectStartProvider | null;
 }
 
 function owedStep(next: HandoffSubject["next"]): ConnectorOwedStep | null {
   if (next === null) return null;
-  if (next === "github") return { kind: "github-team" };
   return { kind: "direct-start", provider: next };
 }
 
@@ -366,38 +356,6 @@ async function openStartedInstall(
   );
 }
 
-/**
- * GitHub's own install page: a hand-off like any other, so the return from it
- * is watched too. A press that opens it as its first action is still held to
- * the row on screen; one resumed after this service's tools write is held to
- * the press's lifetime, which that write's refresh ends.
- */
-async function openGithubTeam(
-  attempt: ConnectAttempt,
-  afterWrite: boolean,
-): Promise<void> {
-  if (attempt.teamHandle === null || attempt.signInUrl === null) refuse();
-  if (afterWrite) {
-    proceedAfterWrite(attempt);
-  } else {
-    proceed(attempt);
-  }
-  attempt.runtime.watchReturn(
-    attempt.environmentId,
-    handoffOf(attempt, {
-      catalogueId: "github",
-      part: "events",
-      serverId: null,
-      next: null,
-    }),
-  );
-  proceedAfterWrite(attempt);
-  await attempt.runtime.openLink(
-    teamGithubDashboardUrl(attempt.signInUrl, attempt.teamHandle),
-    "account",
-  );
-}
-
 async function createAbsentServer(
   attempt: ConnectAttempt,
   catalogueId: string,
@@ -471,7 +429,7 @@ interface ToolsConnectStep {
   readonly catalogueId: string;
   readonly serverId: string | null;
   readonly rendered: ConnectorServiceActionSnapshot;
-  readonly next: "github" | DirectStartProvider | null;
+  readonly next: DirectStartProvider | null;
 }
 
 async function connectTools(
@@ -550,10 +508,6 @@ async function performUnifiedConnect(
   const step = unifiedConnectStep(service);
   if (step.kind === "done") return;
   if (step.kind === "unavailable") refuse();
-  if (step.kind === "github-team") {
-    await openGithubTeam(attempt, false);
-    return;
-  }
   if (step.kind === "start") {
     await openStartedInstall(attempt, {
       provider: step.provider,
@@ -572,10 +526,6 @@ async function performUnifiedConnect(
     next: step.next,
   });
   if (tools.kind === "opened" || step.next === null) return;
-  if (step.next === "github") {
-    await openGithubTeam(attempt, true);
-    return;
-  }
   proceedAfterWrite(attempt);
   let fresh: EnvironmentConnectorsResponse;
   try {
@@ -629,8 +579,6 @@ export async function connectUnifiedConnectorService(
     lifetime: input.lifetime,
     cloud,
     environmentId: input.environmentId,
-    signInUrl: runtime.signInUrl,
-    teamHandle: runtime.teamHandle(input.environmentId),
     runtime,
     captured: input.captured,
   };

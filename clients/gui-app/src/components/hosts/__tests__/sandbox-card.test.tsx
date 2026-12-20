@@ -88,6 +88,7 @@ const mocks = vi.hoisted(() => ({
   /** What `useSandboxGrants` returns; the hook spy records its argument. */
   grantsData: undefined as SandboxGrantsSummary | null | undefined,
   grantsError: false,
+  grantsFetchStatus: "idle" as "idle" | "paused" | "fetching",
   grantsFetching: false,
   grantsRefetch: vi.fn<() => void>(),
   useGrants:
@@ -142,6 +143,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
     return {
       data: mocks.grantsData,
       isError: mocks.grantsError,
+      fetchStatus: mocks.grantsFetchStatus,
       isFetching: mocks.grantsFetching,
       refetch: mocks.grantsRefetch,
     };
@@ -358,6 +360,7 @@ beforeEach(() => {
   mocks.repairPending = false;
   mocks.grantsData = undefined;
   mocks.grantsError = false;
+  mocks.grantsFetchStatus = "idle";
   mocks.grantsFetching = false;
   mocks.grantsRefetch.mockClear();
   mocks.openEnvironmentPage.mockClear();
@@ -2533,9 +2536,14 @@ describe("inline secrets and network", () => {
     mocks.grantsData = {
       ...mocks.grantsData,
       github: {
+        reach: "available",
         linked: true,
         installations: [
-          { account: "traycerai", repositorySelection: "selected" },
+          {
+            account: "traycerai",
+            repositorySelection: "selected",
+            repositories: ["traycerai/traycer"],
+          },
         ],
       },
     };
@@ -2574,7 +2582,7 @@ describe("inline secrets and network", () => {
       "New value enforced: postgres, 1 session closed.",
     );
     expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      "GitHub: traycerai (selected repositories)",
+      "GitHub: traycerai/traycer",
     );
     fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
     expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
@@ -2718,16 +2726,21 @@ describe("inline secrets and network", () => {
 
   it.each([
     [
-      "not linked",
-      { linked: false, installations: [] },
-      "GitHub: not linked. Git on this sandbox can't reach your repositories.",
+      "unknown",
+      { reach: "unknown", linked: true, installations: [] },
+      "Couldn't check GitHub access.",
     ],
     [
-      "has no installations",
-      { linked: true, installations: [] },
-      "GitHub: linked, with the Traycer App installed nowhere yet.",
+      "no_grant",
+      { reach: "no_grant", linked: true, installations: [] },
+      "GitHub isn't connected to this sandbox.",
     ],
-  ] as const)("marks GitHub %s as not working", (_state, github, exactLine) => {
+    [
+      "available with no installations",
+      { reach: "available", linked: true, installations: [] },
+      "No GitHub repositories are available.",
+    ],
+  ] as const)("says GitHub reach is %s", (_state, github, exactLine) => {
     mocks.grantsData = { ...grantsOf([]), github };
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
@@ -2737,6 +2750,109 @@ describe("inline secrets and network", () => {
     expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
       exactLine,
     );
+  });
+
+  it.each([
+    ["unknown", "Couldn't check GitHub access."],
+    ["no_grant", "GitHub isn't connected to this sandbox."],
+  ] as const)(
+    "names no repository when reach is %s, even with installations present",
+    (reach, exactLine) => {
+      mocks.grantsData = {
+        ...grantsOf([]),
+        github: {
+          reach,
+          linked: true,
+          installations: [
+            {
+              account: "traycerai",
+              repositorySelection: "selected",
+              repositories: ["traycerai/private"],
+            },
+          ],
+        },
+      };
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
+        exactLine,
+      );
+      expect(document.body.textContent).not.toContain("traycerai/private");
+    },
+  );
+
+  it("shows no GitHub line for a legacy host that sends no reach, even when linked", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        linked: true,
+        installations: [
+          {
+            account: "traycerai",
+            repositorySelection: "all",
+            repositories: ["traycerai/private"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+    expect(document.body.textContent).not.toContain("traycerai/private");
+  });
+
+  describe("GitHub reach beside a grants read that is not current", () => {
+    const AVAILABLE = {
+      reach: "available",
+      linked: true,
+      installations: [
+        {
+          account: "traycerai",
+          repositorySelection: "selected",
+          repositories: ["traycerai/traycer"],
+        },
+      ],
+    } as const;
+
+    it("replaces stale GitHub names on error, hides them on pause and keeps the grants", () => {
+      mocks.grantsData = {
+        ...grantsOf([grant("PROD_DB", "route-1", "db.internal")]),
+        github: AVAILABLE,
+      };
+      mocks.grantsError = true;
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
+        "Couldn't check GitHub access.",
+      );
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+      cleanup();
+
+      mocks.grantsError = false;
+      mocks.grantsFetchStatus = "paused";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+    });
+
+    it("keeps the GitHub line while a refetch is in flight", () => {
+      mocks.grantsData = { ...grantsOf([]), github: AVAILABLE };
+      mocks.grantsFetching = true;
+      mocks.grantsFetchStatus = "fetching";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
+        "GitHub: traycerai/traycer",
+      );
+    });
   });
 
   it("shows a failed rotation inline beside its granted secret", () => {

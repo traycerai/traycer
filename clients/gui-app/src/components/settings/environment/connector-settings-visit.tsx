@@ -1,3 +1,4 @@
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 import type { ReactNode } from "react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
@@ -14,7 +15,10 @@ import { EnvironmentMcpServersPage } from "./environment-mcp-servers";
 interface VisitProps {
   readonly intent: ConnectorSettingsIntent;
   readonly onReturn: (connected: boolean) => void;
-  readonly onConnected?: (eventsInstallKey: string | null) => void;
+  readonly onConnected?: (
+    eventsInstallKey: string | null,
+    github: GithubChoice | null,
+  ) => void;
 }
 
 export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
@@ -105,6 +109,7 @@ function VisitEnvironment(
         }
       >
         <EnvironmentMcpServersPage
+          key={JSON.stringify(props.intent)}
           visit={{
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
