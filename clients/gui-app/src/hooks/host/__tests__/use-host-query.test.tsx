@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
   focusManager,
   QueryClient,
   QueryClientProvider,
@@ -2178,6 +2182,59 @@ describe("useHostMutation - idempotency-keyed dispatch and resolveResponse", () 
       first.requiredHostMethodVersion,
     );
     expect(second.requiredHostMethodVersion).toEqual(requirement);
+  });
+
+  it("redispatch() reads dispatchSignalFor again, so a lifetime that ended after the first attempt gates the second", async () => {
+    const fixture = createKeyedDispatchFixture();
+    const { requester: client, calls } = recordingRequester(
+      fixture.client.createRequester(mockLocalHostEntry),
+    );
+    let current = true;
+    const rendered = renderHook(
+      () =>
+        useHostMutation({
+          client,
+          method: "host.status",
+          options: null,
+          mapVariables: () => ({}),
+          idempotencyKey: () => "key-lifetime",
+          // Each read is fixed at the moment it is made, so only a read at the
+          // redispatch can see the lifetime end.
+          dispatchSignalFor: () => {
+            const live = current;
+            return guardHostDispatch(AbortSignal.any([]), () => live);
+          },
+          resolveResponse: async (response, _variables, redispatch) => {
+            current = false;
+            await redispatch();
+            return response;
+          },
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+
+    await act(async () => {
+      await expect(rendered.result.current.mutateAsync({})).rejects.toThrow(
+        "Host write lifetime ended",
+      );
+    });
+
+    const signals = calls.requestWithOptions.map(([, , options]) => {
+      const signal =
+        typeof options === "object" &&
+        options !== null &&
+        "dispatchSignal" in options
+          ? options.dispatchSignal
+          : null;
+      return signal instanceof AbortSignal ? signal : null;
+    });
+    expect(signals.map((signal) => signal !== null)).toEqual([true, true]);
+    expect(hostDispatchIsCurrent(signals[0] ?? null)).toBe(true);
+    expect(
+      hostDispatchIsCurrent(signals[1] ?? null),
+      "the redispatch reused the first attempt's dispatch signal",
+    ).toBe(false);
+    expect(fixture.messenger.calls).toHaveLength(1);
   });
 
   it("mapDispatchError re-shapes a rejection from a redispatch() attempt exactly as it does the first attempt", async () => {

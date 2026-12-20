@@ -535,8 +535,8 @@ export function sandboxHostVouches(hostState: HostHealthState): boolean {
  * `null` when there is nothing to say: the sandbox is not awake (its grants
  * are refused until it is, and the state line already says where it stands),
  * its host is not reachable, the server reports no phase (one from before the
- * field, or a sandbox with no brokered secrets), or the phase is one this
- * build does not know - which is shown as nothing, never as ready.
+ * field), or the phase is one this build does not know - which is shown as
+ * nothing, never as ready.
  *
  * The phase is the one the host LAST reported, so the line stands only while
  * `sandboxHostVouches(hostState)`.

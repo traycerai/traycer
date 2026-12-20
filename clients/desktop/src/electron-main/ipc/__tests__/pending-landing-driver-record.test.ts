@@ -325,6 +325,39 @@ describe("marked pending driver record", () => {
     ).toBeNull();
   });
 
+  it("accepts a claim carrying the start it confirmed, plain or after a refused wake, and holds a malformed one", () => {
+    const confirmedStart = { lastTransitionAt: 1_000, stamp: 3, page: 1.5 };
+    const confirmed = { ...dispatch, confirmedStart };
+    expect(read({ ...pending, dispatch: confirmed }, stage)?.state).toBe(
+      "claimed",
+    );
+    for (const wake of [
+      { blocker: "wake" },
+      { blocker: "wake", wakeFailureCode: "credits" },
+    ])
+      expect(
+        read({ ...pending, dispatch: { ...confirmed, ...wake } }, stage)?.state,
+      ).toBe("claimed");
+    const { page: _page, ...missing } = confirmedStart;
+    for (const malformed of [
+      missing,
+      { ...confirmedStart, extra: 1 },
+      { ...confirmedStart, stamp: "3" },
+      { ...confirmedStart, page: null },
+      [1_000, 3, 1.5],
+      null,
+    ])
+      expect(
+        read(
+          {
+            ...pending,
+            dispatch: { ...dispatch, confirmedStart: malformed },
+          },
+          stage,
+        ),
+      ).toBeNull();
+  });
+
   it("proves an unclaimed record on a failed stage only for its return, never a claim", () => {
     const refused = { ...stage, failure: { kind: "not-sent" } };
     expect(read(pending, refused)).toBeNull();

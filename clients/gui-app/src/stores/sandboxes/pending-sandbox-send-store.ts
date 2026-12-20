@@ -126,6 +126,14 @@ export interface PendingSandboxSendDispatch {
    * blocker; it ends with that blocker.
    */
   readonly wakeFailureCode?: string;
+  /** The start whose settings this claim confirmed; absent on older claims. */
+  readonly confirmedStart?: ConfirmedSandboxStart;
+}
+
+export interface ConfirmedSandboxStart {
+  readonly lastTransitionAt: number;
+  readonly stamp: number;
+  readonly page: number;
 }
 
 /**
