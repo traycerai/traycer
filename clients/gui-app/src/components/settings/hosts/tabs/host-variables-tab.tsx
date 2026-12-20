@@ -46,7 +46,6 @@ import {
   HostSaveAndNextArrivalFocus,
   HostSaveFeedbackConsumer,
   HostSavedOnBadge,
-  type HostOverrideDraft,
   type HostOverrideDrafts,
   type HostOverrideWriteFailure,
   type HostSaveQueueFeedback,
@@ -103,9 +102,9 @@ function omitRecordKey<T>(
   return next;
 }
 
-function readTextValue(value: unknown): string {
+function readTextValue(value: unknown): string | null {
   const parsed = configurationTextValueSchema.safeParse(value);
-  return parsed.success ? (parsed.data.value ?? "") : "";
+  return parsed.success ? parsed.data.value : "";
 }
 
 function readShell(value: unknown) {
@@ -122,7 +121,7 @@ function shellDisplayLabel(path: string): string {
 function HostInheritedVariableRow(props: {
   readonly item: ConfigurationItem;
   readonly overrideRow: HostOverrideRow | null;
-  readonly currentValue: string;
+  readonly currentValue: string | null;
   readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
   readonly hostDisplayName: string;
@@ -166,16 +165,10 @@ function HostInheritedVariableRow(props: {
         <Input
           data-focus-key={item.key}
           data-save-and-next-target={`var:${item.key}`}
-          value={currentValue}
+          value={currentValue ?? ""}
           disabled={pending}
           readOnly={!canEdit}
-          placeholder={
-            overrideRow === null &&
-            configurationTextValueSchema.safeParse(item.value).data?.value ===
-              null
-              ? "Unset"
-              : "value"
-          }
+          placeholder={currentValue === null ? "Unset" : "value"}
           aria-label={`Value for ${item.key} on ${props.hostDisplayName}`}
           font="mono"
           size="xs"
@@ -248,7 +241,7 @@ function HostAddedVariableRow(props: {
   readonly onRemove: () => void;
 }): ReactNode {
   const { row, currentValue, canEdit, pending } = props;
-  const effectiveValue = readTextValue(row.value);
+  const effectiveValue = readTextValue(row.value) ?? "";
   const dirty = currentValue !== effectiveValue;
   const field: SaveAndNextField = {
     providerId: null,
@@ -902,7 +895,7 @@ function HostVariablesTabBody(
   const updateDraft = (
     draftKey: string,
     value: string,
-    effective: HostOverrideDraft,
+    effective: { value: string | null; revision: string | null },
   ): void => {
     if (!canEdit) return;
     setDrafts((prev) => {
@@ -1228,6 +1221,7 @@ function HostVariablesTabBody(
                       kind: "variable",
                       key: item.key,
                       ...draft,
+                      value: draft.value ?? "",
                       issueKey: draftKey,
                       action,
                       expectedAddGen: null,
@@ -1241,7 +1235,7 @@ function HostVariablesTabBody(
             })}
 
             {addedVars.map((row) => {
-              const effectiveValue = readTextValue(row.value);
+              const effectiveValue = readTextValue(row.value) ?? "";
               const draftKey = `host_variable:${row.key}`;
               const effective = {
                 value: effectiveValue,

@@ -680,7 +680,7 @@ function EnvOverrideRow(props: {
               "truncate font-mono text-ui-xs text-foreground",
             )}
           >
-            {entry.value}
+            {entry.value ?? "Unset"}
           </span>
         </div>
         {entry.status}
