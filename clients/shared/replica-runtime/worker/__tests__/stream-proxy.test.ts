@@ -191,7 +191,8 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(29);
+    // 30 separates remote archive confirmation from confirmed removal.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(30);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

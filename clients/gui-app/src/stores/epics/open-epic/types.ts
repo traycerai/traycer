@@ -256,6 +256,14 @@ export interface HeldChatRecordRow
       | "external"
       | "description"
     > {
+  /** The latest archive confirmation on the owner's revision clock. */
+  readonly remoteArchive?:
+    | {
+        readonly revision: number;
+        readonly archived: boolean;
+        readonly pending: boolean;
+      }
+    | undefined;
   /** Acceptance time, untimed writing, confirmed empty (null), or unknown. */
   readonly firstMessageAt?: number | null | undefined;
   readonly docResident: boolean | null;
