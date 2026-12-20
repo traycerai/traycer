@@ -35,6 +35,10 @@ import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import type {
+  PageReply,
+  SearchSelect,
+} from "@/hooks/chats/__tests__/title-search-host-fixture";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -74,11 +78,16 @@ export let tabId = "";
 
 export let panel: {
   searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
+  /** How the host answers a title search of `epic.listChatRecords`: no match. */
+  titleHandler: (select: SearchSelect) => PageReply | Promise<PageReply>;
   teammates: ReadonlyArray<TeammateTaskBot>;
   inDrawer: boolean;
   tooltipsSuppressed: boolean;
   sessionHostId: string;
 };
+
+/** What each `epic.listChatRecords` title search asked, in arrival order. */
+export let titleRequests: SearchSelect[] = [];
 
 /** What each `chat.search` request asked, in arrival order. */
 export let requests: Array<{
@@ -176,6 +185,14 @@ beforeEach(() => {
   });
   warmTask();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
+    "epic.listChatRecords": (params) => {
+      const { select } = params;
+      if (select === undefined || select.kind !== "search") {
+        return { kind: "rows", chats: [], absent: [], notChat: [] };
+      }
+      titleRequests.push(select);
+      return panel.titleHandler(select);
+    },
     "chat.search": (params) => {
       requests.push({
         query: params.query,
@@ -205,8 +222,10 @@ beforeEach(() => {
     "chat.search": { major: 1, minor: 0 },
   });
   requests = [];
+  titleRequests = [];
   panel = {
     searchHandler: () => answer([]),
+    titleHandler: () => ({ kind: "page", chats: [], next: null }),
     teammates: [],
     inDrawer: false,
     tooltipsSuppressed: false,

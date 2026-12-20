@@ -4,6 +4,7 @@ import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import {
   sameChatIdentity,
   taskChatIdentity,
+  type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import { chatRow, taskPanelChatList } from "@/components/task-bots/chat-rows";
 import {
@@ -357,13 +358,54 @@ export function openTaskChat(
   mobileTarget: MobileTileOpenTarget | null,
 ): boolean {
   supersedeTaskChatRead(taskId);
-  const opened = openHeldTaskChat(taskId, chatId, mobileTarget);
+  return openOrReadTaskChat(taskId, chatId, () =>
+    openHeldTaskChat(taskId, chatId, mobileTarget),
+  );
+}
+
+/**
+ * Opens the one chat `chat` names, as {@link openTaskChat} does: the chat the
+ * task holds under its id only while it is that chat. Another owner's chat
+ * under the same id, or a clone on another computer, opens nothing in its
+ * place, also once a read by id brings it.
+ */
+export function openTaskChatAs(
+  taskId: string,
+  chat: ChatIdentity,
+  mobileTarget: MobileTileOpenTarget | null,
+): boolean {
+  supersedeTaskChatRead(taskId);
+  return openOrReadTaskChat(taskId, chat.id, () => {
+    const handle = getOpenEpicRegistry().peek(taskId);
+    if (handle === null) return "refused";
+    const held = chatRow(handle.store.getState().chats.byId, chat.id);
+    if (held === null) return "not-held";
+    const heldIdentity = taskChatIdentity(
+      held,
+      getEpicSessionHandleHostId(handle),
+    );
+    return sameChatIdentity(heldIdentity, chat)
+      ? openHeldTaskChat(taskId, chat.id, mobileTarget)
+      : "refused";
+  });
+}
+
+/**
+ * Opens a chat of the open task with `open`, or, while the task does not hold
+ * it, reads it by id and opens it once held ({@link whenTaskChatRead}).
+ */
+function openOrReadTaskChat(
+  taskId: string,
+  chatId: string,
+  open: () => HeldTaskChatOpen,
+): boolean {
+  const opened = open();
   if (opened !== "not-held") return opened === "opened";
   return whenTaskChatRead(
     taskId,
     chatId,
     () => {
-      const reopened = openHeldTaskChat(taskId, chatId, mobileTarget);
+      const reopened = open();
       return reopened !== "not-held" && reopened !== "unsettled";
     },
     (refusal) => {
