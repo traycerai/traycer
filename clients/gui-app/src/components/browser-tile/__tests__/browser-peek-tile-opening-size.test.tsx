@@ -19,8 +19,10 @@ import {
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import {
   BrowserSessionsContext,
+  BrowserSessionsCoordinatorKeyContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import * as coordinator from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   sessionInfo,
@@ -69,11 +71,14 @@ interface ListState {
   readonly revision: number;
   readonly agentActing: boolean;
   readonly streamLive: boolean;
+  readonly loading?: boolean;
+  readonly coordinatorKey?: string;
   readonly connectionGeneration: number;
 }
 
 interface SentReport {
   readonly claim: boolean;
+  readonly geometry: { readonly width: number; readonly height: number };
   readonly viewerId: string;
 }
 
@@ -118,6 +123,7 @@ function sessionsFor(
           tabInfo({
             tabId: PEEK_NODE.tabId,
             boundWindowId: null,
+            status: list.loading ? "navigating" : "ready",
             agentDriven: list.agentActing,
           }),
         ],
@@ -132,19 +138,25 @@ function tile(
   shown: { readonly visible: boolean; readonly focused: boolean },
 ): React.JSX.Element {
   return (
-    <BrowserSessionsContext.Provider value={sessionsFor(list, reportViewport)}>
-      <PaneSurfaceActivityContext.Provider value={shown}>
-        <BrowserPeekTile
-          scope={{ kind: "epic", epicId: "epic-1" }}
-          visible={shown.visible}
-          onConvertToPip={() => {}}
-          onRequestNewTab={null}
-          onRequestCloseTab={null}
-          node={PEEK_NODE}
-          completeMeans="ended"
-        />
-      </PaneSurfaceActivityContext.Provider>
-    </BrowserSessionsContext.Provider>
+    <BrowserSessionsCoordinatorKeyContext.Provider
+      value={list.coordinatorKey ?? null}
+    >
+      <BrowserSessionsContext.Provider
+        value={sessionsFor(list, reportViewport)}
+      >
+        <PaneSurfaceActivityContext.Provider value={shown}>
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={shown.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </PaneSurfaceActivityContext.Provider>
+      </BrowserSessionsContext.Provider>
+    </BrowserSessionsCoordinatorKeyContext.Provider>
   );
 }
 
@@ -234,6 +246,7 @@ function touchEventInit(buttons: number): Record<string, unknown> {
 }
 
 interface OpenTile {
+  readonly reports: readonly SentReport[];
   readonly stream: FakeStreamSession;
   readonly viewerId: string;
   readonly show: (
@@ -259,7 +272,7 @@ function openOn(
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const reports: SentReport[] = [];
   const reportViewport: BrowserSessionsState["reportViewport"] = (report) => {
-    reports.push({ claim: report.claim, viewerId: report.viewerId });
+    reports.push(report);
   };
   const view = renderPeekTile(
     tile(list, reportViewport, { visible: true, focused: true }),
@@ -273,6 +286,7 @@ function openOn(
   expect(pictureShown()).toBe(true);
   return {
     stream,
+    reports,
     viewerId: claim.viewerId,
     show: (list, shown) => {
       view.rerender(tile(list, reportViewport, shown));
@@ -303,6 +317,169 @@ describe("BrowserPeekTile opening on the phone's size", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  describe("an opening with no confirmed layout", () => {
+    const initial = { ...FIRST_LIST, applied: null, fitOwnerId: null };
+    const visible = { visible: true, focused: true };
+    const retry = () => screen.queryByRole("button", { name: "Retry Fit" });
+    const wait = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("offers a throttled retry after a failed write and waits for its confirmed picture", () => {
+      const { stream, viewerId, reports, show } = openOn(initial, FIRST_LAYOUT);
+      const claims = () => reports.filter((report) => report.claim);
+      const page = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      const held = { ...initial, fitOwnerId: viewerId, revision: 7 };
+      show(held, visible);
+      fireEvent.pointerDown(page, touchEventInit(1));
+      wait(3000);
+      // A failed write can publish null again at an unrelated revision.
+      show({ ...held, revision: 42 }, visible);
+      show({ ...held, revision: 42 }, visible);
+      wait(1999);
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      wait(1);
+      expect(claims()).toHaveLength(1);
+      const button = screen.getByRole("button", { name: "Retry Fit" });
+      expect(page.contains(button)).toBe(false);
+      expect(page.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.pointerDown(button, { ...touchEventInit(1), pointerId: 8 });
+      fireEvent.pointerUp(button, { ...touchEventInit(0), pointerId: 8 });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(claims()).toHaveLength(2);
+      expect(claims()[1]).toMatchObject({ viewerId, geometry: PHONE });
+      expect(loaderUp()).toBe(true);
+      wait(5000);
+      expect(claims()).toHaveLength(2);
+      const again = screen.getByRole("button", { name: "Retry Fit" });
+      act(() => again.focus());
+      expect(document.activeElement).toBe(again);
+      fireEvent.click(again, { detail: 0 });
+      expect(claims()).toHaveLength(3);
+      show({ ...held, applied: PHONE, revision: 51 }, visible);
+      expect(retry()).toBeNull();
+      emitLayout(stream, 2, PHONE);
+      queueFrame(stream, 2);
+      expect(loaderUp()).toBe(true);
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(loaderUp()).toBe(false);
+      fireEvent.pointerUp(page, touchEventInit(0));
+      expect(
+        stream.sentFrames.filter(
+          (frame) => frame.kind === "pointer" || frame.kind === "arm",
+        ),
+      ).toEqual([]);
+    });
+
+    it("can retry without a new holder echo, but an ordinary delayed layout needs no retry", () => {
+      const { viewerId: owner } = openOn(initial, FIRST_LAYOUT);
+      cleanup();
+      const { stream, viewerId, show, reports } = openOn(
+        { ...initial, fitOwnerId: owner },
+        FIRST_LAYOUT,
+      );
+      expect(viewerId).toBe(owner);
+      wait(5000);
+      expect(retry()).not.toBeNull();
+      show(
+        { ...initial, fitOwnerId: owner, applied: PHONE, revision: 23 },
+        visible,
+      );
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      emitLayout(stream, 2, PHONE);
+      presentFrame(stream, 2);
+      expect(loaderUp()).toBe(false);
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it.each([
+      ["another holder", { fitOwnerId: "another" }],
+      ["a new connection", { connectionGeneration: 2 }],
+      ["an inactive list", { streamLive: false }],
+      ["an agent acting", { agentActing: true }],
+      ["a desktop guest", { runtime: "electron" }],
+      ["a tab that is not ready", { loading: true }],
+    ] as const)("withdraws a pending retry for %s", (_why, change) => {
+      const { show, viewerId, reports } = openOn(initial, FIRST_LAYOUT);
+      const held = { ...initial, fitOwnerId: viewerId, revision: 8 };
+      show(held, visible);
+      wait(4999);
+      show({ ...held, ...change }, visible);
+      wait(5001);
+      expect(retry()).toBeNull();
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it("does not take Fit from another holder while waiting for the first echo", () => {
+      const { viewerId, show, reports } = openOn(
+        { ...initial, fitOwnerId: "another" },
+        FIRST_LAYOUT,
+      );
+      wait(6000);
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      // The inventory can batch the holder echo and a successful write.
+      show(
+        {
+          ...initial,
+          fitOwnerId: viewerId,
+          applied: FIRST_LAYOUT,
+          revision: 42,
+        },
+        visible,
+      );
+      expect(loaderUp()).toBe(false);
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it.each([
+      ["the connection changes", { connectionGeneration: 2 }],
+      ["another viewer takes the tab", { fitOwnerId: "other" }],
+      ["an agent starts driving", { agentActing: true }],
+      ["the size is confirmed", { applied: PHONE }],
+    ] as const)(
+      "rechecks the latest inventory if %s before React repaints",
+      (_why, change) => {
+        const start = { ...initial, coordinatorKey: "opening-claim" };
+        const { viewerId, show, reports } = openOn(start, FIRST_LAYOUT);
+        const held = { ...start, fitOwnerId: viewerId, revision: 9 };
+        show(held, visible);
+        wait(5000);
+        const button = screen.getByRole("button", { name: "Retry Fit" });
+        const latest = sessionsFor({ ...held, ...change }, vi.fn());
+        vi.spyOn(
+          coordinator,
+          "browserSessionsCoordinatorState",
+        ).mockReturnValue(latest);
+        fireEvent.click(button);
+        expect(reports.filter((report) => report.claim)).toHaveLength(1);
+        expect(latest.reportViewport).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps a hidden tile from retrying", () => {
+      const { show, viewerId } = openOn(initial, FIRST_LAYOUT);
+      const held = { ...initial, fitOwnerId: viewerId, revision: 8 };
+      show(held, visible);
+      wait(5000);
+      expect(retry()).not.toBeNull();
+      show(held, { visible: false, focused: false });
+      expect(retry()).toBeNull();
+    });
   });
 
   it("keeps the loader over the old layout's picture until the layout applied for this viewer is up, then never again", () => {

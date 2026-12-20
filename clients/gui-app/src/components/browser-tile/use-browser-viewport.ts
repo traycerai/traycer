@@ -131,6 +131,8 @@ export interface BrowserViewportPresentation {
   readonly openingLayout: BrowserViewportGeometry | null;
   /** The tile saw the opening's picture, or lost its stream. */
   readonly endOpening: () => void;
+  /** Explicitly repeat a still unconfirmed opening Fit for our headless tab. */
+  readonly retryOpeningFit: (() => void) | null;
 }
 
 interface ViewportFailure {
@@ -204,16 +206,6 @@ export function useBrowserViewport(
     state,
     agentHoldsSize,
   });
-  const openingClaim = useOpeningClaim({
-    input,
-    sessions,
-    state,
-    viewerId,
-    agentHoldsSize,
-    canChange,
-    connectionGeneration,
-  });
-  const noteOpeningClaim = openingClaim.note;
   const {
     expanded,
     resetsToFit,
@@ -307,6 +299,22 @@ export function useBrowserViewport(
       viewerId,
     ],
   );
+
+  const openingClaim = useOpeningClaim({
+    coordinatorKey,
+    resend: () => {
+      const geometry = geometryRef.current;
+      if (geometry !== null) sendGeometry(geometry, "fit");
+    },
+    input,
+    sessions,
+    state,
+    viewerId,
+    agentHoldsSize,
+    canChange,
+    connectionGeneration,
+  });
+  const noteOpeningClaim = openingClaim.note;
 
   // Only the whole pane can report geometry. Rows inside it change the
   // preview, even while a splitter drag has suspended host measurements.
@@ -658,6 +666,7 @@ export function useBrowserViewport(
       openingPending: openingClaim.pending,
       openingLayout: openingClaim.layout,
       endOpening: openingClaim.end,
+      retryOpeningFit: null,
     };
   const { size, scale, resizeScale, fitOwnedHere, guestViewport, paintedSize } =
     viewportLayout({
@@ -688,6 +697,7 @@ export function useBrowserViewport(
     openingPending: openingClaim.pending,
     openingLayout: openingClaim.layout,
     endOpening: openingClaim.end,
+    retryOpeningFit: openingClaim.retry,
     controller: {
       state:
         nativeViewport === null
@@ -842,6 +852,34 @@ function useNativeFitClaim({
   };
 }
 
+function canRetryOpeningFit(
+  input: BrowserViewportInput,
+  sessions: BrowserSessionsState | null,
+  viewerId: string,
+): boolean {
+  if (
+    sessions?.hostId !== input.hostId ||
+    sessions.lifecycle !== "live" ||
+    !sessions.inventoryReady
+  )
+    return false;
+  const state = sessions.viewports[input.tabId];
+  if (
+    state?.sessionId !== input.sessionId ||
+    state.tabId !== input.tabId ||
+    state.fitOwnerId !== viewerId ||
+    state.applied !== null
+  )
+    return false;
+  const session = sessions.items.find(
+    (item) => item.sessionId === input.sessionId,
+  );
+  if (session?.runtime.kind !== "headless" || session.hostId !== input.hostId)
+    return false;
+  const tab = session.tabs.find((item) => item.tabId === input.tabId);
+  return tab?.status === "ready" && !tab.agentDriven;
+}
+
 interface OpeningClaim {
   readonly target: string;
   readonly holder: string | null;
@@ -853,6 +891,8 @@ interface OpeningClaim {
 }
 
 interface OpeningClaimView {
+  readonly coordinatorKey: string | null;
+  readonly resend: () => void;
   readonly input: BrowserViewportInput;
   readonly sessions: BrowserSessionsState | null;
   readonly state: BrowserViewportState | null;
@@ -867,6 +907,7 @@ interface OpeningClaimView {
  * layout applied for it, or until it ends without landing.
  */
 function useOpeningClaim(view: OpeningClaimView): {
+  readonly retry: (() => void) | null;
   readonly pending: boolean;
   readonly layout: BrowserViewportGeometry | null;
   readonly note: (sent: BrowserViewportGeometry) => void;
@@ -901,9 +942,33 @@ function useOpeningClaim(view: OpeningClaimView): {
     setClaim(null);
   }, []);
   if (claim === null || ended)
-    return { pending: false, layout: null, note, end };
+    return { pending: false, layout: null, note, end, retry: null };
+  // A holder echo can precede a successful write or be followed by another
+  // null layout on failure. Neither confirms a size. Explicit retry bypasses
+  // size deduplication and the ordinary claim's already-owned check.
+  const { input, sessions, coordinatorKey } = view;
+  const retry =
+    claim.from === null && canRetryOpeningFit(input, sessions, viewerId)
+      ? () => {
+          const current =
+            coordinatorKey === null
+              ? sessions
+              : browserSessionsCoordinatorState(coordinatorKey);
+          if (
+            current?.connectionGeneration === view.connectionGeneration &&
+            canRetryOpeningFit(input, current, viewerId)
+          )
+            view.resend();
+        }
+      : null;
   const applied = state?.fitOwnerId === viewerId ? state.applied : null;
-  return { pending: true, layout: claimedLayout(claim, applied), note, end };
+  return {
+    pending: true,
+    layout: claimedLayout(claim, applied),
+    note,
+    end,
+    retry,
+  };
 }
 
 /** The tile, viewer and connection an opening's claim is for, if any. */

@@ -800,6 +800,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             <ScreencastPeekSurface
               session={session}
               claimFitOn={claimFitOn}
+              retryOpeningFit={viewport.retryOpeningFit}
               visible={visible}
               unavailable={unavailable}
               agentHoldsInput={agentHoldsInput}
@@ -1135,6 +1136,7 @@ function screencastKeyboardInput({
 }
 
 interface ScreencastPeekSurfaceProps {
+  readonly retryOpeningFit: BrowserViewportPresentation["retryOpeningFit"];
   readonly claimFitOn: (event: SyntheticEvent) => void;
   readonly session: ScreencastSession;
   readonly visible: boolean;
@@ -1182,6 +1184,71 @@ function fieldEditStatus(session: ScreencastSession): string | null {
   if (session.fieldDraft !== null)
     return `Not sent yet: “${session.fieldDraft}”`;
   return session.composing ? "Composing text…" : null;
+}
+
+function OpeningStatus({
+  session,
+  disabled,
+  retry,
+}: {
+  readonly session: ScreencastSession;
+  readonly disabled: boolean;
+  readonly retry: (() => void) | null;
+}) {
+  return (
+    <>
+      <span role="status" className="sr-only">
+        Connecting
+      </span>
+      {session.awaitingOwnSize &&
+      session.inputAccess !== "none" &&
+      !disabled &&
+      retry !== null ? (
+        <RetryOpeningFit retry={retry} tileRef={session.refs.tileRef} />
+      ) : null}
+    </>
+  );
+}
+
+// Elapsed time offers another attempt. Only the applied layout and its
+// painted picture can retire the loader.
+const FIT_RETRY_DELAY_MS = 5_000;
+
+function RetryOpeningFit({
+  retry,
+  tileRef,
+}: {
+  readonly retry: () => void;
+  readonly tileRef: ScreencastSession["refs"]["tileRef"];
+}) {
+  const [phase, setPhase] = useState<"waiting" | "ready" | "sent">("waiting");
+  useEffect(() => {
+    const owner = tileRef.current?.ownerDocument;
+    if (phase === "ready" || !owner) return;
+    return scheduleBrowserPeekRetry(owner, FIT_RETRY_DELAY_MS, () =>
+      setPhase("ready"),
+    );
+  }, [phase, tileRef]);
+  if (phase === "waiting") return null;
+  return (
+    <Button
+      type="button"
+      data-viewport-action=""
+      className="absolute left-1/2 top-1/2 z-10 mt-8 -translate-x-1/2 aria-disabled:opacity-50"
+      aria-disabled={phase !== "ready"}
+      onClick={(event) => {
+        if (
+          phase !== "ready" ||
+          !retryDocumentVisible(event.currentTarget.ownerDocument)
+        )
+          return;
+        setPhase("sent");
+        retry();
+      }}
+    >
+      Retry Fit
+    </Button>
+  );
 }
 
 /** The pixels and everything that reaches them. */
@@ -1261,9 +1328,11 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         />
       )}
       {opening.loader ? (
-        <span role="status" className="sr-only">
-          Connecting
-        </span>
+        <OpeningStatus
+          session={session}
+          disabled={controlsDisabled}
+          retry={props.retryOpeningFit}
+        />
       ) : null}
       {props.keyboardInput}
       {fieldStatus !== null ? (
