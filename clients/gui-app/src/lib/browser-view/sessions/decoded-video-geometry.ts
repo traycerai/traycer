@@ -27,6 +27,7 @@ export interface DecodedVideoGeometry {
   readonly resize: (event: Event) => void;
   readonly recheck: () => void;
   readonly changeEpoch: () => void;
+  readonly changeSelection: () => void;
   readonly beforeInput: () => void;
   readonly canSnapshot: (video: HTMLVideoElement) => boolean;
 }
@@ -35,7 +36,8 @@ export interface DecodedVideoGeometry {
 export function decodedVideoGeometry(options: {
   readonly video: HTMLVideoElement;
   readonly media: MediaStream;
-  readonly plane: VideoPlaneSession;
+  /** A passive PiP sink has no signaling or playback deadline. */
+  readonly plane: VideoPlaneSession | null;
   /** Undefined until the first epoch. A legacy epoch has no logical size. */
   readonly viewport: () => Size | null | undefined;
   readonly onUsable: () => void;
@@ -67,7 +69,7 @@ export function decodedVideoGeometry(options: {
 
   const reject = (blockInput: boolean): void => {
     rejected = true;
-    if (!plane.noteIncompatibleFrame(media)) return;
+    if (plane !== null && !plane.noteIncompatibleFrame(media)) return;
     // A compositor can paint before JS sees the callback. Hide immediately
     // on detection, without waiting for the next React commit.
     video.style.opacity = "0";
@@ -81,7 +83,11 @@ export function decodedVideoGeometry(options: {
       reject(true);
       return;
     }
-    if (sample !== "pending" || !plane.noteVideoFrame(media, lastFrame)) return;
+    if (
+      sample !== "pending" ||
+      (plane !== null && !plane.noteVideoFrame(media, lastFrame))
+    )
+      return;
     sample = "accepted";
     pendingLayout = null;
     if (rejected) video.style.removeProperty("opacity");
@@ -209,7 +215,17 @@ export function decodedVideoGeometry(options: {
       sample = "none";
       // Legacy epochs carry no size. The subscription already holds new
       // presses, so leave ordered releases stamped with their press epoch.
-      reject(options.viewport() !== null);
+      reject(plane === null || options.viewport() !== null);
+    },
+    changeSelection: () => {
+      if (video.srcObject !== media) return;
+      // The same stream can be selected again. Even a matching pending
+      // rotation belongs to the old selection, so keep only its progress.
+      recordBoundary();
+      hasEpoch = options.viewport() !== undefined;
+      pendingLayout = null;
+      sample = "none";
+      reject(true);
     },
     beforeInput: () => {
       if (sample === "accepted") recheck();
