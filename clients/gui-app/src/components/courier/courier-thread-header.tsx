@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChevronRight, MessagesSquare } from "lucide-react";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
@@ -11,20 +11,21 @@ import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import {
+  openBotChat,
+  threadMatchesTile,
+  threadTitleAddress,
+  type ThreadTitleOwner,
+} from "@/components/courier/thread-tile-chat";
+import { CourierThreadPathRow } from "@/components/courier/courier-thread-path-row";
+import { threadPathRow, useThreadPath } from "@/components/courier/thread-path";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { Button } from "@/components/ui/button";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useOpenLink } from "@/lib/links/open-link";
-import {
-  readChatTitleOwner,
-  useChatTitleOwner,
-} from "@/lib/chats/chat-open-expectations";
-import {
-  openInBotsPaneOnLeft,
-  taskChatTileRef,
-} from "@/lib/bots-in-tasks/open-task-pane";
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { displayTitle } from "@/lib/display-title";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ExternalThreadOrigin } from "@traycer/protocol/host/epic/chat-records";
@@ -44,8 +45,9 @@ interface ThreadHeaderFacts {
 
 /**
  * The line over a thread: its bot, which opens the bot's chat, and the
- * thread's title. Nothing for any other chat. The thread's Detailed view eye
- * is under its composer, as every chat's is.
+ * thread's title. A thread started from another thread names the whole way
+ * there ({@link CourierThreadPathRow}). Nothing for any other chat. The
+ * thread's Detailed view eye is under its composer, as every chat's is.
  */
 export function CourierThreadHeader(props: {
   readonly taskId: string;
@@ -56,6 +58,15 @@ export function CourierThreadHeader(props: {
   readonly owner: TileChatOwner;
   /** The tile's instance, which an unconfirmed open of the chat withholds. */
   readonly instanceId: string;
+  /** Whether the tile is the live chat; a published copy is not. */
+  readonly live: boolean;
+  /**
+   * Whose chat the tile's session says it is, once its snapshot is loaded;
+   * `null` before then or when it says nothing.
+   */
+  readonly sessionOwnerUserId: string | null;
+  /** The same session's owner read at the moment of a press. */
+  readonly readSessionOwnerUserId: () => string | null;
 }): ReactNode {
   const { taskId, chatId, sessionHostId, owner, instanceId } = props;
   const titleOwner = useChatTitleOwner(
@@ -69,8 +80,42 @@ export function CourierThreadHeader(props: {
     ),
   );
   const start = useThreadStart(chatId);
+  const tile = useMemo(
+    () => ({ taskId, chatId, sessionHostId, owner, instanceId }),
+    [chatId, instanceId, owner, sessionHostId, taskId],
+  );
+  const path = useThreadPath(tile, titleOwner, props.sessionOwnerUserId);
+  // A phone tile names itself in its own bar above this line.
+  const onPhone = use(MobileTileOpenTargetContext) !== null;
   if (facts === null) return null;
   const vendorUrl = facts.external?.url ?? null;
+  if (path !== null) {
+    const title = threadHeaderTitle(facts);
+    return (
+      <CourierThreadPathRow
+        press={{ tile, readSessionOwnerUserId: props.readSessionOwnerUserId }}
+        row={threadPathRow(path, {
+          onPhone,
+          // A live tile's bar names the thread by its own title.
+          namedInTileBar:
+            props.live && title === displayTitle(facts.title, "thread"),
+        })}
+        title={title}
+        mark={<ThreadTitleMark facts={facts} />}
+        trailing={
+          <>
+            {vendorUrl !== null && facts.external !== null ? (
+              <ExternalThreadLink
+                provider={facts.external.provider}
+                url={vendorUrl}
+              />
+            ) : null}
+            {start === "removed" ? <DeletedMessageNote /> : null}
+          </>
+        }
+      />
+    );
+  }
   return (
     <div
       data-testid="courier-thread-header"
@@ -115,12 +160,41 @@ export function CourierThreadHeader(props: {
         aria-hidden
       />
       <ThreadTitle facts={facts} vendorUrl={vendorUrl} />
-      {start === "removed" ? (
-        <span className="basis-full text-muted-foreground @md/thread-header:basis-auto @md/thread-header:shrink-0">
-          Started from a deleted message
-        </span>
-      ) : null}
+      {start === "removed" ? <DeletedMessageNote /> : null}
     </div>
+  );
+}
+
+/** Takes a row of its own on a narrow tile, and sits inline on a wide one. */
+function DeletedMessageNote(): ReactNode {
+  return (
+    <span className="basis-full text-muted-foreground @md/thread-header:basis-auto @md/thread-header:shrink-0">
+      Started from a deleted message
+    </span>
+  );
+}
+
+/**
+ * The thread's name as its header shows it: a connected thread's external
+ * title until someone renames it.
+ */
+function threadHeaderTitle(facts: ThreadHeaderFacts): string {
+  return displayTitle(
+    facts.isTitleEditedByUser
+      ? facts.title
+      : facts.external?.title.trim() || facts.title,
+    "thread",
+  );
+}
+
+function ThreadTitleMark(props: {
+  readonly facts: ThreadHeaderFacts;
+}): ReactNode {
+  const { external } = props.facts;
+  return external === null ? (
+    <ThreadMark className="size-3.5" />
+  ) : (
+    <ExternalProviderMark provider={external.provider} />
   );
 }
 
@@ -131,18 +205,9 @@ function ThreadTitle(props: {
   const { facts, vendorUrl } = props;
   return (
     <>
-      {facts.external === null ? (
-        <ThreadMark className="size-3.5" />
-      ) : (
-        <ExternalProviderMark provider={facts.external.provider} />
-      )}
+      <ThreadTitleMark facts={facts} />
       <b className="min-w-16 flex-1 truncate font-semibold text-foreground">
-        {displayTitle(
-          facts.isTitleEditedByUser
-            ? facts.title
-            : facts.external?.title.trim() || facts.title,
-          "thread",
-        )}
+        {threadHeaderTitle(facts)}
       </b>
       {vendorUrl !== null && facts.external !== null ? (
         <ExternalThreadLink
@@ -175,93 +240,6 @@ function ExternalThreadLink(props: {
 }
 
 /**
- * Brings the bot's own chat back as its tab in the task's bots pane, which
- * opens on the left when the task has none.
- */
-function openBotChat(input: {
-  readonly taskId: string;
-  readonly threadChatId: string;
-  readonly botChatId: string;
-  readonly sessionHostId: string;
-  readonly owner: TileChatOwner;
-  readonly instanceId: string;
-}): void {
-  const { taskId, threadChatId, botChatId, sessionHostId, owner } = input;
-  const titleOwner = readChatTitleOwner(
-    threadTitleAddress(taskId, threadChatId, sessionHostId, owner),
-    input.instanceId,
-    owner.userId ?? undefined,
-  );
-  if (titleOwner.withheld) return;
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
-  const state = handle.store.getState();
-  const chats = state.chats.byId;
-  if (!Object.hasOwn(chats, botChatId)) return;
-  if (!hasThreadHeader(state, threadChatId, owner)) return;
-  const thread = chats[threadChatId];
-  const bot = chats[botChatId];
-  if (
-    thread.threadOf !== botChatId ||
-    !threadMatchesTile(thread, sessionHostId, owner, titleOwner) ||
-    knownChatAuthorityMismatch(thread, bot)
-  )
-    return;
-  openInBotsPaneOnLeft(
-    taskId,
-    taskChatTileRef({
-      taskId,
-      chatId: bot.id,
-      name: displayTitle(bot.title, "bot"),
-      ownerHostId: bot.hostId,
-      ownerUserId: bot.userId,
-      sessionHostId: handle.hostId,
-    }),
-  );
-}
-
-/**
- * The address the tile's open-expectation is filed under: the thread's owning
- * computer when the tile names one, else the host its tab is bound to.
- */
-function threadTitleAddress(
-  taskId: string,
-  chatId: string,
-  sessionHostId: string,
-  owner: TileChatOwner,
-): {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-} {
-  return { epicId: taskId, chatId, hostId: owner.hostId ?? sessionHostId };
-}
-
-/**
- * Whether the record is the tile's chat: not while an unconfirmed open
- * withholds the tile, and not when its computer or its owner is known to be
- * another.
- */
-function threadMatchesTile(
-  chat: ChatProjection,
-  sessionHostId: string,
-  owner: TileChatOwner,
-  titleOwner: {
-    readonly ownerUserId: string | null;
-    readonly withheld: boolean;
-  },
-): boolean {
-  const tileHostId = owner.hostId ?? sessionHostId;
-  return (
-    !titleOwner.withheld &&
-    (chat.hostId === null || chat.hostId === tileHostId) &&
-    (titleOwner.ownerUserId === null ||
-      chat.userId === null ||
-      titleOwner.ownerUserId === chat.userId)
-  );
-}
-
-/**
  * The thread's external origin, only when its computer and its owner are both
  * known and both the tile's: a vendor link is never shown for a record the
  * tile cannot prove is its own.
@@ -285,10 +263,7 @@ function threadHeaderFacts(
     readonly sessionHostId: string;
     readonly owner: TileChatOwner;
   },
-  titleOwner: {
-    readonly ownerUserId: string | null;
-    readonly withheld: boolean;
-  },
+  titleOwner: ThreadTitleOwner,
 ): ThreadHeaderFacts | null {
   const { chatId, sessionHostId, owner } = tile;
   if (!hasThreadHeader(s, chatId, owner)) return null;

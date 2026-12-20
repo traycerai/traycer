@@ -185,4 +185,106 @@ test.describe("desktop", () => {
 
     expect(Math.abs(normal - detailed)).toBeLessThanOrEqual(1);
   });
+
+  for (const width of [400, 640, 960] as const) {
+    for (const path of [2, 3, 4, 6] as const) {
+      test(`path level ${path} stays on one line at ${width}px`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(
+          `${fixture("courier-thread-header")}?name=short&path=${path}&width=${width}`,
+        );
+        const nav = page.getByRole("navigation", { name: "Thread path" });
+        await expect(nav).toBeVisible();
+        await nextFrames(page, 3);
+
+        const navBox = await box(nav);
+        const current = nav.locator('[aria-current="page"]:not(.sr-only)');
+        const currentBox = await box(current);
+        expect(currentBox.width).toBeGreaterThanOrEqual(64);
+        const bot = await box(
+          nav.getByRole("button", { name: /^Open / }).first(),
+        );
+        expect(bot.width).toBeLessThanOrEqual(navBox.width * 0.4 + 1);
+        if (path > 2) {
+          const source = await box(
+            nav.getByRole("button", { name: /^Open / }).last(),
+          );
+          expect(source.width).toBeLessThanOrEqual(navBox.width * 0.4 + 1);
+        }
+      });
+    }
+  }
+
+  test("the path tab order and folded menu work by keyboard", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const bot = nav.getByRole("button", { name: /^Open / }).first();
+    const trigger = nav.getByRole("button", { name: "Show 2 more threads" });
+    const source = nav.getByRole("button", {
+      name: "Open Who signs off the rollback before Tuesday's release window?",
+    });
+    await bot.focus();
+    await page.keyboard.press("Tab");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(source).toBeFocused();
+  });
+
+  test("RTL path links run from the bot at the right to the current thread", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4&dir=rtl`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    await expect(nav).toBeVisible();
+    const bot = await box(nav.getByRole("button", { name: /^Open / }).first());
+    const current = await box(nav.locator('[aria-current="page"]'));
+    expect(bot.x).toBeGreaterThan(current.x);
+  });
+
+  test("a long unbroken source label truncates inside the path row", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 400, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4&long=1`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const source = nav.getByRole("button", { name: /^Open / }).last();
+    await expect(source).toBeVisible();
+    const clipped = await source
+      .locator("span")
+      .first()
+      .evaluate((node) => {
+        return node.scrollWidth > node.clientWidth;
+      });
+    expect(clipped).toBe(true);
+  });
+
+  test("forced-colours focus keeps a visible outline on a path button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?name=short&path=4`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const bot = nav.getByRole("button", { name: /^Open / }).first();
+    await page.emulateMedia({ forcedColors: "active" });
+    await bot.focus();
+    const outline = await bot.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        style: style.outlineStyle,
+        width: parseFloat(style.outlineWidth),
+      };
+    });
+    expect(outline.style).not.toBe("none");
+    expect(outline.width).toBeGreaterThan(0);
+  });
 });

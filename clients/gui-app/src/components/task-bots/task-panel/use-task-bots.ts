@@ -206,19 +206,28 @@ export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
     (state) => state.chatRecordStarters,
     EMPTY_CHAT_RECORD_STARTERS,
   );
-  return useMemo(() => {
-    const cached = rowsByChats.get(chats);
-    if (cached !== undefined && cached.starters === starters) {
-      return cached.rows;
-    }
-    const rows: TaskChatRow[] = [];
-    for (const id of chats.allIds) {
-      if (!Object.hasOwn(chats.byId, id)) continue;
-      rows.push(taskChatRowOf(chats.byId[id], starters));
-    }
-    rowsByChats.set(chats, { starters, rows });
-    return rows;
-  }, [chats, starters]);
+  return useMemo(() => taskChatRows(chats, starters), [chats, starters]);
+}
+
+/**
+ * A task's `chats` as rows, its starters read from `starters`: the same rows
+ * for the same slices, whoever reads them.
+ */
+export function taskChatRows(
+  chats: ChatsSlice,
+  starters: Readonly<Record<string, string>>,
+): ReadonlyArray<TaskChatRow> {
+  const cached = rowsByChats.get(chats);
+  if (cached !== undefined && cached.starters === starters) {
+    return cached.rows;
+  }
+  const rows: TaskChatRow[] = [];
+  for (const id of chats.allIds) {
+    if (!Object.hasOwn(chats.byId, id)) continue;
+    rows.push(taskChatRowOf(chats.byId[id], starters));
+  }
+  rowsByChats.set(chats, { starters, rows });
+  return rows;
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */

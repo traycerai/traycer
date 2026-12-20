@@ -1027,13 +1027,15 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () => {
-    const snapshot = handle?.store.getState();
-    return snapshot?.snapshotLoaded
-      ? (snapshot.access?.ownerUserId ?? null)
-      : null;
-  });
+  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () =>
+    handle === null ? null : sessionSnapshotOwner(handle.store.getState()),
+  );
   return { snapshotLoaded, identityMismatch, snapshotOwnerUserId };
+}
+
+/** Whose chat the session says it is, once its snapshot is loaded. */
+function sessionSnapshotOwner(state: ChatSessionState): string | null {
+  return state.snapshotLoaded ? (state.access?.ownerUserId ?? null) : null;
 }
 
 /**
@@ -2490,6 +2492,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.
   const viewHandle = view.handle;
+  // The header's thread path is drawn only for the owner the session names.
+  const sessionOwnerUserId = useStore(viewHandle.store, sessionSnapshotOwner);
+  const readSessionOwnerUserId = useCallback(
+    () => sessionSnapshotOwner(viewHandle.store.getState()),
+    [viewHandle],
+  );
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
       viewHandle.store.getState().reportVisibleTranscriptRange(range);
@@ -3304,6 +3312,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     sessionHostId={hostId}
                     owner={tileChatOwner}
                     instanceId={view.node.instanceId}
+                    live={props.isLiveSession}
+                    sessionOwnerUserId={sessionOwnerUserId}
+                    readSessionOwnerUserId={readSessionOwnerUserId}
                   />
                 ) : null}
                 {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's

@@ -285,6 +285,17 @@ function ThreadSurfaces(props: {
               : null,
           }}
           instanceId={`thread-tile-${index}`}
+          live
+          sessionOwnerUserId={
+            Object.hasOwn(props.ownerUserIds, chatId)
+              ? props.ownerUserIds[chatId]
+              : null
+          }
+          readSessionOwnerUserId={() =>
+            Object.hasOwn(props.ownerUserIds, chatId)
+              ? props.ownerUserIds[chatId]
+              : null
+          }
         />
       ))}
     </>
