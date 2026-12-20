@@ -153,6 +153,7 @@ const META: AssistantTurnMeta = {
   serviceTier: "fast",
   serviceTierLabel: "Fast",
   costUsd: 0.42,
+  costEstimated: false,
 };
 
 const PERSON_TEXT = "Please check the deploy and tell me when it is done.";

@@ -1735,6 +1735,7 @@ export interface FocusedTurnDetails {
   /** The account the turn ran on, as its footer names it. */
   readonly profileLabel: string | null;
   readonly costUsd: number | null;
+  readonly costEstimated: boolean;
 }
 
 /**
@@ -1772,6 +1773,7 @@ export function assistantEnvelopeCopy(
   const env = details?.envCredentialVar ?? null;
   if (env !== null && !ENV_VARIABLE_NAME.test(env)) return null;
   const cost = details?.costUsd ?? null;
+  const costEstimated = details?.costEstimated ?? false;
   const label = details?.profileLabel ?? null;
   const copy: Every<AssistantRecord> = {
     role: "assistant",
@@ -1785,7 +1787,7 @@ export function assistantEnvelopeCopy(
         ? record.startedAt
         : record.timestamp,
     turnId: record.turnId,
-    usage: cost !== null && cost > 0 ? costUsage(cost) : null,
+    usage: cost !== null && cost > 0 ? costUsage(cost, costEstimated) : null,
     reasoningEffort: details?.reasoningEffort ?? null,
     serviceTier: details?.serviceTier ?? null,
     envCredentialVar: env,
@@ -1823,7 +1825,7 @@ function assistantSenderCopy(
 }
 
 /** A turn's cost, the one use figure its details show. */
-function costUsage(costUsd: number): TokenUsage {
+function costUsage(costUsd: number, costEstimated: boolean): TokenUsage {
   const copy: Every<TokenUsage> = {
     inputTokens: 0,
     outputTokens: 0,
@@ -1834,6 +1836,7 @@ function costUsage(costUsd: number): TokenUsage {
     contextWindow: undefined,
     contextBaselineTokens: undefined,
     costUsd,
+    costEstimated: costEstimated ? true : undefined,
   };
   return copy;
 }

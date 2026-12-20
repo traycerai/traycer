@@ -217,6 +217,7 @@ const META: AssistantTurnMeta = {
   serviceTierLabel: null,
   envCredentialVar: null,
   costUsd: null,
+  costEstimated: false,
 };
 
 interface BodyPropsOverrides {
