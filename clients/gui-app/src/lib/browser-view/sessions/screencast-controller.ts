@@ -1098,7 +1098,7 @@ interface Fling {
  * one would be (`nativeContactIsPress`).
  */
 interface RefusedTouch {
-  readonly claimOnSwipe: boolean;
+  readonly claimOnLift: boolean;
   readonly contact: NativeContact;
   readonly startX: number;
   readonly startY: number;
@@ -6322,20 +6322,20 @@ export function createScreencastController(options: {
    */
   const refuseTouch = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     const joined = refusedTouches.values().next().value;
-    const claimOnSwipe =
+    const claimOnLift =
       opening &&
       inputAccess === "all" &&
       event.pointerType === "touch" &&
       readNativeTouch?.() !== true;
     if (joined !== undefined) joined.contact.secondFinger = true;
     else if (
-      (!event.isPrimary && !claimOnSwipe) ||
+      (!event.isPrimary && !claimOnLift) ||
       nativeTouches.size > 0 ||
       activeTouch !== null
     )
       return;
     refusedTouches.set(event.pointerId, {
-      claimOnSwipe,
+      claimOnLift,
       contact: joined?.contact ?? landedContact(),
       startX: event.clientX,
       startY: event.clientY,
@@ -6378,10 +6378,12 @@ export function createScreencastController(options: {
     else noteUnsentTravel(event);
     refusedTouches.delete(event.pointerId);
     if (nativeContactIsPress(touch.contact)) noteLostPress();
-    // A translated swipe completed on a blank opening still takes control.
-    // It never scrolls a picture that appeared after the finger landed.
-    else if (
-      touch.claimOnSwipe &&
+    // A translated tap or swipe completed entirely on the blank opening
+    // takes control without aiming at any page. A tap still lost its target.
+    if (
+      touch.claimOnLift &&
+      inputEnabled &&
+      readNativeTouch?.() !== true &&
       opening &&
       inputAccess === "all" &&
       !touch.contact.cancelled &&
