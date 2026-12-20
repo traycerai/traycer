@@ -55,6 +55,7 @@ import {
   releasedGithubRow,
 } from "./environment-connectors-support";
 
+const MOVED_SELECTION_VERSION = "6".repeat(64);
 const UPDATE_LINE = "Update Traycer to connect GitHub.";
 const FAILED_LINE = "Couldn't connect. Try again.";
 const PRESS_ID =
@@ -69,6 +70,8 @@ interface Press {
 interface World {
   accounts: GithubConnectorAccount[];
   personLinked: boolean;
+  /** The selection version the combined read shows. */
+  selectionVersion: string;
   servers: unknown[];
   /** A configuration item write answers once this settles. */
   holdPut: Promise<void>;
@@ -102,6 +105,7 @@ function newWorld(accounts: GithubConnectorAccount[]): World {
   return {
     accounts,
     personLinked: false,
+    selectionVersion: GITHUB_SELECTION_VERSION,
     servers: [],
     holdPut: Promise.resolve(),
     start: (press) => startedWith(press),
@@ -170,9 +174,17 @@ function mountGithub(
       return { outcome: "saved" as const, revision: 5 };
     },
   });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
-    json(200, { connectors: [githubRow(world.accounts, world.personLinked)] }),
-  );
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+    const row = githubRow(world.accounts, world.personLinked);
+    return json(200, {
+      connectors: [
+        {
+          ...row,
+          github: { ...row.github, selectionVersion: world.selectionVersion },
+        },
+      ],
+    });
+  });
   harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
     json(200, { servers: world.servers }),
   );
@@ -1144,10 +1156,11 @@ describe("one press of GitHub Connect", () => {
 });
 
 describe("the person link and per-account actions", () => {
-  it("links the person with its own press and believes only a fresh personLinked", async () => {
+  it("links the person with its own press and believes only a fresh personLinked on a moved selection version", async () => {
     const world = newWorld([githubAccount(1, {})]);
     world.press = (press) => {
       world.personLinked = true;
+      world.selectionVersion = MOVED_SELECTION_VERSION;
       return json(200, { ...press, result: { kind: "linked" } });
     };
     const harness = mountGithub(world, "editor", [], []);
@@ -1176,13 +1189,40 @@ describe("the person link and per-account actions", () => {
     expect(
       await within(github).findByRole("button", { name: "Unlink my account" }),
     ).toBeTruthy();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(within(github).queryByText("Connection changed")).toBeNull();
     expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("does not accept a link when the fresh read says linked on the same selection version", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.press = (press) => {
+      world.personLinked = true;
+      return json(200, { ...press, result: { kind: "linked" } });
+    };
+    renderPage(mountGithub(world, "editor", [], []));
+    const github = await githubItem();
+    fireEvent.click(
+      within(github).getByRole("button", { name: "Link my account" }),
+    );
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
+    );
+
+    focusWindow();
+
+    expect(await within(github).findByText("Connection changed")).toBeTruthy();
+    expect(
+      await within(github).findByRole("button", { name: "Unlink my account" }),
+    ).toBeTruthy();
   });
 
   it("does not accept a link another person made when the viewer's own read says unlinked", async () => {
     const world = newWorld([githubAccount(1, {})]);
-    world.press = (press) =>
-      json(200, { ...press, result: { kind: "linked" } });
+    world.press = (press) => {
+      world.selectionVersion = MOVED_SELECTION_VERSION;
+      return json(200, { ...press, result: { kind: "linked" } });
+    };
     renderPage(mountGithub(world, "editor", [], []));
     const github = await githubItem();
     fireEvent.click(

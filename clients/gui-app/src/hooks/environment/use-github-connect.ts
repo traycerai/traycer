@@ -110,6 +110,7 @@ interface Attempt {
   readonly read: ConnectorServicesRenderedContinuation;
   readonly current: () => boolean;
   readonly action: Action;
+  readonly selectionVersion: string;
   readonly connected: (choice: GithubChoice) => void;
   expires: number;
   operation: { kind: "status" | "cancel" } | null;
@@ -243,6 +244,7 @@ export function useGithubConnect(
     if (result.kind === "connected" || result.kind === "linked") {
       // This read begins after the committed result. A cached success,
       // another editor's install or a refreshed tools row is not proof.
+      // An inactive identity also reads as linked. Linking changes the selection.
       const fresh = await listConfigurationConnectors(
         read.cloud,
         read.environmentId,
@@ -255,7 +257,8 @@ export function useGithubConnect(
         github !== undefined &&
         (result.kind === "connected"
           ? githubChoiceMatches(github, result)
-          : github.github.personLinked);
+          : github.github.personLinked &&
+            github.github.selectionVersion !== attempt.selectionVersion);
       void refresh(read, verified);
       if (!current()) return;
       finish(attempt, verified ? null : COPY.changed);
@@ -420,6 +423,7 @@ export function useGithubConnect(
     const attempt: Attempt = {
       read,
       action,
+      selectionVersion: row.github.selectionVersion,
       connected,
       current: () => active.current === attempt && lifetime.current(),
       expires: Date.now() + 10 * 60_000,

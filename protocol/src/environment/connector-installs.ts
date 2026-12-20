@@ -515,6 +515,64 @@ export const githubConnectorAccountSchema = lazySchema(() =>
 export type GithubConnectorAccount = z.infer<
   typeof githubConnectorAccountSchema
 >;
+
+export const GITHUB_ACCOUNT_COPY = {
+  connect: "Connect",
+  disconnect: "Disconnect",
+  connected: "Connected",
+  account: "GitHub account",
+  add: "Add account",
+  all: "All repositories",
+  count: (n: number) => (n === 1 ? "1 repository" : `${n} repositories`),
+  unknown: "Repository count unavailable",
+  manage: "Manage repositories",
+  waiting: "Waiting for GitHub",
+  requested: "Waiting for approval on GitHub",
+  approved: "Approved on GitHub. Connect to finish.",
+  disconnected: "Not connected",
+  link: "Link my account",
+  unlink: "Unlink my account",
+  unlinkTitle: "Unlink your GitHub account?",
+  cancelRequest: "Cancel request",
+  cancel: (login: string) => `Cancel request for ${login}`,
+} as const;
+
+// Suspended and unavailable links are still removable. Each client also
+// checks edit permission before offering any of these actions.
+export function githubAccountActions(
+  status: GithubConnectorAccount["status"],
+  statusReason: GithubConnectorAccount["statusReason"],
+): { connect: boolean; cancel: boolean; disconnect: boolean } {
+  const none = { connect: false, cancel: false, disconnect: false };
+  if (statusReason === null)
+    return { ...none, disconnect: status === "connected" };
+  const reason: GithubAccountStatusReason | undefined =
+    GITHUB_ACCOUNT_STATUS_REASONS.find((value) => value === statusReason);
+  switch (reason) {
+    case undefined:
+      return none;
+    case "github_install_requested":
+    case "github_install_approved":
+      return status === "awaiting_approval"
+        ? {
+            connect: reason === "github_install_approved",
+            cancel: true,
+            disconnect: false,
+          }
+        : none;
+    case "github_installation_suspended":
+    case "github_unavailable":
+    case "github_reproving":
+      return status === "disconnected"
+        ? {
+            connect: reason === "github_reproving",
+            cancel: false,
+            disconnect: true,
+          }
+        : none;
+  }
+}
+
 // A browser return for one press cannot be inferred from another account
 // already being connected, or from a colleague changing the same environment.
 const githubCommittedLink = lazySchema(() =>

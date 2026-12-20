@@ -8,6 +8,7 @@ import {
   environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
+  githubAccountActions,
   githubAppStartResponseReaderSchema,
   githubConnectorInstallStartBodySchema,
   githubConnectorInstallStartResponseSchema,
@@ -854,4 +855,55 @@ describe("GitHub start, press, and unlink contracts", () => {
       }),
     ).toEqual({ status: "unlinked" });
   });
+});
+
+describe("the actions a GitHub account offers", () => {
+  it.each([
+    {
+      status: "connected",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_install_requested",
+      actions: { connect: false, cancel: true, disconnect: false },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_install_approved",
+      actions: { connect: true, cancel: true, disconnect: false },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_installation_suspended",
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_unavailable",
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_reproving",
+      actions: { connect: true, cancel: false, disconnect: true },
+    },
+    // An unknown reason, and a known reason on the wrong status, offer nothing.
+    {
+      status: "connected",
+      statusReason: "github_new_reason",
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_reproving",
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+  ] as const)(
+    "offers $actions for $status with $statusReason",
+    ({ status, statusReason, actions }) => {
+      expect(githubAccountActions(status, statusReason)).toEqual(actions);
+    },
+  );
 });

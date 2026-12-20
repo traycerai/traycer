@@ -6,8 +6,8 @@ import {
   useState,
 } from "react";
 import {
-  GITHUB_ACCOUNT_STATUS_REASONS,
-  type GithubAccountStatusReason,
+  GITHUB_ACCOUNT_COPY as COPY,
+  githubAccountActions,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
@@ -19,26 +19,8 @@ import { ConnectorMark } from "./connector-mark";
 
 export const GITHUB_UNAVAILABLE = "Unavailable";
 
-const COPY = {
-  connected: "Connected",
-  account: "GitHub account",
-  add: "Add account",
-  all: "All repositories",
-  count: (n: number) => (n === 1 ? "1 repository" : `${n} repositories`),
-  unknown: "Repository count unavailable",
-  manage: "Manage repositories",
-  waiting: "Waiting for GitHub",
-  requested: "Waiting for approval on GitHub",
-  approved: "Approved on GitHub. Connect to finish.",
-  disconnected: "Not connected",
-  link: "Link my account",
-  unlink: "Unlink my account",
-  unlinkTitle: "Unlink your GitHub account?",
-  unlinkCost:
-    "This unlinks your GitHub account across environments. Bots and sandboxes may lose access to repositories.",
-  cancelRequest: "Cancel request",
-  cancel: (login: string) => `Cancel request for ${login}`,
-} as const;
+const UNLINK_COST =
+  "This unlinks your GitHub account across environments. Bots and sandboxes may lose access to repositories.";
 
 export function GithubFeedback({
   connection,
@@ -119,35 +101,6 @@ function AccountDetail({
   );
 }
 
-// Suspended and unavailable links are still removable. Unknown combinations
-// are display-only until the app understands the server's reason.
-function accountActions({ status, statusReason }: GithubConnectorAccount): {
-  connect: boolean;
-  remove: "cancel" | "disconnect";
-} | null {
-  if (statusReason === null)
-    return status === "connected"
-      ? { connect: false, remove: "disconnect" }
-      : null;
-  const reason: GithubAccountStatusReason | undefined =
-    GITHUB_ACCOUNT_STATUS_REASONS.find((value) => value === statusReason);
-  switch (reason) {
-    case undefined:
-      return null;
-    case "github_install_requested":
-    case "github_install_approved":
-      return status === "awaiting_approval"
-        ? { connect: reason === "github_install_approved", remove: "cancel" }
-        : null;
-    case "github_installation_suspended":
-    case "github_unavailable":
-    case "github_reproving":
-      return status === "disconnected"
-        ? { connect: reason === "github_reproving", remove: "disconnect" }
-        : null;
-  }
-}
-
 function AccountRow({
   account,
   connection,
@@ -168,8 +121,7 @@ function AccountRow({
 }) {
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
-  const actions = canEdit ? accountActions(account) : null;
-  const cancel = actions?.remove === "cancel";
+  const actions = githubAccountActions(account.status, account.statusReason);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
@@ -178,7 +130,7 @@ function AccountRow({
           <span className="sr-only">{COPY.connected}</span>
         ) : null}
       </span>
-      {actions?.connect ? (
+      {canEdit && actions.connect ? (
         <Button
           type="button"
           variant="outline"
@@ -188,20 +140,22 @@ function AccountRow({
           onClick={onConnect}
         >
           {pending === "connect" ? <MutedAgentSpinner /> : null}
-          Connect
+          {COPY.connect}
         </Button>
       ) : null}
-      {actions ? (
+      {canEdit && (actions.cancel || actions.disconnect) ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={connection.busy}
-          aria-label={cancel ? COPY.cancel(login) : `Disconnect ${login}`}
+          aria-label={
+            actions.cancel ? COPY.cancel(login) : `${COPY.disconnect} ${login}`
+          }
           onClick={(event) => onDisconnect(account, event.currentTarget)}
         >
           {pending === "disconnect" ? <MutedAgentSpinner /> : null}
-          {cancel ? COPY.cancelRequest : "Disconnect"}
+          {actions.cancel ? COPY.cancelRequest : COPY.disconnect}
         </Button>
       ) : null}
     </li>
@@ -246,7 +200,7 @@ function GithubPerson({
             if (!open) setConfirm(null);
           }}
           title={COPY.unlinkTitle}
-          description={COPY.unlinkCost}
+          description={UNLINK_COST}
           actionLabel={COPY.unlink}
           isPending={connection.busy}
           cascadeSummary={null}
@@ -326,7 +280,7 @@ export function GithubConnectorRow({
                   }}
                 >
                   {pending === "add" ? <MutedAgentSpinner /> : null}
-                  {focused || !accounts.length ? "Connect" : COPY.add}
+                  {focused || !accounts.length ? COPY.connect : COPY.add}
                 </Button>
               ) : null}
             </>
