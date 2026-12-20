@@ -201,6 +201,26 @@ function cloudRow(
   };
 }
 
+function cloudRowForOwner(
+  chatId: string,
+  ownerUserId: string,
+  extra: Partial<CloudChatSummaryV13>,
+): CloudChatSummaryV13 {
+  const row = cloudRow(chatId, extra);
+  return { ...row, identity: { ...row.identity, ownerUserId } };
+}
+
+function placeOf(row: HTMLElement): HTMLElement {
+  for (
+    let parent = row.parentElement;
+    parent !== null;
+    parent = parent.parentElement
+  ) {
+    if (parent.classList.contains("ms-5.5")) return parent;
+  }
+  throw new Error("teammate thread has no placement wrapper");
+}
+
 const THEIR_BOT = cloudRow("their-bot", { chatKind: "bot" });
 const THEIR_THREAD = cloudRow("their-thread", {
   chatKind: "thread",
@@ -483,6 +503,175 @@ describe("a teammate's bot in the Bots list", () => {
       },
     ]);
     expect(opened.inBotsPane).toEqual([]);
+  });
+
+  it("nests shared thread ids inside each owner's bot block and draws rails past a branch", () => {
+    const sharedRows = [
+      cloudRowForOwner("same-bot", "owner-a", {
+        chatKind: "bot",
+        createdAt: 50,
+      }),
+      cloudRowForOwner("same-bot", "owner-b", {
+        chatKind: "bot",
+        createdAt: 50,
+      }),
+      cloudRowForOwner("same-source", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 100,
+      }),
+      cloudRowForOwner("same-child", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-source",
+        createdAt: 300,
+      }),
+      cloudRowForOwner("same-sibling", "owner-a", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 200,
+      }),
+      cloudRowForOwner("same-source", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        isArchived: true,
+        createdAt: 100,
+      }),
+      cloudRowForOwner("same-child", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-source",
+        createdAt: 300,
+      }),
+      cloudRowForOwner("same-sibling", "owner-b", {
+        chatKind: "thread",
+        threadOf: "same-bot",
+        parentChatId: "same-bot",
+        createdAt: 200,
+      }),
+    ];
+    renderTab("bots", sharedRows);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    const placements = rows.map((row) => {
+      const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+      const place = placeOf(row);
+      return [
+        key,
+        place.classList.contains("ps-(--thread-indent)"),
+        place.querySelector('span[aria-hidden][class*="border-s"]') !== null,
+      ];
+    });
+    expect(placements).toEqual([
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-source`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-child`,
+        true,
+        true,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-a:same-bot:same-sibling`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-b:same-bot:same-child`,
+        false,
+        false,
+      ],
+      [
+        `teammate-thread:cloud:${EPIC_ID}:owner-b:same-bot:same-sibling`,
+        false,
+        false,
+      ],
+    ]);
+  });
+
+  it("keeps flat rows in newest-first order when no teammate thread has an origin", () => {
+    renderTab("bots", [
+      THEIR_BOT,
+      cloudRow("old-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 100,
+      }),
+      cloudRow("new-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 300,
+      }),
+      cloudRow("middle-thread", {
+        chatKind: "thread",
+        threadOf: "their-bot",
+        parentChatId: "their-bot",
+        createdAt: 200,
+      }),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
+      "new-thread",
+      "middle-thread",
+      "old-thread",
+    ]);
+    for (const [index, row] of rows.entries()) {
+      const wrapper = placeOf(row);
+      expect(wrapper.classList.contains("ps-(--thread-indent)")).toBe(false);
+      expect(row.classList.contains("before:-top-0.75")).toBe(index === 0);
+    }
+  });
+
+  it("keeps teammate thread rows flat in the drawer even when their source is listed", () => {
+    renderTabIn(
+      "bots",
+      [
+        THEIR_BOT,
+        cloudRow("drawer-source", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "their-bot",
+          createdAt: 100,
+        }),
+        cloudRow("drawer-child", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          parentChatId: "drawer-source",
+          createdAt: 300,
+        }),
+      ],
+      () => undefined,
+    );
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const rows = screen.getAllByTestId("task-panel-teammate-thread-row");
+    expect(rows.map((row) => row.getAttribute("data-chat-id"))).toEqual([
+      "drawer-child",
+      "drawer-source",
+    ]);
+    for (const row of rows) {
+      const place = placeOf(row);
+      expect(place.classList.contains("ps-(--thread-indent)")).toBe(false);
+      expect(
+        place.querySelector('span[aria-hidden][class*="border-s"]'),
+      ).toBeNull();
+    }
   });
 });
 
