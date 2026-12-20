@@ -9,6 +9,7 @@ import {
   epicListChatRecordsV112,
   epicListChatRecordsV113,
   epicListChatRecordsV114,
+  epicListChatRecordsV115,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
@@ -20,6 +21,7 @@ import {
   chatRecordSummaryV17Schema,
   hostChatRecordsSubscribeServerFrameSchemaV112,
   hostChatRecordsSubscribeServerFrameSchemaV113,
+  hostChatRecordsSubscribeServerFrameSchemaV114,
   externalThreadOriginSchema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
@@ -30,6 +32,7 @@ import {
   listChatRecordsResponseV112Schema,
   listChatRecordsResponseV113Schema,
   listChatRecordsResponseV114Schema,
+  listChatRecordsResponseV115Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -173,7 +176,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(14);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -233,7 +236,7 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(14);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
@@ -346,7 +349,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(13);
+    expect(line.latestMinor).toBe(14);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });
@@ -514,5 +517,80 @@ describe("epic.listChatRecords@1.14 and host.chatRecords.subscribe@1.13 first me
     expect(older.kind === "upsert" ? older.record : null).not.toHaveProperty(
       "firstMessageAt",
     );
+  });
+});
+
+describe("first-message-without-time record minors", () => {
+  const stated = { ...row, publicId: null, ownerEpoch: 2 };
+  const { docResident: _docResident, evicted: _evicted, ...streamRow } = stated;
+  const snapshot = (fact: object) => ({
+    kind: "snapshot" as const,
+    listStamp: stamp,
+    publicationRedirectRevision: null,
+    chats: [{ ...stated, ...fact }],
+  });
+  const upsert = (fact: object) => ({
+    kind: "upsert" as const,
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: stated.chatId,
+    revision: stated.revision,
+    listRevision: { epoch: stamp.epoch, revision: stamp.revision },
+    record: { ...streamRow, ...fact },
+  });
+  const withoutTime = { firstMessageWithoutTime: true };
+
+  it("leaves list 1.14 and stream 1.13 parsing intact", () => {
+    expect(
+      listChatRecordsResponseV114Schema.parse(snapshot(withoutTime)),
+    ).toEqual(snapshot({}));
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV113.parse(upsert(withoutTime)),
+    ).toEqual(hostChatRecordsSubscribeServerFrameSchemaV113.parse(upsert({})));
+    expect(epicListChatRecordsV114.schemaVersion).toEqual({
+      major: 1,
+      minor: 14,
+    });
+  });
+
+  it("accepts only the exclusive literal in list 1.15 and stream 1.14", () => {
+    expect(epicListChatRecordsV115.schemaVersion).toEqual({
+      major: 1,
+      minor: 15,
+    });
+    expect(
+      listChatRecordsResponseV115Schema.parse(snapshot(withoutTime)),
+    ).toEqual(snapshot(withoutTime));
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV114.parse(upsert(withoutTime)),
+    ).toEqual(upsert(withoutTime));
+    expect(listChatRecordsResponseV115Schema.parse(snapshot({}))).toEqual(
+      snapshot({}),
+    );
+
+    for (const fact of [
+      { firstMessageWithoutTime: false },
+      { ...withoutTime, firstMessageAt: null },
+      { ...withoutTime, firstMessageAt: 0 },
+      { firstMessageAt: -2 },
+    ]) {
+      expect(
+        listChatRecordsResponseV115Schema.safeParse(snapshot(fact)).success,
+      ).toBe(false);
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV114.safeParse(upsert(fact))
+          .success,
+      ).toBe(false);
+    }
+    for (const firstMessageAt of [0, null]) {
+      expect(
+        listChatRecordsResponseV115Schema.parse(snapshot({ firstMessageAt })),
+      ).toEqual(snapshot({ firstMessageAt }));
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV114.parse(
+          upsert({ firstMessageAt }),
+        ),
+      ).toEqual(upsert({ firstMessageAt }));
+    }
   });
 });

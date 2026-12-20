@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
 const COPY = {
@@ -12,39 +11,56 @@ const COPY = {
 } as const;
 
 interface ConnectorProposalCardProps {
-  readonly readOnly?: boolean;
-  readonly renderRequest?: RenderProposalRequest | undefined;
+  readonly readOnly: boolean;
+  readonly environmentLabel: string | undefined;
+  readonly renderRequest: RenderProposalRequest | undefined;
   readonly name: string;
-  readonly children?: ReactNode;
+  readonly returnControls: ReactNode;
+  readonly waiting: boolean;
+  readonly workspace: string | null | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
   readonly connectDisabled: boolean;
-  readonly connectPending?: boolean;
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
   readonly onDismiss: () => void;
 }
 
+function connectorCardPresentation(props: ConnectorProposalCardProps) {
+  const title =
+    !props.readOnly && props.environmentLabel
+      ? `Connect ${props.name} to ${props.environmentLabel}`
+      : props.name;
+  const workspace = !props.readOnly && props.connected ? props.workspace : null;
+  const returnControls = props.readOnly ? null : props.returnControls;
+  const showActions = !props.waiting && !props.connected && !props.readOnly;
+  return { title, workspace, returnControls, showActions };
+}
+
 export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   if (props.dismissed) return null;
-  const actions =
-    props.connected || props.readOnly ? null : <ConnectorActions {...props} />;
+  const { title, workspace, returnControls, showActions } =
+    connectorCardPresentation(props);
+  const actions = showActions ? <ConnectorActions {...props} /> : null;
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
       kind: "Connector",
-      readOnly: props.readOnly === true,
+      readOnly: props.readOnly,
       subject: props.name,
-      verdict: props.connected ? "Connected" : null,
+      verdict: props.connected ? COPY.connected : null,
       body: (
         <>
           <span
             data-testid="connector-proposal"
             className="wrap-anywhere font-medium"
           >
-            {props.name}
+            {title}
           </span>
-          {props.children}
+          {workspace ? (
+            <span className="text-muted-foreground">{workspace}</span>
+          ) : null}
+          {returnControls}
         </>
       ),
       footer: actions,
@@ -63,15 +79,20 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
           className="size-4 shrink-0 text-muted-foreground"
         />
         <span className="min-w-0 flex-[1_1_6ch] truncate font-medium">
-          {props.name}
+          {title}
         </span>
         {props.connected ? (
-          <span className="text-muted-foreground">{COPY.connected}</span>
+          <span className="text-muted-foreground">
+            {COPY.connected}
+            {workspace ? ` · ${workspace}` : null}
+          </span>
         ) : (
           actions
         )}
       </div>
-      {props.children}
+      {returnControls ? (
+        <div className="min-w-0 px-3 pb-2.5">{returnControls}</div>
+      ) : null}
     </div>
   );
 }
@@ -86,10 +107,12 @@ function ConnectorActions(props: ConnectorProposalCardProps) {
           variant={focused ? "default" : "outline"}
           className={focused ? REQUEST_PRIMARY_TARGET : undefined}
           size="sm"
-          disabled={props.connectDisabled || props.connectPending}
-          onClick={props.onConnect}
+          disabled={props.connectDisabled}
+          onClick={() => {
+            if (props.connectDisabled) return;
+            props.onConnect();
+          }}
         >
-          {props.connectPending ? <MutedAgentSpinner /> : null}
           {COPY.connect}
         </Button>
       ) : null}

@@ -15,6 +15,7 @@ public class AuthSessionPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "hasReturnScheme", returnType: CAPPluginReturnPromise),
     ]
 
     private var session: ASWebAuthenticationSession?
@@ -22,6 +23,19 @@ public class AuthSessionPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Bumped by `dismiss()`, so a cancelled session's completion - which
     /// arrives asynchronously - cannot settle the sheet that replaced it.
     private var sessionGeneration = 0
+
+    // canOpenURL would also succeed when only a different install owns the scheme.
+    @objc func hasReturnScheme(_ call: CAPPluginCall) {
+        guard let scheme = call.getString("scheme"),
+              let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] else {
+            call.resolve(["registered": false])
+            return
+        }
+        let registered = types.contains { type in
+            (type["CFBundleURLSchemes"] as? [String])?.contains(scheme) == true
+        }
+        call.resolve(["registered": registered])
+    }
 
     @objc func open(_ call: CAPPluginCall) {
         guard let urlString = call.getString("url"),

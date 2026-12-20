@@ -49,6 +49,7 @@ import type {
   HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type {
   SandboxCreateRequest,
@@ -56,7 +57,10 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCancelWakeFetchResult,
+  SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -106,7 +110,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 
 import {
   readStagedSandbox,
@@ -433,7 +437,7 @@ const mocks = vi.hoisted(() => ({
     | typeof LEGACY_APPLIED_STATUS
     | typeof READY_SETTINGS_STATUS
     | {
-        readonly principal: { readonly kind: "personal" };
+        readonly principal: EnvironmentStatusResponseV11["principal"];
         readonly items: readonly {
           readonly kind: string;
           readonly status: string;
@@ -480,6 +484,13 @@ const mocks = vi.hoisted(() => ({
   ),
   /** Whether this client may ask a lifecycle route to wait for capacity. */
   capacityWaitSupported: false,
+  /** What reached the control plane's cancel-wake route, in order. */
+  cancelSandboxWake: vi.fn<
+    (
+      sandboxId: string,
+      operationId: string,
+    ) => Promise<SandboxCancelWakeFetchResult>
+  >(() => Promise.resolve({ kind: "ok" })),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
   filePuts: [] as Array<{
@@ -954,6 +965,7 @@ const hostBinding = vi.hoisted(() => {
         chosen.identityGeneration === sandboxSession.generation &&
         chosen.accountGeneration === sandboxSession.generation,
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
+      cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
@@ -1515,17 +1527,53 @@ export function seed(options: SeedOptions): void {
 export const RUNNER_HOST = createFakeRunnerHost({});
 
 export function mount() {
+  return mountStripOn(
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    }),
+  );
+}
+
+/**
+ * `mount`, with the rows the setup line shows also in the signed-in account's
+ * cached sandbox list, which is what a wait's Cancel checks its queue against.
+ * Its strip can be taken out while the driver, the sign-in, the host binding
+ * and the stores stay, as when the task's panel closes in a running app.
+ */
+export function mountDroppableStrip(): {
+  readonly client: QueryClient;
+  readonly dropStrip: () => void;
+} {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    // No observer holds the seeded list, which a zero gcTime would drop.
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
-  return render(
+  client.setQueryData(
+    sandboxQueryKeys.list(
+      hostBinding.auth,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+    ),
+    { sandboxes: mocks.sandboxes },
+  );
+  const view = render(stripTree(client, true));
+  return { client, dropStrip: () => view.rerender(stripTree(client, false)) };
+}
+
+function stripTree(client: QueryClient, strip: boolean) {
+  return (
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        {strip ? (
+          <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        ) : null}
       </QueryClientProvider>
-    </RunnerHostContext.Provider>,
+    </RunnerHostContext.Provider>
   );
+}
+
+function mountStripOn(client: QueryClient) {
+  return render(stripTree(client, true));
 }
 
 /** The app's driver alone: no task tab shows a strip. */
@@ -1973,6 +2021,8 @@ beforeEach(() => {
   mocks.wake.mockResolvedValue({ kind: "awake" });
   mocks.realWake = false;
   mocks.capacityWaitSupported = false;
+  mocks.cancelSandboxWake.mockReset();
+  mocks.cancelSandboxWake.mockResolvedValue({ kind: "ok" });
   mocks.runSandboxVerb.mockReset();
   mocks.runSandboxVerb.mockImplementation(() =>
     Promise.reject(new Error("Unexpected sandbox lifecycle request")),

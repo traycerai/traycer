@@ -1282,6 +1282,19 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       environmentId: "environment-1",
       repositories: [{ owner: "traycerai", repo: "traycer" }],
     };
+    const mixedSetupProposal = {
+      versionId: "00000000-0000-4000-8000-000000000002",
+      environmentId: "environment-private",
+      repositories: [
+        { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
+      ],
+    };
+    const secretRequest = {
+      requestId: "req-secret-setup",
+      input: null,
+      secret: { name: "API_TOKEN", reason: "Connect the service" },
+      settlement: null,
+    };
     const sandbox = {
       sandboxId: "sandbox-1",
       hostId: "host-1",
@@ -1319,6 +1332,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           connectorProposal: connectorProposal(!nested),
         }),
         call("setup", "Propose", { sandboxSetupProposal: setupProposal }),
+        call("mixed", "Propose", {
+          sandboxSetupProposal: mixedSetupProposal,
+          request: {
+            ...secretRequest,
+            requestId: secretRequest.requestId + "-" + where,
+          },
+        }),
         call("raw-setup", "Propose", {}),
         call("sandbox", "CreateSandbox", { sandbox }),
         call("raw-sandbox", "CreateSandbox", { sandbox: null }),
@@ -1400,6 +1420,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       "deferred-top",
       "connector-top",
       "setup-top",
+      "mixed-top",
       "sandbox-top",
       "trigger-nested",
       "deferred-nested",
@@ -1478,6 +1499,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         51,
         51,
+        null,
         51,
         57,
         57,
@@ -1502,6 +1524,15 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           }),
         );
       }
+      const mixed = row.segments.find((segment) => segment.id === "mixed-top");
+      if (!mixed) throw new Error("missing top mixed secret request");
+      expect(mixed).toEqual(
+        expect.objectContaining({
+          parentId: null,
+          request: { ...secretRequest, requestId: "req-secret-setup-top" },
+        }),
+      );
+      expect(mixed).not.toHaveProperty("sandboxSetupProposal");
     }
     const serialized = JSON.stringify(reduced.records);
     expect(serialized).not.toContain("PRIVATE-");

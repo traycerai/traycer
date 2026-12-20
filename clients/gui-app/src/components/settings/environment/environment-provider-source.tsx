@@ -1,3 +1,4 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   useCallback,
   useEffect,
@@ -524,7 +525,9 @@ export function EnvironmentProviderSource(): ReactNode {
       >
         <div className="flex flex-col md:h-full md:min-h-0">
           <ProviderWriteFeedback feedback={feedback} selected={providerId} />
-          {read.pending || listing.waiting ? <MutedAgentSpinner /> : null}
+          {!listing.ready && !read.failed ? (
+            <SettingsPageLoading>Loading providers…</SettingsPageLoading>
+          ) : null}
           {read.failed ? (
             <ConfigurationReadFailed page="providers" onRetry={read.retry} />
           ) : null}
@@ -1475,17 +1478,15 @@ function accountProfileListing(input: {
 }): {
   readonly rows: readonly AccountProfileRow<ConfigurationItem>[];
   readonly railItems: readonly ConfigurationItem[] | undefined;
-  readonly waiting: boolean;
   readonly ready: boolean;
 } {
   if (input.items === undefined)
-    return { rows: [], railItems: undefined, waiting: false, ready: false };
+    return { rows: [], railItems: undefined, ready: false };
   const rows = accountProfileRows(input.items, input.records.list);
   const waiting = input.personal && input.records.waiting;
   return {
     rows,
     railItems: rows.map(({ item }) => item),
-    waiting,
     ready: !waiting,
   };
 }

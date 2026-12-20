@@ -1,3 +1,4 @@
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { cn } from "@/lib/utils";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 
@@ -34,5 +35,23 @@ export function HarnessIcon(props: HarnessIconProps) {
       aria-hidden="true"
       className={cn("size-4 shrink-0", iconClassName, className)}
     />
+  );
+}
+
+/** Keep the provider recognizable in its rail slot while it loads. */
+export function PendingHarnessIcon({
+  harnessId,
+}: {
+  readonly harnessId: string;
+}) {
+  return (
+    <>
+      <span className="opacity-25">
+        <HarnessIcon harnessId={harnessId} />
+      </span>
+      <span className="absolute inset-0 flex items-center justify-center">
+        <MutedAgentSpinner />
+      </span>
+    </>
   );
 }

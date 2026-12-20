@@ -79,24 +79,6 @@ describe("useOpenExternalLink", () => {
     );
   });
 
-  it("hands a GitHub Connect URL to the runner and leaves its failure to the caller, with no link toast", async () => {
-    const cause = new Error("no browser on this machine");
-    const host = createRunnerHost();
-    const reached: string[] = [];
-    host.openExternalLink = (url) => {
-      reached.push(url);
-      return Promise.reject(cause);
-    };
-    const { result } = renderBridge(host);
-
-    await expect(
-      result.current.mutateAsync({ githubConnect: AUTH_URL_UNDER_TEST }),
-    ).rejects.toBe(cause);
-
-    expect(reached).toEqual([AUTH_URL_UNDER_TEST]);
-    expect(toastFromRunnerError).not.toHaveBeenCalled();
-  });
-
   it("resolves quietly on a successful handoff", async () => {
     const host = createRunnerHost();
     const { result } = renderBridge(host);

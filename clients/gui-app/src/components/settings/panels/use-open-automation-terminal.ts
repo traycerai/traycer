@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient, type Mutation } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxAutomationOpen } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
@@ -13,6 +14,7 @@ import {
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
   sendOnPress,
   useWritePress,
@@ -25,29 +27,94 @@ import {
 } from "@/stores/home/landing-panel-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
+// An older failure must stay dismissed even if the newer mutation is
+// collected first. Keep no key or reference that outlives the old attempt.
+const supersededRetries = new WeakSet<Mutation>();
+
+function retrySurfaceId(variables: unknown): string | null {
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("surfaceId" in variables) ||
+    typeof variables.surfaceId !== "string"
+  ) {
+    return null;
+  }
+  return variables.surfaceId;
+}
+
+/** One retry of an Automations host, as the shared cache holds it. */
+interface AutomationRetryAttempt {
+  /** The pressing surface's id: whose attempt it is. */
+  readonly surfaceId: string | null;
+  readonly status: Mutation["state"]["status"];
+  readonly error: Error | null;
+}
+
+function selectRetryAttempt(mutation: Mutation): AutomationRetryAttempt | null {
+  if (supersededRetries.has(mutation)) return null;
+  const { error } = mutation.state;
+  return {
+    surfaceId: retrySurfaceId(mutation.state.variables),
+    status: mutation.state.status,
+    error: error instanceof Error ? error : null,
+  };
+}
+
 interface AutomationRowRetryIdentity {
+  readonly surfaceId: string | null;
   readonly userId: string | null;
   readonly sandboxId: string | null;
   readonly teamEnvironmentId: string | null;
 }
 
+/** What a surface draws and presses for one Automations host. */
+export interface AutomationTerminalControls {
+  readonly run: () => void;
+  readonly retry: () => void;
+  /** A retry for this account and sandbox is in flight on any surface. */
+  readonly starting: boolean;
+  /** This surface's own retry failed and is still the latest attempt. */
+  readonly failure: string | null;
+}
+
 /** Reserve the terminal pane synchronously; that pane owns the wake and shell. */
 export function useOpenAutomationTerminal(
   input: Pick<AutomationTerminalRequest, "existing" | "teamEnvironmentId">,
-) {
+): AutomationTerminalControls {
   const { close } = useSystemTabModalActions();
   const navigate = useNavigate();
   const open = useSandboxAutomationOpen("inline");
   const automation = useSandboxAutomation(input.teamEnvironmentId);
+  // The row stays mounted across wakes. A subsequent failure belongs to
+  // a new attempt, even when another surface woke this pod.
+  const surfaceId = useMemo(
+    () => (input.existing?.awake === true ? null : uuidv4()),
+    [input.existing?.awake],
+  );
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const sandboxId = input.existing?.sandboxId ?? null;
   const { teamEnvironmentId } = input;
   const identity = useMemo(
-    () => ({ userId, sandboxId, teamEnvironmentId }),
-    [userId, sandboxId, teamEnvironmentId],
+    () => ({ surfaceId, userId, sandboxId, teamEnvironmentId }),
+    [surfaceId, userId, sandboxId, teamEnvironmentId],
   );
   const currentIdentity = useRef<AutomationRowRetryIdentity | null>(identity);
-  const heldRetry = useRef<AutomationRowRetryIdentity | null>(null);
+  // One retry per account and sandbox, on every surface that shows it: the
+  // claim is the pending mutation in the shared cache, under this key, and
+  // the latest attempt there is what every surface draws.
+  const retryKey = sandboxMutationKeys.automationRetry(
+    userId,
+    teamEnvironmentId,
+    sandboxId,
+  );
+  const cache = useQueryClient().getMutationCache();
+  const attempts = useMutationStateOf(
+    { mutationKey: retryKey, exact: true },
+    selectRetryAttempt,
+  );
+  const currentAttempt = attempts.find((attempt) => attempt !== null);
+  const starting = currentAttempt?.status === "pending";
   useEffect(() => {
     currentIdentity.current = identity;
     return () => {
@@ -63,11 +130,7 @@ export function useOpenAutomationTerminal(
     AutomationRowRetryIdentity,
     WritePress
   >(capturePress, {
-    mutationKey: sandboxMutationKeys.automationRetry(
-      userId,
-      teamEnvironmentId,
-      sandboxId,
-    ),
+    mutationKey: retryKey,
     mutationFn: async (request, write): Promise<void> => {
       if (
         currentIdentity.current !== request ||
@@ -95,9 +158,6 @@ export function useOpenAutomationTerminal(
         open.mutateAsync(target),
       );
     },
-    onSettled: (_data, _error, request) => {
-      if (heldRetry.current === request) heldRetry.current = null;
-    },
   });
   const run = (): void => {
     const operationId = uuidv4();
@@ -114,20 +174,28 @@ export function useOpenAutomationTerminal(
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
-  // The row's Retry wakes a failed sandbox without requesting a shell.
+  // The row's Retry wakes a failed sandbox without requesting a shell. The
+  // cache is read at the press: a mutation is pending there as soon as it is
+  // sent, so a second press, here or on another surface, sends nothing.
   const retry = (): void => {
-    if (heldRetry.current === identity) return;
-    heldRetry.current = identity;
+    const previous = cache.findAll({ mutationKey: retryKey, exact: true });
+    if (previous.some((attempt) => attempt.state.status === "pending")) return;
+    for (const attempt of previous) supersededRetries.add(attempt);
     retryOperation.mutate(identity);
   };
-  const currentRetry = retryOperation.variables === identity;
   return {
     run,
     retry,
-    starting: currentRetry && retryOperation.isPending,
-    failure: currentRetry
-      ? automationRowRetryFailure(retryOperation.error)
-      : null,
+    starting,
+    // A surface says "Try again" only while its own failed attempt is the
+    // latest for this account and sandbox; a later one from any surface,
+    // pending or settled, ends it even after the newer entry is collected.
+    failure:
+      surfaceId !== null &&
+      currentAttempt?.status === "error" &&
+      currentAttempt.surfaceId === surfaceId
+        ? automationRowRetryFailure(currentAttempt.error)
+        : null,
   };
 }
 

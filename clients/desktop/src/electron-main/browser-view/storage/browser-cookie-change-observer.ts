@@ -1,3 +1,4 @@
+import { isGuestCookie } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { Cookie, CookiesGetFilter } from "electron";
 import type {
   BrowserCookieKey,
@@ -499,6 +500,7 @@ export class BrowserCookieChangeObserver {
   }
 
   private recordChange(cookie: Cookie, cause: string, removed: boolean): void {
+    if (!isGuestCookie(cookie)) return;
     const scope = registrableDomain(cookie.domain ?? "");
     if (scope === null || this.isSuppressed(scope)) return;
     const normalized = normalizedCookieOf(cookie);

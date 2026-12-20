@@ -1,3 +1,4 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -290,6 +291,7 @@ function HostShellSettingsPanel() {
     >
       <HostScopeGate
         scope={scope}
+        loading={<SettingsPageLoading />}
         skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
       >
         <ShellSettingsPanelOverRpc scope={scope} supported={supported} />
@@ -1365,7 +1367,11 @@ function ServiceShellSettingsPanel(): ReactNode {
           onRetry={read.retry}
         />
       ) : null}
-      {read.pending ? <MutedAgentSpinner /> : null}
+      {read.pending ? (
+        <SettingsPageLoading>
+          Loading variables &amp; shells…
+        </SettingsPageLoading>
+      ) : null}
       {items === undefined ? null : (
         <>
           <h2 className="text-ui-sm font-medium">Variables</h2>

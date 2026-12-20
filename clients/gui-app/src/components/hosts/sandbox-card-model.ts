@@ -141,24 +141,6 @@ export const SANDBOX_CARD_ACTION_LABEL: Record<SandboxCardAction, string> = {
   destroy: "Destroy",
 };
 
-const STATE_LINE: Record<HostSandboxState, string> = {
-  creating:
-    "Provisioning and booting. This takes about 10 seconds once capacity is found.",
-  awake: "Running. Billed at the awake rate.",
-  suspending: "Suspending. Billing moves to storage.",
-  suspended:
-    "Suspended, resumes on your next action. Billed at the storage rate.",
-  resuming: "Resuming. Back in a few seconds.",
-  stopping: "Stopping. Its disk is kept; running processes end.",
-  stopped:
-    "Stopped. Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.",
-  starting: "Starting. Booting from its disk.",
-  destroying: "Destroying. Its disk is being deleted.",
-  destroyed: "Destroyed. Its disk is gone and nothing more is billed.",
-  failed: "Failed to start.",
-  released: `${hostSandboxStateWord("released")}, files kept. The next shell starts it.`,
-};
-
 /** "Nov 7, 2026", in the reader's own zone: for an instant that happened. */
 export function formatSandboxDay(at: number): string {
   return new Date(at).toLocaleDateString(undefined, {
@@ -308,32 +290,6 @@ function stoppedFailureLine(failureCode: string): string {
     : `The last start didn't finish (${reference}). Start tries again.`;
 }
 
-/** The card's one-line description of where the sandbox is. */
-export function sandboxStateLine(
-  state: HostSandboxState | null,
-  summary: SandboxSummary | null,
-): string {
-  if (state === null) return "Sandbox";
-  if (state === "failed" && summary !== null && summary.failureCode !== null) {
-    return `${sandboxFailedToStart(summary.failureCode)}.`;
-  }
-  // The control plane clears the code only when the row next wakes, so on a
-  // stopped row it is a start (or stop) that did not complete: a rolled-back
-  // start lands here, and without the reason the person retries forever.
-  if (
-    state === "stopped" &&
-    summary !== null &&
-    summary.failureCode !== null &&
-    !sandboxWakeCancelled(summary)
-  ) {
-    return stoppedFailureLine(summary.failureCode);
-  }
-  if (state === "awake" && summary?.kind === "automation") {
-    return "Running.";
-  }
-  return STATE_LINE[state];
-}
-
 /** Operational facts stay on Installation; the header owns state and rate. */
 export function sandboxOperationalLine(
   state: HostSandboxState | null,
@@ -348,7 +304,7 @@ export function sandboxOperationalLine(
     case "failed":
       return null;
     case "creating":
-      return "This takes about 10 seconds once capacity is found.";
+      return "This takes about 10 seconds once there is room.";
     case "stopping":
       return "Its disk is kept; running processes end.";
     case "stopped":
@@ -638,16 +594,20 @@ export function sandboxHeaderFailureLine(sandbox: {
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
 }): string | null {
+  const { summary } = sandbox;
   if (sandbox.frozen) return null;
   if (sandbox.state === "failed")
-    return sandboxStateLine(sandbox.state, sandbox.summary);
+    return `${sandboxFailedToStart(summary?.failureCode ?? null)}.`;
+  // The control plane clears the code only when the row next wakes, so on a
+  // stopped row it is a start (or stop) that did not complete: a rolled-back
+  // start lands here, and without the reason the person retries forever.
   if (
     sandbox.state === "stopped" &&
-    sandbox.summary !== null &&
-    sandbox.summary.failureCode !== null &&
-    !sandboxWakeCancelled(sandbox.summary)
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
   )
-    return sandboxStateLine(sandbox.state, sandbox.summary);
+    return stoppedFailureLine(summary.failureCode);
   return null;
 }
 

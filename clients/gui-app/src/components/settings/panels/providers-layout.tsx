@@ -93,6 +93,7 @@ export function ProvidersShell(props: {
       // settings surface: without `fillHeight` the card is sized by its
       // contents and the surface scrolls the lot.
       fillHeight={!mobile}
+      bodyClassName="has-[[data-settings-loading]]:border-transparent has-[[data-settings-loading]]:bg-transparent"
       headerAction={props.headerAction ?? undefined}
     >
       {props.children}

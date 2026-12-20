@@ -42,7 +42,7 @@ import { useRateLimitPopoverStore } from "@/stores/rate-limits/rate-limit-popove
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /**
- * `useTraycerSubscription` gates the synthetic Traycer rail entry on a
+ * The popover gates the synthetic Traycer rail entry on a
  * `providers.list` row's `enabled` flag. This file runs the real
  * `useProvidersList` hook against a fake host-RPC boundary (`HostClient` +
  * `MockHostMessenger`, as `use-providers-list-query.test.tsx` uses for the
@@ -411,7 +411,7 @@ function renderTraycerPopover() {
   );
 }
 
-/** The live `providers.list` query backing `useTraycerSubscription`. */
+/** The live `providers.list` query backing the Traycer tab. */
 function providersListQuery() {
   return providersFixture.queryClient
     .getQueryCache()
@@ -467,6 +467,10 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
 
   it("shows and hides the Traycer tab as providers.list toggles it, on one open panel", async () => {
     renderTraycerPopover();
+    expect(screen.getByText("Fetching usage limits")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Open provider settings" }),
+    ).toBeNull();
 
     await settleProvidersListOn(false);
     expect(

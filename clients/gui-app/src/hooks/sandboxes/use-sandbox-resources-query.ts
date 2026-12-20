@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostSandboxResourcesRequest } from "@traycer/protocol/host/usage-analytics/schemas";
@@ -30,6 +30,14 @@ class AttemptClock {
   read(): number | null {
     return this.last;
   }
+}
+
+// Keep the query hash as an input to clock allocation. Otherwise the React
+// compiler can reuse the same clock across two cache misses.
+function attemptClockFor(client: QueryClient, queryHash: string): AttemptClock {
+  const prior = client.getQueryCache().get(queryHash)
+    ?.meta?.sandboxResourceAttempt;
+  return prior instanceof AttemptClock ? prior : new AttemptClock();
 }
 
 type Window =
@@ -83,11 +91,10 @@ export function useSandboxResourcesQuery(input: {
     params,
     cacheKeyIdentity,
   });
-  const clock = useMemo(() => {
-    const prior = client.getQueryCache().get(queryHash)
-      ?.meta?.sandboxResourceAttempt;
-    return prior instanceof AttemptClock ? prior : new AttemptClock();
-  }, [client, queryHash]);
+  const clock = useMemo(
+    () => attemptClockFor(client, queryHash),
+    [client, queryHash],
+  );
   const query = useHostQuery<HostRpcRegistry, "host.usage.sandboxResources">({
     client: input.client,
     method: "host.usage.sandboxResources",

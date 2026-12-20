@@ -1,3 +1,4 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   useCallback,
   useContext,
@@ -251,8 +252,8 @@ export function TeamModelRouting(): ReactNode {
         bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
       >
         <ConfigurationWriteFeedback issue={issue} />
-        {read.pending || (query.data !== undefined && records.waiting) ? (
-          <MutedAgentSpinner />
+        {editor === null && !read.failed ? (
+          <SettingsPageLoading>Loading model routing…</SettingsPageLoading>
         ) : null}
         {read.failed ? (
           <ConfigurationReadFailed page="model routing" onRetry={read.retry} />

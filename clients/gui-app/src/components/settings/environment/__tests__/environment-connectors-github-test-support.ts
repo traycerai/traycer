@@ -1,0 +1,287 @@
+import { createElement } from "react";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import { expect } from "vitest";
+import type {
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type {
+  GithubConnectorAccount,
+  GithubConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
+import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import {
+  mountSignedInTeamPage,
+  poolSource,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  GITHUB_CAPABILITY_HEADER,
+  GITHUB_SELECTION_VERSION,
+  MCP_SERVERS_PATH,
+  githubRow,
+  releasedGithubRow,
+} from "./environment-connectors-support";
+import {
+  mountConnectorReturns,
+  type ConnectorReturnWireOptions,
+} from "./connector-return-runtime-test-support";
+
+// environment-mcp-servers-test-support mocks the spinner with this marker.
+export const SPINNER = '[data-testid="muted-agent-spinner"]';
+
+/** The closest element around a server's name and its Remove button, inside the GitHub row. */
+export function serverCard(scope: HTMLElement, name: string): HTMLElement {
+  let node = within(scope).getByRole("button", {
+    name: `Remove ${name}`,
+  }).parentElement;
+  while (node !== null && within(node).queryByText(name) === null)
+    node = node.parentElement;
+  if (node === null) throw new Error(`No card around ${name}.`);
+  return node;
+}
+
+/** The buttons of `scope` that show the pending spinner. */
+export function spinningButtons(scope: HTMLElement): HTMLElement[] {
+  return within(scope)
+    .getAllByRole("button")
+    .filter((button) => button.querySelector(SPINNER) !== null);
+}
+
+export const MOVED_SELECTION_VERSION = "6".repeat(64);
+// The approved lines of the wording page (#6861 lands them before T13C).
+export const WAITING_LINE = "Waiting for GitHub"; // S11
+export const FAILED_LINE = "Couldn't connect"; // S16
+export const CHANGED_LINE = "The GitHub connection changed. Try again."; // revision_conflict, on connect too
+export const UPDATE_LINE = "Update Traycer to connect GitHub.";
+export const DENIED_LINE = "GitHub denied access."; // S14
+export const EXPIRED_LINE = "This request expired. Connect again."; // S15
+export const CONNECT_ANOTHER = "Connect another account"; // S8
+export const ATTEMPT_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
+export const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
+export const RECEIPT = "E".repeat(43);
+export const NEXT_PHASE_ID = "44444444-4444-4444-8444-444444444444";
+export const PROVIDERS_WITHOUT_GITHUB = [
+  "slack",
+  "discord",
+  "linear",
+  "gitlab",
+  "jira",
+  "pagerduty",
+  "teams",
+  "sentry",
+  "mcp",
+];
+
+/** What the fake GitHub routes answer; each test moves these as the server would. */
+export interface World {
+  accounts: GithubConnectorAccount[];
+  personLinked: boolean;
+  /** The selection version the combined read shows. */
+  selectionVersion: string;
+  /** The combined read answers the released shape, with no `github` member. */
+  released: boolean;
+  servers: unknown[];
+  /** The environment's hosts. */
+  hosts: (typeof reachableHost)[];
+  /** The MCP-capable providers the viewing host lists. */
+  providers: readonly ProviderId[];
+  /** A configuration item write answers once this settles. */
+  holdPut: Promise<void>;
+}
+
+export function json(
+  status: number,
+  body: unknown,
+): EnvironmentTransportAnswer {
+  return { status, text: JSON.stringify(body) };
+}
+
+export function newWorld(accounts: GithubConnectorAccount[]): World {
+  return {
+    accounts,
+    personLinked: false,
+    selectionVersion: GITHUB_SELECTION_VERSION,
+    released: false,
+    servers: [],
+    hosts: [reachableHost],
+    providers: ["codex"],
+    holdPut: Promise.resolve(),
+  };
+}
+
+/** The GitHub row the combined read shows for the world right now. */
+export function rowOf(world: World): GithubConnectorSummary {
+  const row = githubRow(world.accounts, world.personLinked);
+  return {
+    ...row,
+    github: { ...row.github, selectionVersion: world.selectionVersion },
+  };
+}
+
+export function requestsTo(
+  harness: TeamPageHarness,
+  method: "GET" | "POST",
+  path: string,
+): EnvironmentTransportRequest[] {
+  return harness.cloudRequests.filter(
+    (request) =>
+      request.method === method && new URL(request.url).pathname === path,
+  );
+}
+
+export function servicesReads(harness: TeamPageHarness): number {
+  return requestsTo(harness, "GET", CONNECTOR_SERVICES_PATH).length;
+}
+
+/**
+ * The one cache entry of env-a's connector-services read. The full key also carries the
+ * viewer, instance, generation and authorization epoch, so a prefix match that finds
+ * exactly one entry is how a changed epoch shows up as a second one.
+ */
+export function environmentARead(harness: TeamPageHarness) {
+  const reads = harness.queryClient
+    .getQueryCache()
+    .findAll({ queryKey: connectorServicesEnvironmentKey("env-a") });
+  expect(reads).toHaveLength(1);
+  return reads[0];
+}
+
+/** Waits until the unobserved env-a read ended as denied, the state a remount must not trust. */
+export async function deniedUnobservedRead(
+  harness: TeamPageHarness,
+): Promise<void> {
+  await waitFor(() =>
+    expect(environmentARead(harness).state.error).toMatchObject({
+      kind: "not_readable",
+    }),
+  );
+}
+
+/** The GitHub row's own Connect buttons, not an account row's Connect. */
+export function topConnects(github: HTMLElement): HTMLElement[] {
+  return within(github)
+    .queryAllByRole("button", { name: /^Connect( another account)?$/u })
+    .filter((button) => button.closest("li") === github);
+}
+
+export function topConnect(github: HTMLElement): HTMLElement {
+  const buttons = topConnects(github);
+  if (buttons.length !== 1)
+    throw new Error("Expected one Connect on the GitHub row.");
+  return buttons[0];
+}
+
+export function posts(harness: TeamPageHarness, path: string) {
+  return requestsTo(harness, "POST", path);
+}
+
+export function carriesGithubCapability(request: EnvironmentTransportRequest) {
+  return (request.headers[GITHUB_CAPABILITY_HEADER.name] ?? "").includes(
+    GITHUB_CAPABILITY_HEADER.value,
+  );
+}
+
+export function githubServicesAnswer(
+  accounts: readonly GithubConnectorAccount[],
+  world: World,
+): EnvironmentTransportAnswer {
+  const row = githubRow(accounts, world.personLinked);
+  return json(200, {
+    connectors: [
+      {
+        ...row,
+        github: { ...row.github, selectionVersion: world.selectionVersion },
+      },
+    ],
+  });
+}
+
+/** The page over a world of GitHub accounts, signed in as `role` of the team. */
+export function mountGithub(
+  world: World,
+  role: "editor" | "viewer",
+  declared: readonly EnvironmentMcpServerDeclaration[],
+  hostServers: readonly ProviderMcpServer[],
+): TeamPageHarness {
+  negotiateMethods(ALL_METHODS);
+  const harness = mountSignedInTeamPage(poolSource(role), {
+    ...handlers({
+      servers: () => [...declared],
+      hostServers,
+      providers: world.providers,
+    }),
+    "environment.host.list": () => ({ hosts: [...world.hosts] }),
+    "environment.configuration.items.put": async () => {
+      await world.holdPut;
+      return { outcome: "saved" as const, revision: 5 };
+    },
+  });
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    world.released
+      ? json(200, { connectors: [releasedGithubRow()] })
+      : githubServicesAnswer(world.accounts, world),
+  );
+  harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
+    json(200, { servers: world.servers }),
+  );
+  return harness;
+}
+
+/** The same page, with the real connect-return runtime mounted over the fake wire. */
+export async function mountGithubReturns(
+  world: World,
+  role: "editor" | "viewer",
+  overrides: Partial<ConnectorReturnWireOptions>,
+) {
+  const harness = mountGithub(world, role, [], []);
+  const returns = await mountConnectorReturns(harness, overrides);
+  return { harness, ...returns };
+}
+
+export function renderPage(harness: TeamPageHarness): void {
+  render(createElement(EnvironmentMcpServersPage), {
+    wrapper: harness.Wrapper,
+  });
+}
+
+/** Answers env-b's connector-services read from `world` and counts its reads. */
+export function answerEnvironmentB(
+  harness: TeamPageHarness,
+  world: World,
+): { readonly reads: () => number } {
+  let reads = 0;
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-b/connector-services",
+    () => {
+      reads += 1;
+      return githubServicesAnswer([], world);
+    },
+  );
+  return { reads: () => reads };
+}
+
+export async function githubItem(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const item = screen.getByText("GitHub", { exact: true }).closest("li");
+    if (!item) throw new Error("Waiting for the GitHub list item.");
+    return item;
+  });
+}
+
+export function accountItem(github: HTMLElement, login: string): HTMLElement {
+  const item = within(github)
+    .getAllByRole("listitem")
+    .find((row) => row.textContent.includes(login));
+  if (item === undefined) throw new Error(`No account row for ${login}.`);
+  return item;
+}

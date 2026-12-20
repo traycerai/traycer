@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   claimFullscreen,
   holdFullscreenBlocker,
-  isFullscreenBlocked,
+  isAppFullscreenBlocked,
   releaseFullscreen,
+  useAppFullscreenBlocker,
   useFullscreenBlocker,
   useFullscreenPinnedRowKeys,
   yieldFullscreen,
@@ -14,7 +15,7 @@ import {
 function makeClaim(pinnedRowKey: string | null): FullscreenClaim & {
   readonly exit: Mock<() => void>;
 } {
-  return { exit: vi.fn<() => void>(), pinnedRowKey, surface: null };
+  return { exit: vi.fn<() => void>(), pinnedRowKey, kind: "app" };
 }
 
 /**
@@ -32,6 +33,7 @@ function makeSurfaceClaim(): FullscreenClaim & {
   return {
     exit: vi.fn<() => void>(),
     pinnedRowKey: null,
+    kind: "artifact",
     surface: () => element,
     element,
   };
@@ -228,7 +230,7 @@ describe("blocked while something needs the reader", () => {
   it("refuses every claim while a dialog is open, including one opened before", () => {
     const dialog = addDialog();
 
-    expect(isFullscreenBlocked()).toBe(true);
+    expect(isAppFullscreenBlocked()).toBe(true);
     expect(claimFullscreen(makeClaim(null))).toBe(false);
     expect(claimFullscreen(makeClaim("message-2"))).toBe(false);
 
@@ -322,11 +324,33 @@ describe("blocked while something needs the reader", () => {
     expect(claimFullscreen(makeClaim(null))).toBe(false);
 
     rerender({ needsReader: false });
-    expect(isFullscreenBlocked()).toBe(false);
+    expect(isAppFullscreenBlocked()).toBe(false);
 
     rerender({ needsReader: true });
     unmount();
-    expect(isFullscreenBlocked()).toBe(false);
+    expect(isAppFullscreenBlocked()).toBe(false);
+  });
+
+  it("a question arriving during fullscreen lowers only an MCP app", () => {
+    const artifact = makeSurfaceClaim();
+    expect(claimFullscreen(artifact)).toBe(true);
+
+    const { rerender, unmount } = renderHook(
+      ({ question }) => useAppFullscreenBlocker(question),
+      { initialProps: { question: true } },
+    );
+
+    expect(artifact.exit).not.toHaveBeenCalled();
+    releaseFullscreen(artifact);
+    artifact.element.remove();
+
+    rerender({ question: false });
+    const app = makeClaim(null);
+    expect(claimFullscreen(app)).toBe(true);
+    rerender({ question: true });
+    expect(app.exit).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(claimFullscreen(app)).toBe(true);
   });
 });
 

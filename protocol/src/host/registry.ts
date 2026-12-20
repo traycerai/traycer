@@ -971,7 +971,9 @@ import {
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
   epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsUpgradeV114ToV115,
   epicListChatRecordsV114,
+  epicListChatRecordsV115,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -979,7 +981,9 @@ import {
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
   epicListCloudChatsV14,
+  epicListCloudChatsV15,
   epicListCloudChatsUpgradeV13ToV14,
+  epicListCloudChatsUpgradeV14ToV15,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1486,6 +1490,7 @@ import {
   hostChatRecordsSubscribeV111,
   hostChatRecordsSubscribeV112,
   hostChatRecordsSubscribeV113,
+  hostChatRecordsSubscribeV114,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11152,10 +11157,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
   // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
-  // known.
+  // known. @1.5 adds positive evidence of writing without a known time.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11165,6 +11170,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
           // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
+        },
+        5: {
+          contract: epicListCloudChatsV15,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11370,9 +11379,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
   // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
   // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
+  // @1.15 adds positive evidence of writing without a known time.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11411,6 +11421,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV114,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
           // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
+        },
+        15: {
+          contract: epicListChatRecordsV115,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV114ToV115,
         },
       },
       downgradePathsFromLatest: {},
@@ -17151,10 +17165,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // optional key an older subscriber's schema strips. @1.12 states each row's
   // transfer watermark and has every `remove` name the whole chat identity it
   // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
-  // optional key a @1.12 subscriber's schema strips.
+  // optional key a @1.12 subscriber's schema strips. @1.14 adds positive
+  // evidence of writing without a known time.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17168,6 +17183,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         11: { contract: hostChatRecordsSubscribeV111 },
         12: { contract: hostChatRecordsSubscribeV112 },
         13: { contract: hostChatRecordsSubscribeV113 },
+        14: { contract: hostChatRecordsSubscribeV114 },
       },
     },
   },

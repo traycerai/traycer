@@ -1329,7 +1329,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { isFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
+import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
   inputRequest,
@@ -19657,7 +19657,7 @@ describe("<ChatTile />", () => {
           },
         });
       });
-      expect(isFullscreenBlocked()).toBe(true);
+      expect(isAppFullscreenBlocked()).toBe(true);
 
       tile.setPaneVisible(false);
       act(() => {
@@ -19673,14 +19673,14 @@ describe("<ChatTile />", () => {
       });
 
       await waitFor(() => {
-        expect(isFullscreenBlocked()).toBe(false);
+        expect(isAppFullscreenBlocked()).toBe(false);
       });
     });
 
-    it("B1 - an interview that arrives while hidden engages the fullscreen blocker", async () => {
+    it("B1 - an interview that arrives while hidden blocks MCP app fullscreen", async () => {
       const tile = await mountHiddenStreamingTile();
       tile.setPaneVisible(false);
-      expect(isFullscreenBlocked()).toBe(false);
+      expect(isAppFullscreenBlocked()).toBe(false);
 
       emitStreamingSnapshot({
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
@@ -19693,7 +19693,7 @@ describe("<ChatTile />", () => {
         expect(
           document.activeElement?.closest("[data-composer-editor]") ?? null,
         ).toBeNull();
-        expect(isFullscreenBlocked()).toBe(true);
+        expect(isAppFullscreenBlocked()).toBe(true);
       });
     });
 

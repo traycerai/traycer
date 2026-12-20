@@ -16,6 +16,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { ConnectorReturnControls } from "./connector-return-controls";
 import { ConnectorMark } from "./connector-mark";
 
 export function GithubFeedback({
@@ -23,10 +24,10 @@ export function GithubFeedback({
 }: {
   readonly connection: GithubConnection;
 }) {
-  const refresh = useRef<HTMLButtonElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const target = refresh.current;
-    if (!connection.waiting || target === null) return;
+    const target = controls.current;
+    if (!connection.waiting || target === null || !connection.opener) return;
     const opener = connection.opener;
     target.focus();
     return () => {
@@ -34,38 +35,26 @@ export function GithubFeedback({
         opener instanceof HTMLElement &&
         opener.isConnected &&
         (document.activeElement === document.body ||
-          document.activeElement === null ||
-          target.parentElement?.contains(document.activeElement))
+          target.contains(document.activeElement))
       )
         opener.focus();
     };
   }, [connection.waiting, connection.opener]);
-  if (!connection.waiting)
-    return connection.message === null ? null : (
-      <p role="status" className="text-ui-xs text-muted-foreground">
-        {connection.message}
-      </p>
-    );
+  if (!connection.install && !connection.person && !connection.message)
+    return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 text-ui-xs">
-      <span role="status">{COPY.waiting}</span>
-      <Button
-        ref={refresh}
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={connection.refresh}
-      >
-        Refresh
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        onClick={connection.cancel}
-      >
-        Cancel
-      </Button>
+    <div ref={controls} tabIndex={-1} className="flex flex-col gap-2">
+      {connection.install ? (
+        <ConnectorReturnControls view={connection.install} />
+      ) : null}
+      {connection.person ? (
+        <ConnectorReturnControls view={connection.person} />
+      ) : null}
+      {connection.message ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {connection.message}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -93,6 +82,40 @@ function accountDetail(account: GithubConnectorAccount): string | null {
   return account.manageUrl === null ? COPY.unknown : COPY.manage;
 }
 
+function AccountSummary({
+  account,
+  loginId,
+  login,
+}: {
+  readonly account: GithubConnectorAccount;
+  readonly loginId: string;
+  readonly login: string;
+}) {
+  const open = useOpenLink();
+  const detail = accountDetail(account);
+  const manageUrl = account.status === "connected" ? account.manageUrl : null;
+  return (
+    <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
+      <span id={loginId}>{login}</span>
+      {detail !== null ? " · " : null}
+      {manageUrl === null ? (
+        detail
+      ) : (
+        <button
+          type="button"
+          className="underline"
+          onClick={() => void open(manageUrl, "account", null)}
+        >
+          {detail}
+        </button>
+      )}
+      {account.status === "connected" ? (
+        <span className="sr-only">{COPY.connected}</span>
+      ) : null}
+    </span>
+  );
+}
+
 function AccountRow({
   account,
   connection,
@@ -111,32 +134,12 @@ function AccountRow({
   readonly connection: GithubConnection;
   readonly canEdit: boolean;
 }) {
-  const open = useOpenLink();
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
-  const detail = accountDetail(account);
-  const manageUrl = account.status === "connected" ? account.manageUrl : null;
   const actions = githubAccountActions(account.status, account.statusReason);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-2">
-      <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
-        <span id={loginId}>{login}</span>
-        {detail !== null ? " · " : null}
-        {manageUrl === null ? (
-          detail
-        ) : (
-          <button
-            type="button"
-            className="underline"
-            onClick={() => void open(manageUrl, "account", null)}
-          >
-            {detail}
-          </button>
-        )}
-        {account.status === "connected" ? (
-          <span className="sr-only">{COPY.connected}</span>
-        ) : null}
-      </span>
+      <AccountSummary account={account} loginId={loginId} login={login} />
       {canEdit && actions.connect && !needsOwner(account) ? (
         <Button
           type="button"
