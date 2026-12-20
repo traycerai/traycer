@@ -2,15 +2,12 @@
  * Link-login codes the OS hands this app as a URL, so a QR scanned by the
  * SYSTEM camera signs in the same way the in-app scanner does.
  *
- * Two delivery paths, and both are required — this is the whole reason the
- * module exists rather than a single listener living in the entry point:
+ * Listen for `appUrlOpen` while running and read `App.getLaunchUrl()` for
+ * launches that predate the listener. Capacitor can report a launch through
+ * both paths and return it again when the WebView is recreated.
  *
- * - WARM: the app is already running, the OS raises `appUrlOpen`.
- * - COLD: the scan LAUNCHED the app. The listener cannot exist yet when the
- *   URL is delivered, so `appUrlOpen` never fires for it and the only place
- *   the URL can be read is `App.getLaunchUrl()` at bootstrap.
- *
- * Whatever arrives is parsed by the shared `parseLinkLoginInput`, never by
+ * Connector returns share this one launch read and have their own broker.
+ * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
  * started by the operating system, not by a user who asked for a scan, so
@@ -31,6 +28,7 @@ import type {
   LinkLoginDeepLinkDelivery,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { MobileConnectorReturns } from "./connector-returns";
 
 /**
  * The slice of `@capacitor/app` this module drives. Tests fake this boundary;
@@ -77,25 +75,28 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
    * one sign-in shortcut, and the scan-in-app and typed-code paths are both
    * untouched.
    */
-  start(): void {
+  start(connectorReturns: MobileConnectorReturns | null): void {
     if (this.started) return;
     this.started = true;
+    const route = (url: string): void => {
+      if (!connectorReturns?.offer(url)) this.offer(url);
+    };
     void this.plugin
       .addListener("appUrlOpen", (event) => {
-        this.offer(event.url);
+        route(event.url);
       })
-      .catch((error: unknown) => {
-        console.warn("[mobile] appUrlOpen listener failed", error);
+      .catch(() => {
+        console.warn("[mobile] appUrlOpen listener failed");
       });
     void this.plugin
       .getLaunchUrl()
       .then((launch) => {
         if (launch !== undefined) {
-          this.offer(launch.url);
+          route(launch.url);
         }
       })
-      .catch((error: unknown) => {
-        console.warn("[mobile] launch URL read failed", error);
+      .catch(() => {
+        console.warn("[mobile] launch URL read failed");
       });
   }
 
