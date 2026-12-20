@@ -383,6 +383,39 @@ describe("cross-connection digests fail safe", () => {
     ).toBe(skeletonResumeBlockDigest(held));
   });
 
+  it("a block holding an estimated-cost row digests, projected for a 1.52 line, as a 1.52 reader digests the entries it received", () => {
+    const held: RowSkeletonEntry[] = [
+      ...skeleton(BLOCK - 1),
+      {
+        ...entry(BLOCK - 1, "estimated-cost-row"),
+        role: "assistant",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUsd: 0.01,
+          costEstimated: true,
+        },
+      },
+    ];
+    const projected = rowSkeletonEntriesForLine(held, { major: 1, minor: 52 });
+    const reader = projected.map((value) =>
+      rowSkeletonEntrySchema.parse(JSON.parse(JSON.stringify(value))),
+    );
+
+    expect(skeletonResumeBlockDigest(projected)).toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    expect(skeletonResumeBlockDigest(held)).not.toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    expect(
+      skeletonResumeBlockDigest(
+        rowSkeletonEntriesForLine(held, { major: 1, minor: 53 }),
+      ),
+    ).toBe(skeletonResumeBlockDigest(held));
+  });
+
   it("a host on another derivation, or another block size, ignores the claim", () => {
     const claim = claimFor(skeleton(BLOCK));
     expect(acceptsSkeletonResume(claim)).toBe(true);

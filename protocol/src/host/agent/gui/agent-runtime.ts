@@ -145,20 +145,12 @@ export const runtimeTokenUsageSchema = lazySchema(() =>
      */
     contextBaselineTokens: z.number().optional(),
     /**
-     * Cumulative cost for the turn in USD, either reported directly by the SDK
+     * Cumulative cost for the turn in USD, reported directly by the SDK
      * (Claude: `SDKResultSuccess.total_cost_usd`; OpenCode:
-     * `StepFinishPart.cost` where available) or filled in by the host from
-     * public catalog rates when the provider reports tokens without a price
-     * (`costEstimated: true`). Omitted when unavailable; the cost row hides
-     * without it.
+     * `StepFinishPart.cost` where available). Omitted when the provider does
+     * not report a cost; the cost row hides without it.
      */
     costUsd: z.number().optional(),
-    /**
-     * `true` when `costUsd` was estimated from public catalog rates rather
-     * than reported directly by the provider SDK. Omitted for provider-reported
-     * costs.
-     */
-    costEstimated: z.literal(true).optional(),
   }),
 );
 export type RuntimeTokenUsage = z.infer<typeof runtimeTokenUsageSchema>;
