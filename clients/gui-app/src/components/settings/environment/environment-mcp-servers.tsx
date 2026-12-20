@@ -705,26 +705,8 @@ function ListedConnectorRow(props: {
           connecting={props.connectingServerId === props.server.serverId}
         />
       }
-      differsLink={
-        difference !== undefined ? (
-          <DiffersOnLink
-            hosts={props.overrideHosts}
-            diffingHostIds={[...difference.keys()]}
-            filteredProviderTargets={difference}
-            tab="providers"
-            providerId={null}
-            segment="connectors"
-            focusKey={props.server.serverId}
-            returnTo={{
-              section: "mcp-servers",
-              label: "Connectors",
-              providerId: null,
-            }}
-            hostFilterLabel={displayName}
-            className={undefined}
-          />
-        ) : null
-      }
+      overrideHosts={props.overrideHosts}
+      difference={difference}
       actions={
         <>
           <ConnectorUsage usage={props.usage} service={model.service} />
@@ -1124,8 +1106,18 @@ function githubServerRows(
         genericServers.push(server);
     }
   }
+  const toolBackedConnectors = new Map(
+    genericServers.map((server) => [
+      server.serverId,
+      connectorDisplayName(server),
+    ]),
+  );
+  for (const server of legacy) {
+    toolBackedConnectors.set(server.serverId, server.name);
+  }
   return {
     genericServers,
+    toolBackedConnectors,
     githubServers: { hasService: githubService !== undefined, managed, legacy },
   };
 }
@@ -1260,10 +1252,18 @@ function EnvironmentMcpServers({
     () => undefined,
   );
   const rows = connectorServiceRows(services);
-  const { genericServers, githubServers } = githubServerRows(rows, query);
+  const { genericServers, githubServers, toolBackedConnectors } =
+    githubServerRows(rows, query);
+  const members = firstByHostId(overrideHosts);
+  const differences = connectorDifferencesByServer(
+    overrideSummary.data,
+    members,
+  );
   const githubRow = githubSettingsRow(github, providers, {
     managed: githubServers.managed,
     legacy: githubServers.legacy,
+    overrideHosts: members,
+    differences,
     toolsPending,
     usage,
     canEdit,
@@ -1792,17 +1792,6 @@ function EnvironmentMcpServers({
       </McpPage>
     );
   }
-  const members = firstByHostId(overrideHosts);
-  const differences = connectorDifferencesByServer(
-    overrideSummary.data,
-    members,
-  );
-  const toolBackedConnectors = new Map(
-    genericServers.map((server) => [
-      server.serverId,
-      connectorDisplayName(server),
-    ]),
-  );
   return (
     <McpPage
       headerAction={
@@ -1893,7 +1882,7 @@ function EnvironmentMcpServers({
               ? [
                   {
                     key: "github",
-                    connected: isGithubConnected(github),
+                    connected: isGithubConnected(github, githubServers.legacy),
                     content: githubRow,
                   },
                 ]
@@ -2238,7 +2227,8 @@ function switchIssue(
 
 function McpServerRow(props: {
   readonly statusBadge: ReactNode;
-  readonly differsLink?: ReactNode;
+  readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
+  readonly difference: ConnectorDifference | undefined;
   readonly actions: ReactNode;
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
@@ -2294,7 +2284,24 @@ function McpServerRow(props: {
             </span>
           </span>
         </button>
-        {props.differsLink}
+        {props.difference !== undefined ? (
+          <DiffersOnLink
+            hosts={props.overrideHosts}
+            diffingHostIds={[...props.difference.keys()]}
+            filteredProviderTargets={props.difference}
+            tab="providers"
+            providerId={null}
+            segment="connectors"
+            focusKey={server.serverId}
+            returnTo={{
+              section: "mcp-servers",
+              label: "Connectors",
+              providerId: null,
+            }}
+            hostFilterLabel={props.displayName}
+            className={undefined}
+          />
+        ) : null}
         {props.actions}
         <div className="flex shrink-0 items-center gap-2">
           {props.canEdit ? (
@@ -3557,8 +3564,14 @@ function canShowGithubDuringGate(
   return visit === undefined && allowed && github.row !== undefined;
 }
 
-function isGithubConnected(github: GithubConnection) {
-  return github.row?.events.status === "connected";
+function isGithubConnected(
+  github: GithubConnection,
+  legacy: readonly ConfigurationConnectorServer[],
+) {
+  return (
+    github.row?.events.status === "connected" ||
+    legacy.some(connectorConfigured)
+  );
 }
 
 function githubSettingsRow(
@@ -3567,6 +3580,8 @@ function githubSettingsRow(
   props: {
     readonly managed: readonly ConfigurationConnectorServer[];
     readonly legacy: readonly ConfigurationConnectorServer[];
+    readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
+    readonly differences: ReadonlyMap<string, ConnectorDifference>;
     readonly toolsPending: boolean;
     readonly usage: ConnectorUsageRead;
     readonly canEdit: boolean;
@@ -3585,6 +3600,8 @@ function githubSettingsRow(
           key={server.serverId}
           server={server}
           displayName={server.name}
+          overrideHosts={props.overrideHosts}
+          difference={props.differences.get(server.serverId)}
           providers={providers}
           canEdit={props.canEdit}
           canToggle={canToggleConnector(

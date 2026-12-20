@@ -1644,17 +1644,30 @@ describe("Connect GitHub from an unreadable private repository", () => {
 
   it("does not search again when the input changed while GitHub was open", async () => {
     const page = await openPrivateImport("team", "admin");
-    await page.user.click(
-      await within(page.dialog).findByRole("button", {
-        name: "Connect GitHub",
-      }),
-    );
-    await waitFor(() => expect(page.starts()).toBe(1));
+    const connect = await within(page.dialog).findByRole("button", {
+      name: "Connect GitHub",
+    });
 
-    await page.user.type(screen.getByLabelText("From a repository"), "x");
-    page.settle("committed");
-    vi.useFakeTimers();
+    // Only intervals are fake, so waitFor, user-event and the query cache keep real timers.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
+      const baseline = vi.getTimerCount();
+      const user = userEvent.setup({
+        advanceTimers: async (ms) => {
+          await vi.advanceTimersByTimeAsync(ms);
+        },
+      });
+      await user.click(connect);
+      await within(page.dialog).findByText("Waiting for GitHub");
+      expect(page.starts()).toBe(1);
+      // The wait's 5s poll is running.
+      expect(vi.getTimerCount()).toBeGreaterThan(baseline);
+
+      await user.type(screen.getByLabelText("From a repository"), "x");
+
+      // Editing the input ends the wait, and its poll with it.
+      expect(vi.getTimerCount()).toBe(baseline);
+      page.settle("committed");
       page.focus();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5001);

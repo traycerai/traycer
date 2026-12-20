@@ -32,13 +32,17 @@ import {
   declaredServer,
   hostMcpServer,
   negotiateMethods,
+  reachableHost,
 } from "./mcp-skills-test-support";
+import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  admitCurrentUserToTeamWindow,
   controlTeamSignIn,
   mountSignedInTeamPage,
   poolSource,
+  teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import {
@@ -95,6 +99,8 @@ interface World {
   /** The selection version the combined read shows. */
   selectionVersion: string;
   servers: unknown[];
+  /** The environment's hosts. */
+  hosts: (typeof reachableHost)[];
   /** A configuration item write answers once this settles. */
   holdPut: Promise<void>;
   /** Answers the nth start of a press; the replay of an unanswered start is its second. */
@@ -129,6 +135,7 @@ function newWorld(accounts: GithubConnectorAccount[]): World {
     personLinked: false,
     selectionVersion: GITHUB_SELECTION_VERSION,
     servers: [],
+    hosts: [reachableHost],
     holdPut: Promise.resolve(),
     start: (press) => startedWith(press),
     press: (press) => pressing(press, "pending"),
@@ -191,6 +198,7 @@ function mountGithub(
       hostServers,
       providers: ["codex"],
     }),
+    "environment.host.list": () => ({ hosts: [...world.hosts] }),
     "environment.configuration.items.put": async () => {
       await world.holdPut;
       return { outcome: "saved" as const, revision: 5 };
@@ -566,20 +574,22 @@ describe("GitHub beside the tools read", () => {
 
   const ITEMS_PATH = "/api/v3/environments/env-a/items/mcp_server";
 
-  /** A legacy token server with no item beside a live account; its item writes reread as authn would. */
-  function mountLegacy() {
-    const first = githubAccount(1, {});
+  /** A legacy token server beside `accounts`, not yet drawn; its item writes reread as authn would. */
+  function legacyHarness(setup: {
+    readonly accounts: readonly GithubConnectorAccount[];
+    readonly item: boolean;
+  }) {
     const withoutItem = declaredServer({ ...legacy, item: null });
     const withItem = declaredServer({
       ...legacy,
       item: { key: legacy.name, revision: 1, toolToggles: {}, offFor: [] },
     });
-    const declared = [withoutItem];
-    const world = newWorld([first]);
-    const managed = managedGithubServer(first);
+    const declared = [setup.item ? withItem : withoutItem];
+    const world = newWorld([...setup.accounts]);
+    const managed = setup.accounts.map(managedGithubServer);
     world.servers = [
       { ...authnMcpServer(withoutItem), status: "CONNECTED", authType: "PAT" },
-      managed,
+      ...managed,
     ];
     const harness = mountGithub(world, "editor", declared, []);
     harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, () => {
@@ -594,11 +604,10 @@ describe("GitHub beside the tools read", () => {
       `DELETE ${MCP_SERVERS_PATH}/${legacy.serverId}`,
       () => {
         declared.splice(0, declared.length);
-        world.servers = [managed];
+        world.servers = managed;
         return json(200, { deleted: true });
       },
     );
-    renderPage(harness);
     /** The writes the page sent for the item and the server, in order. */
     const writes = () =>
       harness.cloudRequests
@@ -613,7 +622,19 @@ describe("GitHub beside the tools read", () => {
           path: new URL(request.url).pathname,
           body: request.body,
         }));
-    return { harness, writes };
+    return { harness, world, writes };
+  }
+
+  /** The legacy server drawn once the team window is ready. */
+  async function mountLegacy(setup: {
+    readonly accounts: readonly GithubConnectorAccount[];
+    readonly item: boolean;
+  }) {
+    const mounted = legacyHarness(setup);
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    renderPage(mounted.harness);
+    return mounted;
   }
 
   async function legacySwitch(): Promise<HTMLElement> {
@@ -624,7 +645,10 @@ describe("GitHub beside the tools read", () => {
   }
 
   it("lists a legacy token server under GitHub beside a live account, switches it on with an item PUT and off with a toggles PATCH then an item DELETE", async () => {
-    const { writes } = mountLegacy();
+    const { writes } = await mountLegacy({
+      accounts: [githubAccount(1, {})],
+      item: false,
+    });
     const github = await githubItem();
     const card = serverCard(github, "Legacy GitHub");
     const toggle = await legacySwitch();
@@ -672,7 +696,10 @@ describe("GitHub beside the tools read", () => {
   });
 
   it("removes a legacy token server by deleting its item and then the server", async () => {
-    const { writes } = mountLegacy();
+    const { writes } = await mountLegacy({
+      accounts: [githubAccount(1, {})],
+      item: false,
+    });
     const github = await githubItem();
     await userEvent.click(await legacySwitch());
     await waitFor(async () =>
@@ -702,6 +729,110 @@ describe("GitHub beside the tools read", () => {
       { method: "DELETE", path: `${MCP_SERVERS_PATH}/${legacy.serverId}` },
     ]);
     expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it.each([
+    { item: true, group: "Connected" },
+    { item: false, group: "Available" },
+  ])(
+    "lists GitHub under $group with no App account and a legacy token server whose item is $item",
+    async ({ item, group }) => {
+      await mountLegacy({ accounts: [], item });
+
+      const github = await githubItem();
+      await within(github).findByRole("switch", { name: "Legacy GitHub" });
+
+      // Group headings draw once loading ends.
+      await waitFor(() => {
+        const siblings = [...(github.parentElement?.children ?? [])];
+        const heading = siblings
+          .slice(0, siblings.indexOf(github))
+          .filter((sibling) => sibling.getAttribute("role") === "presentation")
+          .at(-1);
+        expect(heading?.textContent.startsWith(group)).toBe(true);
+      });
+    },
+  );
+
+  it("shows Differs on the overriding host on a legacy token server and lists it under Set for one host", async () => {
+    const { harness, world } = legacyHarness({
+      accounts: [githubAccount(1, {})],
+      item: true,
+    });
+    // Two hosts, so Set for one host draws a menu.
+    const other = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Linux box",
+    };
+    world.hosts = [reachableHost, other];
+    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+      hosts: world.hosts.map((host) => ({
+        ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+        hostId: host.hostId,
+        displayName: host.hostLabel ?? host.hostId,
+      })),
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () =>
+        json(200, {
+          hosts: [
+            {
+              hostId: reachableHost.hostId,
+              overrideRevision: "1",
+              entries: [
+                {
+                  kind: "mcp_server_toggle",
+                  key: `claude:${legacy.serverId}`,
+                  effectiveEnvOs: null,
+                },
+              ],
+            },
+          ],
+        }),
+    );
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    renderPage(harness);
+
+    const github = await githubItem();
+    const card = serverCard(github, "Legacy GitHub");
+    expect(
+      (await within(card).findByTestId("differs-on-link")).textContent,
+    ).toContain("Differs on Mac mini");
+
+    await userEvent.click(screen.getByTestId("set-for-one-host-button"));
+    const host = await within(document.body).findByRole("menuitem", {
+      name: /Mac mini/u,
+    });
+    expect(host.textContent).toContain("Claude Code · Legacy GitHub");
+  });
+
+  it("removes a legacy token server that was never switched on with only the server DELETE", async () => {
+    const { writes } = await mountLegacy({
+      accounts: [githubAccount(1, {})],
+      item: false,
+    });
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
+        name: "Remove Legacy GitHub",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove server",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    );
+    expect(writes().map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: "DELETE", path: `${MCP_SERVERS_PATH}/${legacy.serverId}` },
+    ]);
   });
 
   it("hides a server the account row names, or one that carries the managed marker, whichever read arrives", async () => {
