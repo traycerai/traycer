@@ -47,7 +47,10 @@ import {
   writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
-import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
+import {
+  addStoredImageHashes,
+  registerPhoneTaskDraftImageRootSource,
+} from "@/lib/composer/stored-image-hashes";
 import { appLogger } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
@@ -351,6 +354,8 @@ export function scheduleLandingImageReconcile(): void {
     if (draftsReady) reconcileInBackground();
   }, RECONCILE_DEBOUNCE_MS);
 }
+
+registerPhoneTaskDraftImageRootSource();
 
 // Browser becomes ready once the draft store has hydrated synchronously from
 // localStorage. That hydration has completed by the time this module finishes

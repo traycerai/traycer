@@ -1,4 +1,8 @@
 import { v4 as uuid } from "uuid";
+import {
+  isStampedDraftKey,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
@@ -9,6 +13,7 @@ import type {
   ChatDraftRestoreClaim,
   DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
+import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
@@ -40,6 +45,22 @@ export interface StaleOwnDraftProjection {
 
 const lastEdits = new Map<string, LatestEdit>();
 
+function takeOwnerId(): string | null {
+  return currentDraftOwner() ?? useAuthStore.getState().profile?.userId ?? null;
+}
+
+function stampedTakeAddress(
+  address: DraftTakeAddress,
+  owner: string,
+): DraftTakeAddress {
+  return {
+    kind: address.kind,
+    key: isStampedDraftKey(address.key)
+      ? address.key
+      : stampDraftKey(owner, address.key),
+  };
+}
+
 function isEarlierOwnEdit(
   projectedEditId: string,
   edit: AuthoredDraftEdit,
@@ -50,6 +71,24 @@ function isEarlierOwnEdit(
   if (!/^\d+$/.test(rawSequence)) return false;
   const sequence = Number(rawSequence);
   return sequence > 0 && sequence < edit.sequence;
+}
+
+function matchesLatestAuthoredEdit(
+  latest: LatestEdit,
+  current: DraftProjectionIdentity,
+  latestEditId: string,
+): boolean {
+  if (
+    latest.admittedId !== null &&
+    current.draftId === latest.admittedId &&
+    current.draftEditId === latestEditId
+  ) {
+    return true;
+  }
+  return (
+    current.draftId === latest.edit.draftId &&
+    (current.draftEditId ?? null) === latest.baseEditId
+  );
 }
 
 /**
@@ -68,7 +107,11 @@ export function staleOwnDraftProjection(
     projected.draftEditId === undefined
   )
     return null;
-  const latest = lastEdits.get(JSON.stringify(address));
+  const owner = takeOwnerId();
+  if (owner === null) return null;
+  const latest = lastEdits.get(
+    JSON.stringify(stampedTakeAddress(address, owner)),
+  );
   if (
     latest === undefined ||
     latest.edit.clearRevision !== preferenceStorage.editClearRevision()
@@ -77,13 +120,7 @@ export function staleOwnDraftProjection(
   const targetDraftId = latest.admittedId ?? latest.edit.draftId;
   if (projected.draftId !== targetDraftId) return null;
   const latestEditId = authoredDraftEditId(latest.edit);
-  const currentHoldsLatest =
-    (latest.admittedId !== null &&
-      current.draftId === latest.admittedId &&
-      current.draftEditId === latestEditId) ||
-    (current.draftId === latest.edit.draftId &&
-      (current.draftEditId ?? null) === latest.baseEditId);
-  if (!currentHoldsLatest) return null;
+  if (!matchesLatestAuthoredEdit(latest, current, latestEditId)) return null;
   if (!isEarlierOwnEdit(projected.draftEditId, latest.edit)) return null;
   return latest.admittedId === null
     ? { draftId: current.draftId, draftEditId: current.draftEditId }
@@ -91,10 +128,10 @@ export function staleOwnDraftProjection(
 }
 
 export function occupyComposerDraft(address: DraftTakeAddress): void {
-  const accountId = useAuthStore.getState().profile?.userId;
-  if (accountId !== undefined)
+  const accountId = takeOwnerId();
+  if (accountId !== null)
     occupyDesktopDraftSlot(
-      address,
+      stampedTakeAddress(address, accountId),
       preferenceStorage.editClearRevision(),
       accountId,
     );
@@ -108,10 +145,10 @@ export function releaseDeletedDraftSlot(
   address: DraftTakeAddress,
   draftId: string,
 ): void {
-  const accountId = useAuthStore.getState().profile?.userId;
-  if (accountId !== undefined)
+  const accountId = takeOwnerId();
+  if (accountId !== null)
     releaseDesktopDraftSlot(
-      address,
+      stampedTakeAddress(address, accountId),
       draftId,
       preferenceStorage.editClearRevision(),
       accountId,
@@ -130,13 +167,14 @@ export function restoredDesktopDraft(
   expected: DraftRestoreExpectation,
   claim: ChatDraftRestoreClaim | null,
 ): DesktopDraftRestore {
-  const accountId = useAuthStore.getState().profile?.userId;
-  if (accountId === undefined) return { kind: "refused" };
+  const accountId = takeOwnerId();
+  if (accountId === null) return { kind: "refused" };
+  const stamped = stampedTakeAddress(address, accountId);
   editorId ??= uuid();
   nextEdit += 1;
   const draftId = expected.kind === "row" ? expected.draftId : row.draftId;
   const edit = {
-    address,
+    address: stamped,
     draftId,
     editorId,
     sequence: nextEdit,
@@ -145,7 +183,7 @@ export function restoredDesktopDraft(
   };
   const answer = restoreDesktopDraft(edit, accountId, expected, claim);
   if (answer.kind === "restored")
-    lastEdits.set(JSON.stringify(address), {
+    lastEdits.set(JSON.stringify(stamped), {
       edit,
       admittedId: answer.draftId,
       baseEditId: expected.kind === "row" ? expected.editId : null,
@@ -160,12 +198,13 @@ export function authoredDesktopDraft(
   row: Readonly<Record<string, unknown>>,
 ): string | null {
   if (draftId === null || !desktopLandingSends()) return null;
-  const accountId = useAuthStore.getState().profile?.userId;
-  if (accountId === undefined) return null;
+  const accountId = takeOwnerId();
+  if (accountId === null) return null;
+  const stamped = stampedTakeAddress(address, accountId);
   editorId ??= uuid();
   nextEdit += 1;
   const edit = {
-    address,
+    address: stamped,
     draftId,
     editorId,
     sequence: nextEdit,
@@ -173,7 +212,7 @@ export function authoredDesktopDraft(
     row: JSON.stringify(row),
   };
   const admittedId = authorDesktopDraft(edit, accountId);
-  lastEdits.set(JSON.stringify(address), {
+  lastEdits.set(JSON.stringify(stamped), {
     edit,
     admittedId,
     baseEditId: typeof row.draftEditId === "string" ? row.draftEditId : null,
@@ -188,8 +227,11 @@ export function desktopDraftTakeSource(
   row: Readonly<Record<string, unknown>>,
 ): DraftTakeSource | undefined {
   if (draftId === null || !desktopLandingSends()) return undefined;
+  const owner = takeOwnerId();
+  if (owner === null) return undefined;
+  const stamped = stampedTakeAddress(address, owner);
   const clearRevision = preferenceStorage.editClearRevision();
-  const latest = lastEdits.get(JSON.stringify(address));
+  const latest = lastEdits.get(JSON.stringify(stamped));
   const projectedEditId =
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
@@ -200,7 +242,7 @@ export function desktopDraftTakeSource(
     latest.baseEditId === projectedEditId
   ) {
     return {
-      address,
+      address: stamped,
       draftId: latest.admittedId ?? draftId,
       row: JSON.stringify(row),
       clearRevision,
@@ -212,7 +254,7 @@ export function desktopDraftTakeSource(
     };
   }
   return {
-    address,
+    address: stamped,
     draftId,
     row: JSON.stringify(row),
     clearRevision,

@@ -227,6 +227,7 @@ import {
   dropSourcePresentMarkedSend,
   dropTakenSourceMarkedSend,
   markedSourceStillPresent,
+  afterSandboxReturn,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
@@ -513,13 +514,13 @@ function returnStoppedPendingSend(
     return;
   }
   const returned = giveBackStopped(send, stage, attention, rowState);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, id)) {
+  afterSandboxReturn(id, returned, (completed) => {
     const attempt = stopsInFlight.get(id);
     if (attempt !== undefined) attempt.returned = true;
     if (stage !== undefined) {
-      recordStopReceipt(send, stage, returned, rowState);
+      recordStopReceipt(send, stage, completed, rowState);
     }
-  }
+  });
   stopAttention.delete(id);
 }
 
@@ -1982,8 +1983,14 @@ function returnWatchedSend(
         returnedSandboxPick(send, stage, rowState),
       )
     : returnPendingSandboxSend(send.id);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-    recordSandboxStateSend(send, stage, returned, resting ? "rested" : "ended");
+  afterSandboxReturn(send.id, returned, (completed) =>
+    recordSandboxStateSend(
+      send,
+      stage,
+      completed,
+      resting ? "rested" : "ended",
+    ),
+  );
 }
 
 /**
@@ -5213,13 +5220,9 @@ function PendingStagedSendItem(props: {
                 false,
                 returnedSandboxPick(send, stage, rowState),
               );
-              if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
-              )
-                recordCancelledSandboxSend(send, returned);
+              afterSandboxReturn(send.id, returned, (completed) =>
+                recordCancelledSandboxSend(send, completed),
+              );
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,

@@ -8,6 +8,7 @@ import {
   insertAppMessageDraft,
   useAppMessageDraftName,
 } from "../app-message-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   applyComposerHostDocument,
   useComposerDraftStore,
@@ -54,6 +55,7 @@ function storedKeys(): ReadonlyArray<string> {
 }
 
 function reset(): void {
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -62,7 +64,16 @@ function reset(): void {
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 }
 
-beforeEach(reset);
+beforeEach(() => {
+  reset();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-empty-address",
+      username: "user-empty-address",
+    },
+  });
+});
 afterEach(reset);
 
 describe.each([

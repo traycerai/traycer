@@ -131,6 +131,7 @@ import type { ComposerDraftSelectionRef } from "@/components/chat/composer/__tes
 import { observeComposerDraft } from "@/components/chat/composer/__tests__/composer-draft-observation";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "switch-computer";
 const SOURCE_ID = "source-profile";
@@ -191,6 +192,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   useProviderProfileAddFlowStore.getState().close();
   useComposerDraftStore.setState({ drafts: {} });
+  useAuthStore.getState().setSignedOut();
   clientMock.current = null;
   resetNegotiatedManifests();
 });
@@ -516,6 +518,11 @@ async function loginIntoSwitchDialog(): Promise<void> {
 
 describe("Switch account sign-in", () => {
   it("selects the new account and closes while preserving typed composer text", async () => {
+    // Task drafts are kept per Traycer account: the person typing is signed in.
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
     const user = userEvent.setup();
     const chatId = "agent-composer-draft";
     const editorRef: { current: ComposerPromptEditorHandle | null } = {

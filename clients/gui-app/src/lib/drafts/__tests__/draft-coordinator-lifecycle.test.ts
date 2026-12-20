@@ -2,7 +2,7 @@ import {
   draftTestWritePress,
   withDraftTestRequestMethods,
 } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -29,6 +29,7 @@ import {
   pendingLandingDraftDeleteHostId,
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 import {
@@ -110,6 +111,15 @@ function mountSession(log: HostLog) {
   });
 }
 
+beforeEach(() => {
+  // Landing retirement receipts are kept per account, so start each case clean.
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
@@ -118,7 +128,9 @@ afterEach(() => {
   });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  // Reset while still signed in: a reset reaches only the current account's receipts.
   resetLandingDraftRetirementsForTests();
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("interview host binding", () => {

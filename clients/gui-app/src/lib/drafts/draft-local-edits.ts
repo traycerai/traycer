@@ -4,6 +4,7 @@ type DraftLocalEditListener = (draftId: string) => void;
 type DraftLocalDeleteListener = (
   draftId: string,
   press: WritePress | null,
+  newChatEpicId: string | null,
 ) => void;
 type DraftLocalFlushListener = (draftId: string) => void;
 
@@ -53,10 +54,11 @@ export function notifyDraftLocalEdit(draftId: string): void {
 }
 
 export function notifyDraftLocalDelete(
-  draftId: string,
+  removed: string | { draftId: string; epicId: string },
   press: WritePress | null,
 ): void {
-  deleteListener?.(draftId, press);
+  if (typeof removed === "string") deleteListener?.(removed, press, null);
+  else deleteListener?.(removed.draftId, press, removed.epicId);
 }
 
 /** Flush the pending upsert on draft close / reopen. */
