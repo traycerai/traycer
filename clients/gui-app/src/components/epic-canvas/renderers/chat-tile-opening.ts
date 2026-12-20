@@ -16,6 +16,8 @@ import type {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -100,7 +102,10 @@ function openingFieldsOf(
   if (handoff === null || handoff.messageId === null || handoff.userId === null)
     return null;
   return {
-    awaitingDispatch: handoff.status !== "sending",
+    awaitingDispatch:
+      handoff.opening === undefined
+        ? handoff.status !== "sending"
+        : handoff.opening.intent?.kind !== "delivered",
     messageId: handoff.messageId,
     userId: handoff.userId,
     content: handoff.content,
@@ -147,8 +152,14 @@ export function useChatTileOpening(
         followUps: (fields.followUps ?? []).map((item, index) => ({
           messageId: item.messageId,
           // The document the driver sends it as.
-          content: { type: "doc", content: plainTextParagraphs(item.text) },
-          attachments: [],
+          content: item.content ?? {
+            type: "doc",
+            content: plainTextParagraphs(item.text),
+          },
+          attachments:
+            item.content === undefined
+              ? []
+              : buildAttachmentsFromJSONContent(item.content),
           settings: fields.settings,
           timestamp: fields.createdAt + index + 1,
           sender,
@@ -245,9 +256,8 @@ export function useKeptOpeningFollowUps(
 /**
  * Queues a message typed before the chat could take it behind the task's
  * first message, for the handoff's driver to send once the first message is
- * delivered, as text with the first message's settings after its turn. A
- * message carrying anything the queue would drop (an image, a mention, an
- * annotation, a file, other settings, a steer) stays in the box until the
+ * delivered, with the first message's settings after its turn. A message
+ * carrying anything the queue would drop stays in the box until the
  * chat can take it. `false` leaves the box as it is.
  */
 export function queueOpeningFollowUp(
@@ -259,7 +269,8 @@ export function queueOpeningFollowUp(
   if (handoff === null || handoff.messageId === null) return false;
   if (!queueCarries(chat, input, handoff.settings)) return false;
   const text = typedText(input.content);
-  if (text.trim().length === 0) return false;
+  const content = queuedContent(input, handoff);
+  if (content === null) return false;
   const drafts = input.restore.draftDeliveries;
   const hasDraft = drafts !== undefined && drafts.length > 0;
   if (
@@ -275,6 +286,7 @@ export function queueOpeningFollowUp(
   const previous = handoff.followUps ?? [];
   const item = {
     text,
+    ...(handoff.opening === undefined ? {} : { content }),
     accountContext: useAccountContextStore.getState().accountContext,
     messageId: uuidv4(),
     clientActionId: uuidv4(),
@@ -303,7 +315,7 @@ export function queueOpeningFollowUp(
       drafts,
       {
         clientActionId: item.clientActionId,
-        content: { type: "doc", content: plainTextParagraphs(text) },
+        content,
         settings: handoff.settings,
         accountContext: item.accountContext,
         worktreeIntent: null,
@@ -316,6 +328,33 @@ export function queueOpeningFollowUp(
   return false;
 }
 
+function queuedContent(
+  input: ChatComposerSubmitInput,
+  handoff: InitialChatHandoff,
+): JsonContent | null {
+  if (handoff.opening === undefined) {
+    return input.attachments.length === 0 &&
+      isPlainText(input.content) &&
+      typedText(input.content).trim().length > 0
+      ? input.content
+      : null;
+  }
+  // The editor keeps hashes while the submit document can contain inline bytes.
+  const content = collectImageAtoms(input.content).some(
+    (atom) => atom.b64content !== null,
+  )
+    ? input.restore.content
+    : input.content;
+  if (
+    !contentIsSubmittable(content) ||
+    collectImageAtoms(content).some(
+      (atom) => atom.hash === null || atom.b64content !== null,
+    )
+  )
+    return null;
+  return content;
+}
+
 /** Whether a queued follow-up would carry all of `input`. */
 function queueCarries(
   chat: OpeningChat,
@@ -323,8 +362,6 @@ function queueCarries(
   settings: ChatRunSettings,
 ): boolean {
   return (
-    isPlainText(input.content) &&
-    input.attachments.length === 0 &&
     input.restore.browserAnnotations.length === 0 &&
     !input.restartConfirmed &&
     // An ordinary send waits for the turn; a steer into it is not queued.

@@ -1,3 +1,4 @@
+import { clearBrowserComposer } from "@/stores/composer/browser-composer-storage";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { withAccountStorageLock } from "./account-storage-lock";
@@ -276,6 +277,7 @@ async function clearSharedStores(args: {
         appLogger.info("[persist] host-side state clear unavailable", {});
       }
 
+      if (cleared === null) await clearBrowserComposer();
       await resetTabRecoveryHistory();
       await retireCanvasBrowserStorage();
 

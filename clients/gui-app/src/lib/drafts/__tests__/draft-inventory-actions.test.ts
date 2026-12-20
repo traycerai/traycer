@@ -53,6 +53,11 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 function currentWritePress(): WritePress {
   return {
@@ -174,6 +179,13 @@ function mountSession(log: HostLog) {
   });
 }
 
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
+});
+
 /** A chat draft published to the host, with its composer then UNMOUNTED. */
 async function publishChatDraft(log: HostLog): Promise<string> {
   const session = mountSession(log);
@@ -185,6 +197,7 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   if (draftId === undefined || draftId === null) {
     throw new Error("expected a draft id");
   }
+  await locks.idle();
   await session.flush([draftId]);
   expect(log.rows.map((row) => row.draftId)).toEqual([draftId]);
   // The tile closes: the coordinator can no longer resolve a host for this
@@ -194,6 +207,7 @@ async function publishChatDraft(log: HostLog): Promise<string> {
 }
 
 afterEach(() => {
+  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
   resetLandingDraftRetirementsForTests();
   useComposerDraftStore.setState({
@@ -224,6 +238,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       client as never,
     );
 
+    await locks.idle();
     expect(outcome.deleted).toBe(true);
     await vi.waitFor(() => {
       expect(log.deletes).toEqual([draftId]);
@@ -281,6 +296,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       client as never,
     );
 
+    await locks.idle();
     expect(outcome).toEqual({ deleted: true, undo: null });
     await vi.waitFor(() => {
       expect(log.retracts).toEqual([draftId]);
@@ -306,6 +322,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       },
       fakeClient(log) as never,
     );
+    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -336,6 +353,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       },
       fakeClient(log) as never,
     );
+    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -452,6 +470,7 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
       fakeClient(log) as never,
       currentWritePress(),
     );
+
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -899,6 +918,7 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
       },
       fakeClient(log) as never,
     );
+    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -975,6 +995,7 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
       },
       client as never,
     );
+    await locks.idle();
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
@@ -1033,6 +1054,7 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
       client as never,
       currentWritePress(),
     );
+
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }

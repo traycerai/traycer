@@ -15,6 +15,7 @@ import {
   prepareGuardedEpicTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { browserComposerSave } from "@/stores/composer/browser-composer-storage";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
@@ -83,8 +84,25 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
+    if (taskMayExist) {
+      const row = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        scopeOf(task),
+      );
+      if (
+        row?.opening !== undefined &&
+        row.clientActionId === task.ids.clientActionId &&
+        row.status !== "failed"
+      ) {
+        // A lost answer leaves the queue with this opening, including across restart.
+        if (held !== null) pendingTaskStores.keepTyped(task, held, null);
+        return [];
+      }
+    }
     const queued = queuedFollowUps(task);
-    const paragraphs = queued.flatMap((item) => plainTextParagraphs(item.text));
+    const paragraphs = queued.flatMap(
+      (item) => item.content?.content ?? plainTextParagraphs(item.text),
+    );
     try {
       // A task that may exist keeps its record, minus the queue.
       if (taskMayExist && queued.length > 0)
@@ -129,6 +147,9 @@ export const pendingTaskStores: TaskReservationStores = {
         store.detachDraftIdentity(address);
       store.replaceDraft(address, joined.content, joined.selection);
       recordComposerAuthoredEdit(address);
+      void browserComposerSave?.then((saved) => {
+        if (!saved) reportFollowUpNotSaved();
+      });
     } catch {
       // The task exists, so a storage error must not undo its placement. The
       // draft's row in memory is written before it is stored, so the box

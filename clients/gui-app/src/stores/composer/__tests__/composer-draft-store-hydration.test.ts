@@ -9,8 +9,15 @@ import {
 } from "../composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+let locks: ComposerWebLocks;
+
+const STORAGE_KEY = "traycer-composer:v1";
 
 const MENTION_DRAFT: DraftState = {
   content: {
@@ -55,10 +62,13 @@ const MENTION_DRAFT: DraftState = {
   epicTitle: null,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
 });
 afterEach(() => {
+  removeComposerWebLocks();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -248,6 +258,7 @@ describe("composer draft store hydration", () => {
         draftId,
         "host-a",
       );
+    await locks.idle();
     const persisted = window.localStorage.getItem(STORAGE_KEY);
     expect(persisted).not.toBeNull();
 
@@ -420,7 +431,7 @@ describe("composer draft store: pending submitted draft retract entries", () => 
     ).toEqual({ hostId: "host-a", retract: true });
   });
 
-  it("pendingSubmittedDraftDeletesForHost lists both a delete and a retract entry with their kinds", () => {
+  it("offers a delete and a retract to their host only after persistence", async () => {
     useComposerDraftStore.setState({
       pendingSubmittedDraftDeletes: {
         "delete-entry": { hostId: "host-a", retract: false },
@@ -429,6 +440,8 @@ describe("composer draft store: pending submitted draft retract entries", () => 
       },
     });
 
+    expect(pendingSubmittedDraftDeletesForHost("host-a")).toEqual([]);
+    await locks.idle();
     expect(pendingSubmittedDraftDeletesForHost("host-a")).toEqual([
       { draftId: "delete-entry", retract: false },
       { draftId: "retract-entry", retract: true },

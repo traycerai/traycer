@@ -1,5 +1,14 @@
+import {
+  isEpicCreateIntentChatCommitted,
+  type CreateEpicRequestV15,
+  type CreateEpicResponseV17,
+  type EpicCreateIntentStep,
+  type EpicCreateIntentSummary,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import type { ConfirmedLandingDraftSource } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   readComposerDraftSnapshot,
@@ -50,7 +59,29 @@ export interface InitialChatHandoffScope {
   readonly epicId: string;
 }
 
+export interface TaskOpening {
+  readonly draftId: string;
+  readonly request: CreateEpicRequestV15;
+  /** These hashes were inline on the wire. The handoff roots their bytes. */
+  readonly inlineHashes?: readonly string[];
+  readonly confirmedSource?: ConfirmedLandingDraftSource;
+  readonly source?: {
+    readonly generation: number;
+    readonly epoch: string | null;
+    readonly editId: string | null;
+    readonly intro: LandingDraftIntro | null;
+    readonly stagedRevision: number;
+  };
+  readonly intent: {
+    readonly intentId: string;
+    readonly revision: number;
+    readonly kind: EpicCreateIntentStep["kind"];
+  } | null;
+  readonly committed: boolean;
+}
+
 export interface TaskFollowUp {
+  readonly content?: JsonContent;
   /** Older queues used the opening message's billing choice. */
   readonly accountContext?: AccountContext;
   /** Main holds this draft under the queued message and action ids. */
@@ -61,6 +92,7 @@ export interface TaskFollowUp {
 }
 
 export interface InitialChatHandoff {
+  readonly opening?: TaskOpening;
   readonly followUps?: readonly TaskFollowUp[];
   readonly key: string;
   readonly hostId: string | null;
@@ -119,6 +151,7 @@ export interface InitialChatHandoff {
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
+  readonly opening?: TaskOpening;
   /**
    * Client-generated chat id. Lets the renderer pre-populate the canvas tab
    * and dispatch chat-stream subscribes optimistically before the host's
@@ -155,6 +188,11 @@ interface InitialChatHandoffStore {
   readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
   register: (input: RegisterInitialChatHandoffInput) => void;
+  recordOpeningAnswer: (
+    scope: InitialChatHandoffScope,
+    clientActionId: string,
+    response: CreateEpicResponseV17,
+  ) => boolean;
   attachFollowUps: (
     scope: InitialChatHandoffScope,
     chatId: string,
@@ -388,6 +426,9 @@ const handoffState: StateCreator<
               chatId: input.chatId,
               status: "pending",
               content: input.content,
+              ...(input.opening === undefined
+                ? {}
+                : { opening: input.opening }),
               ...(input.browserAnnotations === undefined
                 ? {}
                 : { browserAnnotations: input.browserAnnotations }),
@@ -429,6 +470,36 @@ const handoffState: StateCreator<
             },
           },
         }));
+      },
+      recordOpeningAnswer: (scope, actionId, response) => {
+        const row = selectInitialChatHandoff(get(), scope);
+        if (row === null) return false;
+        const next = openingAnswer(row, scope, actionId, response);
+        if (next === null) return false;
+        try {
+          if (
+            !updateHandoff(set, scope, (current) =>
+              current === row ? next : null,
+            )
+          )
+            return false;
+          if (!desktopUndeliveredSends()) return true;
+          const stored = readStoredHandoff(scope);
+          if (
+            stored?.hostId === scope.hostId &&
+            stored.clientActionId === actionId &&
+            stored.opening?.committed === next.opening?.committed &&
+            JSON.stringify(stored.opening?.intent) ===
+              JSON.stringify(next.opening?.intent)
+          )
+            return true;
+        } catch {
+          // A rejected write must not authorize the queue from memory alone.
+        }
+        updateHandoff(setHandoffMemory, scope, (current) =>
+          current === next ? row : null,
+        );
+        return false;
       },
       attachFollowUps: (scope, chatId, messageId, followUps) => {
         const previous = selectInitialChatHandoff(get(), scope);
@@ -691,7 +762,8 @@ export function registerInitialChatHandoff(
     const stored = readStoredHandoff(input);
     if (
       stored?.chatId !== input.chatId ||
-      stored.clientActionId !== input.clientActionId
+      stored.clientActionId !== input.clientActionId ||
+      !savedOpeningMatches(stored, input)
     ) {
       forgetUnsavedHandoff(input, stored ?? previous);
       return false;
@@ -713,6 +785,18 @@ export function registerInitialChatHandoff(
     releaseRestoredFollowUps(previous, previous.followUps);
   }
   return true;
+}
+
+function savedOpeningMatches(
+  stored: InitialChatHandoff,
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  return (
+    input.opening === undefined ||
+    (stored.hostId === input.hostId &&
+      stored.messageId === input.messageId &&
+      JSON.stringify(stored.opening) === JSON.stringify(input.opening))
+  );
 }
 
 /** The merged draft now holds these words. Main can release the takes
@@ -740,7 +824,9 @@ export function restoreTaskFollowUps(
   opening: JsonContent | null,
 ): void {
   const prior = readComposerDraftSnapshot(address).content;
-  const paragraphs = items.flatMap((item) => plainTextParagraphs(item.text));
+  const paragraphs = items.flatMap(
+    (item) => item.content?.content ?? plainTextParagraphs(item.text),
+  );
   const restored =
     opening === null
       ? { type: "doc", content: paragraphs }
@@ -797,6 +883,23 @@ function forgetUnsavedHandoff(
   } catch {
     // The in-memory update precedes persistence and listener notification.
   }
+}
+
+export function selectDraftOpening(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  draftId: string,
+  userId: string | null,
+): InitialChatHandoff | null {
+  if (userId === null) return null;
+  return (
+    Object.values(state.handoffs).find(
+      (row) =>
+        row.userId === userId &&
+        row.opening?.draftId === draftId &&
+        !row.opening.committed &&
+        row.status !== "failed",
+    ) ?? null
+  );
 }
 
 export function selectInitialChatHandoff(
@@ -962,7 +1065,11 @@ export function selectOpeningHandoff(
     readonly chatId: string;
   },
 ): InitialChatHandoff | null {
-  const handoff = selectNewTaskHandoff(state, chat.epicId, chat.userId);
+  const saved = selectInitialChatHandoff(state, chat);
+  const handoff =
+    saved?.opening?.committed && saved.status === "sending"
+      ? saved
+      : selectNewTaskHandoff(state, chat.epicId, chat.userId);
   if (
     handoff === null ||
     handoff.hostId !== chat.hostId ||
@@ -1013,6 +1120,60 @@ export function pauseChatCreateProjection(
   };
 }
 
+function matchesOpeningIntent(
+  row: InitialChatHandoff,
+  prior: TaskOpening["intent"],
+  intent: EpicCreateIntentSummary,
+): boolean {
+  return (
+    intent.epicId === row.epicId &&
+    intent.chatId === row.chatId &&
+    intent.messageId === row.messageId &&
+    (!("task" in intent.step) ||
+      intent.step.task.epic?.light?.id === row.epicId) &&
+    (prior === null ||
+      (prior.intentId === intent.intentId && prior.revision < intent.revision))
+  );
+}
+
+function openingAnswer(
+  row: InitialChatHandoff,
+  scope: InitialChatHandoffScope,
+  actionId: string,
+  response: CreateEpicResponseV17,
+): InitialChatHandoff | null {
+  const opening = row.opening;
+  if (
+    !opening ||
+    row.status === "failed" ||
+    row.hostId !== scope.hostId ||
+    row.clientActionId !== actionId
+  )
+    return null;
+  const { intent, task } = response;
+  if (intent === undefined) {
+    if (task?.epic?.light?.id !== row.epicId || opening.committed) return null;
+    return {
+      ...row,
+      status: "sending",
+      opening: { ...opening, intent: null, committed: true },
+    };
+  }
+  if (!matchesOpeningIntent(row, opening.intent, intent)) return null;
+  const { intentId, revision, step } = intent;
+  const committed = isEpicCreateIntentChatCommitted(step);
+  if (opening.committed && !committed) return null;
+  return {
+    ...row,
+    status: committed ? "sending" : row.status,
+    opening: {
+      ...opening,
+      committed,
+      intent: { intentId, revision, kind: step.kind },
+    },
+  };
+}
+
 function updateHandoff(
   set: StoreApi<InitialChatHandoffStore>["setState"],
   scope: InitialChatHandoffScope,
@@ -1043,6 +1204,7 @@ function sameMessageCarryOver(
   input: RegisterInitialChatHandoffInput,
 ): {
   readonly followUps?: readonly TaskFollowUp[];
+  readonly opening?: TaskOpening;
   readonly createdAt?: number;
 } {
   if (
@@ -1053,9 +1215,13 @@ function sameMessageCarryOver(
     previous.clientActionId !== input.clientActionId
   )
     return {};
-  return previous.followUps === undefined
-    ? { createdAt: previous.createdAt }
-    : { followUps: previous.followUps, createdAt: previous.createdAt };
+  return {
+    createdAt: previous.createdAt,
+    ...(previous.followUps === undefined
+      ? {}
+      : { followUps: previous.followUps }),
+    ...(previous.opening === undefined ? {} : { opening: previous.opening }),
+  };
 }
 
 /**
@@ -1154,6 +1320,10 @@ registerExtraImageRootSource({
     )) {
       if (handoff.status === "failed") continue;
       hashes.push(...blobHashesFromContent(handoff.content));
+      for (const item of handoff.followUps ?? []) {
+        if (item.content !== undefined)
+          hashes.push(...blobHashesFromContent(item.content));
+      }
       if (handoff.browserAnnotations !== undefined)
         hashes.push(
           ...collectAnnotationImageHashes(handoff.browserAnnotations),

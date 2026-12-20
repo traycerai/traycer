@@ -25,8 +25,13 @@ import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
+  HOST_ID,
   LANDING_SURFACE,
   editComposerContent,
   mountComposer,
@@ -69,6 +74,10 @@ import {
   type TaskReservation,
 } from "@/stores/home/pending-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -398,10 +407,17 @@ describe("a pending new task across draft and chat transitions", () => {
 });
 
 describe("an unanswered create", () => {
-  it.each(["retry", "edit and resubmit"] as const)(
+  it.each(["retry", "edit and resubmit", "intent retry"] as const)(
     "%s reuses the first create's wire fields and billing after the clock and selection change",
     async (recovery) => {
       lostAnswer.enabled = true;
+      if (recovery === "intent retry") {
+        // A local handshake advertises only unary methods.
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.create": { major: 1, minor: 7 },
+        });
+        onTestFinished(resetNegotiatedManifests);
+      }
       useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
       markOpenedDraftAsNewTask(DRAFT_ID);
       mountComposer(DRAFT_ID, null);
@@ -434,13 +450,14 @@ describe("an unanswered create", () => {
         });
       });
       vi.setSystemTime(Date.now() + 10_000);
-      if (recovery === "retry") {
+      if (recovery !== "edit and resubmit") {
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       } else {
         press();
       }
       await advance(0);
       expect(createEpic).toHaveBeenCalledTimes(2);
+      if (recovery === "intent retry") expect(lostAnswer.probes).toBe(0);
       const second = createEpic.mock.calls[1]?.[0];
       expect(payloadAt(second, ["epic"])).toEqual(payloadAt(first, ["epic"]));
       expect(payloadAt(second, ["chat"])).toEqual(payloadAt(first, ["chat"]));
@@ -955,6 +972,9 @@ it("places the task and tells the person the follow-up is still in the box when 
   const { epicId, tabId } = task.reservation;
   // Where the caret is in the follow-up's own text.
   const caret = { from: 2, to: 4 };
+  const locks = installComposerWebLocks();
+  onTestFinished(removeComposerWebLocks);
+  await useComposerDraftStore.persist.rehydrate();
   // Another window stored a draft for the chat before this one's answer.
   useComposerDraftStore
     .getState()
@@ -962,7 +982,8 @@ it("places the task and tells the person the follow-up is still in the box when 
   holdPendingTaskText(epicId, textDoc("follow-up"));
   holdPendingTaskSelection(epicId, caret);
   // The composer drafts' storage is full; everything else writes.
-  const draftsKey = useComposerDraftStore.persist.getOptions().name;
+  await locks.idle();
+  const draftsKey = "traycer-composer:v1";
   const write = Storage.prototype.setItem.bind(window.localStorage);
   const storage = vi.spyOn(Storage.prototype, "setItem");
   onTestFinished(() => {
@@ -989,6 +1010,7 @@ it("places the task and tells the person the follow-up is still in the box when 
   });
 
   await answerCreate(answer);
+  await locks.idle();
 
   expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
   expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);

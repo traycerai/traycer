@@ -9,13 +9,21 @@ import {
   retiredComposerCanvasAnnotationsKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { adoptLegacyComposerDrafts } from "../composer-draft-legacy-migration";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "../composer-draft-store";
 
+let locks: ComposerWebLocks;
 const RETIRED_KEY = "traycer-gui-app:composer-drafts";
 const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
+const NEW_KEY = "traycer-composer:v1";
 const TASK_A = "task-a";
 const TASK_B = "task-b";
 const CHAT = "chat-1";
@@ -51,8 +59,15 @@ function seedRetired(rows: Record<string, Record<string, unknown>>): void {
   );
 }
 
+/** The first load after the old records were adopted: no v1 record yet. */
 async function rehydrate(): Promise<void> {
+  const result = adoptLegacyComposerDrafts(window.localStorage);
+  const saved = window.localStorage.getItem(BY_TASK_KEY);
+  if (saved === null) return;
+  if (result === "failed") window.localStorage.setItem(NEW_KEY, saved);
+  else window.localStorage.removeItem(NEW_KEY);
   await useComposerDraftStore.persist.rehydrate();
+  await locks.idle();
 }
 
 function textOf(address: { epicId: string; chatId: string }): string | null {
@@ -147,6 +162,7 @@ function rowWithDraftId(
 }
 
 beforeEach(() => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
   useComposerDraftStore.setState({
@@ -156,6 +172,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   vi.restoreAllMocks();
   Reflect.deleteProperty(globalThis, "runnerHost");
   window.localStorage.clear();
@@ -369,7 +386,7 @@ describe("the rest of the retired record", () => {
         ),
       ).toBe(false);
       expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
-      expect(savedRecord().drafts).toEqual({});
+      expect(window.localStorage.getItem(BY_TASK_KEY)).toBeNull();
       expect(useComposerDraftStore.getState().drafts).toEqual({});
     } finally {
       setItem.mockRestore();
@@ -398,7 +415,7 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
-    expect(savedRecord().drafts).toEqual({});
+    expect(window.localStorage.getItem(BY_TASK_KEY)).toBeNull();
     refusal.mockRestore();
 
     await rehydrate();
@@ -987,6 +1004,10 @@ describe("a retired draft with no draft id", () => {
         .getState()
         .setSnapshot(OTHER, doc("elsewhere"), null);
 
+      await locks.idle();
+      const changed = window.localStorage.getItem(NEW_KEY);
+      if (!changed) throw new Error("Missing saved chat");
+      window.localStorage.setItem(BY_TASK_KEY, changed);
       expect(savedRow(OTHER)).toBeDefined();
       const after = savedRow(ADDRESS_X);
       expect(after?.draftId ?? null).toBeNull();
@@ -1012,6 +1033,10 @@ describe("a retired draft with no draft id", () => {
         .getState()
         .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
 
+      await locks.idle();
+      const changed = window.localStorage.getItem(NEW_KEY);
+      if (!changed) throw new Error("Missing saved chat");
+      window.localStorage.setItem(BY_TASK_KEY, changed);
       expect(savedRow(ADDRESS_X)).toMatchObject({
         draftId: null,
         selection: { from: 1, to: 1 },

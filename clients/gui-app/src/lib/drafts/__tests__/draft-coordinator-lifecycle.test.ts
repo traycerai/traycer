@@ -2,7 +2,7 @@ import {
   draftTestWritePress,
   withDraftTestRequestMethods,
 } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -39,6 +39,11 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const HOST_ID = "host-lifecycle";
 const CHAT_ID = "chat-1";
@@ -110,7 +115,15 @@ function mountSession(log: HostLog) {
   });
 }
 
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
+});
+
 afterEach(() => {
+  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -186,6 +199,7 @@ describe("submitComposerDraft", () => {
     expect(log.deletes).toEqual([submittedDraftId]);
     // The new content is still owed to the host - the tombstone above did not
     // mark it synced.
+    await locks.idle();
     expect(
       collectDraftMirrorDirtyWrites(HOST_ID).map(
         (entry) => entry.write.draftId,

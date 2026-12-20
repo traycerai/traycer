@@ -35,6 +35,7 @@ import {
   currentDesktopClearRevision,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
+import { browserComposerSave } from "@/stores/composer/browser-composer-storage";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   composerBoundHostId,
@@ -573,8 +574,30 @@ export function deleteComposerDraftRow(
         return true;
       });
   if (row.ownerHostId === null) return { deleted: true, undo };
+  void removeSavedComposer(row, row.ownerHostId, client);
+  return { deleted: true, undo };
+}
+
+async function removeSavedComposer(
+  row: { readonly draftId: string; readonly foreign: boolean },
+  hostId: string,
+  client: DraftClient,
+): Promise<void> {
+  const signal = draftMirrorWriteSignal();
+  if (
+    browserComposerSave &&
+    (!(await browserComposerSave) || !draftMirrorWriteIsCurrent(signal))
+  )
+    return;
   if (row.foreign) {
-    store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
+    useComposerDraftStore
+      .getState()
+      .recordPendingSubmittedDraftRetract(row.draftId, hostId);
+    if (
+      browserComposerSave &&
+      (!(await browserComposerSave) || !draftMirrorWriteIsCurrent(signal))
+    )
+      return;
     if (client !== null) {
       settleComposerDelete(
         client.requestAsVersion(
@@ -588,14 +611,14 @@ export function deleteComposerDraftRow(
         row.draftId,
       );
     }
-    return { deleted: true, undo };
+    return;
   }
-  if (hasDraftMirrorSession(row.ownerHostId)) {
+  if (hasDraftMirrorSession(hostId)) {
     // A mounted session is preferred for the same reason a landing delete
     // prefers one: it serializes the tombstone behind this host's in-flight
     // upserts. The receipt this fence recorded is what it acts on.
     void retrySubmittedDraftDelete(row.draftId);
-    return { deleted: true, undo };
+    return;
   }
   if (client !== null) {
     settleComposerDelete(
@@ -610,7 +633,6 @@ export function deleteComposerDraftRow(
       row.draftId,
     );
   }
-  return { deleted: true, undo };
 }
 
 /**
@@ -687,6 +709,12 @@ async function publishRestoredDraft(
 ): Promise<void> {
   const { hostId, client, press } = owner;
   const signal = draftMirrorWriteSignal();
+  if (
+    write.kind === "chat-composer" &&
+    browserComposerSave &&
+    (!(await browserComposerSave) || !draftMirrorWriteIsCurrent(signal))
+  )
+    return;
   try {
     await putDraftBlobsForWrite(
       hostId,

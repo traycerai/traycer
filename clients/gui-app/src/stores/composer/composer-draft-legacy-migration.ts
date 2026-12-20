@@ -1,4 +1,3 @@
-import type { StateStorage } from "zustand/middleware";
 import {
   chatDraftKey,
   type ChatDraftAddress,
@@ -202,28 +201,17 @@ function storedDraftId(row: Record<string, unknown>): string | null {
   return typeof draftId === "string" && draftId.length > 0 ? draftId : null;
 }
 
-/**
- * The composer store's storage: `local`, with the moves off the retired
- * records in front of every read, so a rehydrate meets the same rule as the
- * first launch.
- *
- * With no retired drafts left, retired canvas annotations this window still
- * holds have no draft to follow and are deleted
- * (`dropRetiredWindowCanvasAnnotations`).
- */
-export function composerDraftStorage(local: Storage): StateStorage {
-  return {
-    getItem: (name) => {
-      if (adoptLegacyComposerDrafts(local) === "none") {
-        dropRetiredWindowCanvasAnnotations();
-      }
-      return local.getItem(name);
-    },
-    setItem: (name, value) => {
-      local.setItem(name, value);
-    },
-    removeItem: (name) => {
-      local.removeItem(name);
-    },
-  };
+/** Read both previous formats once. An older tab still owns those keys. */
+export function initialBrowserComposer(local: Storage): string | null {
+  const saved = local.getItem(persistKey(STORE_KEYS.composerDraftByTask));
+  const retired = local.getItem(persistKey(STORE_KEYS.composerDraft));
+  if (retired === null) {
+    dropRetiredWindowCanvasAnnotations();
+    return saved;
+  }
+  const merge = withRetiredComposerDrafts(saved, retired);
+  if (!adoptRetiredCanvasAnnotationsForMove(local, merge.moved)) {
+    throw new Error("Could not save draft annotations");
+  }
+  return merge.record ?? saved;
 }

@@ -20,9 +20,17 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useOpenChatDraftKeys } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { adoptLegacyComposerDrafts } from "@/stores/composer/composer-draft-legacy-migration";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const RETIRED_KEY = "traycer-gui-app:composer-drafts";
 const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
+const NEW_KEY = "traycer-composer:v1";
+let locks: ComposerWebLocks;
 const HOST_ID = "host-drafts";
 const TASK_A = "task-a";
 const TASK_B = "task-b";
@@ -75,6 +83,7 @@ function makeNavigate() {
 }
 
 beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -96,6 +105,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -137,7 +147,11 @@ describe("the start page's drafts list after chat drafts are keyed by task", () 
         },
       }),
     );
+    // The first load after the old records were adopted: no v1 record yet.
+    adoptLegacyComposerDrafts(window.localStorage);
+    window.localStorage.removeItem(NEW_KEY);
     await useComposerDraftStore.persist.rehydrate();
+    await locks.idle();
   }
 
   it("lists every chat draft with its text, including two drafts of one chat id in different tasks and one migrated from today's build", async () => {

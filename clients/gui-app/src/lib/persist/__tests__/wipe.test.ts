@@ -175,6 +175,9 @@ function snapshotKeys(storage: Storage): string[] {
 // key that must survive because it is NOT on the `traycer-gui-app:` boundary.
 const LOCAL_SEED: Record<string, string> = {
   "traycer-gui-app:settings": "{}",
+  // The composer record is not under the swept prefix: its marker, which
+  // keeps a cleared record from being imported again, survives Clear.
+  "traycer-composer:v1": "{}",
   "traycer-gui-app:composer-run-settings:anon": "{}",
   "traycer-gui-app:open-epic:u1:e1": "{}",
   "traycer-gui-app:reading-position:u1:epic-1:view:native:tile-1": "{}",
@@ -239,8 +242,10 @@ function installIndexedDB(args: {
 let localStorageMock: Storage;
 let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
+let serialLocks: SerialLocks;
 
 beforeEach(() => {
+  serialLocks = installSerialLocks(() => undefined);
   drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
@@ -275,6 +280,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  serialLocks.restore();
   vi.restoreAllMocks();
 });
 
@@ -283,7 +289,12 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     await clearAllPersistedStores({ hostClear: null });
 
     expect(snapshotKeys(localStorageMock)).toEqual(
-      ["traycer.token", "some-unrelated-key", "traycer-gui-appX:foo"].sort(),
+      [
+        "traycer.token",
+        "some-unrelated-key",
+        "traycer-gui-appX:foo",
+        "traycer-composer:v1",
+      ].sort(),
     );
     expect(localStorageMock.getItem(SKELETON_RESUME_PRESENT_KEY)).toBeNull();
     expect(snapshotKeys(sessionStorageMock)).toEqual(
@@ -1194,10 +1205,12 @@ class RefusingFs implements DesktopStateFs {
  * arrival order, calling `onRelease` as each holder lets go. `arrived`
  * settles once `count` requests for `name` came.
  */
-function installSerialLocks(onRelease: (name: string) => void): {
+interface SerialLocks {
   arrived(name: string, count: number): Promise<void>;
   restore(): void;
-} {
+}
+
+function installSerialLocks(onRelease: (name: string) => void): SerialLocks {
   const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   const tails = new Map<string, Promise<void>>();
   const arrivals: string[] = [];

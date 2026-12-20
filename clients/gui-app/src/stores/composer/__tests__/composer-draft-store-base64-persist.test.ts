@@ -4,8 +4,15 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+let locks: ComposerWebLocks;
+
+const STORAGE_KEY = "traycer-composer:v1";
 
 function pendingB64ImageDoc(): JsonContent {
   return {
@@ -75,8 +82,10 @@ function containsB64String(value: unknown): boolean {
   return false;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -84,6 +93,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -92,7 +102,7 @@ afterEach(() => {
 });
 
 describe("composer draft store: base64 strip at the persist boundary", () => {
-  it("persists a hash-only shape while the in-memory draft keeps the pending b64 node", () => {
+  it("persists a hash-only shape while the in-memory draft keeps the pending b64 node", async () => {
     const taskId = "chat-with-pending-image";
     const content = pendingB64ImageDoc();
     useComposerDraftStore
@@ -121,6 +131,7 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     // (b) What actually landed in localStorage matches partialize's output
     // for the b64 absence property, proving the seam that fires the write
     // matches what we drove directly above.
+    await locks.idle();
     const fromStorage = persistedDraftsFromLocalStorage();
     expect(fromStorage[chatDraftKey(epic1Chat(taskId))]).toBeDefined();
     expect(

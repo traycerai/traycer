@@ -289,13 +289,22 @@ import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-c
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { ChatComposer } from "../chat-composer";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
-const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
+let locks: ComposerWebLocks;
+
+const BY_TASK_KEY = "traycer-composer:v1";
 const TASK = "task-typing";
 const CHAT = "chat-typing";
 
-beforeEach(() => {
+beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -308,6 +317,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   cleanup();
   resetDraftMirrorCoordinatorForTests();
   window.localStorage.clear();
@@ -370,6 +380,7 @@ describe("typing into a chat's composer", () => {
         key,
       ]);
     });
+    await locks.idle();
     expect(
       Object.keys(
         z

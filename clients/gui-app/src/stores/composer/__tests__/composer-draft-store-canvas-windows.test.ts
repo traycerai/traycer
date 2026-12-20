@@ -7,8 +7,15 @@ import {
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+let locks: ComposerWebLocks;
+
+const STORAGE_KEY = "traycer-composer:v1";
 const CHAT_ID = "chat-1";
 const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 
@@ -76,6 +83,7 @@ function storedEntries(): ReadonlyArray<readonly [string, string]> {
  * middleware, so what the previous launch left on disk is put back first.
  */
 async function relaunchAs(windowId: string): Promise<void> {
+  await locks.idle();
   const onDisk = storedEntries();
   runAsWindow(windowId);
   useComposerDraftStore.setState({
@@ -94,11 +102,14 @@ function annotationIds(): readonly string[] {
   ).map((record) => record.annotationId);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   Reflect.deleteProperty(globalThis, "runnerHost");
   window.localStorage.clear();
   useComposerDraftStore.setState({
@@ -115,6 +126,7 @@ describe("canvas annotations in the shared composer drafts", () => {
     store.addBrowserAnnotation(ADDRESS, BROWSER);
     store.addBrowserAnnotation(ADDRESS, CANVAS);
 
+    await locks.idle();
     const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
     expect(shared).toContain("browser-ann");
     expect(shared).not.toContain("canvas-ann");

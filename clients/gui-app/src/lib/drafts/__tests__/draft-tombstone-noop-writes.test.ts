@@ -15,13 +15,17 @@ import {
   resetTabRecoveryHistory,
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   browserLandingDraftKey,
   installBrowserDraftOwner,
 } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 vi.mock("idb-keyval", async (importOriginal) => {
   const actual = await importOriginal<typeof import("idb-keyval")>();
@@ -30,7 +34,8 @@ vi.mock("idb-keyval", async (importOriginal) => {
 
 const HOST_ID = "host-tombstones";
 const ACCOUNT_ID = "tombstone-account";
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_KEY = "traycer-composer:v1";
+let locks: ComposerWebLocks;
 const TOMBSTONE_COUNT = 200;
 
 function writesTo(
@@ -41,6 +46,9 @@ function writesTo(
 }
 
 beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
   await resetTabRecoveryHistory();
   installFreshIndexedDb();
   Reflect.set(globalThis, "runnerHost", {
@@ -53,6 +61,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -108,6 +117,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
     await subscribed.promise;
     await flushTabRecoveryHistory();
 
+    await locks.idle();
     expect(writesTo(setItem, COMPOSER_KEY)).toBe(0);
     expect(writesTo(setItem, browserLandingDraftKey())).toBe(0);
     expect(idbSet).not.toHaveBeenCalled();
@@ -115,7 +125,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
 });
 
 describe("completeSubmittedDraftDelete", () => {
-  it("removes a pending submitted delete and persists the store", () => {
+  it("removes a pending submitted delete and persists the store", async () => {
     useComposerDraftStore.setState({
       pendingSubmittedDraftDeletes: {
         "sent-draft": { hostId: HOST_ID, retract: false },
@@ -128,6 +138,7 @@ describe("completeSubmittedDraftDelete", () => {
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
     ).toEqual({});
+    await locks.idle();
     expect(writesTo(setItem, COMPOSER_KEY)).toBeGreaterThan(0);
   });
 });

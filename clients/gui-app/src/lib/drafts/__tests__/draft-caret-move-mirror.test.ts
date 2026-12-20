@@ -58,6 +58,10 @@ import {
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const HOST_ID = "host-caret";
 const DRAFT_ID = "caret-draft";
@@ -441,6 +445,16 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
   });
   return { session, upserts, listingApplied: listingApplied.promise };
 }
+
+beforeEach(async () => {
+  installComposerWebLocks();
+  window.localStorage.removeItem("traycer-composer:v1");
+  await useComposerDraftStore.persist.rehydrate();
+});
+
+afterEach(() => {
+  removeComposerWebLocks();
+});
 
 function resetStores(): void {
   bindLandingAdoptionHost(null);

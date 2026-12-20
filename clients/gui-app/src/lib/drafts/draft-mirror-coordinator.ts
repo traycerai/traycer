@@ -1,5 +1,9 @@
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  browserComposerSave,
+  browserComposerPending,
+} from "@/stores/composer/browser-composer-storage";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
@@ -853,8 +857,9 @@ const sink: DraftMirrorSink = {
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
-  collectDirtyWrites(hostId) {
-    return Promise.resolve(collectAllDirtyWrites(hostId));
+  async collectDirtyWrites(hostId) {
+    if (browserComposerSave) await browserComposerSave;
+    return collectAllDirtyWrites(hostId);
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     // Only the stores that KEY a frontier on the owner are told who owns the
@@ -1069,14 +1074,24 @@ class ComposerListingInstalls {
     }
     if (live.length === 0) return;
     try {
+      const previousSave = browserComposerSave;
       const takenBy = applyComposerHostDocuments(
         live.map((row) => row.document),
       );
-      live.forEach((row, index) => {
-        const key = takenBy[index];
-        if (key !== null) this.installedAt.set(row.document.draftId, key);
-        row.settle(key !== null);
-      });
+      const settle = (saved: boolean) => {
+        live.forEach((row, index) => {
+          const key = takenBy[index];
+          if (key !== null && (!saved || browserComposerPending(key))) {
+            row.fail(new Error("Could not persist composer draft"));
+            return;
+          }
+          if (key !== null) this.installedAt.set(row.document.draftId, key);
+          row.settle(key !== null);
+        });
+      };
+      if (browserComposerSave && previousSave !== browserComposerSave)
+        void browserComposerSave.then(settle);
+      else settle(true);
     } catch (error: unknown) {
       for (const row of live) row.fail(error);
     }
@@ -2421,6 +2436,9 @@ export async function submitComposerDraft(
     before.draftId,
     foreign ? null : hostId,
   );
+  const current = captureDraftMirrorApplyLifetime();
+  if (browserComposerSave && (!(await browserComposerSave) || !current()))
+    return;
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never
@@ -2430,10 +2448,14 @@ export async function submitComposerDraft(
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
     store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
+    if (browserComposerSave && (!(await browserComposerSave) || !current()))
+      return;
     await retractDraftThroughHost(hostId, before.supersedes);
   }
   if (foreign) {
     store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
+    if (browserComposerSave && (!(await browserComposerSave) || !current()))
+      return;
     await retractDraftThroughHost(hostId, before.draftId);
     return;
   }

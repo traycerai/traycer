@@ -181,7 +181,7 @@ export function useInitialChatHandoffDriver(
     () => hasFollowUps && isQueueEditOpen(),
   );
   const sendContent = useSeededSendContent(
-    handoff,
+    seededMessage(handoff),
     nodeId,
     getDraftBlobBridgeSupported,
   );
@@ -256,7 +256,19 @@ export function useInitialChatHandoffDriver(
     snapshotLoaded,
     taskReady,
   ]);
-  return withdrawing;
+  return withdrawing && handoff.opening === undefined;
+}
+
+function seededMessage(handoff: InitialChatHandoff | null) {
+  if (handoff?.opening === undefined) return handoff;
+  const first = handoff.followUps?.[0];
+  if (first?.content === undefined) return null;
+  return {
+    key: handoff.key,
+    hostId: handoff.hostId,
+    clientActionId: first.clientActionId,
+    content: first.content,
+  };
 }
 
 /**
@@ -293,7 +305,10 @@ export function useInitialChatHandoffDriver(
  * nothing to decide, no state, no extra render.
  */
 function useSeededSendContent(
-  handoff: InitialChatHandoff | null,
+  handoff: Pick<
+    InitialChatHandoff,
+    "key" | "clientActionId" | "hostId" | "content"
+  > | null,
   nodeId: string,
   getDraftBlobBridgeSupported: () => boolean,
 ): JsonContent | null {
@@ -453,7 +468,8 @@ function settleFollowUps(
   handoff: InitialChatHandoff,
   items: readonly TaskFollowUp[],
 ): boolean {
-  const { state, scope } = input;
+  const { scope } = input;
+  const state = input.readState();
   const owner = handoff.userId;
   if (
     owner === null ||
@@ -470,6 +486,8 @@ function settleFollowUps(
     state.messageDelivery?.messageId === handoff.messageId
       ? state.messageDelivery.state.phase
       : null;
+  if (handoff.opening !== undefined)
+    return deliverFollowUps(input, owner, items, handoff);
   if (phase === "pending" || phase === "preparing") return false;
   if (phase !== "withdrawn")
     return deliverFollowUps(input, owner, items, handoff);
@@ -508,6 +526,18 @@ function followUpsClaim(
     : input.state.draftRestoreClaim("handoff-follow-ups", messageId);
 }
 
+function followUpContent(
+  item: TaskFollowUp,
+  index: number,
+  input: ApplyInitialChatHandoffStepInput,
+): JsonContent | null {
+  if (item.content === undefined)
+    return { type: "doc", content: plainTextParagraphs(item.text) };
+  if (hashOnlyImageHashes(item.content).length === 0) return item.content;
+  // The next image resolves only after its predecessor leaves the handoff.
+  return index === 0 ? input.sendContent : null;
+}
+
 /**
  * Sends the follow-ups in order. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
@@ -530,11 +560,13 @@ function deliverFollowUps(
       connectionChatAccessVerdict(live).kind !== "allowed"
     )
       return keepUnsentFollowUps(input, handoff, unsent);
+    const content = followUpContent(item, index, input);
+    if (content === null) return keepUnsentFollowUps(input, handoff, unsent);
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
       clientActionId: item.clientActionId,
-      content: { type: "doc", content: plainTextParagraphs(item.text) },
+      content,
       sender: { type: "user", userId: owner },
       settings: handoff.settings,
       accountContext: item.accountContext ?? handoff.accountContext,
@@ -542,6 +574,8 @@ function deliverFollowUps(
       deliveryPolicy: "after_turn",
     });
     if (sent !== null) continue;
+    if (handoff.opening !== undefined)
+      return keepUnsentFollowUps(input, handoff, unsent);
     // Kept off the composer while a queue edit is open, as a withdrawn
     // opening's are; closing the edit settles them again.
     return (
@@ -644,6 +678,25 @@ function applyInitialChatHandoffStep(
   }
 }
 
+function openingSettled(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+): boolean {
+  const live = input.readState();
+  if (
+    input.scope.hostId !== handoff.hostId ||
+    input.profileUserId !== handoff.userId ||
+    live.connectionStatus !== "open" ||
+    connectionChatAccessVerdict(live).kind !== "allowed"
+  )
+    return false;
+  const delivery = live.messageDelivery;
+  const phase =
+    delivery?.messageId === handoff.messageId ? delivery.state.phase : null;
+  if (phase === "withdrawn") return !handoff.followUps?.length;
+  return phase === "started" || handoff.opening?.intent?.kind === "delivered";
+}
+
 function consumeOpening(
   input: ApplyInitialChatHandoffStepInput,
   actionId: string | null,
@@ -658,6 +711,7 @@ function consumeOpening(
     ) !== handoff
   )
     return;
+  if (handoff?.opening !== undefined && !openingSettled(input, handoff)) return;
   const followUps = handoff?.followUps?.length ? handoff.followUps : null;
   if (
     handoff !== null &&

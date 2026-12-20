@@ -1,3 +1,8 @@
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -62,8 +67,16 @@ function reset(): void {
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 }
 
-beforeEach(reset);
-afterEach(reset);
+let locks: ComposerWebLocks;
+beforeEach(async () => {
+  reset();
+  locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
+});
+afterEach(() => {
+  removeComposerWebLocks();
+  reset();
+});
 
 describe.each([
   ["an empty task", NO_TASK],
@@ -80,8 +93,7 @@ describe.each([
 
     expect(useComposerDraftStore.getState().drafts).toEqual({});
     expect(
-      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
-        "",
+      window.localStorage.getItem("traycer-composer:v1") ?? "",
     ).not.toContain("typed");
   });
 
@@ -154,7 +166,7 @@ function interviewHostDocument(address: ChatDraftAddress): DraftDocument {
 }
 
 describe("a host chat-composer document", () => {
-  it("lands under a real task and chat", () => {
+  it("lands under a real task and chat", async () => {
     expect(
       applyComposerHostDocument(
         composerHostDocument({ epicId: "task-1", chatId: "chat-1" }),
@@ -164,9 +176,10 @@ describe("a host chat-composer document", () => {
     expect(Object.keys(useComposerDraftStore.getState().drafts)).toHaveLength(
       1,
     );
-    expect(
-      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task"),
-    ).toContain("composer-doc");
+    await locks.idle();
+    expect(window.localStorage.getItem("traycer-composer:v1")).toContain(
+      "composer-doc",
+    );
   });
 
   it.each([
@@ -179,8 +192,7 @@ describe("a host chat-composer document", () => {
 
     expect(useComposerDraftStore.getState().drafts).toEqual({});
     expect(
-      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
-        "",
+      window.localStorage.getItem("traycer-composer:v1") ?? "",
     ).not.toContain("composer-doc");
   });
 });

@@ -6,9 +6,11 @@ import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
+  restoreBrowserComposerDraft,
   restoreComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -71,7 +73,9 @@ export function useChatMessageDeliveryRestoreDriver(
   const { canAct, connectionStatus, messageDelivery } = useStore(
     handle.store,
     useShallow((state) => ({
-      canAct: state.access?.canAct === true,
+      canAct:
+        state.access?.canAct === true &&
+        state.accessVerdictEpoch === state.connectionEpoch,
       connectionStatus: state.connectionStatus,
       messageDelivery: state.messageDelivery,
     })),
@@ -90,6 +94,54 @@ export function useChatMessageDeliveryRestoreDriver(
     const store = handle.store.getState();
     const restoration = store.peekMessageDeliveryRestoration();
     if (restoration === null) return;
+    const claim = store.draftRestoreClaim(
+      "message-delivery",
+      restoration.messageId,
+    );
+    if (!desktopLandingSends()) {
+      if (claim === null || claim.accountId !== profileUserId) return;
+      let active = true;
+      const current = (): boolean => {
+        const live = handle.store.getState();
+        const target = draftTarget.resolve();
+        const delivery = live.messageDelivery;
+        return (
+          active &&
+          target?.epicId === address.epicId &&
+          target.chatId === address.chatId &&
+          live.connectionStatus === "open" &&
+          live.accessVerdictEpoch === live.connectionEpoch &&
+          live.access?.canAct === true &&
+          live.access.ownerUserId === profileUserId &&
+          delivery?.messageId === restoration.messageId &&
+          delivery.revision === restoration.revision &&
+          delivery.state.phase === "withdrawn"
+        );
+      };
+      void restoreBrowserComposerDraft(
+        address,
+        (draft) => mergedIntoDraft(restoration.content, draft),
+        claim,
+        current,
+      ).then((result) => {
+        if (
+          (result !== "restored" && result !== "unacknowledged") ||
+          !current()
+        )
+          return;
+        store.settleMessageDeliveryRestoration(
+          restoration,
+          result === "restored",
+        );
+        store.messageDeliveryRestored({
+          messageId: restoration.messageId,
+          expectedRevision: restoration.revision,
+        });
+      });
+      return () => {
+        active = false;
+      };
+    }
     const restored = restoreComposerDraft(
       address,
       () => {
@@ -102,7 +154,7 @@ export function useChatMessageDeliveryRestoreDriver(
           null,
         );
       },
-      store.draftRestoreClaim("message-delivery", restoration.messageId),
+      claim,
     );
     if (restored === "refused") return;
     store.settleMessageDeliveryRestoration(

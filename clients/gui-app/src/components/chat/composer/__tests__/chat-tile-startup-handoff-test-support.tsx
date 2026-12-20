@@ -19,6 +19,11 @@ import type {
   SandboxCatalogue,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -416,6 +421,8 @@ export let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
+/** The origin lock the web composer record is written under. */
+export let composerLocks: ComposerWebLocks;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 export let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
@@ -459,7 +466,9 @@ export function installChatTileStartupHandoffHooks(): void {
       await import("@/lib/composer/workspace-composer-availability"));
     ({ harnessRow, providerRow } =
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
+    composerLocks = installComposerWebLocks();
     window.localStorage.clear();
+    await draftStore.useComposerDraftStore.persist.rehydrate();
     draftStore.useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -487,6 +496,7 @@ export function installChatTileStartupHandoffHooks(): void {
   });
 
   afterEach(() => {
+    removeComposerWebLocks();
     cleanup();
     keys.dropStartupKeys();
     window.removeEventListener("keydown", noteKey);

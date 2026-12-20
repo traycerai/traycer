@@ -26,8 +26,15 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+let locks: ComposerWebLocks;
+
+const STORAGE_KEY = "traycer-composer:v1";
 
 const idbData = vi.hoisted(() => new Map<string, unknown>());
 
@@ -140,6 +147,7 @@ function persistedAnnotationOf(
 }
 
 beforeEach(async () => {
+  locks = installComposerWebLocks();
   URL.createObjectURL = createObjectURL;
   URL.revokeObjectURL = revokeObjectURL;
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
@@ -147,11 +155,13 @@ beforeEach(async () => {
   vi.clearAllMocks();
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
   window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState({ drafts: {} });
   markLandingDraftsReady();
 });
 
 afterEach(async () => {
+  removeComposerWebLocks();
   await drainImages();
   window.localStorage.clear();
   useComposerDraftStore.setState({ drafts: {} });
@@ -375,6 +385,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-roundtrip",
       comment: "persisted add",
     });
+    await locks.idle();
     const stored = window.localStorage.getItem(STORAGE_KEY);
     expect(stored).not.toBeNull();
     const persisted = persistedAnnotationOf(stored, "chat-roundtrip");

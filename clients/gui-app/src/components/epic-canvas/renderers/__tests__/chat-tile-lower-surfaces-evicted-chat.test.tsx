@@ -54,9 +54,9 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const COMPOSER_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_DRAFT_STORAGE_KEY = "traycer-composer:v1";
+let locks: ComposerWebLocks;
 const PERSONAL_SANDBOX_HOST_ID = "personal-sandbox-after-pool";
 const PERSONAL_SANDBOX_ID = "sandbox-after-pool";
 
@@ -281,6 +281,11 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
@@ -601,8 +606,10 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
   ],
 );
 
-beforeEach(() => {
+beforeEach(async () => {
+  locks = installComposerWebLocks();
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+  await useComposerDraftStore.persist.rehydrate();
   chatSandboxStateHarness.task = { kind: "other" };
   chatSandboxStateHarness.sandbox = null;
   chatSandboxStateHarness.entry = null;
@@ -636,6 +643,7 @@ function publishSandbox(entry: HostDirectoryEntry): void {
 }
 
 afterEach(() => {
+  removeComposerWebLocks();
   cleanup();
   composerProps.length = 0;
   useSelectionAuthorityStore.getState().reset();
@@ -1121,6 +1129,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         content,
         null,
       );
+    await locks.idle();
     const persistedBytes = window.localStorage.getItem(
       COMPOSER_DRAFT_STORAGE_KEY,
     );
@@ -1139,6 +1148,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(screen.queryByTestId("composer-stub")).toBeNull();
 
     useComposerDraftStore.setState({ drafts: {} });
+    await locks.idle();
     window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
     const freshDraftStoreModule =
@@ -1146,6 +1156,8 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(freshDraftStoreModule.useComposerDraftStore).not.toBe(
       useComposerDraftStore,
     );
+    await freshDraftStoreModule.useComposerDraftStore.persist.rehydrate();
+    await locks.idle();
     expect(
       freshDraftStoreModule.useComposerDraftStore.getState().drafts[
         chatDraftKey({ epicId: owner.epicId, chatId: owner.chatId })

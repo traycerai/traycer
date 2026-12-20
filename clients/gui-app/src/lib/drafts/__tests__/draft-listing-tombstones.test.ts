@@ -79,6 +79,10 @@ import {
   applyLandingHostDocument,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const HOST_ID = "draft-listing-tombstones-host";
 const USER_ID = "user-tombstone-tests";
@@ -568,6 +572,16 @@ async function resetWebDraftState(): Promise<void> {
   window.localStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 }
+
+beforeEach(async () => {
+  installComposerWebLocks();
+  window.localStorage.removeItem("traycer-composer:v1");
+  await useComposerDraftStore.persist.rehydrate();
+});
+
+afterEach(() => {
+  removeComposerWebLocks();
+});
 
 describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => {
   beforeEach(() => {

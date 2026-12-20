@@ -12,6 +12,9 @@ import {
   HELD_LANDING_SEND_DEADLINE_MS,
   type ConfirmedLandingDraftSource,
 } from "@traycer-clients/shared/landing-send-operations";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
@@ -22,6 +25,7 @@ import {
   isEpicCreateIntentChatCommitted,
   type CreateEpicChatSeedV14,
   type CreateEpicResponseV17,
+  type CreateEpicRequestV15,
   type CreateEpicWorkspaceIdentifier,
   type EpicCreateOwner,
   type TaskRepoIdentifier,
@@ -52,6 +56,7 @@ import {
   epicCreatePendingIntentMessage,
   isEpicCreatePendingIntentStep,
   isEpicCreateTerminalPreChatStep,
+  reportEpicCreateIntentPreChatOutcome,
 } from "@/lib/epics/report-epic-create-refusal";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
@@ -78,6 +83,7 @@ import {
 } from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
+  stagedWorktreeIntentRevision,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
@@ -100,6 +106,10 @@ import { pendingTaskStores } from "@/stores/home/pending-task-stores";
 import {
   failPendingInitialChatHandoffByAction,
   registerInitialChatHandoff,
+  selectDraftOpening,
+  selectInitialChatHandoff,
+  type TaskOpening,
+  type InitialChatHandoff,
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -138,6 +148,7 @@ import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-c
 // hand the host base64 - so "what the host receives" has one implementation.
 import {
   containsImageAtoms,
+  collectImageAtoms,
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
@@ -377,6 +388,7 @@ export interface LandingStagedSandboxTaskArgs {
  * never a toast-and-proceed, and never a silent fallback onto another host.
  */
 export interface LandingComposerActions {
+  readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
     owner: LandingOwnerTeam | null,
   ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
@@ -550,6 +562,156 @@ function settleUncommittedLiveCreateResponse(input: {
     return true;
   }
   return false;
+}
+
+async function openingReplay(
+  row: InitialChatHandoff,
+  opening: TaskOpening,
+  hostId: string,
+): Promise<CreateEpicRequestV15> {
+  const { request, inlineHashes } = opening;
+  const chat = request.chat;
+  const message = chat?.initialMessage;
+  if (
+    !chat ||
+    !message ||
+    chat.hostId !== hostId ||
+    chat.chatId !== row.chatId ||
+    request.epic.id !== row.epicId ||
+    message.sender.type !== "user" ||
+    message.sender.userId !== row.userId ||
+    message.messageId !== row.messageId ||
+    message.clientActionId !== row.clientActionId
+  )
+    throw new Error("Opening changed before Retry.");
+  if (inlineHashes === undefined) return request;
+  const bytes = await resolveBase64ByHash(
+    inlineHashes,
+    draftImageByteTargetForHost(hostId),
+  );
+  if (bytes.size !== inlineHashes.length)
+    throw new Error("The original image is unavailable.");
+  return {
+    ...request,
+    chat: {
+      ...chat,
+      initialMessage: {
+        ...message,
+        content: inlineHashOnlyImageBytes(message.content, bytes),
+      },
+    },
+  };
+}
+
+function openingSource(draftId: string, hostId: string): TaskOpening["source"] {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === draftId);
+  if (!draft) return undefined;
+  return {
+    generation: draft.generation,
+    epoch: draft.ownershipEpoch ?? null,
+    editId: draft.localContentEditId ?? null,
+    intro: introDraftMarker(draftId),
+    stagedRevision: stagedWorktreeIntentRevision({
+      surface: "landing",
+      hostId,
+      draftId,
+    }),
+  };
+}
+
+/** A late confirmation owns the original submission only, never a later edit. */
+function retireConfirmedOpening(
+  row: InitialChatHandoff,
+  opening: TaskOpening,
+  hostId: string,
+  userId: string,
+): void {
+  const { source, draftId, confirmedSource } = opening;
+  const live = openingSource(draftId, hostId);
+  if (
+    !source ||
+    !live ||
+    source.generation !== live.generation ||
+    source.epoch !== live.epoch ||
+    source.editId !== live.editId ||
+    source.stagedRevision !== live.stagedRevision ||
+    !introDraftMarkedAs(draftId, source.intro)
+  )
+    return;
+  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+  if (
+    !runtime ||
+    runtime.workInFlight() ||
+    !sameDraftHostContent(runtime.store.getState().content, row.content)
+  )
+    return;
+  const owner = landingDraftOwner(draftId);
+  if (
+    confirmedSource !== undefined &&
+    !recordConfirmedLandingDraftDelivery(
+      draftId,
+      owner === null ? null : { hostId: owner, accountId: userId },
+      userId,
+      confirmedSource,
+    )
+  )
+    return;
+  useLandingDraftStore.getState().deleteDraft(draftId);
+}
+
+function returnUncommittedOpening(
+  row: InitialChatHandoff,
+  opening: TaskOpening,
+): void {
+  useInitialChatHandoffStore
+    .getState()
+    .markFailed(row, "Couldn't create the task.");
+  const unsent = (row.followUps ?? []).flatMap(
+    (item) => item.content?.content ?? plainTextParagraphs(item.text),
+  );
+  draftRuntimeRegistry
+    .getOrHydrate(opening.draftId)
+    ?.pendingTask.settleOpening(row.epicId, unsent);
+}
+
+/** Both a deliberate Retry and a subscribed transition can answer an earlier press. */
+export function settleOpeningAnswer(
+  row: InitialChatHandoff,
+  response: CreateEpicResponseV17,
+): void {
+  const { opening, hostId, userId, epicId, chatId, clientActionId } = row;
+  if (!opening || !hostId || !userId || !chatId || !clientActionId) return;
+  const store = useInitialChatHandoffStore.getState();
+  const step = response.intent?.step;
+  if (
+    !response.refusal &&
+    !store.recordOpeningAnswer(row, clientActionId, response)
+  )
+    return;
+  if (opening.committed) return;
+  if (epicCreateResponseUncommitted(response)) {
+    if (step && isEpicCreatePendingIntentStep(step)) return;
+    returnUncommittedOpening(row, opening);
+    if (step && isEpicCreateTerminalPreChatStep(step))
+      reportEpicCreateIntentPreChatOutcome(step, hostId);
+    return;
+  }
+  rememberTaskEnvironment(userId, epicId, hostId, row.taskEnvironment);
+  markEpicCreatedThisSession(epicId, hostId);
+  markInitialChatLanded(hostId, epicId, chatId);
+  draftRuntimeRegistry
+    .getOrHydrate(opening.draftId)
+    ?.pendingTask.settleOpening(epicId, []);
+  placeCreatedEpicInBackground(epicId, "");
+  retireConfirmedOpening(row, opening, hostId, userId);
+}
+
+function supportsOpeningIntent(hostId: string): boolean {
+  const create = getNegotiatedHostMethodVersion(hostId, "epic.create");
+  // The unary manifest has no stream methods. Each stream negotiates on open.
+  return create?.major === 1 && create.minor >= 7;
 }
 
 function syncLandedHandoffFromCreateResponse(input: {
@@ -872,6 +1034,8 @@ export function useLandingComposerActions(
         readonly launch: NewChatLaunch;
         readonly attempt: DraftSubmissionAttempt;
         readonly press: WritePress;
+        readonly intentOpening: boolean;
+        readonly saveOpening: (request: CreateEpicRequestV15) => boolean;
       };
       /** The validated placement host - never re-read off a client here. */
       readonly hostId: string;
@@ -1044,26 +1208,36 @@ export function useLandingComposerActions(
                 return result;
               },
             );
-      return createEpicMutateAsync({
-        ...request,
-        ...(input.deadline === null ? {} : { deadline: input.deadline }),
-        ...(input.deadlineOwnsOutcome
-          ? { deadlineOwnsOutcome: true as const }
-          : {}),
-        ...(input.repairSignal === null
-          ? {}
-          : { repairSignal: input.repairSignal }),
-        ...(issueCurrent === undefined
-          ? {}
-          : {
-              // mutateAsync can point at a later render after the projection save.
-              issueCurrent: createIssueCheck(
-                submitClient,
-                hostId,
-                issueCurrent,
-              ),
-            }),
-      })
+      const issue = () => {
+        if (pending?.intentOpening) {
+          if (!pending.saveOpening(request))
+            return Promise.reject(
+              new Error("Could not save the opening message."),
+            );
+        }
+        return createEpicMutateAsync({
+          ...request,
+          ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
+          ...(input.deadline === null ? {} : { deadline: input.deadline }),
+          ...(input.deadlineOwnsOutcome
+            ? { deadlineOwnsOutcome: true as const }
+            : {}),
+          ...(input.repairSignal === null
+            ? {}
+            : { repairSignal: input.repairSignal }),
+          ...(issueCurrent === undefined
+            ? {}
+            : {
+                // mutateAsync can point at a later render after the projection save.
+                issueCurrent: createIssueCheck(
+                  submitClient,
+                  hostId,
+                  issueCurrent,
+                ),
+              }),
+        });
+      };
+      return issue()
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
           // below - and the two arms want opposite things. Rolling back is
@@ -1490,9 +1664,30 @@ export function useLandingComposerActions(
           }
           return true;
         };
+        const scope = { hostId: activeHostId, userId, epicId };
+        let intentOpening = false;
+        const keepUnanswered = (): void => {
+          if (!finish()) return;
+          if (sameSendingAccount() && !clearPassed())
+            runtime.pendingTask.pendingIntent(
+              attempt,
+              "Couldn’t confirm task creation. Retry to check.",
+            );
+          discardRetiredLandingEpic({ epicId, chatId });
+          draftRuntimeRegistry.complete(attempt);
+        };
+        const unansweredOpening = (error: unknown): boolean =>
+          intentOpening &&
+          (!(error instanceof HostRpcError) ||
+            createLeftNoAnswer(error) ||
+            hostWriteFailureOutcome(error, activeHostId) === "unknown");
         const onDeadline = (): void => {
           if (finished) return;
           launchIds.close();
+          if (createDispatched && intentOpening) {
+            keepUnanswered();
+            return;
+          }
           void (async () => {
             const outcome =
               createDispatched && userId !== null
@@ -1588,6 +1783,7 @@ export function useLandingComposerActions(
         // nothing is remembered for an epic that is never created.
         const savedInitialChatHandoff = (
           taskEnvironment: TaskSyncTarget | undefined,
+          opening: TaskOpening | undefined,
         ): boolean => {
           if (
             saveInitialChatHandoff({
@@ -1596,6 +1792,7 @@ export function useLandingComposerActions(
               epicId,
               chatId,
               content: handoffContent,
+              ...(opening === undefined ? {} : { opening }),
               accountContext,
               settings,
               worktreeIntent: workspaceContext.worktreeIntent,
@@ -1653,7 +1850,13 @@ export function useLandingComposerActions(
               activeHostId,
             );
             taskEnvironmentAtDispatch = taskEnvironment;
-            if (!savedInitialChatHandoff(taskEnvironment)) return;
+            intentOpening =
+              initialMessage !== null && supportsOpeningIntent(activeHostId);
+            if (
+              !intentOpening &&
+              !savedInitialChatHandoff(taskEnvironment, undefined)
+            )
+              return;
             const stopUnissued = (notify: (() => void) | null): void => {
               const ownsOutcome = finish();
               try {
@@ -1800,8 +2003,71 @@ export function useLandingComposerActions(
                   !attemptAborted(attempt) &&
                   runtime.ownsAttempt(attempt),
               );
+            const stagedCheck =
+              args.stagedIssueCurrent === undefined
+                ? undefined
+                : currentStagedIssue;
+            const currentOpeningPress = (): boolean =>
+              sameSendingAccount() &&
+              sendsAsQueueOwner(submitClient, userId) &&
+              !clearPassed() &&
+              !writePressEnded(input.press) &&
+              runtime.ownsAttempt(attempt) &&
+              supportsOpeningIntent(activeHostId) &&
+              (stagedCheck === undefined || stagedCheck());
             const created = createLandingEpic({
-              pending: { runtime, attempt, launch, press: input.press },
+              pending: {
+                runtime,
+                attempt,
+                launch,
+                press: input.press,
+                intentOpening,
+                saveOpening: (request) => {
+                  const held = selectInitialChatHandoff(
+                    useInitialChatHandoffStore.getState(),
+                    scope,
+                  );
+                  if (held !== null && held.clientActionId !== clientActionId)
+                    return false;
+                  if (!currentOpeningPress()) {
+                    keepUnanswered();
+                    return false;
+                  }
+                  const source = openingSource(attempt.draftId, activeHostId);
+                  const chat = request.chat;
+                  const message = chat?.initialMessage;
+                  if (
+                    !source ||
+                    !chat ||
+                    !message ||
+                    collectImageAtoms(handoffContent).some(
+                      (atom) => atom.hash === null || atom.b64content !== null,
+                    )
+                  ) {
+                    stopUnissued(reportMessageNotSaved);
+                    return false;
+                  }
+                  const bare = new Set(hashOnlyImageHashes(message.content));
+                  const inlineHashes = hashOnlyImageHashes(
+                    handoffContent,
+                  ).filter((hash) => !bare.has(hash));
+                  return savedInitialChatHandoff(taskEnvironment, {
+                    draftId: attempt.draftId,
+                    source,
+                    ...(confirmedSource === null ? {} : { confirmedSource }),
+                    request: {
+                      ...request,
+                      chat: {
+                        ...chat,
+                        initialMessage: { ...message, content: handoffContent },
+                      },
+                    },
+                    ...(inlineHashes.length === 0 ? {} : { inlineHashes }),
+                    intent: null,
+                    committed: false,
+                  });
+                },
+              },
               epicId,
               hostId: activeHostId,
               title: epicTitle,
@@ -1813,10 +2079,21 @@ export function useLandingComposerActions(
               deadline,
               deadlineOwnsOutcome: ownsDeadline,
               repairSignal,
-              issueCurrent:
-                args.stagedIssueCurrent === undefined
-                  ? undefined
-                  : currentStagedIssue,
+              issueCurrent: intentOpening
+                ? () => {
+                    const live = selectInitialChatHandoff(
+                      useInitialChatHandoffStore.getState(),
+                      scope,
+                    );
+                    return (
+                      live?.opening !== undefined &&
+                      !live.opening.committed &&
+                      live.clientActionId === clientActionId &&
+                      live.hostId === activeHostId &&
+                      currentOpeningPress()
+                    );
+                  }
+                : stagedCheck,
               captureSeedRecovery: (recover) => {
                 seedRecovery.run = recover;
               },
@@ -1849,6 +2126,17 @@ export function useLandingComposerActions(
             void created.then(launchIds.close, launchIds.close);
             void created
               .then((response) => {
+                if (finished) return;
+                if (
+                  intentOpening &&
+                  response.refusal === undefined &&
+                  !useInitialChatHandoffStore
+                    .getState()
+                    .recordOpeningAnswer(scope, clientActionId, response)
+                ) {
+                  keepUnanswered();
+                  return;
+                }
                 if (!finish()) return;
                 const settlement = draftRuntimeRegistry.settlement(attempt);
                 if (
@@ -1902,13 +2190,14 @@ export function useLandingComposerActions(
                 if (!hostRunsOlderTraycer(activeHostId)) {
                   noteNewTaskBot(activeHostId, epicId, chatId);
                 }
-                syncLandedHandoffFromCreateResponse({
-                  response,
-                  activeHostId,
-                  userId,
-                  epicId,
-                  chatId,
-                });
+                if (!intentOpening)
+                  syncLandedHandoffFromCreateResponse({
+                    response,
+                    activeHostId,
+                    userId,
+                    epicId,
+                    chatId,
+                  });
                 try {
                   placeLandedEpic(settlement);
                 } finally {
@@ -1917,6 +2206,10 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (unansweredOpening(error)) {
+                  keepUnanswered();
+                  return;
+                }
                 if (error instanceof HostRpcError && !createLeftNoAnswer(error))
                   runtime.pendingTask.refused(attempt, error.code);
                 if (
@@ -3255,6 +3548,61 @@ export function useLandingComposerActions(
     [resolveAdmittedPlacement],
   );
 
+  const retryOpening = useCallback(
+    async (row: InitialChatHandoff): Promise<void> => {
+      const { opening, hostId, userId, clientActionId } = row;
+      if (
+        !opening ||
+        opening.committed ||
+        !hostId ||
+        !userId ||
+        !clientActionId ||
+        submissionInFlightRef.current !== null
+      )
+        return;
+      const press = takeWritePress();
+      const current = (): boolean =>
+        !writePressEnded(press) &&
+        sendsAsQueueOwner(submitClient, userId) &&
+        submitClient?.getActiveHostId() === hostId &&
+        supportsOpeningIntent(hostId) &&
+        useAuthStore.getState().profile?.userId === userId &&
+        selectInitialChatHandoff(useInitialChatHandoffStore.getState(), row)
+          ?.opening === opening;
+      if (!current()) {
+        toast.error("Reconnect to the computer where you started the task.");
+        return;
+      }
+      submissionInFlightRef.current = clientActionId;
+      setUploading(true);
+      await openingReplay(row, opening, hostId)
+        .then(async (request) => {
+          if (!current()) return;
+          const response = await createEpicMutateAsync({
+            ...request,
+            openingIntent: true,
+            issueCurrent: createIssueCheck(submitClient, hostId, current),
+          });
+          const live = selectInitialChatHandoff(
+            useInitialChatHandoffStore.getState(),
+            row,
+          );
+          if (live && current()) settleOpeningAnswer(live, response);
+        })
+        .catch(() => {
+          if (current())
+            toast.error("Couldn’t confirm task creation. Retry to check.");
+        })
+        .finally(() => {
+          if (submissionInFlightRef.current === clientActionId) {
+            submissionInFlightRef.current = null;
+            setUploading(false);
+          }
+        });
+    },
+    [createEpicMutateAsync, submitClient, takeWritePress],
+  );
+
   // The press, ahead of admission and of any upload: the task this Send
   // opens is fixed and its first message saved, so the draft's tab shows that
   // task from this frame. The Send that follows takes the same ids.
@@ -3292,6 +3640,16 @@ export function useLandingComposerActions(
         hostId,
       );
       const createdAt = Date.now();
+      if (
+        selectDraftOpening(
+          useInitialChatHandoffStore.getState(),
+          runtime.draftId,
+          userId,
+        ) !== null
+      ) {
+        toast.error("Retry the previous task before sending another message.");
+        return false;
+      }
       const begun = runtime.pendingTask.begin({
         content,
         detailedView: readNewBotsDetailedView(),
@@ -3333,6 +3691,7 @@ export function useLandingComposerActions(
       resolveOwnerForCreate,
       admitIntroDraft,
       beginTask,
+      retryOpening,
       submit,
       startTaskOnStagedSandbox,
       placementAdmitsTask,
@@ -3347,6 +3706,7 @@ export function useLandingComposerActions(
     [
       admitIntroDraft,
       beginTask,
+      retryOpening,
       uploading,
       attachEnvironment.isPending,
       createEpic.isPending,

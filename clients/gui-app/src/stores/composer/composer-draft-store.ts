@@ -7,6 +7,7 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
+  sameChatDraftRestoreClaim,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type ChatDraftRestoreClaim,
@@ -76,7 +77,16 @@ import {
   windowCanvasAnnotationsOf,
   windowCanvasAnnotationsProjection,
 } from "./composer-canvas-persistence";
-import { composerDraftStorage } from "./composer-draft-legacy-migration";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  browserComposerStorage,
+  browserComposerSave,
+  storedBrowserComposerState,
+  browserComposerLocked,
+  browserComposerPending,
+  browserDeletePending,
+  commitBrowserComposer,
+} from "./browser-composer-storage";
 
 export interface DraftSelection {
   readonly from: number;
@@ -799,21 +809,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     }),
     {
       ...basePersistOptions(COMPOSER_DRAFTS_KEY),
-      // On the desktop the main process keeps the drafts: the record is
-      // routed, and Local Storage's drafts, the retired records folded in,
-      // are taken in once (`importLegacyLocalStorage`). Elsewhere every
-      // read of the saved drafts first moves this device's drafts from the
-      // retired chat-id-keyed record, row by row (`adoptLegacyComposerDrafts`).
-      // On the read, not at module load, so a rehydrate meets the same rule
-      // as the first launch.
       // On the desktop the record is handed over as a value: a keystroke's
       // write and the read that follows it never serialize or parse every
       // stored draft.
       storage:
         draftHome.kind === "desktop"
           ? routedRecordStorage<PersistedComposerDrafts>()
-          : createJSONStorage<PersistedComposerDrafts>(() =>
-              composerDraftStorage(window.localStorage),
+          : createJSONStorage<PersistedComposerDrafts>(
+              () => browserComposerStorage,
             ),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
@@ -1038,6 +1041,93 @@ export type ComposerDraftRestore =
   | "claimed"
   | "unacknowledged"
   | "refused";
+
+/** Save the scoped claim and the merged row in one replacement. A later
+ * send can consume the entire row while the acknowledgement is still owed. */
+export async function restoreBrowserComposerDraft(
+  address: ChatDraftAddress,
+  merge: (content: JsonContent) => JsonContent,
+  claim: ChatDraftRestoreClaim | null,
+  current: () => boolean,
+): Promise<ComposerDraftRestore> {
+  const key = writableChatDraftKey(address);
+  if (
+    draftHome.kind !== "local" ||
+    key === null ||
+    claim === null ||
+    claim.epicId !== address.epicId ||
+    claim.chatId !== address.chatId ||
+    !current()
+  )
+    return "refused";
+  let result: ComposerDraftRestore = "refused";
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt++) {
+    let waiting: Promise<boolean> | undefined;
+    try {
+      await browserComposerLocked((live, seen) => {
+        if (!current()) return;
+        if (
+          live.claims.some((saved) => sameChatDraftRestoreClaim(saved, claim))
+        ) {
+          result = "unacknowledged";
+          return;
+        }
+        if (browserComposerPending(key)) {
+          waiting = browserComposerSave;
+          return;
+        }
+        if (
+          !isFieldRecord(live.state.drafts) ||
+          !isFieldRecord(seen.state.drafts)
+        )
+          return;
+        const held = readComposerDraftSnapshot(address);
+        const saved: unknown = live.state.drafts[key];
+        const unchanged =
+          JSON.stringify(saved) === JSON.stringify(seen.state.drafts[key]);
+        let prior: DraftState | undefined = held;
+        if (!unchanged) {
+          prior =
+            saved === undefined
+              ? EMPTY_COMPOSER_DRAFT
+              : parsePersistedComposerDrafts({ [key]: saved })[key];
+        }
+        if (
+          !prior ||
+          (!unchanged &&
+            held.browserAnnotations.some((a) => a.source.kind === "canvas"))
+        )
+          return;
+        const content = merge(prior.content);
+        if (containsPendingInlineImageNode(content)) return;
+        const draftId = prior.draftId ?? mintSendableComposerDraftId();
+        const row = {
+          ...prior,
+          content,
+          selection: null,
+          draftId,
+          lastTouchedAt: Date.now(),
+          generation: prior.generation + 1,
+          revision: Math.max(prior.revision, held.revision) + 1,
+          resetEpoch: Math.max(prior.resetEpoch, held.resetEpoch) + 1,
+        };
+        const value: unknown = persistedDraftRow(row);
+        if (!isFieldRecord(value)) return;
+        live.claims.push(claim);
+        commitBrowserComposer(live, seen, [
+          { kind: "set", path: ["drafts", key], value },
+        ]);
+        result = "restored";
+        projectDraftRow(key, row);
+        notifyDraftLocalEdit(draftId);
+      });
+    } catch {
+      break;
+    }
+    if (!waiting || !(await waiting)) break;
+  }
+  return result;
+}
 
 /** A row that keeps taking sibling edits leaves the restore for its next run. */
 const RESTORE_ATTEMPTS = 3;
@@ -1274,7 +1364,11 @@ function rowsPreservedOverStaleOwnProjection(
   held: Partial<Record<string, DraftState>>,
 ): Partial<Record<string, DraftState>> {
   const kept: Partial<Record<string, DraftState>> = {};
-  if (draftHome.kind !== "desktop") return kept;
+  if (draftHome.kind !== "desktop") {
+    for (const [key, row] of Object.entries(held))
+      if (browserComposerPending(key)) kept[key] = row;
+    return kept;
+  }
   for (const [key, current] of Object.entries(held)) {
     if (current === undefined) continue;
     const incoming = persisted[key];
@@ -1471,11 +1565,16 @@ export function retainUnsentOpening(
 export function readStoredComposerDraftContent(
   address: ChatDraftAddress,
 ): JsonContent | null {
-  const { name, storage } = useComposerDraftStore.persist.getOptions();
-  if (name === undefined || storage === undefined) return null;
-  const stored = storage.getItem(name);
-  if (stored === null || "then" in stored) return null;
-  const persisted: unknown = stored.state;
+  let persisted: unknown;
+  if (draftHome.kind === "local") {
+    persisted = storedBrowserComposerState();
+  } else {
+    const { name, storage } = useComposerDraftStore.persist.getOptions();
+    if (name === undefined || storage === undefined) return null;
+    const stored = storage.getItem(name);
+    if (stored === null || "then" in stored) return null;
+    persisted = stored.state;
+  }
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
   const drafts = parsePersistedComposerDrafts({
@@ -1615,15 +1714,13 @@ export function composerSubmittedDraftDeleteIsPending(
 export function pendingSubmittedDraftDeleteHostId(
   draftId: string,
 ): string | null {
-  return (
-    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId]
-      ?.hostId ?? null
-  );
+  return pendingSubmittedDraftDelete(draftId)?.hostId ?? null;
 }
 
 export function pendingSubmittedDraftDelete(
   draftId: string,
 ): PendingSubmittedDraftDelete | null {
+  if (browserDeletePending(draftId)) return null;
   return (
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ??
     null
@@ -1637,7 +1734,9 @@ export function pendingSubmittedDraftDeletesForHost(
   return Object.entries(
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
   ).flatMap(([draftId, pending]) =>
-    pending?.hostId === hostId ? [{ draftId, retract: pending.retract }] : [],
+    pending?.hostId === hostId && !browserDeletePending(draftId)
+      ? [{ draftId, retract: pending.retract }]
+      : [],
   );
 }
 
@@ -1967,7 +2066,11 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
     if (draft === undefined) continue;
     const address = chatDraftAddressFromKey(key);
     if (address === null) continue;
-    if (draft.generation <= draft.syncedGeneration) continue;
+    if (
+      draft.generation <= draft.syncedGeneration ||
+      browserComposerPending(key)
+    )
+      continue;
     if (draft.draftId === null) continue;
     // A replica is never upserted under the owner's identity: an edit
     // re-keys it first (`detachDraftIdentity`), so a dirty replica is a row

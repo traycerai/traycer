@@ -1,3 +1,7 @@
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { writePersistedDeliveryRestoreAck } from "@/lib/chats/delivery-restore-ack-persistence";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -11,7 +15,10 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
-import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  buildAttachmentsFromJSONContent,
+  extractPlainTextFromComposerJSONContent,
+} from "@/lib/composer/tiptap-json-content";
 import type {
   ChatMessageDeliveryState,
   ChatMessageDeliveryV142,
@@ -41,6 +48,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { queueOpeningFollowUp } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useQueueEditWorkspace,
   type QueueEditSession,
@@ -196,7 +205,7 @@ function buildHandle(
     hostId: HOST_ID,
     epicId: EPIC_ID,
     chatId,
-    userId: null,
+    userId: USER_ID,
     onAuthError: null,
     onProviderAuthError: null,
     wakeTransport: null,
@@ -388,8 +397,12 @@ async function dispatchedResendContent(
 
 let handles: ChatSessionStoreHandle[] = [];
 
-beforeEach(() => {
+beforeEach(async () => {
   installFreshIndexedDb();
+  window.localStorage.clear();
+  const locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
+  await locks.idle();
   useInitialChatHandoffStore.getState().resetForTests();
   useComposerDraftStore.setState({ drafts: {} });
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -405,6 +418,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  removeComposerWebLocks();
   for (const handle of handles) handle.dispose();
   writePersistedDeliveryRestoreAck(ADDRESS, null);
   mainHandBack.current = null;
@@ -1466,3 +1480,275 @@ function selectFollowUps() {
       ?.followUps ?? []
   );
 }
+
+/**
+ * The create the landing composer saved before dispatch, built through the wire
+ * schema so the saved request is one the host would accept.
+ */
+function openingRequest() {
+  return createEpicRequestSchemaV15.parse({
+    epic: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "first message",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "todo",
+      createdAt: 1,
+      updatedAt: 1,
+      createdBy: USER_ID,
+      version: "2.0.0",
+    },
+    repoIdentifiers: [],
+    workspaces: [],
+    chat: {
+      chatId: CHAT_ID,
+      parentId: null,
+      hostId: HOST_ID,
+      title: "New chat",
+      worktreeIntent: null,
+      initialMessage: {
+        messageId: "msg-1",
+        clientActionId: "cai-1",
+        content: textDoc("first message"),
+        sender: { type: "user", userId: USER_ID },
+        settings: SETTINGS,
+        accountContext: { type: "PERSONAL" },
+      },
+    },
+  });
+}
+
+/**
+ * An opening whose create answer was lost: no intent ID is held, so only the
+ * chat's own delivery view can say what became of the first message.
+ */
+function registerLostAnswerHandoff(committed: boolean): void {
+  const store = useInitialChatHandoffStore.getState();
+  registerInitialChatHandoff({
+    ...SCOPE,
+    chatId: CHAT_ID,
+    content: textDoc("first message"),
+    settings: SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "msg-1",
+    clientActionId: "cai-1",
+    createdAt: 1,
+    opening: {
+      draftId: "draft-lost-answer",
+      request: openingRequest(),
+      intent: null,
+      committed,
+    },
+  });
+  store.markChatCreated(SCOPE, CHAT_ID);
+  store.markWaitingChat(SCOPE);
+  if (committed) store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+}
+
+const OPENING_CHAT = {
+  userId: USER_ID,
+  hostId: HOST_ID,
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+};
+const MENTION_FOLLOW_UP: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "look at " },
+        { type: "mention", attrs: { id: "file-1", label: "readme.md" } },
+      ],
+    },
+  ],
+};
+
+/** What the opening chat's composer submits while the first message is on its way. */
+function queueFromComposer(content: JsonContent): boolean {
+  return queueOpeningFollowUp(OPENING_CHAT, {
+    content,
+    contentText: extractPlainTextFromComposerJSONContent(content),
+    attachments: buildAttachmentsFromJSONContent(content),
+    settings: SETTINGS,
+    deliveryPolicy: "auto",
+    restore: { content, browserAnnotations: [] },
+    restartConfirmed: false,
+  });
+}
+
+function mountReceiptDrivers(
+  handle: ChatSessionStoreHandle,
+  profileUserId: string,
+) {
+  const getDraftBlobBridgeSupported = (): boolean => false;
+  const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+  return renderHook(
+    (props: { readonly profileUserId: string }) => {
+      const paused = useInitialChatHandoffDriver({
+        handle,
+        nodeId: CHAT_ID,
+        draftTarget,
+        scope: SCOPE,
+        profileUserId: props.profileUserId,
+        getDraftBlobBridgeSupported,
+        isQueueEditOpen: () => false,
+      });
+      useChatMessageDeliveryRestoreDriver({
+        waitingForFollowUps: paused,
+        handle,
+        draftTarget,
+        profileUserId: props.profileUserId,
+      });
+    },
+    { initialProps: { profileUserId } },
+  );
+}
+
+const STARTED: ChatMessageDeliveryState = {
+  phase: "started",
+  turnId: "turn-1",
+  assistantMessageId: "assistant-1",
+};
+
+describe("an opening whose create answer was lost", () => {
+  it("sends no opening message on reconnect while the create is uncommitted", () => {
+    registerLostAnswerHandoff(false);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    mountDriver(handle, () => false);
+
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.status,
+    ).toBe("waitingChat");
+  });
+
+  describe("committed by receipt, with no intent", () => {
+    it.each<{
+      readonly label: string;
+      readonly delivery: ChatMessageDeliveryV142 | null;
+    }>([
+      { label: "no delivery view", delivery: null },
+      {
+        label: "another message's started delivery",
+        delivery: {
+          messageId: "another-message",
+          revision: 1,
+          state: STARTED,
+          worktreeIntent: null,
+        },
+      },
+      {
+        label: "this message still pending",
+        delivery: openingDelivery(1, { phase: "pending" }),
+      },
+    ])("keeps both follow-ups held with $label", ({ delivery }) => {
+      registerLostAnswerHandoff(true);
+      attachTwoFollowUps();
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({ messageDelivery: delivery });
+      mountReceiptDrivers(handle, USER_ID);
+
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+      expect(selectFollowUps().map((item) => item.messageId)).toEqual([
+        "queued-1",
+        "queued-2",
+      ]);
+    });
+
+    it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async () => {
+      registerLostAnswerHandoff(true);
+      expect(queueFromComposer(textDoc("plain queued"))).toBe(true);
+      const hash = await putAndEnd(startImageWrite(), pngBytes());
+      expect(queueFromComposer(byHashImageDoc(hash))).toBe(true);
+      expect(queueFromComposer(MENTION_FOLLOW_UP)).toBe(true);
+      const queued = selectFollowUps();
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({
+        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        accessVerdictEpoch: null,
+      });
+      const mounted = mountReceiptDrivers(handle, "user-2");
+
+      act(() => {
+        handle.store.setState({ messageDelivery: openingDelivery(2, STARTED) });
+      });
+      expect(
+        connectionChatAccessVerdict(handle.store.getState()).kind,
+      ).not.toBe("allowed");
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+
+      act(() => {
+        handle.store.setState({
+          accessVerdictEpoch: handle.store.getState().connectionEpoch,
+        });
+      });
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+
+      mounted.rerender({ profileUserId: USER_ID });
+      await waitFor(() =>
+        expect(
+          handle.store
+            .getState()
+            .pendingUserMessages.map((message) => [
+              message.messageId,
+              message.clientActionId,
+            ]),
+        ).toEqual(queued.map((item) => [item.messageId, item.clientActionId])),
+      );
+      const [, image, rich] = handle.store.getState().pendingUserMessages;
+      expect(findImageAttrs(image.content)?.b64content).toEqual(
+        expect.any(String),
+      );
+      expect(rich.content).toEqual(MENTION_FOLLOW_UP);
+
+      mounted.rerender({ profileUserId: USER_ID });
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(3);
+    });
+
+    it("restores only the opening on withdrawal and leaves the follow-ups paused on the handoff", async () => {
+      registerLostAnswerHandoff(true);
+      attachTwoFollowUps();
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({
+        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+      });
+      const mounted = mountReceiptDrivers(handle, USER_ID);
+      const queued = selectFollowUps();
+
+      act(() => {
+        handle.store.setState({
+          messageDelivery: openingDelivery(2, {
+            phase: "withdrawn",
+            code: "MESSAGE_START_INTERRUPTED",
+            reason: "Not started",
+            missingHashes: [],
+            restore: { content: textDoc("first message") },
+            restoreClaimed: false,
+          }),
+        });
+      });
+
+      await waitFor(() => expect(draftText()).toBe("first message"));
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+      expect(selectFollowUps()).toEqual(queued);
+
+      mounted.rerender({ profileUserId: USER_ID });
+      expect(draftText()).toBe("first message");
+    });
+  });
+});

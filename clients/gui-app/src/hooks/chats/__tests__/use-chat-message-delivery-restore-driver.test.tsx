@@ -2,9 +2,10 @@ import {
   act,
   cleanup,
   renderHook,
+  waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -25,6 +26,13 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
+let locks: ComposerWebLocks;
 
 /**
  * `useChatMessageDeliveryRestoreDriver` puts a withdrawn opening back in its
@@ -77,7 +85,7 @@ function imageOnlyDraft(): JsonContent {
               fileName: "shot.png",
               mimeType: "image/png",
               size: 12,
-              b64content: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              hash: "a".repeat(64),
             },
           },
         ],
@@ -243,28 +251,24 @@ function firstSentFrame(
 
 let handles: ChatSessionStoreHandle[] = [];
 
-beforeEach(() => {
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
+beforeEach(async () => {
   window.localStorage.clear();
+  locks = installComposerWebLocks();
+  await useComposerDraftStore.persist.rehydrate();
+  await locks.idle();
   handles = [];
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   for (const handle of handles) handle.dispose();
-  handles = [];
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
+  await locks.idle();
+  removeComposerWebLocks();
   window.localStorage.clear();
 });
 
 describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", () => {
-  it("merges the restored prompt FIRST, the existing draft after", () => {
+  it("merges the restored prompt FIRST, the existing draft after", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -277,10 +281,12 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    const merged = readComposerDraftSnapshot(ADDRESS).content;
-    expect(merged).toEqual(
-      appendBlocks(RESTORED, typedDraft("my typed draft").content ?? []),
+    await waitFor(() =>
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+        appendBlocks(RESTORED, typedDraft("my typed draft").content ?? []),
+      ),
     );
+    const merged = readComposerDraftSnapshot(ADDRESS).content;
     // Order, asserted directly rather than only through the equality above:
     // the restored paragraph leads, the draft's own paragraph follows.
     expect(merged.content?.at(0)).toEqual(RESTORED.content?.at(0));
@@ -289,7 +295,7 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
     );
   });
 
-  it("keeps an attachment-only draft after the restored prompt - an image cannot be retyped", () => {
+  it("keeps an attachment-only draft after the restored prompt - an image cannot be retyped", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -301,12 +307,14 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-      appendBlocks(RESTORED, draft.content ?? []),
+    await waitFor(() =>
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+        appendBlocks(RESTORED, draft.content ?? []),
+      ),
     );
   });
 
-  it("replaces a draft nobody typed into (the composer default) with the restored prompt alone", () => {
+  it("replaces a draft nobody typed into (the composer default) with the restored prompt alone", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -316,10 +324,12 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    await waitFor(() =>
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED),
+    );
   });
 
-  it("replaces a whitespace-only draft with the restored prompt alone", () => {
+  it("replaces a whitespace-only draft with the restored prompt alone", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -332,12 +342,14 @@ describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", 
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
 
-    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    await waitFor(() =>
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED),
+    );
   });
 });
 
 describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to act", () => {
-  it("does nothing while disconnected, then restores once the connection opens", () => {
+  it("does nothing while disconnected, then restores once the connection opens", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -358,11 +370,11 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       harness.handle.store.setState({ connectionStatus: "open" });
     });
 
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
   });
 
-  it("does nothing while the session cannot act, then restores once it can", () => {
+  it("does nothing while the session cannot act, then restores once it can", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -384,11 +396,11 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       }));
     });
 
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
   });
 
-  it("does nothing while there is no signed-in profile, then restores once one is available", () => {
+  it("does nothing while there is no signed-in profile, then restores once one is available", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -406,13 +418,45 @@ describe("useChatMessageDeliveryRestoreDriver: gated on connected and able to ac
       rerender({ profileUserId: OWNER_ID });
     });
 
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
   });
 });
 
 describe("useChatMessageDeliveryRestoreDriver: one restoration per message, however many tiles watch it", () => {
-  it("a second tile mounted after the first already restored takes nothing and sends nothing", () => {
+  it("an older withdrawal cannot replace the newer started delivery or restore its prompt", async () => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    const started: ChatMessageDeliveryV142 = {
+      messageId: "message-1",
+      revision: 5,
+      state: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+      worktreeIntent: null,
+    };
+    emitSnapshot(harness.callbacks(), { messageDelivery: started });
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+
+    act(() => {
+      harness.callbacks().onMessageDeliveryChanged({
+        kind: "messageDeliveryChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        delivery: withdrawnDelivery("message-1", 4, { restore: RESTORED }),
+      });
+    });
+    await locks.idle();
+
+    expect(harness.handle.store.getState().messageDelivery).toEqual(started);
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
+    expect(harness.sent).toHaveLength(0);
+  });
+
+  it("a second tile mounted after the first already restored takes nothing and sends nothing", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     const callbacks = harness.callbacks();
@@ -421,28 +465,29 @@ describe("useChatMessageDeliveryRestoreDriver: one restoration per message, howe
     });
 
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
 
     // A second tile on the same chat - e.g. a split pane - mounts its own
     // driver instance against the SAME handle.
     mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await locks.idle();
 
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
   });
 });
 
 describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)", () => {
-  it("does not merge the draft a second time after a reload, but DOES resend the acknowledgement", () => {
+  it("does not merge the draft a second time after a reload, but DOES resend the acknowledgement", async () => {
     const first = createHarness();
     handles.push(first.handle);
     emitSnapshot(first.callbacks(), {
       messageDelivery: withdrawnDelivery("message-1", 4, { restore: RESTORED }),
     });
     mountDriver(first.handle, CHAT_ID, OWNER_ID);
+    await waitFor(() => expect(first.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(first.sent).toHaveLength(1);
     const firstFrame = firstSentFrame(first);
 
     // The tile unmounts and its store disposes - a reload.
@@ -468,6 +513,7 @@ describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)"
       messageDelivery: withdrawnDelivery("message-1", 4, { restore: RESTORED }),
     });
     mountDriver(second.handle, CHAT_ID, OWNER_ID);
+    await waitFor(() => expect(second.sent).toHaveLength(1));
 
     // Not merged a second time: the composer holds exactly what it held
     // right before the reload.
@@ -503,7 +549,7 @@ function targetAt(address: ChatDraftAddress | null): ChatRestoreDraftTarget {
 }
 
 describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes the restore", () => {
-  it("takes nothing, writes nothing and acknowledges nothing while the target is null, then restores once when it resolves", () => {
+  it("takes nothing, writes nothing and acknowledges nothing while the target is null, then restores once when it resolves", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     emitSnapshot(harness.callbacks(), {
@@ -520,12 +566,12 @@ describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes t
 
     view.rerender({ target: targetAt(ADDRESS) });
 
+    await waitFor(() => expect(harness.sent).toHaveLength(1));
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(harness.sent).toHaveLength(1);
     expect(firstSentFrame(harness).messageId).toBe("message-1");
   });
 
-  it("restores into the address the target resolves to, not the plain chat address", () => {
+  it("leaves a withdrawal untouched when a target belongs to another chat", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
     emitSnapshot(harness.callbacks(), {
@@ -538,7 +584,33 @@ describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes t
 
     mountWithTarget(harness.handle, targetAt(elsewhere));
 
-    expect(readComposerDraftSnapshot(elsewhere).content).toEqual(RESTORED);
+    await locks.idle();
+    expect(harness.sent).toHaveLength(0);
+    expect(readComposerDraftSnapshot(elsewhere).content).not.toEqual(RESTORED);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
   });
+});
+
+it("leaves the withdrawal unacknowledged when the browser cannot save it", async () => {
+  const harness = createHarness();
+  handles.push(harness.handle);
+  emitSnapshot(harness.callbacks(), {
+    messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+  });
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+  try {
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await locks.idle();
+    expect(write).toHaveBeenCalled();
+    expect(harness.sent).toHaveLength(0);
+    expect(
+      harness.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).not.toBeNull();
+  } finally {
+    write.mockRestore();
+  }
 });

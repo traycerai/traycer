@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composerDocument,
   listDrafts,
@@ -10,13 +10,18 @@ import {
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
   composerDraftIsDirty,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_KEY = "traycer-composer:v1";
+let locks: ComposerWebLocks;
 const PRIMER_ID = "unrelated-draft";
 
 /** Build the composer store's `DraftIdIndex` on its current `drafts` record. */
@@ -24,7 +29,14 @@ function primeComposerIndex(): void {
   composerDraftIsDirty(PRIMER_ID);
 }
 
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
+  await useComposerDraftStore.persist.rehydrate();
+});
+
 afterEach(() => {
+  removeComposerWebLocks();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -103,6 +115,7 @@ describe("two composer rows carrying one draft id", () => {
       "shared-id",
       1,
     );
+    await locks.idle();
     const saved = window.localStorage.getItem(COMPOSER_KEY);
     if (saved === null) throw new Error("the store persisted nothing");
     useComposerDraftStore.setState({ drafts: {} });

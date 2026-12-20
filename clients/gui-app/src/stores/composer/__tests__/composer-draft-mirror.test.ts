@@ -14,6 +14,11 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
 const EMPTY = {
   type: "doc" as const,
@@ -27,8 +32,12 @@ const TYPED = {
   ],
 };
 
+let locks: ComposerWebLocks;
+
 describe("composer draft host-mirror bookkeeping", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    locks = installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -37,6 +46,7 @@ describe("composer draft host-mirror bookkeeping", () => {
   });
 
   afterEach(() => {
+    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -44,7 +54,7 @@ describe("composer draft host-mirror bookkeeping", () => {
     resetDraftMirrorCoordinatorForTests();
   });
 
-  it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", () => {
+  it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", async () => {
     bindComposerDraftHost(epic1Chat("chat-canvas"), "host-a");
     const canvasAnnotation = canvasAnnotationRecordSchema.parse({
       kind: "browser-annotation",
@@ -67,6 +77,7 @@ describe("composer draft host-mirror bookkeeping", () => {
     store.setSnapshot(epic1Chat("chat-canvas"), TYPED, null);
     store.addBrowserAnnotation(epic1Chat("chat-canvas"), canvasAnnotation);
 
+    await locks.idle();
     const dirty = collectDraftMirrorDirtyWrites("host-a");
 
     expect(dirty).toHaveLength(1);
@@ -156,7 +167,9 @@ describe("composer draft host-mirror bookkeeping", () => {
  * on serving the deleted content.
  */
 describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    locks = installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -164,13 +177,14 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   });
 
   afterEach(() => {
+    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
     });
   });
 
-  it("does not collect a dirty draft that is empty and has never been typed into", () => {
+  it("does not collect a dirty draft that is empty and has never been typed into", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-empty"))]: {
@@ -195,10 +209,11 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     expect(collectComposerDirtyWrites()).toEqual([]);
   });
 
-  it("collects the same draft once it has typed content", () => {
+  it("collects the same draft once it has typed content", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-empty"))]: {
@@ -222,6 +237,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-empty");
@@ -232,7 +248,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   // committed on the host but its reply never arrived (so `hostRevision` is
   // still 0), then erased. A gate keyed on `hostRevision` would withhold this
   // forever and leave the deleted content published.
-  it("still collects an erased draft whose first upsert never acked", () => {
+  it("still collects an erased draft whose first upsert never acked", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-synced"))]: {
@@ -256,6 +272,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-synced");
@@ -304,7 +321,9 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
     ],
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    locks = installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -312,6 +331,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
   });
 
   afterEach(() => {
+    removeComposerWebLocks();
     useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -341,7 +361,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
     };
   }
 
-  it("does not collect a draft while it still holds a pending (b64content) image node", () => {
+  it("does not collect a draft while it still holds a pending (b64content) image node", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-pending"))]:
@@ -349,10 +369,11 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       },
     });
 
+    await locks.idle();
     expect(collectComposerDirtyWrites()).toEqual([]);
   });
 
-  it("collects the same draft once the rewrite has landed (hash-only)", () => {
+  it("collects the same draft once the rewrite has landed (hash-only)", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-pending"))]:
@@ -360,6 +381,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-pending");

@@ -129,7 +129,7 @@ function rehydrateRoutedStores(): void {
   for (const baseline of [...routedBaselines.values()]) baseline.rehydrate();
 }
 
-function preferenceBaseline(name: string): PreferenceRecordValue | null {
+export function preferenceBaseline(name: string): PreferenceRecordValue | null {
   const before =
     routeBaseline?.name === name ? routeBaseline.before : undefined;
   if (before === undefined) return null;

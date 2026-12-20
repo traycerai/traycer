@@ -3819,13 +3819,19 @@ function rejectionRestoration(input: {
 }
 
 /**
- * A snapshot's delivery view. A host older than the view sends none, which is
- * the same answer as a view with nothing to say.
+ * A delayed frame cannot withdraw an opening already known to have started.
+ * Revisions are comparable only for the same message.
  */
-function snapshotMessageDelivery(
-  snapshot: ChatSnapshotFrame["snapshot"],
+function latestMessageDelivery(
+  current: ChatMessageDeliveryV142 | null,
+  next: ChatMessageDeliveryV142 | null,
 ): ChatMessageDeliveryV142 | null {
-  return snapshot.messageDelivery ?? null;
+  return current &&
+    next &&
+    current.messageId === next.messageId &&
+    current.revision > next.revision
+    ? current
+    : next;
 }
 
 /** The message a delivery view names, or `null` without one. */
@@ -6526,7 +6532,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The delivery view this snapshot seats. Both reconcile passes read the
       // message it names - that message is the view's to restore - and a
       // withdrawal drops every local copy in the same update.
-      const snapshotDelivery = snapshotMessageDelivery(frame.snapshot);
+      const snapshotDelivery = latestMessageDelivery(
+        get().messageDelivery,
+        frame.snapshot.messageDelivery ?? null,
+      );
       const deliveryViewMessageId = deliveryMessageIdOf(snapshotDelivery);
       noteMessageDelivery(snapshotDelivery);
       // An auxiliary update may have overtaken the accepted transcript
@@ -11145,7 +11154,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // it is a fact about one message rather than about the transcript
         // the tail gates, and a withdrawal it carries must take its row off
         // screen now rather than when the tail arrives.
-        const heldDelivery = seatedAux.messageDelivery ?? null;
+        const heldDelivery = latestMessageDelivery(
+          get().messageDelivery,
+          seatedAux.messageDelivery ?? null,
+        );
         noteMessageDelivery(heldDelivery);
         set((state) => ({
           ...aux,
@@ -14007,6 +14019,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       onMessageDeliveryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
+          return;
+        if (
+          latestMessageDelivery(get().messageDelivery, frame.delivery) !==
+          frame.delivery
+        )
           return;
         noteMessageDelivery(frame.delivery);
         set((state) => ({
