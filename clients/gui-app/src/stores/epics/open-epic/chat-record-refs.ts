@@ -25,7 +25,7 @@ export interface ChatRecordRef {
   readonly publicId: string | null | undefined;
   /** The host is still converting this chat from a terminal agent: nothing opens it yet. */
   readonly pendingMove: boolean;
-  /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
+  /** The counter at a stream, point, or scoped list write. */
   readonly deltaSeq: number | null;
   /**
    * `null` for a row the list wrote. A row a read by id wrote answers clicks
@@ -43,7 +43,7 @@ export interface ChatRecordRefs {
   readonly byKey: Readonly<Record<string, ChatRecordRef>>;
   /** The counter at each chat's last stream removal, while a snapshot asked before it may still land. */
   readonly removedAt: Readonly<Record<string, number>>;
-  /** Advanced by every delta write. */
+  /** Advanced by a stream, point, or scoped list write. */
   readonly seq: number;
   /**
    * Advanced only when the plane is emptied for a new viewer, once per
@@ -139,6 +139,68 @@ export function chatRecordRefsFromSnapshot(
   return sameRefs(held, next) ? held : next;
 }
 
+/**
+ * A partial list only restates the entries it carries. Stamping each named
+ * entry lets a point read distinguish new evidence from an omitted row the
+ * snapshot preserved.
+ */
+export function chatRecordRefsFromScopedSnapshot(
+  held: ChatRecordRefs,
+  rows: Iterable<ChatRecordRefRow>,
+  issuedAtSeq: number,
+  options: {
+    readonly publicIdStated: boolean;
+    readonly replaceAuthority: boolean;
+  },
+): ChatRecordRefs {
+  const seq = held.seq + 1;
+  const byKey: Record<string, ChatRecordRef> = {};
+  for (const row of rows) {
+    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    if (
+      !Object.hasOwn(byKey, key) &&
+      scopedSnapshotMayObserveRef(held, row, issuedAtSeq)
+    ) {
+      byKey[key] = refOf(row, options.publicIdStated, seq, null);
+    }
+  }
+  const received = Object.keys(byKey).length > 0;
+  for (const [key, ref] of Object.entries(held.byKey)) {
+    if (
+      !Object.hasOwn(byKey, key) &&
+      (!options.replaceAuthority || (ref.deltaSeq ?? 0) > issuedAtSeq)
+    ) {
+      byKey[key] = ref;
+    }
+  }
+  const next = {
+    byKey,
+    removedAt: options.replaceAuthority
+      ? Object.fromEntries(
+          Object.entries(held.removedAt).filter(([, at]) => at > issuedAtSeq),
+        )
+      : held.removedAt,
+    seq: received ? seq : held.seq,
+    viewerGeneration: held.viewerGeneration,
+  };
+  return sameRefs(held, next) ? held : next;
+}
+
+/** Whether a scoped snapshot may still update this row and its metadata. */
+export function scopedSnapshotMayObserveRef(
+  held: ChatRecordRefs,
+  row: ChatRecordRefRow,
+  issuedAtSeq: number,
+): boolean {
+  const key = chatRecordKey(row.ownerUserId, row.chatId);
+  const current = Object.hasOwn(held.byKey, key) ? held.byKey[key] : null;
+  return (
+    (current?.deltaSeq ?? 0) <= issuedAtSeq &&
+    (!Object.hasOwn(held.removedAt, row.chatId) ||
+      held.removedAt[row.chatId] <= issuedAtSeq)
+  );
+}
+
 /** A stream upsert's own row, stated at the stream's negotiated minor. */
 export function applyChatRecordRefUpsert(
   held: ChatRecordRefs,
@@ -171,8 +233,7 @@ export interface ChatRecordRefPointRead {
  * provenance, so a read never takes a listed chat off the chips. The reader
  * keeps no row of an id whose entries or removal moved while its read was
  * out, so none is older than what it replaces. A row already held as
- * answered changes nothing. A later snapshot that omits such a row drops it,
- * as it drops any.
+ * answered changes nothing. Omission in a whole snapshot drops it.
  */
 export function applyChatRecordRefPointReads(
   held: ChatRecordRefs,

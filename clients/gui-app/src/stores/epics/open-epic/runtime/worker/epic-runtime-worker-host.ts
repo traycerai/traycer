@@ -51,6 +51,9 @@ import {
   type MainToWorkerEvent,
   type RuntimeWorkerBootstrap,
   type RuntimeWorkerLogEntry,
+  type ScopedChatRefreshRequest,
+  type ScopedChatSnapshotReceipt,
+  type ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   NO_TRANSFER,
@@ -183,6 +186,10 @@ export interface EpicRuntimeWorkerCore {
   cancelAttachmentAwait(awaitId: number): boolean;
   /** The chat creations held open now, for a session swap to carry. */
   readPendingChatCreations(): readonly unknown[];
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   /** The root replica's encoded state, for a transfer into another session. */
   encodeRootState(): Promise<Uint8Array>;
   /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
@@ -588,6 +595,16 @@ export function startEpicRuntimeWorkerHost(
       const creations = core === null ? [] : core.readPendingChatCreations();
       return Promise.resolve({ value: { creations }, transfer: NO_TRANSFER });
     },
+    "chat-records/apply-scoped-snapshot": (request) =>
+      Promise.resolve({
+        value: { applied: core?.applyScopedChatRecords(request) ?? null },
+        transfer: NO_TRANSFER,
+      }),
+    "chat-records/settle-scoped-refresh": (request) =>
+      Promise.resolve({
+        value: { accepted: core?.settleScopedChatRefresh(request) ?? [] },
+        transfer: NO_TRANSFER,
+      }),
     "root/encode": async () => {
       // Empty bytes without a core, and the caller's `applied` guard is what
       // makes that safe: an empty update applies as nothing rather than as a

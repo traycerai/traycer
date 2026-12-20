@@ -78,6 +78,8 @@ function createSource(
     applyChatRecordDelta: () => {},
     applyConfirmedChatMutation: () => {},
     applyLookedUpChatRows: () => {},
+    applyScopedChatRecords: () => null,
+    settleScopedChatRefresh: () => [],
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},

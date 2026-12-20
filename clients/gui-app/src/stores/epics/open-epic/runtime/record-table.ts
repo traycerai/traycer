@@ -428,6 +428,16 @@ export interface RecordTableHooks<TRow> {
   readonly onRemoval: (retractionId: string) => boolean;
 }
 
+export type RecordSnapshotScope<TRow> = {
+  readonly onObserved: (candidate: TRow, winner: TRow) => void;
+} & (
+  | {
+      readonly kind: "partial";
+      readonly onOmitted: (row: TRow, rowSeq: number) => void;
+    }
+  | { readonly kind: "replace" }
+);
+
 export interface RecordTable<TRow, TSlice> {
   /** Incremental charge for the raw rows; excludes the derived projection. */
   retainedRowSize(): RetainedValueSize;
@@ -444,6 +454,7 @@ export interface RecordTable<TRow, TSlice> {
    * and across an account transition.
    */
   retainedRow(rowKey: string): TRow | null;
+  forEachRetainedRow(visit: (row: TRow) => void): void;
   /** Update retained presentation facts without changing their content sequence. */
   mapRetainedRows(mapper: (row: TRow) => TRow): void;
   /**
@@ -490,6 +501,11 @@ export interface RecordTable<TRow, TSlice> {
   applySnapshot(
     rows: readonly TRow[],
     issuedAtSeq: number | null,
+  ): RecordTablePublication<TSlice> | null;
+  applyScopedSnapshot(
+    rows: readonly TRow[],
+    issuedAtSeq: number | null,
+    scope: RecordSnapshotScope<TRow>,
   ): RecordTablePublication<TSlice> | null;
   /**
    * The recency patches an `unchanged` list answer carried - see the module
@@ -696,6 +712,96 @@ export function createRecordTable<TRow, TSlice>(
     };
   }
 
+  function forgetRetractions(): void {
+    retractions.clear();
+    retractionRawBytes = 0;
+    retractionEstimatedHeapBytes = 0;
+  }
+
+  function applySnapshotOmissions(
+    admitted: ReadonlyMap<string, TRow>,
+    fence: number,
+    scope: RecordSnapshotScope<TRow> | null,
+  ): boolean {
+    let fenceHeldBack = false;
+    for (const [key, held] of rows) {
+      if (admitted.has(key)) continue;
+      const seq = rowSeq.get(key) ?? 0;
+      if (seq > fence) {
+        fenceHeldBack = true;
+      } else if (scope?.kind === "partial") {
+        scope.onOmitted(held, seq);
+      } else {
+        dropRow(key);
+      }
+    }
+    return fenceHeldBack;
+  }
+
+  function applySnapshot(
+    served: readonly TRow[],
+    issuedAtSeq: number | null,
+    scope: RecordSnapshotScope<TRow> | null,
+  ): RecordTablePublication<TSlice> | null {
+    const replaced = scope?.kind === "replace";
+    if (replaced) {
+      for (const key of rows.keys()) dropRow(key);
+      forgetRetractions();
+      // Even an empty replacement must fence reads dispatched under the
+      // previous authority.
+      ingestSeq += 1;
+    }
+    const admitted = new Map<string, TRow>();
+    for (const row of served) {
+      if (retractions.has(plane.retractionIdOf(row))) continue;
+      admitted.set(plane.rowKey(row), row);
+    }
+    // Whether the fence held a row back from this answer, on either half.
+    // What it licenses is a caller DECLINING the answer's list stamp - see
+    // `snapshotIncompleteSeq` and the module doc.
+    // Omissions first, against the fence - see rule 1 in the module doc.
+    // Anything ingested since the answer was issued (a push delta, a faster
+    // later answer) is newer than this snapshot by construction and survives
+    // it.
+    const fence = issuedAtSeq ?? snapshotFence;
+    let fenceHeldBack = applySnapshotOmissions(admitted, fence, scope);
+    for (const [key, row] of admitted) {
+      hooks.onRowServed(row);
+      const held = rows.get(key);
+      if (held !== undefined) {
+        // THE FENCE AGAIN, on the carried half - see rule 1. An answer cannot
+        // know about a write that landed after it was issued, and that is
+        // true of a row it CARRIES A STALE COPY OF exactly as it is of one it
+        // omits. Ahead of the revision guard, not instead of it: the guard
+        // still decides between two versions this answer could have seen.
+        //
+        // Load-bearing because rule 2 is waivable and rule 1 is not. A plane
+        // that narrows `supersedesOnSnapshot` - both of ours do - was left
+        // with NO protection at all against a slow answer overwriting a
+        // newer push: an upsert seeding `docResident: null` at revision 6,
+        // then a list answer issued before it landing at revision 5, rolled
+        // the row back with nothing owed to restore it until the next poll.
+        //
+        // "Until the next poll" is what `snapshotIncompleteSeq` keeps true
+        // now that a poll can answer `unchanged`: the skip stands, and the
+        // caller declines this answer's stamp so the next poll is a snapshot.
+        if ((rowSeq.get(key) ?? 0) > fence) {
+          fenceHeldBack = true;
+          continue;
+        }
+        if (!plane.supersedesOnSnapshot(row, held)) {
+          scope?.onObserved(row, held);
+          continue;
+        }
+      }
+      scope?.onObserved(row, row);
+      setRow(key, plane.landedRow(row, held, "snapshot"));
+    }
+    snapshotFence = ingestSeq;
+    if (fenceHeldBack) snapshotIncompleteSeq += 1;
+    return recompute(replaced);
+  }
+
   return {
     retainedRowSize: () => ({
       rawBytes:
@@ -713,6 +819,9 @@ export function createRecordTable<TRow, TSlice>(
     }),
     current: () => slice,
     retainedRow: (rowKey: string) => rows.get(rowKey) ?? null,
+    forEachRetainedRow: (visit) => {
+      for (const row of rows.values()) visit(row);
+    },
     mapRetainedRows: (mapper) => {
       for (const [key, row] of rows) {
         const next = mapper(row);
@@ -728,67 +837,11 @@ export function createRecordTable<TRow, TSlice>(
     snapshotMayObserve: (rowKey, issuedAtSeq) =>
       (rowSeq.get(rowKey) ?? 0) <= (issuedAtSeq ?? snapshotFence),
 
-    forgetRetractions(): void {
-      retractions.clear();
-      retractionRawBytes = 0;
-      retractionEstimatedHeapBytes = 0;
-    },
+    forgetRetractions,
 
-    applySnapshot(served, issuedAtSeq) {
-      const admitted = new Map<string, TRow>();
-      for (const row of served) {
-        if (retractions.has(plane.retractionIdOf(row))) continue;
-        admitted.set(plane.rowKey(row), row);
-      }
-      // Whether the fence held a row back from this answer, on either half.
-      // What it licenses is a caller DECLINING the answer's list stamp - see
-      // `snapshotIncompleteSeq` and the module doc.
-      let fenceHeldBack = false;
-      // Omissions first, against the fence - see rule 1 in the module doc.
-      // Anything ingested since the answer was issued (a push delta, a faster
-      // later answer) is newer than this snapshot by construction and survives
-      // it.
-      const fence = issuedAtSeq ?? snapshotFence;
-      for (const key of [...rows.keys()]) {
-        if (admitted.has(key)) continue;
-        if ((rowSeq.get(key) ?? 0) > fence) {
-          fenceHeldBack = true;
-          continue;
-        }
-        dropRow(key);
-      }
-      for (const [key, row] of admitted) {
-        hooks.onRowServed(row);
-        const held = rows.get(key);
-        if (held !== undefined) {
-          // THE FENCE AGAIN, on the carried half - see rule 1. An answer cannot
-          // know about a write that landed after it was issued, and that is
-          // true of a row it CARRIES A STALE COPY OF exactly as it is of one it
-          // omits. Ahead of the revision guard, not instead of it: the guard
-          // still decides between two versions this answer could have seen.
-          //
-          // Load-bearing because rule 2 is waivable and rule 1 is not. A plane
-          // that narrows `supersedesOnSnapshot` - both of ours do - was left
-          // with NO protection at all against a slow answer overwriting a
-          // newer push: an upsert seeding `docResident: null` at revision 6,
-          // then a list answer issued before it landing at revision 5, rolled
-          // the row back with nothing owed to restore it until the next poll.
-          //
-          // "Until the next poll" is what `snapshotIncompleteSeq` keeps true
-          // now that a poll can answer `unchanged`: the skip stands, and the
-          // caller declines this answer's stamp so the next poll is a snapshot.
-          if ((rowSeq.get(key) ?? 0) > fence) {
-            fenceHeldBack = true;
-            continue;
-          }
-          if (!plane.supersedesOnSnapshot(row, held)) continue;
-        }
-        setRow(key, plane.landedRow(row, held, "snapshot"));
-      }
-      snapshotFence = ingestSeq;
-      if (fenceHeldBack) snapshotIncompleteSeq += 1;
-      return recompute(false);
-    },
+    applySnapshot: (served, issuedAtSeq) =>
+      applySnapshot(served, issuedAtSeq, null),
+    applyScopedSnapshot: applySnapshot,
 
     applyTouches(patches) {
       const recency = plane.recency;

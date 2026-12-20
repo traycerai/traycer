@@ -58,6 +58,7 @@ function createPorts(): EpicRuntimeCorePorts & {
       adoptReplacement: () => false,
     },
     chatCreations: { read: () => [] },
+    scopedChats: { applySnapshot: () => null, settleRefresh: () => [] },
     root: {
       encode: () => Promise.resolve(new Uint8Array()),
       apply: () => Promise.resolve(false),

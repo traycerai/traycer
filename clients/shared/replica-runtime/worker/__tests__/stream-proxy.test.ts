@@ -201,7 +201,7 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(29);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(32);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -257,6 +257,8 @@ describe("the bridge vocabulary and its version", () => {
       "command/enqueue",
       "command/adopt-replacement",
       "chat-creations/read",
+      "chat-records/apply-scoped-snapshot",
+      "chat-records/settle-scoped-refresh",
       "root/encode",
       "root/apply",
       "attachment/await",

@@ -62,6 +62,9 @@ import type {
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { bodyReplayClaim } from "@traycer-clients/shared/replica-runtime/worker/body-replay-claim";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
@@ -218,6 +221,10 @@ export interface EpicRuntimeCorePortSource {
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyLookedUpChatRows(
     records: readonly ChatRecordSummaryV17[],
@@ -1155,6 +1162,10 @@ export function buildEpicRuntimeCorePorts(
     },
     chatCreations: {
       read: () => source.readPendingChatCreations(),
+    },
+    scopedChats: {
+      applySnapshot: (request) => source.applyScopedChatRecords(request),
+      settleRefresh: (request) => source.settleScopedChatRefresh(request),
     },
     root: {
       encode: () => source.encodeRootState(),

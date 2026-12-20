@@ -42,6 +42,9 @@ import {
   type EpicMutationResult,
   type RuntimeCommand,
   type RuntimeWriteAdoptionRequest,
+  type ScopedChatRefreshRequest,
+  type ScopedChatSnapshotReceipt,
+  type ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyMaterialization,
@@ -219,6 +222,12 @@ export interface EpicRuntimeCorePorts {
   /** The chat creations held open, read when the session is swapped. */
   readonly chatCreations: {
     read(): readonly RetainedChatCreation[];
+  };
+  readonly scopedChats: {
+    applySnapshot(
+      request: ScopedChatSnapshotRequest,
+    ): ScopedChatSnapshotReceipt | null;
+    settleRefresh(request: ScopedChatRefreshRequest): readonly string[];
   };
   /** The root replica's state, in and out, for session-to-session transfers. */
   readonly root: {
@@ -437,6 +446,12 @@ export function createEpicRuntimeWorkerCore(
       // which loses a row rather than putting back one already removed.
       if (!serving) return [];
       return ports.chatCreations.read();
+    },
+    applyScopedChatRecords(request) {
+      return serving ? ports.scopedChats.applySnapshot(request) : null;
+    },
+    settleScopedChatRefresh(request) {
+      return serving ? ports.scopedChats.settleRefresh(request) : [];
     },
     encodeRootState() {
       // Empty rather than a throw while shutting down: the caller is a

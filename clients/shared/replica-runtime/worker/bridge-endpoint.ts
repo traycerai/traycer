@@ -665,6 +665,24 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "chat-records/apply-scoped-snapshot": {
+        const reply = await handlers["chat-records/apply-scoped-snapshot"](
+          call.request,
+        );
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "chat-records/settle-scoped-refresh": {
+        const reply = await handlers["chat-records/settle-scoped-refresh"](
+          call.request,
+        );
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "root/encode": {
         const reply = await handlers["root/encode"](call.request);
         return {
