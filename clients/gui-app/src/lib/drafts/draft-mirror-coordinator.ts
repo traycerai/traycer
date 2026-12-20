@@ -2573,11 +2573,9 @@ export async function submitComposerDraft(
   // Keep the observed text intact until the journal can detach it with the
   // receipt. An earlier empty edit could overwrite a sibling's newer text.
   const foreign = composerDraftRowIsForeign(before, hostId);
-  store.fenceAndDetachSubmittedDraft(
-    address,
-    before.draftId,
-    foreign ? { hostId, retract: true } : hostId,
-  );
+  store.fenceAndDetachSubmittedDraft(address, before.draftId, {
+    clearAndRetire: foreign ? { hostId, retract: true } : hostId,
+  });
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never

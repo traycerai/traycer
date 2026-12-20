@@ -97,8 +97,7 @@ async function openTab(owner: string) {
     draftId: () => mod.readComposerDraftSnapshot(CHAT).draftId,
     fence: (draftId: string, retract: boolean) =>
       store.getState().fenceAndDetachSubmittedDraft(CHAT, draftId, {
-        hostId: "host-1",
-        retract,
+        clearAndRetire: { hostId: "host-1", retract },
       }),
     fences: () => mod.pendingSubmittedDraftDeletesForHost("host-1"),
     dirty: () =>

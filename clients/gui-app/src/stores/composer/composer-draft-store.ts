@@ -105,7 +105,7 @@ import {
 } from "./composer-canvas-persistence";
 import {
   promotePhoneDraft,
-  installPhoneHostDocuments,
+  withPhoneComposerWrite,
 } from "@/lib/persist/phone-draft-journal";
 import { composerDraftStorage } from "./composer-draft-legacy-migration";
 
@@ -195,6 +195,8 @@ export interface PendingSubmittedDraftDelete {
   readonly retract: boolean;
 }
 
+type RetirementTarget = string | null | PendingSubmittedDraftDelete;
+
 interface ComposerDraftStore {
   /**
    * Keyed by `chatDraftKey`: a row belongs to one chat in one task, and its
@@ -275,22 +277,14 @@ interface ComposerDraftStore {
    */
   readonly detachDraftIdentity: (address: ChatDraftAddress) => void;
   /**
-   * Retire the submitted draft's host identity. `clearDraft` empties the
-   * document but KEEPS `draftId`, so a keystroke landing while the submit
-   * finalizer is still flushing and deleting that row would be published
-   * under the very id about to be tombstoned - and the tombstone's
-   * `rememberSynced(id, 0, ...)` would then mark that content clean, leaving
-   * it local-only. Dropping the id here means the next edit mints a fresh
-   * one and a fresh host row. The row is left CLEAN because it is empty and
-   * its old id is on its way out; nothing is owed to the host.
-   *
-   * A host ID records a delete. A foreign row and a fork's ancestor
-   * need retractions in the same write. Null detaches without a receipt.
+   * Retiring a host identity alone keeps the document and selection.
+   * An accepted send or list deletion also clears the observed document,
+   * in the same write as its delete and any ancestor retraction.
    */
   readonly fenceAndDetachSubmittedDraft: (
     address: ChatDraftAddress,
     draftId: string,
-    target: string | null | PendingSubmittedDraftDelete,
+    target: RetirementTarget | { readonly clearAndRetire: RetirementTarget },
   ) => void;
   readonly completeSubmittedDraftDelete: (draftId: string) => void;
   /**
@@ -613,7 +607,7 @@ function mergeWindowAnnotationsIntoDrafts(
 
 function submittedReceipts(
   row: DraftState,
-  target: string | null | PendingSubmittedDraftDelete,
+  target: RetirementTarget,
 ): Record<string, PendingSubmittedDraftDelete> {
   if (target === null || row.draftId === null) return {};
   const receipt =
@@ -628,7 +622,7 @@ function submittedReceipts(
 export function deleteListedComposerDraft(
   address: ChatDraftAddress,
   observed: DraftState,
-  target: string | null | PendingSubmittedDraftDelete,
+  target: RetirementTarget,
 ): boolean | Promise<boolean> {
   const key = writableChatDraftKey(address);
   const lifetime = captureDraftOwnerLifetime();
@@ -643,8 +637,7 @@ export function deleteListedComposerDraft(
   const storage = phoneStorage;
   if (!storage) {
     const store = useComposerDraftStore.getState();
-    if (target === null) store.clearDraft(address);
-    store.fenceAndDetachSubmittedDraft(address, id, target);
+    store.fenceAndDetachSubmittedDraft(address, id, { clearAndRetire: target });
     return true;
   }
   if (!supportsExclusiveDraftWrites()) return false;
@@ -931,27 +924,35 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      fenceAndDetachSubmittedDraft: (address, draftId, target) => {
+      fenceAndDetachSubmittedDraft: (address, draftId, request) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        set((state) => {
-          const current = ensureDraft(state.drafts, key);
-          if (current.draftId !== draftId) return state;
-          return {
-            pendingSubmittedDraftDeletes: {
-              ...submittedReceipts(current, target),
-              ...state.pendingSubmittedDraftDeletes,
-            },
-            drafts: {
-              ...state.drafts,
-              [key]:
-                target === null
-                  ? detachedSubmittedRow(current)
-                  : clearedSubmittedRow(current),
-            },
-          };
-        });
-        if (target !== null) scheduleLandingImageReconcile();
+        const clear =
+          typeof request === "object" &&
+          request !== null &&
+          "clearAndRetire" in request;
+        const target = clear ? request.clearAndRetire : request;
+        const detach = () => {
+          set((state) => {
+            const current = ensureDraft(state.drafts, key);
+            if (current.draftId !== draftId) return state;
+            return {
+              pendingSubmittedDraftDeletes: {
+                ...submittedReceipts(current, target),
+                ...state.pendingSubmittedDraftDeletes,
+              },
+              drafts: {
+                ...state.drafts,
+                [key]: clear
+                  ? clearedSubmittedRow(current)
+                  : detachedSubmittedRow(current),
+              },
+            };
+          });
+        };
+        if (!clear) return detach();
+        withPhoneComposerWrite({ clearAndRetire: draftId }, detach);
+        scheduleLandingImageReconcile();
       },
       completeSubmittedDraftDelete: (draftId) => {
         // `persist` serializes and writes the whole store after every `set`,
@@ -2318,7 +2319,9 @@ function applyComposerHostDocumentsChecked(
     return next.key;
   });
   if (drafts !== before)
-    installPhoneHostDocuments(() => useComposerDraftStore.setState({ drafts }));
+    withPhoneComposerWrite("host", () =>
+      useComposerDraftStore.setState({ drafts }),
+    );
   return takenBy;
 }
 
@@ -2461,7 +2464,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
   const drafts = useComposerDraftStore.getState().drafts;
   const current = drafts[key];
   if (current?.draftId !== draftId) return false;
-  installPhoneHostDocuments(() =>
+  withPhoneComposerWrite("host", () =>
     useComposerDraftStore.setState({
       drafts: withRowAt(drafts, key, {
         ...current,
@@ -2539,8 +2542,8 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
  * the first real edit bumps `revision` and schedules it through the usual path.
  *
  * KNOWN LIMIT: `revision` counts the CHAT's composer lifetime, not one draft
- * id's. `clearDraft` bumps it on submit and `fenceAndDetachSubmittedDraft`
- * preserves it, so a fresh id minted after a send starts at `revision > 0` and
+ * id's. Accepted submissions bump it and standalone detaches preserve it,
+ * so a fresh id minted after a send starts at `revision > 0` and
  * an empty row for it is still published. Closing that needs per-draft
  * bookkeeping (a "revision when this id was minted" stamp), NOT resetting
  * `revision` on detach: a compare-and-swap on `{address, revision}` compares

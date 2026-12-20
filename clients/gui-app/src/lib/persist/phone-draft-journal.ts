@@ -79,16 +79,22 @@ export function phoneDraftRowKey(
  * restoration is conditional. Following edits are ordinary user changes. */
 let installingReturn: string | null = null;
 const returnedChanges = new WeakSet<Change>();
-const hostChanges = new WeakSet<Change>();
-let installingHost = false;
+// Only the resolved row operations go on disk. A replay never has to
+// infer permission to clear a document from a retirement receipt.
+type ComposerWrite = "host" | { readonly clearAndRetire: string };
+const composerWrites = new WeakMap<Change, ComposerWrite>();
+let composerWrite: ComposerWrite | undefined;
 
-export function installPhoneHostDocuments(apply: () => void): void {
-  const previous = installingHost;
-  installingHost = true;
+export function withPhoneComposerWrite(
+  intent: ComposerWrite,
+  apply: () => void,
+): void {
+  const previous = composerWrite;
+  composerWrite = intent;
   try {
     apply();
   } finally {
-    installingHost = previous;
+    composerWrite = previous;
   }
 }
 
@@ -361,15 +367,17 @@ export class PhoneDraftJournal {
   projectionInstalled(pending: ReadonlySet<string>): void {
     this.heldPastes = pending;
   }
+  private holdsPaste(key: string): boolean {
+    const location = parseStampedDraftKey(key);
+    return location !== null && this.heldPastes.has(location.key);
+  }
   private readonly commits = new PhoneDraftCommits(
     () => this.current(),
     () => {
       if (!this.refreshDue) return;
       if (this.current()) this.options.refresh();
       for (const key of this.divergent.keys()) {
-        const location = parseStampedDraftKey(key);
-        if (location === null || !this.heldPastes.has(location.key))
-          this.divergent.delete(key);
+        if (!this.holdsPaste(key)) this.divergent.delete(key);
       }
       this.refreshDue = false;
     },
@@ -669,13 +677,19 @@ export class PhoneDraftJournal {
       return this.detach(change, row, current, prior);
     }
     if (this.hasOtherLiveRow(live, incoming, prior, fresh)) {
-      this.refreshDue = true;
-      if (authored)
+      // A stale caret must not make the next edit from that editor
+      // look like typing into the sibling's newer document.
+      if (authored) {
+        // Hash settlement still belongs to the returned draft held in this
+        // editor. Save its conflict without switching to the sibling's row.
+        if (this.divergent.get(key) !== incoming || !this.holdsPaste(key))
+          this.refreshDue = true;
         this.saveConflict(
           key,
           row,
           stale || incoming === null ? fresh : incoming,
         );
+      }
       return null;
     }
     // A caret captured before recovery carries the old document. It can
@@ -1057,25 +1071,19 @@ export class PhoneDraftJournal {
   // Materialize a routed submission under the grant. Even an older reader
   // can replay this exact remove and install without re-deciding the edit.
   private resolveBatch(batch: Batch): Change[] {
-    const retiring = new Set(
-      batch.changes
-        .filter((c) => c.field === FENCES && c.value !== null)
-        .map((c) => parseStampedDraftKey(c.key)?.key),
-    );
     return batch.changes.flatMap((change) => {
       const { field, key, before, value } = change;
-      if (field !== DRAFTS) return this.resolve(change);
+      const intent = composerWrites.get(change);
+      if (field !== DRAFTS || !intent) return this.resolve(change);
       const current = this.raw(field, key);
-      if (hostChanges.has(change) && before !== current && value !== current) {
+      if (intent === "host") {
+        if (before === current || value === current)
+          return this.resolve(change);
         this.refreshDue = true;
         return [];
       }
-      const prior = checkedId(before, key);
-      if (
-        prior === null ||
-        !retiring.has(prior) ||
-        checkedId(value, key) !== null
-      )
+      const prior = intent.clearAndRetire;
+      if (checkedId(before, key) !== prior || checkedId(value, key) !== null)
         return this.resolve(change);
       const saved = entry(current, field, key);
       if (saved === null || checkedId(current, key) !== prior) {
@@ -1210,7 +1218,7 @@ export function phoneDraftChange(
         (row.draftId !== previous?.draftId ||
           row.generation !== previous.generation)));
   const change = { field, key, value, before, authored, fresh: uuid() };
-  if (installingHost) hostChanges.add(change);
+  if (composerWrite) composerWrites.set(change, composerWrite);
   if (field === DRAFTS && promotion && row?.draftId === promotion.draftId)
     promotions.set(change, promotion.prepare);
   if (
