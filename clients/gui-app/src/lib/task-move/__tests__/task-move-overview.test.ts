@@ -579,9 +579,13 @@ describe("buildMoveOverview questions", () => {
       "folder-busy",
     );
 
+    const busyKey = asked.choices.find(
+      (row) => row.kind === "folder-busy",
+    )?.folderKey;
+    if (busyKey === undefined) throw new Error("expected the busy question");
     const left = buildMoveOverview(busy, {
       ...ANSWERED,
-      folders: { ...ANSWERED.folders, [API_KEY]: "leave" },
+      folders: { ...ANSWERED.folders, [busyKey]: "leave" },
     });
     expect(left.plan?.folders[0]?.bring).toBe(false);
   });
@@ -596,7 +600,7 @@ describe("buildMoveOverview questions", () => {
       bringUnpushedWork: false,
     });
     expect(unticked.choices).toContainEqual(
-      expect.objectContaining({ kind: "folder-busy", folderKey: NOTES_KEY }),
+      expect.objectContaining({ kind: "folder-busy" }),
     );
   });
 
@@ -700,6 +704,29 @@ describe("buildMoveOverview blockers", () => {
     });
     expect(left.blockers).toEqual([]);
     expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
+  });
+
+  it("does not offer to leave an agent with the person when the computer is a team's, which asks no such question", () => {
+    const inputs: MoveInputs = {
+      ...withPreview({
+        blockingChats: [
+          { chatId: "c-pool", reason: "kind-unsettled" },
+          { chatId: "c-notes", reason: "no-synced-copy" },
+        ],
+      }),
+      direction: "team-to-person",
+      teamName: "Personal",
+      viewerUserId: "user-recipient",
+      sources: [laptopOk(), { hostId: MINI, label: "Mac mini", state: "off" }],
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-notes" ? { ...chat, hostId: MINI } : chat,
+      ),
+    };
+    const blockers = buildMoveOverview(inputs, ANSWERED).blockers;
+    expect(blockers).toContain(
+      "Compare pool sizes hasn't finished syncing from Mac mini. Keep Mac mini on, then try again.",
+    );
+    expect(blockers.join("\n")).not.toContain("leave the agent with you");
   });
 
   it("blocks when no team computer is on, and names a team that loses access by its environment label", () => {
@@ -962,6 +989,120 @@ describe("buildMoveOverview trees, as the server decides them by their top agent
     const left = buildMoveOverview(inputs, ANSWERED);
     expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
     expect(left.comesAlong).toBe("2 agents and their 2 folders");
+  });
+});
+
+describe("buildMoveOverview folders of a tree moved from its cloud copy", () => {
+  it("brings no folder of a tree an off computer's agent puts on the cloud's copy, and says so", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          chatId: "c-pool-child",
+          title: "Child of the pool agent",
+          hostId: LAPTOP,
+          ownerUserId: "user-me",
+          isPrivate: false,
+          providerId: null,
+          parentChatId: "c-pool",
+        },
+      ],
+      sources: INPUTS.sources.map((source) =>
+        source.state === "ok"
+          ? {
+              ...source,
+              facts: {
+                ...source.facts,
+                chats: [
+                  ...source.facts.chats,
+                  {
+                    chatId: "c-pool-child",
+                    busy: false,
+                    folderPaths: ["/code/checkout-api"],
+                  },
+                ],
+              },
+            }
+          : source,
+      ),
+    };
+    const overview = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      offline: { "c-pool": "sync" },
+    });
+    expect(overview.plan?.cloudCopyChatIds).toEqual(["c-pool"]);
+    // c-api and c-notes bring their folders; the pool tree's child on the
+    // laptop does not add one to checkout-api's agents.
+    expect(overview.comesAlong).toBe("4 agents and their 2 folders");
+    expect(
+      overview.plan?.folders.find((folder) =>
+        folder.folderPath.endsWith("checkout-api"),
+      ),
+    ).toBeDefined();
+    expect(overview.notes).toContain(
+      "1 agent moving from a last synced copy comes without its folder.",
+    );
+  });
+
+  it("offers no folder at all when every agent on the computer belongs to such a tree", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        {
+          chatId: "c-pool",
+          title: "Compare pool sizes",
+          hostId: MINI,
+          ownerUserId: "user-me",
+          isPrivate: false,
+          providerId: null,
+          parentChatId: null,
+        },
+        {
+          chatId: "c-api",
+          title: "Find the p99 regression",
+          hostId: LAPTOP,
+          ownerUserId: "user-me",
+          isPrivate: false,
+          providerId: null,
+          parentChatId: "c-pool",
+        },
+      ],
+    };
+    const overview = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "c-pool": "sync" },
+    });
+    expect(overview.plan?.cloudCopyChatIds).toEqual(["c-pool"]);
+    expect(overview.plan?.folders).toEqual([]);
+    expect(overview.choicesLeft).toBe(0);
+  });
+});
+
+describe("buildMoveOverview to Personal: who owns an agent decides what stays", () => {
+  it("leaves an agent the recipient owns where it is, wherever its computer is, and moves the others", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      direction: "team-to-person",
+      teamName: "Personal",
+      viewerUserId: "user-recipient",
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-api"
+          ? { ...chat, ownerUserId: "user-recipient" }
+          : chat,
+      ),
+    };
+    const overview = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      offline: { "c-pool": "sync" },
+    });
+    expect(overview.plan?.privateChatIds).toEqual([]);
+    expect(overview.comesAlong).toBe("2 agents and their 1 folder");
+    expect(
+      overview.plan?.folders.some((folder) =>
+        folder.folderPath.endsWith("checkout-api"),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -1312,15 +1453,71 @@ describe("buildMoveOverview for agents working in separate copies of one reposit
       {},
     );
     const copyKey = folderKeyOf(LAPTOP, "/code/.worktrees/notes-a");
+    const asked = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: { [folderKeyOf(LAPTOP, "/code/notes")]: "bring" },
+    });
+    const busyKey = asked.choices.find(
+      (row) => row.kind === "folder-busy",
+    )?.folderKey;
+    if (busyKey === undefined) throw new Error("expected the busy question");
     const overview = buildMoveOverview(inputs, {
       ...INITIAL_MOVE_CHOICES,
       folders: {
         [folderKeyOf(LAPTOP, "/code/notes")]: "bring",
-        [copyKey]: "leave",
+        [busyKey]: "leave",
       },
     });
     const row = overview.folders.find((each) => each.folderKey === copyKey);
     expect(row).toMatchObject({ value: "Without its code", options: [] });
     expect(overview.plan?.folders[0]?.bring).toBe(false);
+  });
+
+  it("keeps a workspace folder's own unfinished-merge answer apart from the repository's answer for its copies", () => {
+    const inputs = twoCopies(
+      [
+        {
+          ...copyOf(
+            {
+              workspacePath: "/code/notes",
+              folderPath: "/code/notes",
+              branch: "main",
+              repo: null,
+            },
+            { commits: 1, files: 1 },
+          ),
+          limits: ["operation-in-progress"],
+        },
+        copyOf(
+          {
+            workspacePath: "/code/notes",
+            folderPath: "/code/.worktrees/notes-b",
+            branch: "b",
+            repo: null,
+          },
+          { commits: 0, files: 0 },
+        ),
+      ],
+      {},
+    );
+    const asked = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: { [folderKeyOf(LAPTOP, "/code/notes")]: "bring" },
+    });
+    const busyKey = asked.choices.find(
+      (row) => row.kind === "folder-busy",
+    )?.folderKey;
+    if (busyKey === undefined) throw new Error("expected the busy question");
+    const overview = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      folders: {
+        [folderKeyOf(LAPTOP, "/code/notes")]: "bring",
+        [busyKey]: "leave",
+      },
+    });
+    expect(overview.plan?.folders.map((folder) => folder.bring)).toEqual([
+      false,
+      true,
+    ]);
   });
 });

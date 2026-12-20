@@ -252,7 +252,7 @@ const INPUTS: MoveInputs = {
       outdated: false,
     },
   ],
-  teamHostIds: new Set(["host-box", "host-ci", "host-sandbox"]),
+  viewerUserId: "user-viewer",
   preview: {
     refusals: [],
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
@@ -300,7 +300,7 @@ const PERSON_INPUTS: MoveInputs = {
       outdated: false,
     },
   ],
-  teamHostIds: new Set(["host-me", "host-me-sandbox"]),
+  viewerUserId: "user-viewer",
   preview: {
     refusals: [],
     losesAccess: [{ kind: "team", environmentId: "env-acme" }],

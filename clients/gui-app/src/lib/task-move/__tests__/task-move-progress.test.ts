@@ -6,6 +6,7 @@ import {
   buildTaskMoveFinalModel,
   buildTaskMoveMovingModel,
   canCancelTaskMove,
+  taskMoveFreezes,
   taskMoveRequestLine,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
@@ -121,6 +122,20 @@ describe("the moving dialog's status words", () => {
       "Refactor retry loop: Back on MacBook Pro",
       "Write the incident summary: Back on Mac mini",
     ]);
+  });
+});
+
+describe("which moves freeze the task", () => {
+  it("freezes on a state this build does not know only while the move has no end reason", () => {
+    expect(taskMoveFreezes(move({ state: "unknown", endReason: null }))).toBe(
+      true,
+    );
+    expect(
+      taskMoveFreezes(move({ state: "unknown", endReason: "unknown" })),
+    ).toBe(false);
+    expect(taskMoveFreezes(move({ state: "done", endReason: "moved" }))).toBe(
+      false,
+    );
   });
 });
 

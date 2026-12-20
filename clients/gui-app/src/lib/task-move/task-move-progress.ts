@@ -27,8 +27,9 @@ export function taskMoveFreezes(move: TaskMove | null): boolean {
     move.state === "preparing" ||
     move.state === "committed" ||
     move.state === "rolling_back" ||
-    // A state a newer server added: the task still reads as moving.
-    move.state === "unknown"
+    // A state a newer server added: the task reads as moving until the move
+    // says why it ended.
+    (move.state === "unknown" && move.endReason === null)
   );
 }
 

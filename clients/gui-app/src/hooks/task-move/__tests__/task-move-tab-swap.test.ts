@@ -82,7 +82,13 @@ describe("swapping a moved task's tabs", () => {
     openChat(other, "chat-a", "host-laptop");
 
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(HOSTS, NO_SOURCES)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(HOSTS, NO_SOURCES),
+        unseenSources: true,
+      }),
     ).toBe(true);
 
     expect(chatTiles(first)).toEqual([
@@ -94,7 +100,13 @@ describe("swapping a moved task's tabs", () => {
     expect(chatTiles(other)).toEqual(["chat-a@host-laptop"]);
     // A second pass finds nothing left on the old computers.
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(HOSTS, NO_SOURCES)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(HOSTS, NO_SOURCES),
+        unseenSources: true,
+      }),
     ).toBe(false);
   });
 
@@ -105,7 +117,13 @@ describe("swapping a moved task's tabs", () => {
     const registry = __getChatSessionRegistryForTests();
     expect(registry.peek("task-1", "chat-a", "host-laptop")).not.toBeNull();
 
-    swapMovedTaskTabs("task-1", MOVE, new Map(), seen(HOSTS, NO_SOURCES));
+    swapMovedTaskTabs({
+      epicId: "task-1",
+      move: MOVE,
+      titles: new Map(),
+      hosts: seen(HOSTS, NO_SOURCES),
+      unseenSources: true,
+    });
 
     expect(registry.peek("task-1", "chat-a", "host-laptop")).toBeNull();
     expect(registry.peek("task-1", "chat-b", "host-box")).not.toBeNull();
@@ -131,7 +149,13 @@ describe("swapping a moved task's tabs", () => {
       ),
     ).toBe(false);
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(continued, NO_SOURCES)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(continued, NO_SOURCES),
+        unseenSources: true,
+      }),
     ).toBe(false);
     expect(chatTiles(tab)).toEqual(["chat-a@host-c"]);
     expect(registry.peek("task-1", "chat-a", "host-c")).not.toBeNull();
@@ -139,7 +163,13 @@ describe("swapping a moved task's tabs", () => {
     // A stale tab on the source computer still swaps, now to the chat's computer.
     openChat(tab, "chat-a", "host-laptop");
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(continued, NO_SOURCES)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(continued, NO_SOURCES),
+        unseenSources: true,
+      }),
     ).toBe(true);
     expect(chatTiles(tab)).toContain("chat-a@host-c");
     expect(chatTiles(tab)).not.toContain("chat-a@host-laptop");
@@ -155,7 +185,13 @@ describe("swapping a moved task's tabs", () => {
 
     // Done, record not caught up: a tab already on the target stays, with its session.
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(behind, sources)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(behind, sources),
+        unseenSources: true,
+      }),
     ).toBe(false);
     expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
     expect(registry.peek("task-1", "chat-a", "host-box")).not.toBeNull();
@@ -171,7 +207,13 @@ describe("swapping a moved task's tabs", () => {
     // A tab on the source still goes to the move's target.
     openChat(tab, "chat-a", "host-laptop");
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(behind, sources)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(behind, sources),
+        unseenSources: true,
+      }),
     ).toBe(true);
     expect(chatTiles(tab)).not.toContain("chat-a@host-laptop");
     expect(chatTiles(tab)).toContain("chat-a@host-box");
@@ -179,17 +221,82 @@ describe("swapping a moved task's tabs", () => {
     // The record moves on to a third computer: the tab follows it.
     const later = new Map([["chat-a", "host-c"]]);
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(later, sources)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(later, sources),
+        unseenSources: true,
+      }),
     ).toBe(true);
     expect(chatTiles(tab).every((tile) => tile === "chat-a@host-c")).toBe(true);
     expect(registry.peek("task-1", "chat-a", "host-box")).toBeNull();
+  });
+
+  it("leaves a tab opened on purpose on another computer alone, and swaps only the tabs on the computers the chat left", () => {
+    const sources = new Map([["chat-a", "host-laptop"]]);
+    const caught = new Map([["chat-a", "host-box"]]);
+    const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    openChat(tab, "chat-a", "host-laptop");
+    openChat(tab, "chat-a", "host-mini");
+
+    expect(
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(caught, sources),
+        unseenSources: false,
+      }),
+    ).toBe(true);
+    expect([...chatTiles(tab)].sort()).toEqual([
+      "chat-a@host-box",
+      "chat-a@host-mini",
+    ]);
+    expect(
+      movedChatTileOffTarget(
+        useEpicCanvasStore.getState(),
+        "task-1",
+        MOVE,
+        seen(caught, sources),
+      ),
+    ).toBe(false);
+  });
+
+  it("swaps a chat whose source was not seen only on the first look at the move", () => {
+    const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    openChat(tab, "chat-a", "host-mini");
+    expect(
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(HOSTS, NO_SOURCES),
+        unseenSources: false,
+      }),
+    ).toBe(false);
+    expect(chatTiles(tab)).toEqual(["chat-a@host-mini"]);
+    expect(
+      movedChatTileOffTarget(
+        useEpicCanvasStore.getState(),
+        "task-1",
+        MOVE,
+        seen(HOSTS, NO_SOURCES),
+      ),
+    ).toBe(false);
   });
 
   it("leaves a chat alone while its record host is not known", () => {
     const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
     openChat(tab, "chat-a", "host-laptop");
     expect(
-      swapMovedTaskTabs("task-1", MOVE, new Map(), seen(new Map(), NO_SOURCES)),
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        hosts: seen(new Map(), NO_SOURCES),
+        unseenSources: true,
+      }),
     ).toBe(false);
     expect(chatTiles(tab)).toEqual(["chat-a@host-laptop"]);
   });

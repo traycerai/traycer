@@ -62,7 +62,7 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.result.current).toEqual([
+    expect(view.result.current.computers).toEqual([
       { hostId: "host-laptop", label: "MacBook Pro", state: "outdated" },
     ]);
     expect(harness.request).not.toHaveBeenCalled();
@@ -83,33 +83,68 @@ describe("useTaskMoveSourceComputers", () => {
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.result.current[0]?.state).toBe("outdated");
+    expect(view.result.current.computers[0]?.state).toBe("outdated");
   });
 
-  it("calls a computer that never answers off after 10 seconds, and keeps an answer as ok", async () => {
-    harness.request.mockReturnValueOnce(new Promise(() => undefined));
+  it("calls a computer that misses two asks of 10 seconds off, and keeps an answer as ok", async () => {
+    harness.request.mockReturnValue(new Promise(() => undefined));
     const silent = renderHook(
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(9_000);
-    expect(silent.result.current[0]?.state).toBe("checking");
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(silent.result.current[0]?.state).toBe("off");
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(silent.result.current.computers[0]?.state).toBe("checking");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(silent.result.current.computers[0]?.state).toBe("off");
+    expect(silent.result.current.failed).toBe(false);
+    expect(harness.request).toHaveBeenCalledTimes(2);
 
     queryClient.clear();
+    harness.request.mockReset();
     harness.request.mockResolvedValueOnce(FACTS);
     const answering = renderHook(
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(answering.result.current[0]).toEqual({
+    expect(answering.result.current.computers[0]).toEqual({
       hostId: "host-laptop",
       label: "MacBook Pro",
       state: "ok",
       facts: FACTS,
     });
+  });
+
+  it("asks a computer that missed once again before calling it off", async () => {
+    harness.request
+      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockResolvedValueOnce(FACTS);
+    const view = renderHook(
+      () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
+      { wrapper },
+    );
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(view.result.current.computers[0]?.state).toBe("ok");
+  });
+
+  it("does not call a computer that answers with an error switched off: it could not be checked", async () => {
+    harness.request.mockRejectedValue(new Error("boom"));
+    const view = renderHook(
+      () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
+      { wrapper },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.result.current.failed).toBe(true);
+    expect(harness.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves no timer behind once the computer answered", async () => {
+    harness.request.mockResolvedValueOnce(FACTS);
+    renderHook(() => useTaskMoveSourceComputers("task-1", ["host-laptop"]), {
+      wrapper,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

@@ -69,6 +69,8 @@ export function useTaskMoveReads(
   readonly loading: boolean;
   /** Who owns the task could not be read: nothing can be planned. */
   readonly failed: boolean;
+  /** The team that owns the task is not one of the viewer's: they cannot move it from here. */
+  readonly outsideOwner: boolean;
 } {
   const client = useHostClient();
   const chatList = useCloudChatList({
@@ -76,6 +78,7 @@ export function useTaskMoveReads(
     taskId: target.taskId,
     enabled: true,
   });
+  const viewerUserId = useCloudChatViewerId();
   const owner = useTaskMoveOwner(target, toPerson);
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
   const teamHostIds = useMemo(
@@ -111,7 +114,11 @@ export function useTaskMoveReads(
     ]),
   );
   const asked = useTaskMoveSourceComputers(target.taskId, askedHostIds);
-  const sources = withUnreached(asked, sourceLabels ?? NO_LABELS, askedHostIds);
+  const sources = withUnreached(
+    asked.computers,
+    sourceLabels ?? NO_LABELS,
+    askedHostIds,
+  );
   const targets = useTaskMoveTargetComputers(
     teamHosts ?? EMPTY_HOSTS,
     reposOf(sources),
@@ -127,7 +134,7 @@ export function useTaskMoveReads(
     chats,
     sources,
     targets,
-    teamHostIds,
+    viewerUserId,
     preview: null,
     names,
     notInPersonal: local.labels,
@@ -136,7 +143,8 @@ export function useTaskMoveReads(
     chatList.data === undefined || sourceLabels === null || !local.answered;
   return {
     inputs,
-    failed: owner.failed,
+    failed: owner.failed || asked.failed,
+    outsideOwner: owner.outsideOwner,
     loading: (!owner.failed && waiting) || stillAsking(sources, targets),
   };
 }
@@ -199,6 +207,7 @@ function useTaskMoveOwner(
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
   readonly known: boolean;
   readonly failed: boolean;
+  readonly outsideOwner: boolean;
 } {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -209,11 +218,11 @@ function useTaskMoveOwner(
     poll: false,
     staleTime: undefined,
   });
-  const environments =
-    useEnvironmentListQuery(true).data?.environments ?? NO_ENVIRONMENTS;
-  const { direction, sourceEnvironmentId } = ownerOf(
+  const environmentList = useEnvironmentListQuery(true).data;
+  const environments = environmentList?.environments ?? NO_ENVIRONMENTS;
+  const { direction, sourceEnvironmentId, outsideOwner } = ownerOf(
     collaborators.data,
-    environments,
+    environmentList?.environments,
     toPerson,
   );
   const listedEnvironmentIds =
@@ -241,13 +250,23 @@ function useTaskMoveOwner(
       : null,
     sourceTeamHosts: source.hosts,
     known,
+    outsideOwner,
     failed:
       !known &&
-      (collaborators.isError ||
+      (outsideOwner ||
+        collaborators.isError ||
         source.failed ||
-        (targetRead &&
-          hostLists.failedEnvironmentIds.has(target.environmentId))),
+        targetListFailed(hostLists, target.environmentId, targetRead)),
   };
+}
+
+/** The target's computer list failed, on the read made since the dialog opened. */
+function targetListFailed(
+  hostLists: EnvironmentHostLists,
+  environmentId: string,
+  readSinceOpen: boolean,
+): boolean {
+  return readSinceOpen && hostLists.failedEnvironmentIds.has(environmentId);
 }
 
 /**
@@ -294,12 +313,15 @@ type Environments = EnvironmentListResponseV11["environments"];
 /** Who owns the task now, and so which way it moves. */
 function ownerOf(
   collaborators: EpicCollaboratorsView | undefined,
-  environments: Environments,
+  environmentList: Environments | undefined,
   toPerson: boolean,
 ): {
   readonly direction: MoveDirection;
   readonly sourceEnvironmentId: string | null;
+  /** Both are read, and the owning team is not among the viewer's teams. */
+  readonly outsideOwner: boolean;
 } {
+  const environments = environmentList ?? NO_ENVIRONMENTS;
   const ownerTeam = collaborators?.ownerTeam ?? null;
   const sourceTeamId = ownerTeam?.role === "owner" ? ownerTeam.teamId : null;
   const sourceEnvironmentId =
@@ -307,10 +329,17 @@ function ownerOf(
       (environment) =>
         environment.kind === "team" && environment.ownerId === sourceTeamId,
     )?.environmentId ?? null;
-  if (toPerson) return { direction: "team-to-person", sourceEnvironmentId };
+  const outsideOwner =
+    environmentList !== undefined &&
+    sourceTeamId !== null &&
+    sourceEnvironmentId === null;
+  if (toPerson) {
+    return { direction: "team-to-person", sourceEnvironmentId, outsideOwner };
+  }
   return {
     direction: sourceTeamId === null ? "personal-to-team" : "team-to-team",
     sourceEnvironmentId,
+    outsideOwner,
   };
 }
 

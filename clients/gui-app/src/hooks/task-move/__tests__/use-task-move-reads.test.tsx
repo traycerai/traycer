@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
   collaborators: { data: undefined, isError: false } as Collaborators,
   hostLists: new Map<string, ReadonlyArray<unknown> | null>(),
   asked: [] as ReadonlyArray<string>,
+  sourcesFailed: false,
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
   projectedTitles: null as Record<string, { readonly title: string }> | null,
@@ -188,14 +189,20 @@ vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
   useTaskMoveSourceComputers: (
     _taskId: string,
     hostIds: ReadonlyArray<string>,
-  ): ReadonlyArray<SourceComputer> => {
+  ): {
+    readonly computers: ReadonlyArray<SourceComputer>;
+    readonly failed: boolean;
+  } => {
     harness.asked = hostIds;
-    return hostIds.map((hostId) => ({
-      hostId,
-      label: "build-box-01",
-      state: "ok",
-      facts: { chats: [], folders: [] },
-    }));
+    return {
+      computers: hostIds.map((hostId) => ({
+        hostId,
+        label: "build-box-01",
+        state: "ok",
+        facts: { chats: [], folders: [] },
+      })),
+      failed: harness.sourcesFailed,
+    };
   },
   useTaskMoveTargetComputers: () => [],
 }));
@@ -245,6 +252,7 @@ beforeEach(() => {
   harness.collaborators = { data: undefined, isError: false };
   harness.hostLists = new Map([["env-north", []]]);
   harness.asked = [];
+  harness.sourcesFailed = false;
   harness.directory = [];
   harness.ownSettings = null;
   harness.onHostIds = [];
@@ -258,7 +266,7 @@ afterEach(() => {
 });
 
 describe("useTaskMoveReads for a team's task", () => {
-  it("plans nothing until the owner and the owning team's computers are known", async () => {
+  it("plans nothing until the owner and the owning team's computers are known", () => {
     const pending = openReads(newClient());
     expect(pending.result.current.loading).toBe(true);
     expect(pending.result.current.inputs.sources).toEqual([]);
@@ -266,9 +274,6 @@ describe("useTaskMoveReads for a team's task", () => {
 
     harness.collaborators = TEAM_OWNED;
     const noHosts = openReads(newClient());
-    await waitFor(() =>
-      expect(noHosts.result.current.inputs.teamHostIds).toEqual(new Set()),
-    );
     expect(noHosts.result.current.loading).toBe(true);
     expect(harness.asked).toEqual([]);
   });
@@ -276,6 +281,24 @@ describe("useTaskMoveReads for a team's task", () => {
   it("shows a failed owner read as failed, never as the person's own task", () => {
     harness.collaborators = { data: undefined, isError: true };
     const { result } = openReads(newClient());
+    expect(result.current.failed).toBe(true);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("stops with a refusal when the team that owns the task is not one of the viewer's teams, instead of waiting for its computers", () => {
+    harness.collaborators = {
+      data: {
+        directUsers: [],
+        ownerTeam: {
+          teamId: "team-elsewhere",
+          role: "owner",
+          members: [],
+        },
+      },
+      isError: false,
+    };
+    const { result } = openReads(newClient());
+    expect(result.current.outsideOwner).toBe(true);
     expect(result.current.failed).toBe(true);
     expect(result.current.loading).toBe(false);
   });
@@ -340,11 +363,15 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
     ]);
     const { result } = openReads(cachedOff());
     expect(result.current.loading).toBe(true);
-    expect(result.current.inputs.teamHostIds).toEqual(new Set());
 
     answer();
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.inputs.teamHostIds).toEqual(new Set(["host-box"]));
+  });
+
+  it("reads as failed when a computer answered with an error that does not say it is off", async () => {
+    harness.sourcesFailed = true;
+    const { result } = openReads(cachedOff());
+    await waitFor(() => expect(result.current.failed).toBe(true));
   });
 
   it("shows a team list that cannot be read again as failed, not checking", async () => {

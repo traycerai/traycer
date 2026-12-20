@@ -141,6 +141,21 @@ function TaskMoveAcceptDialog(props: {
   // person's to answer: the flow ends on this one line.
   const [endedLine, setEndedLine] = useState<string | null>(null);
   const request = useAcceptedRequest(target);
+  // The overview stays while its start is out: it owns the answer's toast and
+  // the hand-off of a start that timed out but happened.
+  const starting = useTaskMoveStarting();
+  const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const { startedByViewer } = request;
+  useEffect(() => {
+    // While the start is out, the overview hands the move on with its plan.
+    if (!startedByViewer || starting) return;
+    showStarted({
+      taskId: target.taskId,
+      moveId: target.moveId,
+      teamName: "Personal",
+      plan: null,
+    });
+  }, [startedByViewer, starting, showStarted, target.taskId, target.moveId]);
   const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
     if (!REQUEST_REFUSALS.has(code)) return false;
     setEndedLine(
@@ -165,7 +180,7 @@ function TaskMoveAcceptDialog(props: {
     choosing &&
     endedLine === null &&
     request.personalEnvironmentId !== null &&
-    request.open
+    (request.open || starting)
   ) {
     return (
       <TaskMoveOverviewDialog
@@ -262,7 +277,10 @@ function TaskMoveOverviewDialog(props: {
   const previewBlocker = serverBlockerOf(
     current,
     previewQuery.data,
-    previewQuery.isError || reads.failed,
+    {
+      failed: previewQuery.isError || reads.failed,
+      outsideOwner: reads.outsideOwner,
+    },
     target.teamName,
   );
   // Move is never pressed on an answer for an older plan.
@@ -378,7 +396,11 @@ function stillChecking(
 function serverBlockerOf(
   current: TaskMoveRead | undefined,
   preview: TaskMovePreviewRead | undefined,
-  previewFailed: boolean,
+  unread: {
+    readonly failed: boolean;
+    /** The team that owns the task is not one of the viewer's. */
+    readonly outsideOwner: boolean;
+  },
   teamName: string,
 ): string | null {
   const state = current?.kind === "move" ? (current.move?.state ?? null) : null;
@@ -392,7 +414,9 @@ function serverBlockerOf(
   if (preview?.kind === "refused") {
     return taskMoveRefusalSentence(preview.code, teamName);
   }
-  if (previewFailed) {
+  if (unread.outsideOwner)
+    return taskMoveRefusalSentence("ADMIN_REQUIRED", teamName);
+  if (unread.failed) {
     return "This move couldn't be checked. Check again in a moment.";
   }
   return null;

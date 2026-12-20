@@ -160,7 +160,14 @@ export function TaskMoveRequestDialog(props: {
       toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
       return;
     }
-    onClose();
+    // A late answer closes only the dialog it was sent from, not one opened
+    // for another task since.
+    if (
+      useTaskMoveDialogStore.getState().requestTarget?.taskId ===
+      call.body.taskId
+    ) {
+      onClose();
+    }
     // The request the server holds names its recipient: say that one.
     const held = answer.move;
     const recipient =

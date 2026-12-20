@@ -107,8 +107,8 @@ export interface MoveInputs {
   readonly chats: ReadonlyArray<MoveChat>;
   readonly sources: ReadonlyArray<SourceComputer>;
   readonly targets: ReadonlyArray<TargetComputer>;
-  /** The team's computers, on or off: chats already there stay where they are. */
-  readonly teamHostIds: ReadonlySet<string>;
+  /** The viewer's user id: a move to Personal leaves the chats they already own. */
+  readonly viewerUserId: string;
   /** `null` until the first preview answers. */
   readonly preview: TaskMovePreviewResponse | null;
   /** Names for the people and teams the preview says lose access. */
@@ -511,6 +511,8 @@ interface ChatSplit {
   /** Roots of the trees taken from their last synced copy. */
   readonly cloudCopyChatIds: ReadonlyArray<string>;
   readonly moving: ReadonlyArray<MoveChat>;
+  /** Moving chats of trees that move from their own computers: the server brings only their folders. */
+  readonly movingWithFolders: ReadonlyArray<MoveChat>;
 }
 
 /** Whether a team owns the task: its computers that cannot answer ask nothing. */
@@ -568,11 +570,12 @@ function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
   const { offHosts, copyHosts } = hostStates(inputs);
   // The server leaves out a chat the target already owns, whatever computer
   // runs it; an agent a member owns moves with its tree even on a team
-  // computer. A person's own computers are told apart by host.
+  // computer. A person owns by their user id, a team by its environment.
   const staysWithTarget = (chat: MoveChat): boolean =>
-    inputs.direction === "team-to-person"
-      ? inputs.teamHostIds.has(chat.hostId)
-      : chat.ownerUserId === inputs.environmentId;
+    chat.ownerUserId ===
+    (inputs.direction === "team-to-person"
+      ? inputs.viewerUserId
+      : inputs.environmentId);
   const staysOnTeam = inputs.chats.filter(staysWithTarget);
   const candidates = inputs.chats.filter((chat) => !staysWithTarget(chat));
   const trees = treesOf(candidates);
@@ -617,6 +620,9 @@ function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
       .map((entry) => entry.root.chatId),
     cloudCopyChatIds,
     moving: movingTrees.flatMap((tree) => tree.members),
+    movingWithFolders: movingTrees
+      .filter((tree) => !cloudCopyChatIds.includes(tree.root.chatId))
+      .flatMap((tree) => tree.members),
   };
 }
 
@@ -909,6 +915,15 @@ function repoFolder(
   };
 }
 
+/**
+ * Where a folder's own unfinished-merge answer is filed. A repository's
+ * answer is filed under its workspace key, which is the key of the
+ * workspace's own folder, so the two must not share one.
+ */
+function busyKeyOf(entry: SourceFolder): string {
+  return `busy\n${entry.key}`;
+}
+
 /** A folder whose unpushed work cannot be packed until a merge or rebase ends. */
 function busyFolderChoice(
   entry: SourceFolder,
@@ -921,7 +936,7 @@ function busyFolderChoice(
   if (!busy) return null;
   return {
     kind: "folder-busy",
-    folderKey: entry.key,
+    folderKey: busyKeyOf(entry),
     question: `${entry.name} has a merge, rebase or conflict that is not finished.`,
     finishFirst: `Or finish it on ${entry.sourceLabel}, then check again.`,
     answer: answer === "leave" ? "leave" : null,
@@ -1011,7 +1026,7 @@ function planFolders(
       (repo === null || choices.bringUnpushedWork) &&
       unpushedWork(entry.folder) > 0;
     const busy = packs
-      ? busyFolderChoice(entry, choices.folders[entry.key])
+      ? busyFolderChoice(entry, choices.folders[busyKeyOf(entry)])
       : null;
     if (busy !== null) {
       out.choices.push(busy);
@@ -1100,6 +1115,26 @@ function syncedCopyNotes(
   });
 }
 
+/**
+ * Agents on a computer that answered whose tree moves from the cloud's copy:
+ * the server brings no folder of such a tree.
+ */
+function foldersLeftBehind(inputs: MoveInputs, split: ChatSplit): number {
+  const withFolders = new Set(split.movingWithFolders);
+  return split.moving.filter(
+    (chat) =>
+      !withFolders.has(chat) &&
+      inputs.sources.some(
+        (source) =>
+          source.state === "ok" &&
+          source.facts.chats.some(
+            (fact) =>
+              fact.chatId === chat.chatId && fact.folderPaths.length > 0,
+          ),
+      ),
+  ).length;
+}
+
 function noteLines(
   inputs: MoveInputs,
   split: ChatSplit,
@@ -1111,6 +1146,12 @@ function noteLines(
     ...noAccountNote(split.moving, target),
     ...syncedCopyNotes(inputs, split.moving),
   ];
+  const folderless = foldersLeftBehind(inputs, split);
+  if (folderless > 0) {
+    notes.push(
+      `${plural(folderless, "agent", "agents")} moving from a last synced copy ${folderless === 1 ? "comes" : "come"} without ${folderless === 1 ? "its" : "their"} folder.`,
+    );
+  }
   for (const repo of destination.coverage ? repos : []) {
     if (coveredBy(inputs.preview)(repo) !== false) continue;
     notes.push(
@@ -1210,8 +1251,9 @@ function kindBlockers(
         (candidate) => candidate.hostId === chat.hostId,
       );
       const label = source?.label ?? "its computer";
-      // Only an agent on a switched-off computer can be left with the person.
-      return source?.state === "off"
+      // Only a person's own agent on a switched-off computer can be left
+      // with them: a team's computer asks no such question.
+      return source?.state === "off" && !teamSource(inputs)
         ? `${chat.title} hasn't finished syncing from ${label}. Turn ${label} on, or leave the agent with you.`
         : `${chat.title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`;
     });
@@ -1234,7 +1276,9 @@ function placeBlockers(
       const label =
         inputs.sources.find((source) => source.hostId === chat.hostId)?.label ??
         "its computer";
-      return `${chat.title} has never been synced. Turn ${label} on, or leave the agent with you.`;
+      return teamSource(inputs)
+        ? `${chat.title} has never been synced. Turn ${label} on, then try again.`
+        : `${chat.title} has never been synced. Turn ${label} on, or leave the agent with you.`;
     });
 }
 
@@ -1676,7 +1720,7 @@ export function buildMoveOverview(
   const team = inputs.teamName;
   const destination = destinationOf(inputs);
   const split = splitChats(inputs, choices);
-  const sourceFolders = collectFolders(inputs.sources, split.moving);
+  const sourceFolders = collectFolders(inputs.sources, split.movingWithFolders);
   const { notBrought, workStays } = splitNotBrought(inputs, sourceFolders);
   // Repos of the folders that may come: one whose every folder the server
   // will not bring is said under "Stays behind", and the preview's coverage

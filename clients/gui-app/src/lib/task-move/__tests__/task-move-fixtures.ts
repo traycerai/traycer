@@ -100,7 +100,7 @@ export const INPUTS: MoveInputs = {
       outdated: false,
     },
   ],
-  teamHostIds: new Set(["host-box"]),
+  viewerUserId: "user-recipient",
   notInPersonal: [],
   preview: {
     refusals: [],

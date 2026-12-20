@@ -1,6 +1,13 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
@@ -355,7 +362,7 @@ export function TaskMoveSurfaceLayer(props: {
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const { move, readAt } = useTaskMove(epicId);
+  const { move, readAt, switchedOff } = useTaskMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
@@ -383,12 +390,19 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     hidden,
     surroundings.toName,
   );
-  useMovedTabSwap(
+  const ended = useSwitchedOffEnd(
     epicId,
     move,
-    surroundings.agentTitles,
-    surroundings.agentHosts,
+    switchedOff,
+    surroundings.toName,
   );
+  useMovedTabSwap({
+    epicId,
+    move,
+    ended,
+    titles: surroundings.agentTitles,
+    agentHosts: surroundings.agentHosts,
+  });
   const moving = useMovingActions(epicId, move, surroundings, nudge);
   const slow = useSlowMoveSteps(move);
   const setFinalMoveId = useTaskMoveDialogStore(
@@ -771,7 +785,8 @@ function usePublishedFreeze(
 /**
  * The move this window watched end: `done` answers the move id whose final
  * view shows (a hidden dialog gets a toast instead), a cancel its one line.
- * A move read only after it ended (a reopened app) shows nothing.
+ * A move read only after it ended (a reopened app) shows nothing, but the
+ * task's lists are read again.
  */
 function useWatchedMoveEnd(
   epicId: string,
@@ -805,7 +820,16 @@ function useWatchedMoveEnd(
       return;
     }
     // Held in the store, so a return to the task tells nothing twice.
-    if (told || (!watched && !ownStart)) return;
+    if (told) return;
+    if (!watched && !ownStart) {
+      // A move first read after it ended (a window that was hidden, a second
+      // window, a reopened app): nothing to show, but the lists are stale.
+      if (move.state === "done" || move.state === "cancelled") {
+        markMoveTold(move.moveId);
+        rereadMovedTask(queryClient, epicId, userId);
+      }
+      return;
+    }
     markMoveTold(move.moveId);
     if (move.state === "done") {
       rereadMovedTask(queryClient, epicId, userId);
@@ -849,25 +873,67 @@ function rereadMovedTask(
   invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
+/**
+ * The task's move the app was following when the server stopped answering it
+ * because moving was switched off. Such a move has ended, and the server no
+ * longer says how: the moved task's lists are read again once, and a move last
+ * seen committed (it can only end moved) is returned as done so its tabs are
+ * swapped. A plain toast says it ended; no final view shows an outcome the app
+ * cannot verify.
+ */
+function useSwitchedOffEnd(
+  epicId: string,
+  move: TaskMove | null,
+  switchedOff: boolean,
+  toName: string,
+): TaskMove | null {
+  const queryClient = useQueryClient();
+  const userId = useCloudChatViewerId();
+  const [followed, setFollowed] = useState<TaskMove | null>(null);
+  let following = followed;
+  if (move !== null) following = taskMoveFreezes(move) ? move : null;
+  if (following !== followed) setFollowed(following);
+  const lost = switchedOff && move === null ? followed : null;
+  const told = useTaskMoveDialogStore(
+    (state) => lost !== null && state.toldMoveIds.has(lost.moveId),
+  );
+  const markMoveTold = useTaskMoveDialogStore((state) => state.markMoveTold);
+  const ended = useMemo(
+    () =>
+      lost?.state === "committed" ? { ...lost, state: "done" as const } : null,
+    [lost],
+  );
+  useEffect(() => {
+    if (lost === null || told) return;
+    markMoveTold(lost.moveId);
+    rereadMovedTask(queryClient, epicId, userId);
+    toast(ended === null ? "The move ended." : `Moved to ${toName}`);
+  }, [lost, told, ended, toName, epicId, userId, queryClient, markMoveTold]);
+  return ended;
+}
+
 const NO_HOSTS: ReadonlyMap<string, string> = new Map();
 
 /**
- * On `done`, every open tab of a moved chat that still points at another
- * computer than the chat's record names is swapped for one on that computer, and the task's lists are
- * read again so nothing shows the old owner. Runs again whenever such a tab
+ * On `done`, every open tab of a moved chat that still sits on a computer the
+ * chat has left is swapped for one on the computer its record names, and the
+ * task's lists are read again so nothing shows the old owner. It runs when the
+ * move ends, when a moved chat's record host changes and when such a tab
  * opens later (a notification sent before the move, a reopened closed tab, a
- * restored layout). Idempotent: a tab already on the chat's computer is left
- * alone.
+ * restored layout), and never touches a tab on another computer. `ended` is a
+ * move that ended without the app seeing `done`.
  */
-function useMovedTabSwap(
-  epicId: string,
-  move: TaskMove | null,
-  titles: ReadonlyMap<string, string>,
-  agentHosts: ReadonlyMap<string, string>,
-): void {
+function useMovedTabSwap(input: {
+  readonly epicId: string;
+  readonly move: TaskMove | null;
+  readonly ended: TaskMove | null;
+  readonly titles: ReadonlyMap<string, string>;
+  readonly agentHosts: ReadonlyMap<string, string>;
+}): void {
+  const { epicId, move, ended, titles, agentHosts } = input;
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
-  const done = move?.state === "done" ? move : null;
+  const done = move?.state === "done" ? move : ended;
   // The computer each chat's record named while the move ran: the source.
   const [seen, setSeen] = useState<{
     readonly moveId: string;
@@ -895,11 +961,37 @@ function useMovedTabSwap(
     (state) =>
       done !== null && movedChatTileOffTarget(state, epicId, done, hosts),
   );
-  useEffect(() => {
+  // Where each moved chat's record names it: a change is a chat that moved on.
+  const placed =
+    done === null
+      ? ""
+      : done.chats
+          .filter((chat) => chat.state === "rekeyed")
+          .map((chat) => `${chat.chatId}@${agentHosts.get(chat.chatId) ?? ""}`)
+          .join("\n");
+  const judged = useRef("");
+  const swap = useEffectEvent((firstLook: boolean) => {
     if (done === null) return;
-    if (swapMovedTaskTabs(epicId, done, titles, hosts)) {
+    if (
+      swapMovedTaskTabs({
+        epicId,
+        move: done,
+        titles,
+        hosts,
+        unseenSources: firstLook,
+      })
+    ) {
       rereadMovedTask(queryClient, epicId, userId);
     }
+  });
+  const doneId = done?.moveId ?? "";
+  useEffect(() => {
+    // A chat whose source this window never saw is judged on the first look
+    // at the move and when its record moves, not when a tab opens.
+    const look = `${doneId}\n${placed}`;
+    const firstLook = judged.current !== look;
+    judged.current = look;
+    swap(firstLook);
     // `offTarget` is read only to run this again when such a tab opens.
-  }, [done, epicId, queryClient, titles, hosts, userId, offTarget]);
+  }, [doneId, placed, offTarget]);
 }

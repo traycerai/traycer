@@ -45,10 +45,13 @@ const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
  * An owner or editor reads it; a viewer only when a notice says the task's
  * team asks them to take it. `readAt` is when the move was last read: it
  * moves on with every poll, so a surface can act on the poll's cadence.
+ * `switchedOff`: the server stopped answering the task's moves because moving
+ * is off, which a move that was being followed does when it ends.
  */
 export function useTaskMove(taskId: string): {
   readonly move: TaskMove | null;
   readonly readAt: number;
+  readonly switchedOff: boolean;
 } {
   const editable = isEditableRole(useEpicPermissionRole());
   const asked = useMergedNotificationSelector((rows) =>
@@ -65,6 +68,8 @@ export function useTaskMove(taskId: string): {
   return {
     move: query.data?.kind === "move" ? query.data.move : null,
     readAt: query.dataUpdatedAt,
+    switchedOff:
+      query.data?.kind === "refused" && query.data.code === "FEATURE_OFF",
   };
 }
 
@@ -222,8 +227,13 @@ export interface MovedChatHosts {
 /** Where a re-owned chat's open tabs belong, and which of them to swap. */
 interface MovedChatPlace {
   readonly ownerHostId: string;
-  /** Only tabs on this computer are swapped; `null`: every tab off the owner. */
-  readonly onlyFromHostId: string | null;
+  /**
+   * Only tabs on these computers are swapped; `null` (the chat's source was
+   * not seen): every tab off the owner.
+   */
+  readonly fromHostIds: ReadonlyArray<string> | null;
+  /** The record still names the source: its sessions are not ended yet. */
+  readonly behind: boolean;
 }
 
 /**
@@ -232,8 +242,10 @@ interface MovedChatPlace {
  * its own pass learns `done`). A record host equal to the chat's source
  * (`sourceHosts`: the host the record named while the move ran) is therefore
  * not caught up: the chat is on the move's target, and only tabs still on the
- * source are swapped. A record host that differs from both is a later move,
- * and is followed. A chat whose record host is not known is left out.
+ * source are swapped. A record host that differs from both is a later move:
+ * it is followed, and only tabs on the source or on the move's target (the
+ * computers the chat has left) are swapped, so a tab opened on purpose on
+ * another computer stays. A chat whose record host is not known is left out.
  */
 function movedChatPlaces(
   move: TaskMove,
@@ -245,14 +257,25 @@ function movedChatPlaces(
     const recordHostId = hosts.record.get(chat.chatId);
     if (recordHostId === undefined) continue;
     const { targetHostId } = move;
-    const behind =
-      targetHostId !== null && recordHostId === hosts.source.get(chat.chatId);
-    places.set(
-      chat.chatId,
-      behind
-        ? { ownerHostId: targetHostId, onlyFromHostId: recordHostId }
-        : { ownerHostId: recordHostId, onlyFromHostId: null },
-    );
+    const sourceHostId = hosts.source.get(chat.chatId);
+    if (targetHostId !== null && recordHostId === sourceHostId) {
+      places.set(chat.chatId, {
+        ownerHostId: targetHostId,
+        fromHostIds: [recordHostId],
+        behind: true,
+      });
+      continue;
+    }
+    const left =
+      sourceHostId === undefined
+        ? null
+        : [sourceHostId, ...(targetHostId === null ? [] : [targetHostId])];
+    places.set(chat.chatId, {
+      ownerHostId: recordHostId,
+      fromHostIds:
+        left === null ? null : left.filter((id) => id !== recordHostId),
+      behind: false,
+    });
   }
   return places;
 }
@@ -280,13 +303,7 @@ export function movedChatTileOffTarget(
         const tile = canvas.tilesByInstanceId[instanceId];
         if (tile?.type !== "chat") continue;
         const place = places.get(tile.id);
-        if (
-          place !== undefined &&
-          tile.hostId !== place.ownerHostId &&
-          (place.onlyFromHostId ?? tile.hostId) === tile.hostId
-        ) {
-          return true;
-        }
+        if (place?.fromHostIds?.includes(tile.hostId) === true) return true;
       }
     }
   }
@@ -294,31 +311,41 @@ export function movedChatTileOffTarget(
 }
 
 /**
- * Swaps every open tab of every chat `move` re-owned onto the computer the
- * chat's record names now, or the move's target while the record has not
- * caught up (not the target otherwise: the chat may have continued elsewhere
- * since), and ends their sessions on any other computer once the record
- * agrees. A chat whose record host is not known yet is left alone. Answers
- * whether any tab was swapped.
+ * Swaps the open tabs of every chat `move` re-owned that sit on a computer
+ * the chat has left onto the computer the chat's record names now, or the
+ * move's target while the record has not caught up (not the target
+ * otherwise: the chat may have continued elsewhere since), and ends their
+ * sessions on any other computer once the record agrees. A tab opened on
+ * purpose on another computer stays. A chat whose source was not seen is
+ * swapped by `unseenSources` alone: with no source named, every tab off its
+ * computer counts, which only the first look at the move may judge. A chat
+ * whose record host is not known yet is left alone. Answers whether any tab
+ * was swapped.
  */
-export function swapMovedTaskTabs(
-  epicId: string,
-  move: TaskMove,
-  titles: ReadonlyMap<string, string>,
-  hosts: MovedChatHosts,
-): boolean {
+export function swapMovedTaskTabs(input: {
+  readonly epicId: string;
+  readonly move: TaskMove;
+  readonly titles: ReadonlyMap<string, string>;
+  readonly hosts: MovedChatHosts;
+  readonly unseenSources: boolean;
+}): boolean {
+  const { epicId, move, titles, hosts, unseenSources } = input;
   let swapped = false;
   const owners = new Map<string, string>();
   for (const [chatId, place] of movedChatPlaces(move, hosts)) {
-    if (place.onlyFromHostId === null) owners.set(chatId, place.ownerHostId);
-    swapped =
-      replaceMovedChatTabs({
-        epicId,
-        chatId,
-        sourceHostId: place.onlyFromHostId,
-        ownerHostId: place.ownerHostId,
-        name: titles.get(chatId) ?? displayTitle("", "chat"),
-      }) || swapped;
+    if (place.fromHostIds === null && !unseenSources) continue;
+    const name = titles.get(chatId) ?? displayTitle("", "chat");
+    for (const sourceHostId of place.fromHostIds ?? [null]) {
+      swapped =
+        replaceMovedChatTabs({
+          epicId,
+          chatId,
+          sourceHostId,
+          ownerHostId: place.ownerHostId,
+          name,
+        }) || swapped;
+    }
+    if (!place.behind) owners.set(chatId, place.ownerHostId);
   }
   releaseMovedChatSessions(epicId, owners);
   return swapped;

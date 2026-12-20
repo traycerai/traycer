@@ -431,12 +431,12 @@ describe("the Change view", () => {
     const user = userEvent.setup();
     mount();
     await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
-    await user.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    await user.click(screen.getAllByRole("button", { name: /^Change/ })[0]);
     const crumb = await screen.findByTestId("task-move-crumb");
     expect(document.activeElement).toBe(crumb);
     await user.click(crumb);
 
-    const change = await screen.findAllByRole("button", { name: "Change" });
+    const change = await screen.findAllByRole("button", { name: /^Change/ });
     await waitFor(() => expect(document.activeElement).toBe(change[0]));
     expect(screen.getByText("1 choice left")).toBeTruthy();
   });
@@ -445,7 +445,7 @@ describe("the Change view", () => {
     const user = userEvent.setup();
     mount();
     await answerAllChoices(user);
-    await user.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    await user.click(screen.getAllByRole("button", { name: /^Change/ })[0]);
     await user.click(
       await screen.findByRole("button", { name: "Reset to our picks" }),
     );
@@ -466,7 +466,7 @@ describe("private agents", () => {
       ),
     ).toBeTruthy();
 
-    await user.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    await user.click(screen.getAllByRole("button", { name: /^Change/ })[0]);
     await user.click(await screen.findByTestId("task-move-crumb"));
     await user.click(await screen.findByRole("button", { name: "Share some" }));
     const tick = screen.getByLabelText(/Flame graph scratch/);

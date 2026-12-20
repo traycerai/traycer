@@ -155,6 +155,7 @@ export function TaskMoveOverviewView(props: {
           <Button
             type="button"
             disabled={overview.plan === null || props.starting}
+            aria-busy={props.starting}
             onClick={actions.onStart}
             data-testid="task-move-start"
           >
@@ -202,7 +203,13 @@ function OverviewBody(props: {
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] rounded-md border">
         <OverviewRow
           label="Goes to"
-          action={<ChangeButton ref={changeRef} onClick={actions.onChange} />}
+          action={
+            <ChangeButton
+              ref={changeRef}
+              label="Change computer"
+              onClick={actions.onChange}
+            />
+          }
         >
           <p>{overview.goesTo}</p>
           <Sub>{overview.runsOn}</Sub>
@@ -212,7 +219,13 @@ function OverviewBody(props: {
         </OverviewRow>
         <OverviewRow
           label="Comes along"
-          action={<ChangeButton ref={undefined} onClick={actions.onChange} />}
+          action={
+            <ChangeButton
+              ref={undefined}
+              label="Change what comes along"
+              onClick={actions.onChange}
+            />
+          }
         >
           <p>{overview.comesAlong}</p>
           {overview.comesAlongSub.length > 0 ? (
@@ -509,13 +522,23 @@ export function LabelledControl(props: {
 
 function ChangeButton({
   ref,
+  label,
   onClick,
 }: {
   readonly ref: Ref<HTMLButtonElement> | undefined;
+  /** What it changes, for the buttons' list a screen reader reads. */
+  readonly label: string;
   readonly onClick: () => void;
 }): ReactNode {
   return (
-    <Button ref={ref} type="button" variant="muted" size="xs" onClick={onClick}>
+    <Button
+      ref={ref}
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-label={label}
+      onClick={onClick}
+    >
       Change
     </Button>
   );

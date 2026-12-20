@@ -219,6 +219,43 @@ describe("a team's task moving to one of its members", () => {
     );
   });
 
+  it("closes only its own dialog when a late answer lands: one opened for another task since stays open", async () => {
+    const user = userEvent.setup();
+    mount();
+    useTaskMoveDialogStore.getState().openRequest({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    let answer: (value: unknown) => void = () => undefined;
+    harness.taskMove.mockImplementation((call: TaskMoveCall) =>
+      call.op === "request"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(answers[call.op]),
+    );
+    await user.click(await screen.findByLabelText(/Dana/));
+    await user.click(screen.getByTestId("task-move-send-request"));
+    await waitFor(() => expect(sent("request")).toHaveLength(1));
+    useTaskMoveDialogStore.getState().closeRequest();
+    useTaskMoveDialogStore.getState().openRequest({
+      taskId: "task-2",
+      taskTitle: "Another task",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    answer({
+      kind: "move",
+      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
+    });
+    await waitFor(() => expect(harness.toast).toHaveBeenCalled());
+    expect(useTaskMoveDialogStore.getState().requestTarget?.taskId).toBe(
+      "task-2",
+    );
+  });
+
   it("a changed recipient after a failed send goes out under a new move id, and a task that already has a request tells why", async () => {
     const user = userEvent.setup();
     mount();
@@ -310,6 +347,65 @@ describe("a team's task moving to one of its members", () => {
         REQUEST_ID,
       ),
     );
+  });
+
+  it("hands a start whose answer is lost to the moving view when the polled move shows it, instead of calling the request answered", async () => {
+    const user = userEvent.setup();
+    mount();
+    useTaskMoveDialogStore.getState().openAccept({
+      taskId: "task-1",
+      moveId: REQUEST_ID,
+      taskTitle: "Checkout latency",
+      atOverview: true,
+    });
+    const move = await screen.findByTestId("task-move-start");
+    await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
+    harness.taskMove.mockImplementation((call: TaskMoveCall) => {
+      if (call.op !== "start") return Promise.resolve(answers[call.op]);
+      answers.get = {
+        kind: "move",
+        move: { ...request(), state: "preparing" },
+      };
+      return new Promise(() => undefined);
+    });
+    await user.click(move);
+    await waitFor(() => expect(sent("start")).toHaveLength(1));
+    // The next poll reads the move as started.
+    const readAfterStart = () => {
+      const ops = harness.taskMove.mock.calls.map(([call]) => call.op);
+      return ops.slice(ops.indexOf("start")).includes("get");
+    };
+    await waitFor(() => expect(readAfterStart()).toBe(true), {
+      timeout: 5_000,
+    });
+    // The overview, which owns the hand-off, was there to show the move.
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
+        REQUEST_ID,
+      ),
+    );
+    expect(screen.queryByText("This request was already answered.")).toBeNull();
+  }, 10_000);
+
+  it("hands a request its own accept already started to the moving view, not the 'already answered' line", async () => {
+    answers.get = {
+      kind: "move",
+      move: { ...request(), state: "committed" },
+    };
+    mount();
+    useTaskMoveDialogStore.getState().openAccept({
+      taskId: "task-1",
+      moveId: REQUEST_ID,
+      taskTitle: "Checkout latency",
+      atOverview: false,
+    });
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
+        REQUEST_ID,
+      ),
+    );
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+    expect(screen.queryByText("This request was already answered.")).toBeNull();
   });
 
   it("names the Admin who asked and when the request lapses, and says how long requests last when the server does not", async () => {

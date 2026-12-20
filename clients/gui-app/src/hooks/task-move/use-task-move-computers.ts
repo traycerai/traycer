@@ -4,6 +4,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useMemo } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
@@ -31,26 +33,52 @@ const TARGET_METHOD = "epic.move.nudge";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" };
+  | { readonly state: "off" | "outdated" | "failed" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
-  return Promise.race([
-    work,
-    new Promise<null>((resolve) => {
-      setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS);
-    }),
-  ]);
+  let timer: number | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    window.clearTimeout(timer);
+  });
+}
+
+/**
+ * One ask of a computer: `off` when it does not answer in time or is out of
+ * reach, `failed` when it answers with an error that says neither.
+ */
+async function askSourceFacts(
+  client: HostClient<HostRpcRegistry>,
+  taskId: string,
+): Promise<SourceAnswer> {
+  try {
+    const facts = await withinTimeout(
+      client.request(SOURCE_METHOD, { epicId: taskId }),
+    );
+    return facts === null ? { state: "off" } : { state: "ok", facts };
+  } catch (error) {
+    if (!(error instanceof HostRpcError)) return { state: "failed" };
+    if (isUnservedMethodCode(error.code)) return { state: "outdated" };
+    return { state: error.code === "E_HOST_UNREACHABLE" ? "off" : "failed" };
+  }
 }
 
 /**
  * What each of the person's computers that run the task's chats says about
  * them (`epic.move.sourceFacts`). A computer without the method is
- * `outdated`; one that does not answer is `off`. Read once per open dialog.
+ * `outdated`; one that does not answer twice is `off`; one that answers
+ * twice with an error is `off` too, and `failed` says so: it could not be
+ * checked, which is not the same as switched off. Read once per open dialog.
  */
 export function useTaskMoveSourceComputers(
   taskId: string,
   hostIds: ReadonlyArray<string>,
-): ReadonlyArray<SourceComputer> {
+): {
+  readonly computers: ReadonlyArray<SourceComputer>;
+  readonly failed: boolean;
+} {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
   const labels = useHostLabels();
@@ -69,29 +97,32 @@ export function useTaskMoveSourceComputers(
           }
           const client = resolveNamedHostClient(binding, hostId);
           if (client === null) return { state: "off" };
-          try {
-            const facts = await withinTimeout(
-              client.request(SOURCE_METHOD, { epicId: taskId }),
-            );
-            return facts === null ? { state: "off" } : { state: "ok", facts };
-          } catch (error) {
-            return error instanceof HostRpcError &&
-              isUnservedMethodCode(error.code)
-              ? { state: "outdated" }
-              : { state: "off" };
-          }
+          // A computer that is on can miss one ask: it is asked twice.
+          const first = await askSourceFacts(client, taskId);
+          return first.state === "off" || first.state === "failed"
+            ? askSourceFacts(client, taskId)
+            : first;
         },
       }),
     ),
   });
-  return hostIds.map((hostId, index): SourceComputer => {
+  const computers = hostIds.map((hostId, index): SourceComputer => {
     const label = labels.get(hostId) ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
-    return answer.state === "ok"
-      ? { hostId, label, state: "ok", facts: answer.facts }
-      : { hostId, label, state: answer.state };
+    if (answer.state === "ok") {
+      return { hostId, label, state: "ok", facts: answer.facts };
+    }
+    return {
+      hostId,
+      label,
+      state: answer.state === "outdated" ? "outdated" : "off",
+    };
   });
+  return {
+    computers,
+    failed: answers.some((answer) => answer.data?.state === "failed"),
+  };
 }
 
 /**

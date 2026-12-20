@@ -21,6 +21,8 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
  */
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly open: boolean;
+  /** The request's move already runs, or ran, to this viewer: they started it. */
+  readonly startedByViewer: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
   readonly personalEnvironmentId: string | null;
@@ -46,6 +48,7 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   );
   // The member asked sits in the team that asks, so its list names the Admin.
   const members = useEnvironmentMembersList(fromId, fromId !== null).members;
+  const startedByViewer = startedBy(move, viewerId);
   const closedLine = acceptClosedLine(read.data, move, viewerId, {
     failed: read.isError,
     teamName: team?.label ?? null,
@@ -55,6 +58,7 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   );
   return {
     open: move?.state === "requested" && closedLine === null,
+    startedByViewer,
     closedLine,
     teamName: team?.label ?? null,
     personalEnvironmentId: personal?.environmentId ?? null,
@@ -91,6 +95,18 @@ function requestMoveOf(
   return read.move?.moveId === moveId ? read.move : null;
 }
 
+/** A move to `viewerId` that left `requested` by their own accept. */
+function startedBy(move: TaskMove | null, viewerId: string): boolean {
+  return (
+    move !== null &&
+    move.to.kind === "personal" &&
+    move.to.userId === viewerId &&
+    (move.state === "preparing" ||
+      move.state === "committed" ||
+      move.state === "done")
+  );
+}
+
 /**
  * Why the request cannot be answered here, or `null` while it waits for this
  * viewer. A request read after it ended says how it ended.
@@ -116,6 +132,7 @@ function acceptClosedLine(
     return `${context.teamName ?? "The team"} cancelled the request.`;
   }
   if (move.state === "cancelled") return taskMoveEndedLine(move, "You");
+  if (startedBy(move, viewerId)) return null;
   if (move.state !== "requested") return "This request was already answered.";
   if (move.to.kind !== "personal" || move.to.userId !== viewerId) {
     return taskMoveRequestRefusalSentence(

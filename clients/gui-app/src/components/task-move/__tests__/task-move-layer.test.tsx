@@ -16,6 +16,7 @@ import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
   readAt: 1,
+  switchedOff: false,
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
@@ -31,7 +32,11 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/task-move/use-task-move-progress")
   >()),
-  useTaskMove: () => ({ move: harness.move, readAt: harness.readAt }),
+  useTaskMove: () => ({
+    move: harness.move,
+    readAt: harness.readAt,
+    switchedOff: harness.switchedOff,
+  }),
   useTaskMoveNudge: () => harness.nudge,
   useTaskMoveSurroundings: () => harness.surroundings,
 }));
@@ -138,6 +143,7 @@ beforeEach(() => {
   harness.surroundings = surroundingsOf({});
   harness.move = null;
   harness.readAt = 1;
+  harness.switchedOff = false;
   harness.toast.mockClear();
   harness.nudge.mockReset();
   harness.hostRequest.mockReset();
@@ -654,6 +660,91 @@ describe("a request waiting on the task", () => {
   });
 });
 
+describe("a move the server stops answering because moving was switched off", () => {
+  const own = ["host", "host-a", "epic.listChatRecords", { epicId: "task-1" }];
+
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("ends the move it was following once: reads the lists, swaps the tabs of a committed move, clears the freeze and says so in a toast", async () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "chat-1",
+        instanceId: "inst-old",
+        type: "chat",
+        name: "Find the p99 regression",
+        hostId: "host-laptop",
+      }),
+    );
+    queryClient.setQueryData(own, {});
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    harness.move = moveIn("committed", {
+      chats: [{ chatId: "chat-1", state: "rekeyed" }],
+    });
+    harness.surroundings = surroundingsOf({
+      agentHosts: new Map([["chat-1", "host-laptop"]]),
+    });
+    rerender();
+    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
+      true,
+    );
+
+    harness.move = null;
+    harness.switchedOff = true;
+    harness.surroundings = surroundingsOf({
+      agentHosts: new Map([["chat-1", "host-box"]]),
+    });
+    rerender();
+
+    await waitFor(() =>
+      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+    );
+    expect(harness.toast).toHaveBeenCalledTimes(1);
+    expect(harness.toast).toHaveBeenCalledWith("Moved to Acme");
+    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
+      false,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (state === undefined) throw new Error("expected the task's canvas");
+    expect(
+      Object.values(state.tilesByInstanceId).map((tile) => tile?.hostId),
+    ).toEqual(["host-box"]);
+
+    rerender();
+    expect(harness.toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("swaps nothing for a move that had not committed, but still reads the lists", async () => {
+    queryClient.setQueryData(own, {});
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    harness.move = null;
+    harness.switchedOff = true;
+    rerender();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+    );
+    expect(harness.toast).toHaveBeenCalledWith("The move ended.");
+  });
+
+  it("reads the lists of a move first read as done by a window that did not watch it", async () => {
+    useTaskMoveDialogStore.setState({ started: null });
+    queryClient.setQueryData(own, {});
+    harness.move = moveIn("done", {});
+    mount();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.toast).not.toHaveBeenCalled();
+  });
+});
+
 describe("a moved agent opened later on its old computer", () => {
   afterEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -673,11 +764,13 @@ describe("a moved agent opened later on its old computer", () => {
     const pane = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
     if (pane?.kind !== "pane") throw new Error("expected one pane");
     canvas.closeCanvasTab(tabId, pane.id, oldTile.instanceId);
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
     harness.move = moveIn("done", {});
     harness.surroundings = surroundingsOf({
       agentHosts: new Map([["chat-1", "host-box"]]),
     });
-    mount();
+    rerender();
     warmChatSession("chat-1", "host-laptop");
 
     act(() => {
@@ -706,5 +799,48 @@ describe("a moved agent opened later on its old computer", () => {
         "host-laptop",
       ),
     ).toBeNull();
+  });
+
+  function chatTilesOf(tabId: string): ReadonlyArray<string> {
+    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (state === undefined) throw new Error("expected the task's canvas");
+    return collectPanes(state.root).flatMap((each) =>
+      each.tabInstanceIds.map((instanceId) => {
+        const tile = state.tilesByInstanceId[instanceId];
+        return `${tile?.id}@${tile?.hostId}`;
+      }),
+    );
+  }
+
+  function openOn(tabId: string, hostId: string, instanceId: string): void {
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "chat-1",
+        instanceId,
+        type: "chat",
+        name: "Find the p99 regression",
+        hostId,
+      }),
+    );
+  }
+
+  it("leaves a tile the person opened on another computer after the move, also when the task's records change", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    harness.move = moveIn("done", {});
+    harness.surroundings = surroundingsOf({
+      agentHosts: new Map([["chat-1", "host-box"]]),
+    });
+    rerender();
+    openOn(tabId, "host-mini", "inst-mini");
+    // Any record or title change rebuilds the task's surroundings.
+    harness.surroundings = surroundingsOf({
+      agentTitles: new Map([["chat-1", "Renamed"]]),
+      agentHosts: new Map([["chat-1", "host-box"]]),
+    });
+    rerender();
+    expect(chatTilesOf(tabId)).toEqual(["chat-1@host-mini"]);
   });
 });
