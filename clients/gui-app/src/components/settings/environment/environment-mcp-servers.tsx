@@ -1,5 +1,7 @@
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import {
+  type ConnectorUsageRead,
+  useConnectorUsageQuery,
+} from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -589,7 +591,7 @@ function ListedConnectorButtons(props: {
 }
 
 function ListedConnectorRow(props: {
-  readonly usage: ConnectorUsageResponse | undefined;
+  readonly usage: ConnectorUsageRead;
   readonly server: ConfigurationConnectorServer;
   readonly combined: RenderedConnectorRows;
   readonly model: ListedConnectorModel;
@@ -1116,7 +1118,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
   const startNextStep = useCallback(
     (
       step: ConnectorNextStep,
@@ -1306,6 +1308,7 @@ function EnvironmentMcpServers({
   }
   const servicesNotice = connectorServicesNotice(environmentId, services, name);
   const combinedUnavailable = servicesReadMissing(environmentId, services.data);
+  const loadingServices = combinedUnavailable && services.isFetching;
   const dialogs = visibleConnectorDialogs(
     fallback,
     editingToken,
@@ -1719,6 +1722,7 @@ function EnvironmentMcpServers({
           providers={providers}
         />
         <ConnectorCatalogueList
+          loading={loadingServices}
           search={search}
           onSearch={setSearch}
           rows={[
