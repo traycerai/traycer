@@ -8,6 +8,7 @@ import {
   nextFrames,
   type Point,
 } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 // Real pointer drags in Chrome for the task list's Pinned block and the
 // factory-ordering lane below it.
@@ -273,14 +274,17 @@ test("a pinned read task stays full strength while reordered, then dims at rest"
   const row = rowLocator(page, "pin-closed-b");
   const title = row.locator("[data-task-row-name-text]");
   const full = await colorToken(page, "foreground");
-  const muted = await colorToken(page, "muted-foreground");
+  const readTone = await readNameToneColor(page);
   await page.mouse.move(1, 1);
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
     .toBe("400");
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-    .toBe(muted);
+    .toBe(readTone);
+  expect(await title.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    full,
+  );
 
   const start = await centreOf(row);
   await page.mouse.move(start.x, start.y);
@@ -298,7 +302,7 @@ test("a pinned read task stays full strength while reordered, then dims at rest"
   await page.mouse.move(1, 1);
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-    .toBe(muted);
+    .toBe(readTone);
 });
 
 test("a factory in Pinned keeps its own title tone", async ({ page }) => {
@@ -315,6 +319,9 @@ test("a factory in Pinned keeps its own title tone", async ({ page }) => {
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).color))
     .toBe(full);
+  expect(await title.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    await readNameToneColor(page),
+  );
 });
 
 test("disables dragging in Pinned while a reorder is in flight and re-enables it once saved", async ({

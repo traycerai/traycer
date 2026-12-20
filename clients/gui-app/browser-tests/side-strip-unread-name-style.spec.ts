@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 const MARKS = `${fixture("side-tab-strip")}?edge=left&tasks=marks&names=1&unread=1`;
 const WEIGHT = { unread: "700", read: "400" } as const;
@@ -97,15 +98,18 @@ async function assertStyle(
 async function assertReadStates(page: Page, phone: boolean): Promise<void> {
   const read = nameFor(page, "untouched", phone);
   const full = await colorToken(page, "foreground");
-  const muted = await colorToken(page, "muted-foreground");
+  const readTone = await readNameToneColor(page);
   await page.mouse.move(1, 1);
   await assertStyle(nameFor(page, "renamed", phone), WEIGHT.unread, full);
-  await assertStyle(read, WEIGHT.read, muted);
+  await assertStyle(read, WEIGHT.read, readTone);
+  expect(await read.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    full,
+  );
 
   await read.hover();
   await assertStyle(read, WEIGHT.read, full);
   await page.mouse.move(1, 1);
-  await assertStyle(read, WEIGHT.read, muted);
+  await assertStyle(read, WEIGHT.read, readTone);
 
   const focusTarget = phone
     ? page.getByTestId("tab-epic-fixture-untouched")
@@ -117,7 +121,7 @@ async function assertReadStates(page: Page, phone: boolean): Promise<void> {
     .toBe(true);
   await assertStyle(read, WEIGHT.read, full);
   await focusTarget.evaluate((node) => node.blur());
-  await assertStyle(read, WEIGHT.read, muted);
+  await assertStyle(read, WEIGHT.read, readTone);
 
   const close = page.getByTestId("tab-close-epic-fixture-untouched");
   await close.focus();
@@ -128,7 +132,7 @@ async function assertReadStates(page: Page, phone: boolean): Promise<void> {
   await assertStyle(read, WEIGHT.read, full);
   await close.evaluate((node) => node.blur());
   await page.mouse.move(1, 1);
-  await assertStyle(read, WEIGHT.read, muted);
+  await assertStyle(read, WEIGHT.read, readTone);
 
   await activate(page, "fixture-untouched");
   await expect(page.getByTestId("tab-epic-fixture-untouched")).toHaveAttribute(
@@ -151,9 +155,12 @@ test("desktop task names show unread weight and read name tones across interacti
   const row = page.locator('[data-task-list-row="fixture-untouched"]');
   const name = nameFor(page, "untouched", false);
   const marks = row.getByTestId("task-row-marks");
-  const muted = await colorToken(page, "muted-foreground");
+  const readTone = await readNameToneColor(page);
   const full = await colorToken(page, "foreground");
-  await assertStyle(name, WEIGHT.read, muted);
+  await assertStyle(name, WEIGHT.read, readTone);
+  expect(await name.evaluate((node) => getComputedStyle(node).color)).not.toBe(
+    full,
+  );
   const beforeX = (await marks.boundingBox())?.x;
   expect(beforeX).toBeDefined();
 
@@ -176,7 +183,7 @@ test("phone open-tab names retain their row tone for Home and task states", asyn
     .poll(() => home.evaluate((node) => getComputedStyle(node).color))
     .toBe(full);
   expect(await home.evaluate((node) => getComputedStyle(node).color)).not.toBe(
-    await colorToken(page, "muted-foreground"),
+    await readNameToneColor(page),
   );
 });
 

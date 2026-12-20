@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 const STRIP = fixture("side-tab-strip");
 const MARKS = `${STRIP}?edge=left&tasks=marks&names=1&unread=1`;
@@ -54,7 +55,7 @@ for (const theme of ["light", "dark"] as const) {
     });
     await page.mouse.move(1, 1);
     const full = await tokenColor(page, "foreground");
-    const muted = await tokenColor(page, "muted-foreground");
+    const readTone = await readNameToneColor(page);
     const titles = [
       page
         .getByTestId("tab-settings-settings")
@@ -71,7 +72,7 @@ for (const theme of ["light", "dark"] as const) {
         .toBe(full);
       expect(
         await title.evaluate((node) => getComputedStyle(node).color),
-      ).not.toBe(muted);
+      ).not.toBe(readTone);
     }
   });
 
@@ -85,13 +86,13 @@ for (const theme of ["light", "dark"] as const) {
     });
     await expect(title).toBeVisible();
     const full = await tokenColor(page, "foreground");
-    const muted = await tokenColor(page, "muted-foreground");
+    const readTone = await readNameToneColor(page);
     await expect
       .poll(() => title.evaluate((node) => getComputedStyle(node).color))
       .toBe(full);
     expect(
       await title.evaluate((node) => getComputedStyle(node).color),
-    ).not.toBe(muted);
+    ).not.toBe(readTone);
   });
 
   test(`inactive factory names keep their tone at rest (${theme})`, async ({
@@ -104,7 +105,7 @@ for (const theme of ["light", "dark"] as const) {
     const row = factoryRow(page, "fixture-untouched");
     const title = row.locator("[data-task-row-name-text]");
     const full = await tokenColor(page, "foreground");
-    const muted = await tokenColor(page, "muted-foreground");
+    const readTone = await readNameToneColor(page);
     await expect(row.locator('svg rect[rx="6"]')).toBeVisible();
     await page.mouse.move(1, 1);
     await expect
@@ -115,7 +116,7 @@ for (const theme of ["light", "dark"] as const) {
       .toBe(full);
     expect(
       await title.evaluate((node) => getComputedStyle(node).color),
-    ).not.toBe(muted);
+    ).not.toBe(readTone);
   });
 }
 
@@ -154,12 +155,12 @@ test.describe("touch press restores read names before release", () => {
         ? row.locator(".header-tab-title-text")
         : row.locator("[data-task-row-name-text]");
       const full = await tokenColor(page, "foreground");
-      const muted = await tokenColor(page, "muted-foreground");
+      const readTone = await readNameToneColor(page);
       if (view.tab) await expect(row).toHaveAttribute("aria-selected", "false");
       else await expect(row).not.toHaveAttribute("data-selected", "true");
       await expect
         .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-        .toBe(muted);
+        .toBe(readTone);
 
       const nameBox = await title.boundingBox();
       if (nameBox === null) throw new Error("read task name has no layout box");
@@ -189,7 +190,7 @@ test.describe("touch press restores read names before release", () => {
       await expect(row).not.toHaveAttribute("data-touch-pressed");
       await expect
         .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-        .toBe(muted);
+        .toBe(readTone);
       await touch.detach();
     });
   }

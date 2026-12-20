@@ -143,11 +143,14 @@ export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
  */
 export const UNREAD_NAME_CLASS = "font-bold";
 /**
- * The tone a read task name rests in, so the unread names stand out: the row's
- * own time's tone. `side-strip-read-name-contrast.test.ts` holds its measured
- * contrast on the list's ground in every preset.
+ * The tone a read task name rests in, so the unread names stand out: halfway
+ * from the muted tone to the foreground, which keeps a read name at 4.5:1 or
+ * more on the list's ground wherever the foreground itself is.
+ * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
+ * preset.
  */
-const READ_NAME_TONE_CLASS = "text-muted-foreground";
+const READ_NAME_TONE_CLASS =
+  "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under
  * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
