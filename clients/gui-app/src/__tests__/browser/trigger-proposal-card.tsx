@@ -2,6 +2,11 @@ import type { ReactNode } from "react";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { ConnectorProposalCard } from "@/components/chat/segments/connector-proposal-card";
+import {
+  RequestShell,
+  type RequestKindLabel,
+} from "@/components/chat/segments/request-shell";
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 import { Button } from "@/components/ui/button";
 import "@/index.css";
@@ -79,6 +84,67 @@ export function TriggerProposalCardFixture() {
   );
 }
 
+const CONNECTOR = {
+  name: "Sentry",
+  connected: false,
+  dismissed: false,
+  showConnect: true,
+  connectDisabled: false,
+  dismissDisabled: false,
+  onConnect: () => undefined,
+  onDismiss: () => undefined,
+} as const;
+
+function PendingRequestsFixture() {
+  const kinds: readonly RequestKindLabel[] = [
+    "Permission",
+    "Question",
+    "Secret",
+    "Trigger",
+  ];
+  const askedAt = new Date().setHours(0, 1, 0, 0);
+  return (
+    // Transcript widths with the sidebar open on a phone and a split tablet.
+    <main className="ml-auto flex w-[234px] flex-col gap-2 px-[15px] md:w-[141px]">
+      {kinds.map((kind) => (
+        <RequestShell
+          key={kind}
+          label={kind}
+          kind={kind}
+          askedAt={askedAt}
+          aside={null}
+          footer={null}
+          settled={null}
+        >
+          {kind}
+        </RequestShell>
+      ))}
+      <ConnectorProposalCard
+        {...CONNECTOR}
+        renderRequest={({ kind, body, footer }) => (
+          <RequestShell
+            label="Proposed connector"
+            kind={kind}
+            askedAt={askedAt}
+            aside={null}
+            footer={footer}
+            settled={null}
+          >
+            {body}
+          </RequestShell>
+        )}
+      />
+      <ConnectorProposalCard {...CONNECTOR} />
+    </main>
+  );
+}
+
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root was not found");
-createRoot(root).render(<TriggerProposalCardFixture />);
+createRoot(root).render(
+  new URLSearchParams(window.location.search).has("pending-requests") ? (
+    <PendingRequestsFixture />
+  ) : (
+    <TriggerProposalCardFixture />
+  ),
+);

@@ -47,3 +47,60 @@ for (const width of [390, 768, 1280]) {
     await expectNoOverflow(card, width);
   });
 }
+
+test.describe("pending requests in narrow touch columns", () => {
+  test.use({
+    hasTouch: true,
+    locale: "en-US",
+  });
+
+  test("every pending request header and the Detailed connector card fit", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("trigger-proposal-card")}?pending-requests`);
+    const requests = page.locator("[data-request-card]");
+    await expect(requests).toHaveCount(5);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 });
+      await nextFrames(page, 2);
+      await expect(requests.first()).toHaveJSProperty(
+        "offsetWidth",
+        width === 390 ? 204 : 111,
+      );
+      for (const card of await requests.all()) {
+        await expectNoOverflow(card, width);
+        const time = card.locator("time");
+        await expect(time).toHaveText(/^12:01\sAM$/);
+        const fits = await time.evaluate((element) => {
+          const header = element.parentElement;
+          if (!header) throw new Error("Missing request header");
+          return (
+            header.scrollWidth <= header.clientWidth &&
+            element.getBoundingClientRect().right <=
+              header.getBoundingClientRect().right + 0.5
+          );
+        });
+        expect(fits, (await card.getAttribute("aria-label")) ?? "request").toBe(
+          true,
+        );
+      }
+
+      const connector = page.getByTestId("connector-proposal");
+      const focused = requests.filter({ has: connector });
+      const detailed = page.locator("main > [data-testid=connector-proposal]");
+      for (const card of [focused, detailed]) {
+        await expectNoOverflow(card, width);
+        await expect(card).toContainText("Sentry");
+        for (const name of ["Connect", "Dismiss"]) {
+          const button = card.getByRole("button", { name, exact: true });
+          await expect(button).toBeVisible();
+          await button.scrollIntoViewIfNeeded();
+          await expect(button).toBeInViewport({ ratio: 0.99 });
+        }
+      }
+    }
+  });
+});
