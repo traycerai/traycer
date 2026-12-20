@@ -58,7 +58,7 @@ export interface ChatRecordEvictionWatermarks {
     rank: number,
   ) => void;
   readonly recordAdmittedEvictions: (
-    admitted: ReadonlyMap<string, AdmittedChatEviction>,
+    admitted: Map<string, AdmittedChatEviction>,
   ) => void;
 }
 
@@ -115,14 +115,14 @@ function snapshotRanksByOwnerChat(
 function admitQualifiedEvictionRow(
   row: QualifiedEvictionRow,
   watermarks: ChatRecordEvictionWatermarks,
-  snapshotChatRanks: ReadonlyMap<string, number>,
+  snapshotChatRanks: ReadonlyMap<string, number> | null,
 ): { readonly key: string; readonly eviction: AdmittedChatEviction } | null {
   const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
   const rank = chatRecordWatermarkRank(row.ownerEpoch);
   const removed = watermarks.removalRank(key);
   if (removed !== undefined && rank <= removed) return null;
   const knownChatRank = watermarks.latestChatRank(row.ownerUserId, row.chatId);
-  const snapshotChatRank = snapshotChatRanks.get(
+  const snapshotChatRank = snapshotChatRanks?.get(
     sessionKeyOf([row.ownerUserId, row.chatId]),
   );
   const heldRank = watermarks.rowRank(key);
@@ -141,12 +141,14 @@ function admitQualifiedEvictionRow(
       : null;
   }
   if (isBehindChatWatermark(rank, knownChatRank, snapshotChatRank)) return null;
-  watermarks.noteAdmittedRow(
-    row.ownerUserId,
-    row.originHostId,
-    row.chatId,
-    rank,
-  );
+  if (snapshotChatRanks !== null) {
+    watermarks.noteAdmittedRow(
+      row.ownerUserId,
+      row.originHostId,
+      row.chatId,
+      rank,
+    );
+  }
   return row.evicted
     ? {
         key,
@@ -168,12 +170,26 @@ export function evictedChatIdsOfSnapshot(
   held: ReadonlySet<string>,
   rows: readonly ChatRecordEvictionRow[],
   watermarks: ChatRecordEvictionWatermarks,
+  admission: "standalone" | "already-admitted",
 ): ReadonlySet<string> {
-  const snapshotChatRanks = snapshotRanksByOwnerChat(rows, watermarks);
+  // Full snapshots have folded every eligible rank into the main-thread
+  // watermarks. Only previously or currently evicted chats need a lookup.
+  if (
+    admission === "already-admitted" &&
+    held.size === 0 &&
+    !rows.some((row) => row.evicted)
+  )
+    return held;
+  const snapshotChatRanks =
+    admission === "standalone"
+      ? snapshotRanksByOwnerChat(rows, watermarks)
+      : null;
   const next = new Set<string>();
   const nextAdmitted = new Map<string, AdmittedChatEviction>();
   for (const row of rows) {
     if (row.ownerEpoch === null) continue;
+    if (snapshotChatRanks === null && !row.evicted && !held.has(row.chatId))
+      continue;
     if (statesQualifiedWatermark(row)) {
       const admitted = admitQualifiedEvictionRow(
         row,

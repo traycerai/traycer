@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { StoreApi } from "zustand";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import type {
   RecordListRevision,
@@ -10,7 +12,9 @@ import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-
  * The stamp seam one revision-gated record poll uses: what to SEND on the next
  * dispatch, and where to put what an answer said.
  */
-export interface RecordListStampHold {
+interface RecordListStampHold {
+  readonly identity: string;
+  readonly snapshotFacts: () => string | null;
   /**
    * The stamp to send as `knownRevision`, or `null` for "I hold nothing, send
    * me a snapshot".
@@ -49,6 +53,7 @@ export interface RecordListStampHold {
     stamp: RecordListStamp | null,
     snapshotIncompleteSeqAtDispatch: number | null,
     rowSetGenerationAtDispatch: number | null,
+    snapshotFacts: string | null,
   ) => void;
   /**
    * Move the held stamp forward with NO dispatch behind it - what a push
@@ -78,178 +83,67 @@ export interface RecordListStampHold {
   readonly advance: (stamp: RecordListStamp) => void;
 }
 
-/**
- * What one plane's stamp holder needs. An object rather than positional
- * arguments: four of the five are strings/numbers whose order no reader could
- * verify at a call site, and the two hooks that call this are the two places
- * that must not disagree about them.
- */
-export interface RecordListStampInputs {
-  readonly epicId: string;
-  readonly viewerUserId: string;
-  /** The SERVING host - what `useHostQuery` keys this plane's cache entry on. */
-  readonly hostId: string | null;
-  /** `OpenEpicState.ingestFenceIdentity`, or `null` with no session. */
-  readonly storeGeneration: number | null;
-  /**
-   * The store's incomplete-apply counter for THIS plane, read live - see the
-   * section below, and {@link RecordListStampHold.hold}.
-   *
-   * A getter rather than the number, and it must be referentially stable across
-   * the ticks of one session (the hooks wrap it in `useCallback` over `store`),
-   * because the holder it produces is a dependency of the applying effect.
-   */
-  readonly readSnapshotIncompleteSeq: () => number | null;
-  /**
-   * The generation of the row set the stamp describes, read live from the
-   * store where the rows are replaced in place (a viewer change empties the
-   * chat references without a new store). A stamp is held with the
-   * generation read at its answer's DISPATCH and never sent once the store's
-   * generation differs, even when every input above is back where it was.
-   * Stable across the ticks of one session, like the getter above.
-   */
-  readonly readRowSetGeneration: () => number | null;
+interface HeldStamp {
+  readonly stamp: RecordListStamp | null;
+  readonly snapshotIncompleteSeq: number | null;
+  readonly rowSetGeneration: number | null;
+  readonly snapshotFacts: string | null;
 }
 
-/**
- * Holds one record plane's last applied `listStamp` across the dispatches of
- * one poll, and DROPS it whenever the rows it describes stop being the rows
- * this client holds.
- *
- * ## Why it is not in the query key, and not in the store either
- *
- * Not the key: `params` is the query key, and a stamp that varied it would
- * mint a fresh cache entry every tick - the 20s poll would refetch from
- * scratch forever and the gating would never fire. So the stamp rides
- * `buildRequest` (the dispatch-time payload seam) and lives here.
- *
- * Not the store: the record tables live behind the runtime worker's
- * fire-and-forget command bridge, so a stamp written into them could not be
- * read back synchronously at the next dispatch. It belongs on the main thread
- * beside the query that sends it.
- *
- * ## What resets it
- *
- * A stamp describes a specific client-side ROW SET, not a point in time, so it
- * is worthless - and actively dangerous - the moment that row set is replaced:
- * the host would answer `unchanged` to a client whose rows are gone, and the
- * comparison is equality-only, with nothing to notice the gap. The four things
- * that can replace it are the four identity inputs:
- *
- *  - `storeGeneration` (`OpenEpicState.ingestFenceIdentity`) is minted once per
- *    store construction, so an epic REOPEN - and renderer parking, which
- *    releases the session and rebuilds it on show - changes it and the next
- *    dispatch asks for a snapshot;
- *  - `viewerUserId`, because the answer is one identity's own rows;
- *  - `epicId`, because one hook instance can be pointed at a different epic;
- *  - `hostId`, because the stamp is one host's own list revision and means
- *    nothing to another. Carried here rather than left to the session: the
- *    cache entry this stamp tracks is keyed on the serving host
- *    (`useHostQuery`'s own key), and `EpicSessionProvider` releasing the
- *    session on a host change - which mints a fresh generation - is a real
- *    guarantee that lives in another file and nothing pins. Keying on it
- *    directly makes the claim above self-evident instead of transitive.
- *
- * The comparison is made at READ and at HOLD rather than by an effect, so a
- * dispatch that raced the change cannot send the superseded stamp: an answer
- * issued for the old identity can only land in the old cache entry, which no
- * longer has an observer.
- *
- * ## What else drops it: an incomplete apply
- *
- * Identity covers a row set being REPLACED. It says nothing about a row set
- * that was never fully received, which the request-time fence in
- * `record-table.ts` produces routinely (one push delta racing one in-flight
- * poll). `readSnapshotIncompleteSeq` is the store's count of those, and a stamp
- * whose dispatch predates a move in it is dropped - see {@link hold}. That is
- * what keeps the "next poll repairs it" promise the fence's own comment makes,
- * now that a poll can answer `unchanged`.
- */
+// Query observers for a task share both the rows and their proof. A newly
+// mounted tab can dispatch before its effects have seen the cached answer.
+const stampsByStore = new WeakMap<
+  StoreApi<OpenEpicState>,
+  RecordListStampHold
+>();
+
 export function useRecordListStamp(
-  inputs: RecordListStampInputs,
+  store: StoreApi<OpenEpicState> | null,
+  epicId: string,
+  viewerUserId: string,
+  hostId: string | null,
 ): RecordListStampHold {
-  const {
-    epicId,
-    viewerUserId,
-    hostId,
-    storeGeneration,
-    readSnapshotIncompleteSeq,
-    readRowSetGeneration,
-  } = inputs;
-  // `sessionKeyOf` rather than a separator join, for the reason
-  // `ownerScopedRowKey` gives: it is length-prefixed, so it reserves no
-  // character and no pair of inputs can compose to the same key. `null` and
-  // the number `0` are distinct strings under it, which is what matters here -
-  // "no store" must not read as "generation 0".
-  const identity = sessionKeyOf([
-    epicId,
-    viewerUserId,
-    hostId ?? "no-host",
-    storeGeneration === null ? "no-store" : String(storeGeneration),
-  ]);
-  const held = useRef<{
-    readonly identity: string;
-    readonly stamp: RecordListStamp | null;
-    readonly snapshotIncompleteSeq: number | null;
-    readonly rowSetGeneration: number | null;
-  }>({
-    identity,
-    stamp: null,
-    snapshotIncompleteSeq: null,
-    rowSetGeneration: null,
-  });
   return useMemo(() => {
-    // The held entry when it may still be used, `null` when it may not. Three
-    // ways it may not, and `read` and `advance` owe the same answer to all
-    // three - which is why this is one function rather than a guard repeated
-    // at each of them.
-    const validHeld = (): {
-      readonly identity: string;
-      readonly stamp: RecordListStamp | null;
-      readonly snapshotIncompleteSeq: number | null;
-      readonly rowSetGeneration: number | null;
-    } | null => {
-      const current = held.current;
-      if (current.identity !== identity) return null;
-      // Never held for a real dispatch, so there is nothing to compare and
-      // nothing to send.
-      if (current.snapshotIncompleteSeq === null) return null;
-      // The store applied something incompletely since this stamp's request
-      // left. Whatever the host thinks this client holds, it does not.
-      if (readSnapshotIncompleteSeq() !== current.snapshotIncompleteSeq) {
-        return null;
-      }
-      // The rows were replaced in place since this stamp's request left.
+    const identity = sessionKeyOf(
+      hostId === null ? [epicId, viewerUserId] : [epicId, viewerUserId, hostId],
+    );
+    const existing = store === null ? undefined : stampsByStore.get(store);
+    if (existing?.identity === identity) return existing;
+
+    let held: HeldStamp | null = null;
+    const validHeld = (): HeldStamp | null => {
+      if (store === null || held === null) return null;
+      const state = store.getState();
       if (
-        current.rowSetGeneration === null ||
-        readRowSetGeneration() !== current.rowSetGeneration
+        state.chatSnapshotIncompleteSeq !== held.snapshotIncompleteSeq ||
+        state.chatRecordRefs.viewerGeneration !== held.rowSetGeneration
       ) {
         return null;
       }
-      return current;
+      return held;
     };
-    return {
+    const holder: RecordListStampHold = {
+      identity,
+      snapshotFacts: () => held?.snapshotFacts ?? null,
       read: () => validHeld()?.stamp ?? null,
-      hold: (
-        stamp: RecordListStamp | null,
-        snapshotIncompleteSeqAtDispatch: number | null,
-        rowSetGenerationAtDispatch: number | null,
-      ) => {
-        held.current = {
-          identity,
+      hold: (stamp, snapshotIncompleteSeq, rowSetGeneration, snapshotFacts) => {
+        held = {
           stamp,
-          snapshotIncompleteSeq: snapshotIncompleteSeqAtDispatch,
-          rowSetGeneration: rowSetGenerationAtDispatch,
+          snapshotIncompleteSeq,
+          rowSetGeneration,
+          snapshotFacts,
         };
       },
-      advance: (stamp: RecordListStamp) => {
+      advance: (stamp) => {
         const current = validHeld();
-        if (current === null) return;
-        held.current = { ...current, stamp };
+        if (current !== null) held = { ...current, stamp };
       },
     };
-  }, [identity, readSnapshotIncompleteSeq, readRowSetGeneration]);
+    if (store !== null) stampsByStore.set(store, holder);
+    return holder;
+  }, [store, epicId, viewerUserId, hostId]);
 }
+
 /**
  * One of the record projection's counters, read reactively off an open-epic
  * store, or `null` with no session.
@@ -264,6 +158,53 @@ export function useProjectedRecordCounter(
   readCounter: () => number | null,
 ): number | null {
   return useSyncExternalStore(subscribeToStore, readCounter, readCounter);
+}
+
+// One subscription per shared stamp. Every distinct stream delivery must
+// pass the successor check exactly once, including a replay of the same frame.
+interface StreamObservers {
+  readonly readers: Set<(gap: RecordListRevision) => void>;
+  readonly unsubscribe: () => void;
+}
+
+const streamObservers = new WeakMap<RecordListStampHold, StreamObservers>();
+
+function observeRevisions(
+  epicId: string,
+  stamp: RecordListStampHold,
+  refetch: (gap: RecordListRevision) => void,
+): () => void {
+  let observers = streamObservers.get(stamp);
+  if (observers === undefined) {
+    const readers = new Set<(gap: RecordListRevision) => void>();
+    const unsubscribe = subscribeRecordListDeltaStamps(epicId, (revision) => {
+      const current = stamp.read();
+      if (current === null) return;
+      if (
+        current.epoch === revision.epoch &&
+        revision.revision === current.revision + 1
+      ) {
+        // A list delta carries no new touch watermark.
+        stamp.advance({ ...current, revision: revision.revision });
+        return;
+      }
+      stamp.hold(null, null, null, null);
+      const first = readers.values().next();
+      if (!first.done) first.value(revision);
+    });
+    observers = { readers, unsubscribe };
+    streamObservers.set(stamp, observers);
+  }
+  const { readers, unsubscribe } = observers;
+  readers.add(refetch);
+  return () => {
+    readers.delete(refetch);
+    if (readers.size !== 0) return;
+    unsubscribe();
+    streamObservers.delete(stamp);
+    // No observer can verify completeness while the stream is detached.
+    stamp.hold(null, null, null, null);
+  };
 }
 
 /**
@@ -372,7 +313,7 @@ export function useRecordListStreamStamp(
     seenDeltaIncompleteSeq.current = deltaIncompleteSeq;
     // The stamp goes regardless. It was advanced by a delta whose apply this
     // client cannot describe, so it may not be sent whatever repairs it.
-    stamp.hold(null, null, null);
+    stamp.hold(null, null, null, null);
     // Re-read EVEN WITH A READ IN FLIGHT - `refetch` cancels that read and
     // re-dispatches. A read already on the wire cannot be trusted to state
     // the field: one dispatched after the delta's announcement carried the
@@ -387,27 +328,7 @@ export function useRecordListStreamStamp(
     refetchRef.current(deltaIncompleteSeq);
   }, [deltaIncompleteSeq, stamp]);
   useEffect(
-    () =>
-      subscribeRecordListDeltaStamps(epicId, (listRevision) => {
-        const currentStamp = stamp.read();
-        if (currentStamp === null) return;
-        if (
-          currentStamp.epoch === listRevision.epoch &&
-          listRevision.revision === currentStamp.revision + 1
-        ) {
-          // `touchRevision` rides through untouched: a delta reports a list
-          // change, never a quiet write, so the recency watermark this client
-          // holds is still exactly where the last answer left it. `advance`
-          // rather than `hold`, so the incomplete-apply binding this stamp
-          // came with survives the move - see {@link RecordListStampHold}.
-          stamp.advance({ ...currentStamp, revision: listRevision.revision });
-          return;
-        }
-        // Dropped. A `null` counter is the decline: the next `read` finds
-        // nothing held for a dispatch and asks for a snapshot.
-        stamp.hold(null, null, null);
-        refetchRef.current(listRevision);
-      }),
+    () => observeRevisions(epicId, stamp, (gap) => refetchRef.current(gap)),
     [epicId, stamp],
   );
 }

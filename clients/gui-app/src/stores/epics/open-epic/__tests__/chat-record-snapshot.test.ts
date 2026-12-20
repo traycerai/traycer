@@ -55,7 +55,6 @@ function snapshotOf(
     revision: "revision-1",
     supported: true,
     answerSequence: 1,
-    snapshotChatIds: rows.map((chat) => chat.chatId),
     rows,
     issuedAtSeq: null,
     refsIssuedAtSeq: null,
@@ -75,7 +74,7 @@ function applySeparately(
     snapshot.revision,
     snapshot.supported,
     snapshot.answerSequence,
-    snapshot.snapshotChatIds,
+    snapshot.rows.map((chat) => chat.chatId),
   );
   state.applyChatRecords(snapshot.rows, snapshot.issuedAtSeq);
   state.applyChatRecordEvictions(snapshot.rows);
@@ -92,7 +91,7 @@ function held(opened: OpenedStoreForTest) {
   return {
     revision: state.chatPublicationRedirectRevision,
     supported: state.chatPublicationRedirectRevisionSupported,
-    answerSequence: state.chatRecordListAnswerSequence,
+    answerSequence: state.chatRecordListAnswerSequence.getState(),
     coverage: state.chatPublicationTargetCoverage,
     heads: state.chatRecordHeads,
     starters: state.chatRecordStarters,
