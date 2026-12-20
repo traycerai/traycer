@@ -793,10 +793,12 @@ export function seedSideStripMarks(named: boolean, unreadName: boolean): void {
     });
   }
   sideStripMarkRows = rows;
-  useCloudNotificationsStore.getState().applySnapshot({
+  const feed = useCloudNotificationsStore.getState();
+  // Past the store's own version, so the probe's reset replaces a toggled feed.
+  feed.applySnapshot({
     rows,
     summary: feedSummary(rows),
-    version: 1,
+    version: (feed.version ?? 0) + 1,
   });
   const notifications = useAppLocalNotificationsStore.getState();
   notifications.activateIdentity(FIXTURE_ORGANIZATION_OWNER_ID);
