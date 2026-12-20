@@ -279,6 +279,9 @@ describe("SideTabRow expanded paint", () => {
 
   it("fades a string title and keeps a rename input as given", () => {
     const row = renderRow({});
+    const title = byTestId(row, "side-tab-title");
+    expect(title.classList.contains("font-bold")).toBe(false);
+    expect(title.classList.contains("font-semibold")).toBe(false);
     expect(row.querySelector(".header-tab-title-text")?.textContent).toBe(
       "Fix login",
     );

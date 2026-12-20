@@ -196,6 +196,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               dropIndicator={null}
               pairPreview={null}
               dragSource={false}
+              lifted={dragSlot?.isDragging ?? false}
               card={cardOf(
                 <TaskHoverCard
                   task={{

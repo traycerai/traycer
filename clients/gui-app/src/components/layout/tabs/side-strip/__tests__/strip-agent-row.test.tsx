@@ -116,6 +116,7 @@ describe("StripAgentRow's status glyph", () => {
 
     expect(row.getAttribute("aria-label")).toBe("Runs, running");
     expect(name?.className).not.toContain("font-bold");
+    expect(name?.className).not.toContain("font-semibold");
     expect(row.dataset.status).toBe("turn");
   });
 });

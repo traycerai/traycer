@@ -150,11 +150,12 @@ export const UNREAD_NAME_CLASS = "font-bold";
 const READ_NAME_TONE_CLASS = "text-muted-foreground";
 /**
  * A read task name at rest, which is at full strength while its row is under
- * the pointer, holds keyboard focus, or is the dragged copy.
+ * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
+ * the dragged copy.
  */
 const READ_NAME_AT_REST_CLASS = cn(
   READ_NAME_TONE_CLASS,
-  "group-hover/side-tab:text-foreground group-focus-visible/side-tab:text-foreground group-has-[:focus-visible]/side-tab:text-foreground in-data-side-tab-drag-overlay:text-foreground",
+  "group-hover/side-tab:text-foreground group-data-touch-pressed/side-tab:text-foreground group-focus-visible/side-tab:text-foreground group-has-[:focus-visible]/side-tab:text-foreground in-data-side-tab-drag-overlay:text-foreground",
 );
 
 /**

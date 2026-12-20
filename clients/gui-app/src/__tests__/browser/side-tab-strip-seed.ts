@@ -125,6 +125,47 @@ function feedRow(input: FeedRowInput): HostNotificationsCloudFeedRowV17 {
   return feedRowInChat(input, null);
 }
 
+function feedSummary(rows: ReadonlyArray<HostNotificationsCloudFeedRowV17>) {
+  return {
+    totalCount: rows.length,
+    unreadCount: rows.filter((row) => row.entry.readAt === null).length,
+    attentionCount: rows.filter(
+      (row) =>
+        row.entry.readAt === null && row.entry.severity === "needs_action",
+    ).length,
+  };
+}
+
+let sideStripMarkRows: HostNotificationsCloudFeedRowV17[] = [];
+
+/** Flips a seeded completion signal to compare one row before and after unread weight. */
+export function setSideStripCompletionUnread(
+  epicId: string,
+  unread: boolean,
+): void {
+  const entryId = `${epicId}-completion-row`;
+  if (!sideStripMarkRows.some((row) => row.entryId === entryId)) {
+    throw new Error(`no completion row seeded for ${epicId}`);
+  }
+  const rows = sideStripMarkRows.map((row) => {
+    if (row.entryId !== entryId) return row;
+    return {
+      ...row,
+      entry: {
+        ...row.entry,
+        readAt: unread ? null : row.entry.updatedAt,
+      },
+    };
+  });
+  sideStripMarkRows = rows;
+  const notifications = useCloudNotificationsStore.getState();
+  notifications.applySnapshot({
+    rows,
+    summary: feedSummary(rows),
+    version: (notifications.version ?? 1) + 1,
+  });
+}
+
 interface FeedRowInput {
   readonly epicId: string;
   readonly minutesAgo: number;
@@ -729,29 +770,32 @@ export function seedSideStripMarks(named: boolean, unreadName: boolean): void {
   );
   if (unreadName) {
     rows.push(
-      feedRow({
-        epicId: "fixture-renamed",
+      feedRowInChat(
+        {
+          epicId: "fixture-renamed",
+          minutesAgo: 1,
+          kind: { stopped: "done" },
+        },
+        "completion",
+      ),
+    );
+    const readDone = feedRowInChat(
+      {
+        epicId: "fixture-untouched",
         minutesAgo: 1,
         kind: { stopped: "done" },
-      }),
+      },
+      "completion",
     );
-    const readDone = feedRow({
-      epicId: "fixture-untouched",
-      minutesAgo: 1,
-      kind: { stopped: "done" },
-    });
     rows.push({
       ...readDone,
       entry: { ...readDone.entry, readAt: readDone.entry.updatedAt },
     });
   }
+  sideStripMarkRows = rows;
   useCloudNotificationsStore.getState().applySnapshot({
     rows,
-    summary: {
-      totalCount: 3 + namedIds.length,
-      unreadCount: 3 + namedIds.length,
-      attentionCount: 3 + namedIds.length,
-    },
+    summary: feedSummary(rows),
     version: 1,
   });
   const notifications = useAppLocalNotificationsStore.getState();

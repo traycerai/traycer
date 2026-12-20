@@ -49,6 +49,7 @@ import {
   sideTabNameToneClass,
 } from "./side-strip-tokens";
 import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -253,6 +254,7 @@ export function SideTabRow(props: SideTabRowProps) {
   const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
+  const touchPress = useTouchPress(frame);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
   );
@@ -271,6 +273,7 @@ export function SideTabRow(props: SideTabRowProps) {
     >
       <div
         {...frame}
+        {...touchPress}
         onPointerEnter={(event) => {
           frame.onPointerEnter?.(event);
           measureReach(event.currentTarget);

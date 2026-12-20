@@ -46,6 +46,7 @@ import {
 } from "./side-tab-row";
 import type { TaskFailures } from "./task-failures";
 import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 
 /**
  * One open tab in the task list, as paint only: one line, the same height
@@ -71,8 +72,12 @@ export function TaskListRow(props: {
   readonly selected: boolean;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
-  /** A bot in the task sent the person a message they have not read: the name is bold. */
-  readonly unread: boolean;
+  /**
+   * A bot in the task sent the person a message they have not read: the name
+   * is bold; read, the name is muted at rest. `null` for a tab that is not a
+   * task's (Settings, History, a draft), whose name keeps the row's tone.
+   */
+  readonly unread: boolean | null;
   /**
    * Draws the people icon after the name: a team's task or one shared with
    * the person, where no environment heading says so.
@@ -115,6 +120,11 @@ export function TaskListRow(props: {
   /** The row is being dragged; its overlay draws it meanwhile. */
   readonly dragSource: boolean;
   /**
+   * The row itself moves with a sortable drag (a pinned reorder), drawn in
+   * place rather than by an overlay, so its name is at full strength.
+   */
+  readonly lifted: boolean;
+  /**
    * What the row's hover card shows, given the row's one failure reading, so
    * the card and the pills always agree; mounted only while the card is open.
    */
@@ -128,6 +138,7 @@ export function TaskListRow(props: {
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const card = useRowCard();
+  const touchPress = useTouchPress(props.shell);
   const bodyFor = (failed: TaskFailures | null): ReactElement => {
     const markNode = (
       <RowState
@@ -144,6 +155,7 @@ export function TaskListRow(props: {
     return (
       <div
         {...props.shell}
+        {...touchPress}
         onPointerLeave={card.clearPressShut}
         data-task-list-row={props.row.id}
         data-selected={props.selected ? true : undefined}
@@ -169,10 +181,10 @@ export function TaskListRow(props: {
           {props.pairPreview ?? (
             <>
               <RowTitle
-                unread={props.unread}
+                unread={nameReadStateOf(props.unread, props.row, props.draft)}
                 // A row whose card is open keeps its hover fill, and its name
                 // keeps the hover's strength with it.
-                fullStrength={props.selected || card.open}
+                fullStrength={props.selected || card.open || props.lifted}
                 row={props.row}
                 title={props.title}
                 peopleMark={props.peopleMark}
@@ -248,11 +260,24 @@ export function TaskListRow(props: {
 }
 
 /**
+ * Whether the row's name has a read state: a draft and a factory are not read
+ * tasks, so only an unread signal on them draws (a factory's name in bold).
+ */
+function nameReadStateOf(
+  unread: boolean | null,
+  row: TaskListGroupInput,
+  draft: boolean,
+): boolean | null {
+  if (unread === true) return true;
+  return draft || row.kind === "factory" ? null : unread;
+}
+
+/**
  * A factory's badge, then the name, which fades at its edge as every title in
  * the strip is cut, and the people icon after it.
  */
 function RowTitle(props: {
-  readonly unread: boolean;
+  readonly unread: boolean | null;
   /** A read name at full strength, not muted at rest. */
   readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
@@ -277,7 +302,8 @@ function RowTitle(props: {
           // room the meter gives way first, then the name narrows, so the
           // pills and the close never overlap.
           "@container/name flex min-w-0 grow basis-[min(4rem,30cqw)] items-center truncate",
-          sideTabNameToneClass(props.unread, props.fullStrength),
+          props.unread !== null &&
+            sideTabNameToneClass(props.unread, props.fullStrength),
           props.className,
         )}
       >

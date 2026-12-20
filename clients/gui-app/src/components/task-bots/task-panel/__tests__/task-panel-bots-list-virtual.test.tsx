@@ -439,12 +439,14 @@ describe("virtual Bots rows", () => {
     expect(unreadBotName.className).toContain("font-bold");
     expect(unreadBotName.className).not.toContain("font-semibold");
     expect(readBotName.className).not.toContain("font-bold");
+    expect(readBotName.className).not.toContain("font-semibold");
     expect(unreadThread.className).toContain("font-bold");
     expect(unreadThread.className).not.toContain("font-semibold");
     expect(
       unreadThread.getAttribute("aria-label") ?? unreadThread.textContent,
     ).toContain(", unread");
     expect(readThread.className).not.toContain("font-bold");
+    expect(readThread.className).not.toContain("font-semibold");
   });
 
   it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {
@@ -483,6 +485,9 @@ describe("virtual Bots rows", () => {
       expect(
         screen.getAllByTestId("task-panel-thread-row")[1]?.className,
       ).not.toContain("font-bold");
+      expect(
+        screen.getAllByTestId("task-panel-thread-row")[1]?.className,
+      ).not.toContain("font-semibold");
       clock.mockClear();
       activity.mockClear();
       act(() => {
@@ -503,6 +508,7 @@ describe("virtual Bots rows", () => {
       expect(updated[0]?.textContent).toContain("Thread clock-1");
       expect(updated[1]?.textContent).toContain("Thread clock-0");
       expect(updated[1]?.className).not.toContain("font-bold");
+      expect(updated[1]?.className).not.toContain("font-semibold");
     } finally {
       clock.mockRestore();
       activity.mockRestore();

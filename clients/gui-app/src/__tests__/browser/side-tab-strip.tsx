@@ -59,6 +59,7 @@ import {
   seedSideStripSections,
   seedSideStripTabs,
   seedSideStripWaitingAgents,
+  setSideStripCompletionUnread,
   type SeededSection,
 } from "./side-tab-strip-seed";
 import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
@@ -142,6 +143,8 @@ interface SideTabStripProbe {
   readonly renameTask: (epicId: string, name: string) => void;
   /** Makes a task's tab the active one, as a shortcut or a palette jump would. */
   readonly activate: (epicId: string) => void;
+  /** Changes one marks-scene completion's read state. */
+  readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
 }
 
 declare global {
@@ -366,6 +369,7 @@ function buildProbe(): SideTabStripProbe {
         activeItemId: tabItemId({ kind: "epic", id: epicId }),
       });
     },
+    setCompletionUnread: setSideStripCompletionUnread,
   };
 }
 

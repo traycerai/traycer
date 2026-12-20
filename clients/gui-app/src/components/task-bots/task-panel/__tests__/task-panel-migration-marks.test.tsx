@@ -710,6 +710,7 @@ describe("unread replies on set-aside rows", () => {
     const bot = rowOf("set-aside");
     expect(bot.textContent).toContain(", unread");
     expect(bot.querySelector(".font-bold")).not.toBeNull();
+    expect(bot.querySelector(".font-semibold")).toBeNull();
     expect(
       within(bot)
         .getAllByRole("button")

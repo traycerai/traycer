@@ -468,7 +468,9 @@ describe("TaskList Pinned block", () => {
     expect(pinnedTitle().textContent).not.toContain(", unread");
     expect(splitTitle().textContent).not.toContain(", unread");
     expect(pinnedTitle().className).not.toContain("font-bold");
+    expect(pinnedTitle().className).not.toContain("font-semibold");
     expect(splitTitle().className).not.toContain("font-bold");
+    expect(splitTitle().className).not.toContain("font-semibold");
   });
 
   it("shows people mark and environment name on closed pinned rows even under Environment grouping, and registers only cloud closed pins with organization context", async () => {
