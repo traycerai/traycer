@@ -34,6 +34,7 @@ import {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 import {
+  connectorServicesEnvironmentKey,
   connectorServicesScopeKey,
   useConnectorServices,
 } from "@/hooks/environment/use-connector-services";
@@ -277,6 +278,16 @@ function EnvironmentBPerson() {
   return (
     <p data-testid="env-b-person">
       {personLinked ? "linked" : "unlinked"} {selectionVersion}
+    </p>
+  );
+}
+
+/** Whether env-a's connector-services view is allowed, as this page's own read sees it. */
+function EnvironmentAViewAllowed() {
+  const services = useConnectorServices("env-a");
+  return (
+    <p data-testid="env-a-view">
+      {services.isViewAllowed() ? "allowed" : "refused"}
     </p>
   );
 }
@@ -1723,41 +1734,24 @@ describe("one press of GitHub Connect", () => {
     expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1);
   });
 
-  it("replays an unanswered start once with the same press and selection to recover the URL", async () => {
-    const world = newWorld([githubAccount(1, {})]);
-    world.start = (press, attempt) => {
-      if (attempt === 1) throw new Error("The transport did not answer.");
-      return startedWith(press);
-    };
-    const harness = mountGithub(world, "editor", [], []);
-    renderPage(harness);
-    const github = await githubItem();
-
-    fireEvent.click(
-      within(github).getByRole("button", { name: "Connect another account" }),
-    );
-
-    await waitFor(() =>
-      expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
-    );
-    const starts = posts(harness, GITHUB_PATHS.start);
-    expect(starts).toHaveLength(2);
-    expect(starts[1].body).toEqual(starts[0].body);
-    expect(openConnectorAuthorization).toHaveBeenCalledWith(
-      GITHUB_AUTHORIZE_URL,
-      "github-connect",
-      null,
-    );
-  });
-
   it.each([
-    { answer: "coded internal_error", body: { code: "internal_error" } },
-    { answer: "bare", body: {} },
+    {
+      answer: "a transport loss",
+      first: () => {
+        throw new Error("The transport did not answer.");
+      },
+    },
+    {
+      answer: "a coded internal_error HTTP 503",
+      first: () => json(503, { code: "internal_error" }),
+    },
+    { answer: "a bare HTTP 503", first: () => json(503, {}) },
   ])(
-    "reads the press status and sends no second start when the start answers a $answer HTTP 503",
-    async ({ body }) => {
+    "replays a start once with the same press and selection to recover the URL after $answer",
+    async ({ first }) => {
       const world = newWorld([githubAccount(1, {})]);
-      world.start = () => json(503, body);
+      world.start = (press, attempt) =>
+        attempt === 1 ? first() : startedWith(press);
       const harness = mountGithub(world, "editor", [], []);
       renderPage(harness);
       const github = await githubItem();
@@ -1765,19 +1759,20 @@ describe("one press of GitHub Connect", () => {
       fireEvent.click(topConnect(github));
 
       await waitFor(() =>
-        expect(postsEnding(harness, "/status")).toHaveLength(1),
+        expect(openConnectorAuthorization).toHaveBeenCalledTimes(1),
       );
-      const [start] = posts(harness, GITHUB_PATHS.start);
-      expect(new URL(postsEnding(harness, "/status")[0].url).pathname).toBe(
-        GITHUB_PATHS.status(pressIdOf(start)),
+      const starts = posts(harness, GITHUB_PATHS.start);
+      expect(starts).toHaveLength(2);
+      expect(starts[1].body).toEqual(starts[0].body);
+      expect(openConnectorAuthorization).toHaveBeenCalledWith(
+        GITHUB_AUTHORIZE_URL,
+        "github-connect",
+        null,
       );
-      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(1);
-      expect(openConnectorAuthorization).not.toHaveBeenCalled();
     },
   );
 
-  it("ends with the failure line when the replayed start is not answered either, without a third start", async () => {
+  it("reads the press status and ends with the failure line when both starts lose transport, without a third start", async () => {
     const world = newWorld([githubAccount(1, {})]);
     world.start = () => {
       throw new Error("The transport did not answer.");
@@ -1791,7 +1786,14 @@ describe("one press of GitHub Connect", () => {
     );
 
     expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
-    expect(posts(harness, GITHUB_PATHS.start)).toHaveLength(2);
+    const starts = posts(harness, GITHUB_PATHS.start);
+    expect(starts).toHaveLength(2);
+    expect(starts[1].body).toEqual(starts[0].body);
+    const reads = postsEnding(harness, "/status");
+    expect(reads).toHaveLength(1);
+    expect(new URL(reads[0].url).pathname).toBe(
+      GITHUB_PATHS.status(pressIdOf(starts[0])),
+    );
     expect(openConnectorAuthorization).not.toHaveBeenCalled();
   });
 
@@ -2437,6 +2439,11 @@ describe("the person link and per-account actions", () => {
       world.personLinked = true;
       const held = Promise.withResolvers<EnvironmentTransportAnswer>();
       const harness = mountGithub(world, "editor", [], []);
+      // Keep the inactive read through remount, as in the app's cache window.
+      harness.queryClient.setQueryDefaults(
+        connectorServicesEnvironmentKey("env-a"),
+        { gcTime: Infinity },
+      );
       const environmentB = answerEnvironmentB(harness, world);
       harness.cloudResponses.set(
         `POST ${GITHUB_PATHS.unlink}`,
@@ -2445,7 +2452,12 @@ describe("the person link and per-account actions", () => {
       const signIn = controlTeamSignIn(harness);
       const tree = (page: boolean) => (
         <>
-          {page ? <EnvironmentMcpServersPage /> : null}
+          {page ? (
+            <>
+              <EnvironmentMcpServersPage />
+              <EnvironmentAViewAllowed />
+            </>
+          ) : null}
           <EnvironmentBPerson />
         </>
       );
@@ -2468,6 +2480,8 @@ describe("the person link and per-account actions", () => {
         person,
         signIn,
         dropPage: () => view.rerender(tree(false)),
+        showPage: () => view.rerender(tree(true)),
+        world,
         answer: () => {
           world.personLinked = false;
           held.resolve(json(200, { status: "unlinked" }));
@@ -2475,15 +2489,41 @@ describe("the person link and per-account actions", () => {
       };
     }
 
-    it("still refetches another environment's mounted read when the page unmounted mid-Unlink", async () => {
-      const { environmentB, person, dropPage, answer } = await holdUnlink();
+    it("refetches mounted env-b without marking the unobserved env-a read refused on remount", async () => {
+      const {
+        harness,
+        environmentB,
+        person,
+        world,
+        dropPage,
+        showPage,
+        answer,
+      } = await holdUnlink();
       dropPage();
 
       answer();
 
       await waitFor(() => expect(person.textContent).toBe(UNLINKED));
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
       expect(environmentB.reads()).toBe(2);
       expect(screen.getByTestId("env-b-person")).toBe(person);
+      const nextRead = Promise.withResolvers<EnvironmentTransportAnswer>();
+      harness.cloudResponses.set(
+        `GET ${CONNECTOR_SERVICES_PATH}`,
+        () => nextRead.promise,
+      );
+      showPage();
+
+      expect(screen.getByTestId("env-a-view").textContent).toBe("allowed");
+      expect(screen.queryByText(/Couldn't read/u)).toBeNull();
+      expect(accountItem(await githubItem(), "octo-1")).toBeTruthy();
+      nextRead.resolve(githubServicesAnswer(world.accounts, world));
+      expect(
+        await within(await githubItem()).findByRole("button", {
+          name: "Link my account",
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     });
 
     it("leaves every environment's read alone when the sign-in changed mid-Unlink", async () => {

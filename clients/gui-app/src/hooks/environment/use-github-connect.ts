@@ -15,10 +15,7 @@ import {
   unlinkConfigurationGithubPerson,
   type GithubPress,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import {
-  EnvironmentCloudError,
-  EnvironmentTransportError,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
   GITHUB_ACCOUNT_COPY,
@@ -109,7 +106,7 @@ interface Attempt {
   startFailure: string | null;
 }
 
-async function refresh(
+async function invalidateReads(
   read: ConnectorServicesRenderedContinuation,
   change: "unchanged" | "environment" | "viewer",
 ) {
@@ -132,7 +129,16 @@ async function refresh(
       : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
   await client.cancelQueries(scope);
   await client.invalidateQueries(scope);
-  await retireUnreplacedConnectorRead(read);
+}
+
+async function refresh(
+  read: ConnectorServicesRenderedContinuation,
+  change: "unchanged" | "viewer",
+) {
+  await invalidateReads(read, change);
+  // A finished press can leave the page before the refresh. Inactive
+  // queries keep their previous answer until someone observes them again.
+  if (read.query.isActive()) await retireUnreplacedConnectorRead(read);
 }
 
 export interface GithubConnection {
@@ -360,7 +366,12 @@ export function useGithubConnect(
         );
       // The write outlives the view. Only its original sign-in owns the refresh.
       if (!cloud.onOriginSignIn()) return;
-      await refresh(read, action.kind === "unlink" ? "viewer" : "environment");
+      await invalidateReads(
+        read,
+        action.kind === "unlink" ? "viewer" : "environment",
+      );
+      if (!attempt.current()) return;
+      await retireUnreplacedConnectorRead(read);
       finish(attempt, null);
     } catch (error) {
       if (!attempt.current()) return;
@@ -440,11 +451,11 @@ export function useGithubConnect(
       const startOnce = () =>
         startConfigurationGithubConnect(cloud, environmentId, press, row);
       try {
-        // Replay the same press only if the transport lost the answer.
-        // An HTTP 5xx goes straight to status because the press may have committed.
+        // An uncertain start may have committed. Reusing its press ID once
+        // recovers the original URL without creating another press.
         const answer = await startOnce().catch((error) => {
           if (
-            !(error instanceof EnvironmentTransportError) ||
+            !uncertainStart(error) ||
             !attempt.current() ||
             attempt.cancelled ||
             Date.now() >= attempt.expires
