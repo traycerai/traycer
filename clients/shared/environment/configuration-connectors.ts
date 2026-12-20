@@ -5,19 +5,12 @@ import {
   connectorInstallStartResponseReaderSchema,
   connectorServiceDisconnectBodySchema,
   connectorServiceDisconnectResponseReaderSchema,
+  CONNECTOR_RETURN_CAPABILITY,
   environmentConnectorsResponseReaderSchema,
   GITHUB_CONNECT_CAPABILITY,
-  githubAppStartResponseReaderSchema,
   githubConnectorAccountSchema,
-  githubConnectorInstallStartBodySchema,
-  githubPersonLinkStartBodySchema,
   githubPersonUnlinkBodySchema,
   githubPersonUnlinkResponseReaderSchema,
-  githubPressCancelBodySchema,
-  githubPressIdSchema,
-  githubPressRefusalBodyReaderSchema,
-  githubPressResponseReaderSchema,
-  githubPressStatusBodySchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
@@ -26,9 +19,6 @@ import {
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
   type GithubConnectorAccount,
-  type GithubConnectorSummary,
-  type GithubAppStartResponse,
-  type GithubPressResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -36,7 +26,6 @@ import {
   errorBodyCode,
   isSuccess,
   parseSettings,
-  postSettingsWithCapabilities,
   readSettings,
   sendSettings,
   SETTINGS_REFUSED_MESSAGE,
@@ -108,7 +97,7 @@ export async function listConfigurationConnectors(
   const answer = await readSettings(
     cloud,
     `${environmentPath(environmentId)}/connector-services`,
-    [GITHUB_CONNECT_CAPABILITY],
+    [GITHUB_CONNECT_CAPABILITY, CONNECTOR_RETURN_CAPABILITY],
     null,
   );
   if (
@@ -153,7 +142,7 @@ export async function startConfigurationConnectorInstall(
     `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
     body.data,
   );
-  checkStartAnswer(cloud, answer, provider);
+  checkStartAnswer(cloud, answer);
   if (provider === "slack") {
     return parseSettings(
       answer,
@@ -182,7 +171,6 @@ function requireOriginSignIn(cloud: EnvironmentCloud): void {
 function checkStartAnswer(
   cloud: EnvironmentCloud,
   answer: EnvironmentAnswer,
-  provider: DirectStartProvider | "github",
 ): void {
   requireOriginSignIn(cloud);
   if (!isSuccess(answer)) {
@@ -196,93 +184,12 @@ function checkStartAnswer(
         SETTINGS_REFUSED_MESSAGE,
       );
     const refusal = settingsRefusal(answer);
-    if (provider === "github" && answer.status >= 500) throw refusal;
     if (code === "connector_app_update_required" && answer.status !== 409)
       throw refusal;
     if (code !== null)
       throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
     throw refusal;
   }
-}
-
-export interface GithubPress {
-  readonly pressId: string;
-  readonly purpose: GithubPressResponse["purpose"];
-}
-
-export async function startConfigurationGithubConnect(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-  press: GithubPress,
-  row: GithubConnectorSummary,
-): Promise<GithubAppStartResponse> {
-  const common = {
-    origin: "app",
-    selectionVersion: row.github.selectionVersion,
-    pressId: press.pressId,
-  };
-  const install = press.purpose === "install";
-  const body = install
-    ? githubConnectorInstallStartBodySchema.safeParse({
-        ...common,
-        actionSnapshot: row.actionSnapshot,
-      })
-    : githubPersonLinkStartBodySchema.safeParse(common);
-  if (!body.success) throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
-  const route = install ? "start" : "person-link/start";
-  const answer = await postSettingsWithCapabilities(
-    cloud,
-    `${environmentPath(environmentId)}/connector-installs/github/${route}`,
-    body.data,
-    [GITHUB_CONNECT_CAPABILITY],
-  );
-  checkStartAnswer(cloud, answer, "github");
-  const result = parseSettings(answer, githubAppStartResponseReaderSchema);
-  if (
-    result.pressId !== press.pressId ||
-    new URL(result.url).origin !== "https://github.com"
-  ) {
-    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
-  }
-  return result;
-}
-
-export async function configurationGithubPressResult(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-  press: GithubPress,
-  operation: "status" | "cancel",
-): Promise<GithubPressResponse["result"]> {
-  const id = githubPressIdSchema.safeParse(press.pressId);
-  const body =
-    operation === "cancel"
-      ? githubPressCancelBodySchema.safeParse({ purpose: press.purpose })
-      : githubPressStatusBodySchema.safeParse({});
-  if (!id.success || !body.success)
-    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
-  const answer = await sendSettings(
-    cloud,
-    "POST",
-    `${environmentPath(environmentId)}/connector-installs/github/presses/${id.data}/${operation}`,
-    body.data,
-  );
-  requireOriginSignIn(cloud);
-  // A coded refusal settles this press. A server failure can still hide
-  // a successful commit, even when its body contains a code.
-  if (answer.status >= 400 && answer.status < 500) {
-    const code = errorBodyCode(answer.body);
-    if (code !== null) {
-      const detail = githubPressRefusalBodyReaderSchema.safeParse(answer.body);
-      return detail.success
-        ? { ...detail.data, kind: "refused" }
-        : { kind: "refused", code };
-    }
-  }
-  const result = parseSettings(answer, githubPressResponseReaderSchema);
-  if (result.pressId !== press.pressId || result.purpose !== press.purpose) {
-    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
-  }
-  return result.result;
 }
 
 export async function unlinkConfigurationGithubPerson(

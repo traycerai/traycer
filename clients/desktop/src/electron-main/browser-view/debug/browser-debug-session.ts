@@ -1,3 +1,5 @@
+import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../../config";
 import type {
   BrowserCdpCommand,
   BrowserCdpError,
@@ -615,7 +617,7 @@ export class BrowserDebugSession {
         this.frameRoutes.requireCurrentTargetRoute(route, true);
         this.frameRoutes.recordFrameTreeRoute(route, result.frames);
       }
-      return result;
+      return guestCdpResult(result, config);
     } catch (error) {
       if (command.kind === "cdpApplyTextEdit") {
         return cdpFailure(

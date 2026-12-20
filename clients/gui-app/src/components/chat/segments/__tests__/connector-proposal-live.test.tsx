@@ -12,8 +12,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   EnvironmentConnectorsResponse,
+  EnvironmentConnectorSummary,
   GithubConnectorAccount,
+  GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import { GITHUB_CONNECT_COPY } from "@traycer/protocol/environment/connector-installs";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
@@ -40,12 +44,6 @@ import {
   type UnifiedConnectorConnect,
   type UnifiedConnectorConnectInput,
 } from "@/components/chat/segments/connector-proposal-connect";
-import {
-  bindUnifiedConnectorConnectRuntime,
-  connectUnifiedConnectorService,
-  type UnifiedConnectorConnectRuntime,
-} from "@/components/settings/environment/unified-connector-connect";
-import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type {
   ProposalEnvironmentAnswer,
   ProposalEnvironmentResolver,
@@ -60,16 +58,38 @@ import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
-  GITHUB_SELECTION_VERSION,
+  EMPTY_ACTION_SNAPSHOT,
   GITHUB_AUTHORIZE_URL,
-  githubStartPath,
-  githubStartAnswer,
-  committedInstall,
-  withHeldConnectorNotifications,
+  GITHUB_AWAITING_RESULT,
+  GITHUB_CAPABILITY_HEADER,
+  GITHUB_RETURN_PATHS,
+  GITHUB_SELECTION_VERSION,
   githubAccount,
+  githubCandidate,
+  githubChooseResult,
+  githubConnectedResult,
   githubRow,
+  githubSelection,
   releasedGithubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
+import {
+  LAUNCH_PATH,
+  WIRE_LAUNCH_NONCE,
+  WIRE_PHASE_ID,
+} from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
+import { retireSignedOutConnections } from "@/components/settings/environment/connector-return-broker";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type {
+  ConnectorAttemptRecord,
+  ConnectorAttemptScope,
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import { toast } from "sonner";
 import {
   authnHostRowFixture,
   createOwnEnvironmentAuthRuntime,
@@ -90,37 +110,36 @@ import {
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
 
-/** The mounted runtime opens its hand-off through `useOpenLink`. */
-const openedLinks = vi.hoisted(() => ({
-  open: vi.fn(() => Promise.resolve()),
-}));
-
-// The spinner has no accessible name; a marker lets the cases see which control shows it.
-vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/components/ui/agent-spinning-dots")
-  >()),
-  MutedAgentSpinner: () => <span data-testid="pending-spinner" />,
-}));
-
+// The mounted runtime only opens a link to take a team's page; no tile is needed.
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => openedLinks.open,
-}));
-
-vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
-  useRunnerHostOrNull: () => ({ signInUrl: "https://authn.example.test" }),
+  useOpenLink: () => () => Promise.resolve(),
 }));
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const HOST_ID = "host-1";
 const BLOCK_ID = "block-1";
-const ENVIRONMENT_ID = "env-1";
+// The environment the shared GitHub wire paths and fixtures are written for.
+const ENVIRONMENT_ID = "env-a";
 const VIEWER_ID = "user-1";
 const CATALOGUE_ID = "slack";
 const SERVER_ID = "11111111-1111-4111-8111-111111111111";
+const proposalDirectory: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "user",
+      ownerId: VIEWER_ID,
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
 
 const ENVIRONMENT_QUERY = {
   taskId: EPIC_ID,
@@ -145,6 +164,8 @@ let servicesRoute: (
   nth: number,
 ) => Response | Promise<Response> | undefined = () => undefined;
 
+let focusedConnectRegistration: (() => void) | null = null;
+
 function releaseRegistration(): void {
   const unregister = registerUnifiedConnectorConnect(() => undefined);
   unregister();
@@ -163,9 +184,7 @@ beforeEach(async () => {
   };
   transport = installOwnEnvironmentTransport(
     (request) => servicesAnswer(request),
-    {
-      environments: [],
-    },
+    { environments: proposalDirectory.environments },
   );
   runtime = createOwnEnvironmentAuthRuntime();
   await signInOwnEnvironment(runtime);
@@ -173,8 +192,13 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  // Attempts outlive their mount, so the sign-in ends before they are retired.
+  act(() => useAuthStore.setState({ status: "unverified" }));
+  retireSignedOutConnections();
   queryClient?.clear();
   queryClient = null;
+  focusedConnectRegistration?.();
+  focusedConnectRegistration = null;
   releaseRegistration();
   transport?.restore();
   transport = null;
@@ -307,13 +331,13 @@ function renderLive(props: {
     | undefined;
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
-  /** Mounts the signed-in app's own Connect runtime, watcher included. */
-  readonly mountRuntime?: boolean;
   readonly catalogueId?: string;
   readonly canEdit?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
   readonly focusedSegment?: ToolSegment;
+  /** Mounts the signed-in app's own Connect runtime over this runner. */
+  readonly runner?: IRunnerHost;
 }): LiveRender {
   if (runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -393,31 +417,33 @@ function renderLive(props: {
     );
   const tree = (): ReactNode => (
     <QueryClientProvider client={client}>
-      <OwnEnvironmentAuthProvider binding={holder.binding}>
-        <TriggerProposalProvider
-          bot={null}
-          hostId={HOST_ID}
-          canEdit={shown.canEdit}
-        >
-          <ChatViewerContext value={shown.viewer}>
-            <ChatTileSessionContext value={chatSession}>
-              <TranscriptHost hostId={hostHolder.hostId}>
-                {props.mountRuntime === true ? (
-                  <UnifiedConnectorConnectMount />
-                ) : null}
-                {shown.primary ? primaryProposal() : null}
-                {props.peerBlockId === undefined
-                  ? null
-                  : proposal(
-                      props.peerBlockId,
-                      props.peerCatalogueId ?? props.catalogueId,
-                      false,
-                    )}
-              </TranscriptHost>
-            </ChatTileSessionContext>
-          </ChatViewerContext>
-        </TriggerProposalProvider>
-      </OwnEnvironmentAuthProvider>
+      <RunnerHostScope runner={props.runner}>
+        <OwnEnvironmentAuthProvider binding={holder.binding}>
+          <TriggerProposalProvider
+            bot={null}
+            hostId={HOST_ID}
+            canEdit={shown.canEdit}
+          >
+            <ChatViewerContext value={shown.viewer}>
+              <ChatTileSessionContext value={chatSession}>
+                <TranscriptHost hostId={hostHolder.hostId}>
+                  {props.runner === undefined ? null : (
+                    <UnifiedConnectorConnectMount />
+                  )}
+                  {shown.primary ? primaryProposal() : null}
+                  {props.peerBlockId === undefined
+                    ? null
+                    : proposal(
+                        props.peerBlockId,
+                        props.peerCatalogueId ?? props.catalogueId,
+                        false,
+                      )}
+                </TranscriptHost>
+              </ChatTileSessionContext>
+            </ChatViewerContext>
+          </TriggerProposalProvider>
+        </OwnEnvironmentAuthProvider>
+      </RunnerHostScope>
     </QueryClientProvider>
   );
   const rendered = render(tree());
@@ -457,6 +483,18 @@ function renderLive(props: {
   };
 }
 
+function RunnerHostScope(props: {
+  readonly runner: IRunnerHost | undefined;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.runner === undefined) return props.children;
+  return (
+    <RunnerHostContext.Provider value={props.runner}>
+      {props.children}
+    </RunnerHostContext.Provider>
+  );
+}
+
 function focusedAssistantSegments(
   segment: ToolSegment,
 ): ReadonlyArray<MessageSegment> {
@@ -474,13 +512,13 @@ function focusedAssistantSegments(
   return projected.segments;
 }
 
-function focusedConnectorSegment(): ToolSegment {
+function focusedConnectorSegment(catalogueId: string): ToolSegment {
   return {
     ...personSend("focused-connector-proposal", "", 1),
     toolName: "proposal",
     agentMessageSend: null,
     connectorProposal: {
-      catalogueId: CATALOGUE_ID,
+      catalogueId,
       reason: "Use Slack for team updates.",
       dismissed: false,
     },
@@ -506,22 +544,6 @@ function environmentAnswer(environmentId: string): ProposalEnvironmentResolver {
     resolve: () => Promise.resolve({ kind: "environment", environmentId }),
   };
 }
-
-const githubTeam: EnvironmentListResponseV11 = {
-  environments: [
-    {
-      environmentId: ENVIRONMENT_ID,
-      ownerKind: "organization",
-      ownerId: "team-1",
-      roomId: "room-github",
-      label: "Acme",
-      effectiveRole: "owner",
-      kind: "team",
-      hostCount: 1,
-      providerHandle: "acme",
-    },
-  ],
-};
 
 const PERSONAL_ID = "env-personal";
 const TEAM_A_ID = "env-team-a";
@@ -617,8 +639,18 @@ function renderFocusedConnectorLive(options: {
   readonly canEdit: boolean;
   readonly viewer: boolean;
   readonly toolsStatus: "connected" | "disconnected";
+  readonly catalogueId: string;
 }): LiveRender {
-  serveListed(CATALOGUE_ID, options.toolsStatus);
+  // A page without a runner registers no Connect of its own, so the Focused
+  // card holds a stub for the length of its test.
+  focusedConnectRegistration = registerUnifiedConnectorConnect(() =>
+    Promise.resolve(),
+  );
+  if (options.catalogueId === "github") {
+    servicesRoute = () => githubServices([githubAccount(1, {})]);
+  } else {
+    serveListed(options.catalogueId, options.toolsStatus);
+  }
   serveDirectory(personalDirectory, (url, method) => {
     if (url.pathname.endsWith("/hosts") && method === "GET") {
       return jsonResponse(200, { hosts: [windowHost] });
@@ -636,9 +668,8 @@ function renderFocusedConnectorLive(options: {
     dismiss: undefined,
     canEdit: options.canEdit,
     viewer: options.viewer,
-    mountRuntime: true,
     transcriptHostId: WINDOW_HOST,
-    focusedSegment: focusedConnectorSegment(),
+    focusedSegment: focusedConnectorSegment(options.catalogueId),
     binding: placementBinding(
       {
         "environment.status": () =>
@@ -678,7 +709,7 @@ function expectConnectArguments(
     (connector) => connector.catalogueId === CATALOGUE_ID,
   );
   if (row === undefined) throw new Error("expected the rendered connector row");
-  expect(input.actionSnapshot).toBe(row.actionSnapshot);
+  expect(input.row.actionSnapshot).toBe(row.actionSnapshot);
 }
 
 interface HeldConnect {
@@ -796,7 +827,7 @@ describe("ConnectorProposalLive", () => {
 
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
@@ -860,7 +891,7 @@ describe("ConnectorProposalLive", () => {
       expect(reads.some((query) => query.state.status === "error")).toBe(true);
     });
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -887,7 +918,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -911,7 +942,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     expect(servicesCalls).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -933,66 +964,6 @@ describe("ConnectorProposalLive", () => {
   });
 
   it.each([
-    ["discord", "Discord", "https://discord.com/oauth2/authorize"],
-    ["teams", "Teams", "https://login.microsoftonline.com/common/adminconsent"],
-  ])(
-    "connects the offered service-only %s proposal",
-    async (catalogueId, name, url) => {
-      const writes: OwnEnvironmentTransportRequest[] = [];
-      const actionSnapshot = { tools: null, install: null };
-      servicesRoute = () =>
-        jsonResponse(200, {
-          connectors: [
-            {
-              catalogueId,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot,
-            },
-          ],
-        });
-      transport?.restore();
-      transport = installOwnEnvironmentTransport(
-        (request) => {
-          const services = servicesAnswer(request);
-          if (services !== undefined) return services;
-          if (request.method !== "POST") return undefined;
-          writes.push(request);
-          return jsonResponse(200, { url });
-        },
-        { environments: [] },
-      );
-      renderLive({
-        catalogueId,
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: undefined,
-        dismiss: vi.fn(),
-        mountRuntime: true,
-      });
-
-      const button = await screen.findByRole("button", { name: "Connect" });
-      expect(screen.getByText(name)).toBeTruthy();
-      openedLinks.open.mockClear();
-      fireEvent.click(button);
-      await waitFor(() =>
-        expect(openedLinks.open).toHaveBeenCalledWith(url, "auth", null),
-      );
-      expect(
-        writes.map((request) => [request.url.pathname, request.body]),
-      ).toEqual([
-        [
-          "/api/v3/environments/" +
-            ENVIRONMENT_ID +
-            "/connector-installs/" +
-            catalogueId +
-            "/start",
-          JSON.stringify({ actionSnapshot }),
-        ],
-      ]);
-    },
-  );
-
-  it.each([
     ["telegram", "Telegram"],
     ["webhook", "Webhook"],
   ])(
@@ -1010,7 +981,7 @@ describe("ConnectorProposalLive", () => {
       });
 
       await waitFor(() => expect(servicesCalls).toEqual([ENVIRONMENT_ID]));
-      expect(screen.getByText("Slack")).toBeTruthy();
+      expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
       expect.soft(screen.queryByText(name)).toBeNull();
 
       await act(async () => {
@@ -1045,8 +1016,8 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeTruthy();
     });
-    expect(screen.getByText("Slack")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
@@ -1099,6 +1070,7 @@ describe("ConnectorProposalLive", () => {
       canEdit: true,
       viewer: false,
       toolsStatus: "disconnected",
+      catalogueId: CATALOGUE_ID,
     });
 
     const connector = await screen.findByTestId("connector-proposal");
@@ -1108,9 +1080,13 @@ describe("ConnectorProposalLive", () => {
     }
     const request = within(card);
     expect(await request.findByText("Needs you")).toBeTruthy();
-    expect(
-      await request.findByRole("button", { name: "Connect" }),
-    ).toBeTruthy();
+    expect(await request.findByText("Connect Slack to Personal")).toBeTruthy();
+    await waitFor(() =>
+      expect(request.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
     expect(request.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(servicesCalls).toContain(PERSONAL_ID);
   });
@@ -1119,13 +1095,18 @@ describe("ConnectorProposalLive", () => {
     { name: "a viewer", canEdit: true, viewer: true },
     { name: "a non-editor", canEdit: false, viewer: false },
   ])("keeps a Focused connector informational for $name", async (access) => {
-    renderFocusedConnectorLive({
+    const live = renderFocusedConnectorLive({
       canEdit: access.canEdit,
       viewer: access.viewer,
       toolsStatus: "disconnected",
+      catalogueId: CATALOGUE_ID,
     });
 
     expect(await screen.findByText("Slack")).toBeTruthy();
+    // Zero fetches can precede the first read: wait for it, then for it to end.
+    await waitFor(() => expect(servicesCalls).toContain(PERSONAL_ID));
+    await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
@@ -1136,6 +1117,7 @@ describe("ConnectorProposalLive", () => {
       canEdit: true,
       viewer: false,
       toolsStatus: "connected",
+      catalogueId: CATALOGUE_ID,
     });
 
     const connector = await screen.findByText("Connected");
@@ -1162,6 +1144,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     const button = await screen.findByRole("button", { name: "Connect" });
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -1173,699 +1156,6 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999999";
-
-  /** Slack's own events, flipped to connected by `connected()`. */
-  function serveSlackEvents(connected: () => boolean): void {
-    servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          connected()
-            ? {
-                catalogueId: CATALOGUE_ID,
-                tools: null,
-                events: {
-                  status: "connected",
-                  installs: [
-                    {
-                      id: SLACK_INSTALL_KEY,
-                      environmentId: ENVIRONMENT_ID,
-                      provider: "slack",
-                      vendorAccountId: null,
-                      vendorAccountLabel: null,
-                      botAddress: null,
-                      status: "connected",
-                      statusReason: null,
-                    },
-                  ],
-                },
-                actionSnapshot: {
-                  tools: null,
-                  install: {
-                    installKey: SLACK_INSTALL_KEY,
-                    ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                    credentialRevision: 1,
-                  },
-                },
-              }
-            : {
-                catalogueId: CATALOGUE_ID,
-                tools: null,
-                events: { status: "disconnected", installs: [] },
-                actionSnapshot: { tools: null, install: null },
-              },
-        ],
-      });
-  }
-
-  /** The press and its hand-off, driven through the mounted runtime's own watcher. */
-  async function pressMountedConnect(input: {
-    readonly connected: () => boolean;
-  }): Promise<{
-    readonly live: LiveRender;
-    readonly botRefreshes: () => number;
-    readonly focusWindow: () => void;
-  }> {
-    const startPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (request.method === "POST" && request.url.pathname === startPath) {
-          return jsonResponse(200, {
-            url: "https://slack.com/oauth/v2/authorize?client_id=1",
-          });
-        }
-        return undefined;
-      },
-      { environments: [] },
-    );
-    serveSlackEvents(input.connected);
-    const live = renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      // The mount registers the real Connect, so the card presses it.
-      connect: undefined,
-      dismiss: vi.fn(),
-      mountRuntime: true,
-    });
-    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
-    const button = await screen.findByRole("button", { name: "Connect" });
-    openedLinks.open.mockClear();
-    fireEvent.click(button);
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-    expect(openedLinks.open).toHaveBeenCalledWith(
-      "https://slack.com/oauth/v2/authorize?client_id=1",
-      "auth",
-      null,
-    );
-    return {
-      live,
-      botRefreshes: () =>
-        invalidate.mock.calls.filter((call) => {
-          const key = call[0]?.queryKey;
-          return Array.isArray(key) && key[0] === "bot-connector-settings";
-        }).length,
-      focusWindow: () => {
-        act(() => {
-          window.dispatchEvent(new Event("focus"));
-        });
-      },
-    };
-  }
-
-  interface GithubWorld {
-    /** The accounts the combined read answers now. */
-    accounts: GithubConnectorAccount[];
-    /** What the start answers; its body carries the press the card made. */
-    start: (pressId: string) => Response | Promise<Response>;
-    /** What a status or cancel read of that press answers. */
-    press: (pressId: string, operation: string) => Response;
-  }
-
-  function jsonBody(request: OwnEnvironmentTransportRequest): unknown {
-    if (typeof request.body !== "string") throw new Error("Expected JSON");
-    return JSON.parse(request.body);
-  }
-  function pressIdOf(request: OwnEnvironmentTransportRequest): string {
-    const body = jsonBody(request);
-    if (typeof body !== "object" || body === null || !("pressId" in body)) {
-      throw new Error("The start carried no press.");
-    }
-    return String(body.pressId);
-  }
-
-  function githubPosts(suffix: string): OwnEnvironmentTransportRequest[] {
-    return (transport?.requests ?? []).filter(
-      (request) =>
-        request.method === "POST" && request.url.pathname.endsWith(suffix),
-    );
-  }
-
-  function startedAnswer(pressId: string): Response {
-    return jsonResponse(200, githubStartAnswer(pressId));
-  }
-
-  function install(
-    pressId: string,
-    kind: "pending" | "denied" | "cancelled" | "expired",
-  ): Response {
-    return jsonResponse(200, { pressId, purpose: "install", result: { kind } });
-  }
-
-  function committed(
-    pressId: string,
-    account: GithubConnectorAccount,
-  ): Response {
-    return jsonResponse(200, committedInstall(pressId, account));
-  }
-
-  /** The signed-in card over a native GitHub row whose accounts the test moves. */
-  function mountGithubProposal(
-    world: GithubWorld,
-    role: "editor" | "viewer",
-  ): { readonly focusWindow: () => void } {
-    const directory: EnvironmentListResponseV11 = {
-      environments: githubTeam.environments.map((environment) => ({
-        ...environment,
-        effectiveRole: role,
-      })),
-    };
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (request.method === "POST") {
-          const path = request.url.pathname;
-          if (path === githubStartPath(ENVIRONMENT_ID)) {
-            return world.start(pressIdOf(request));
-          }
-          const press = /\/presses\/([^/]+)\/(status|cancel)$/u.exec(path);
-          if (press !== null) return world.press(press[1], press[2]);
-        }
-        if (request.url.pathname === "/api/environments") {
-          return jsonResponse(200, { environments: directory.environments });
-        }
-        if (
-          request.method === "GET" &&
-          request.url.pathname.endsWith("/hosts")
-        ) {
-          return jsonResponse(200, { hosts: [] });
-        }
-        if (
-          request.method === "GET" &&
-          request.url.pathname.endsWith("/members")
-        ) {
-          return jsonResponse(200, { viewer: { effectiveRole: role } });
-        }
-        return undefined;
-      },
-      { environments: directory.environments },
-    );
-    servicesRoute = () =>
-      jsonResponse(200, { connectors: [githubRow(world.accounts, false)] });
-    renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect: undefined,
-      dismiss: vi.fn(),
-      mountRuntime: true,
-      catalogueId: "github",
-    });
-    openedLinks.open.mockClear();
-    return {
-      focusWindow: () => {
-        act(() => {
-          window.dispatchEvent(new Event("focus"));
-        });
-      },
-    };
-  }
-
-  const NOT_CONNECTED = githubAccount(1, {
-    status: "disconnected",
-    statusReason: null,
-  });
-
-  it("offers no GitHub action on the released row shape", async () => {
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => servicesAnswer(request),
-      {
-        environments: githubTeam.environments,
-      },
-    );
-    servicesRoute = () =>
-      jsonResponse(200, { connectors: [releasedGithubRow()] });
-    renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect: undefined,
-      dismiss: vi.fn(),
-      mountRuntime: true,
-      catalogueId: "github",
-    });
-
-    expect(await screen.findByText("GitHub")).toBeTruthy();
-    await waitFor(() => expect(servicesCalls.length).toBeGreaterThan(0));
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(githubPosts("/start")).toEqual([]);
-  });
-
-  it("starts one press for two quick presses and waits for GitHub", async () => {
-    const release = deferred<void>();
-    mountGithubProposal(
-      {
-        accounts: [NOT_CONNECTED],
-        start: async (pressId) => {
-          await release.promise;
-          return startedAnswer(pressId);
-        },
-        press: (pressId) => install(pressId, "pending"),
-      },
-      "editor",
-    );
-
-    const connect = await screen.findByRole("button", { name: "Connect" });
-    await withHeldConnectorNotifications(async () => {
-      fireEvent.click(connect);
-      await waitFor(() => expect(githubPosts("/start")).toHaveLength(1));
-      fireEvent.click(connect);
-      release.resolve(undefined);
-      await waitFor(() => expect(queryClient?.isMutating()).toBe(0));
-    });
-    expect(openedLinks.open).toHaveBeenCalledTimes(1);
-
-    expect(openedLinks.open).toHaveBeenCalledWith(
-      GITHUB_AUTHORIZE_URL,
-      "github-connect",
-      null,
-    );
-    const starts = githubPosts("/start");
-    expect(starts).toHaveLength(1);
-    expect(starts[0].headers.get("x-traycer-host-capabilities")).toContain(
-      "github-connect",
-    );
-    expect(pressIdOf(starts[0])).toMatch(/^[0-9a-f-]{36}$/u);
-    expect(jsonBody(starts[0])).toEqual({
-      origin: "app",
-      selectionVersion: GITHUB_SELECTION_VERSION,
-      pressId: pressIdOf(starts[0]),
-      actionSnapshot: { tools: null, install: null },
-    });
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-    // Connect stays on the card, held by native `disabled`; focus moves to the
-    // waiting Refresh, and Refresh and Cancel stay usable.
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    // Only the pressed Connect shows the spinner.
-    expect(
-      screen
-        .getAllByRole("button")
-        .filter(
-          (button) =>
-            button.querySelector('[data-testid="pending-spinner"]') !== null,
-        ),
-    ).toEqual([screen.getByRole("button", { name: "Connect" })]);
-    const refresh = screen.getByRole("button", { name: "Refresh" });
-    expect(refresh).toHaveProperty("disabled", false);
-    await waitFor(() => expect(document.activeElement).toBe(refresh));
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-    expect(screen.queryByText("Connected")).toBeNull();
-  });
-
-  it("keeps waiting when another editor's account connects but this press has no result", async () => {
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId) => install(pressId, "pending"),
-    };
-    const page = mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    // Someone else connects an account: the aggregate reads connected.
-    world.accounts = [githubAccount(2, { status: "connected" })];
-    page.focusWindow();
-    await waitFor(() => expect(githubPosts("/status")).toHaveLength(1));
-    await waitFor(() => expect(queryClient?.isMutating()).toBe(0));
-
-    expect(screen.getByText("Waiting for GitHub")).toBeTruthy();
-    expect(screen.queryByText("Connected")).toBeNull();
-    expect(githubPosts("/start")).toHaveLength(1);
-  });
-
-  it("reports a change when the committed account is missing from the fresh read", async () => {
-    const account = githubAccount(1, { status: "connected", revision: 4 });
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId) => committed(pressId, account),
-    };
-    const page = mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    // The result names revision 4, and the fresh read still shows the old row.
-    page.focusWindow();
-    expect(
-      await screen.findByText("The GitHub connection changed. Try again."),
-    ).toBeTruthy();
-    expect(screen.queryByText("Connected")).toBeNull();
-  });
-
-  it("shows Connected when the fresh read holds the committed tuple", async () => {
-    const account = githubAccount(1, { status: "connected", revision: 4 });
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId) => {
-        world.accounts = [account];
-        return committed(pressId, account);
-      },
-    };
-    const page = mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    page.focusWindow();
-
-    expect(await screen.findByText("Connected")).toBeTruthy();
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
-  });
-
-  it("accepts a fresh account whose revision moved past the committed one", async () => {
-    const committedAccount = githubAccount(1, {
-      status: "connected",
-      revision: 4,
-    });
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId) => {
-        world.accounts = [{ ...committedAccount, revision: 5 }];
-        return committed(pressId, committedAccount);
-      },
-    };
-    const page = mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    page.focusWindow();
-
-    expect(await screen.findByText("Connected")).toBeTruthy();
-  });
-
-  it.each([
-    {
-      field: "ownershipGeneration",
-      change: { ownershipGeneration: "22222222-0000-4000-8000-0000000000aa" },
-    },
-    { field: "installKey", change: { installKey: `github:${"9".repeat(64)}` } },
-    {
-      field: "linkId",
-      change: { linkId: "11111111-0000-4000-8000-0000000000aa" },
-    },
-  ])(
-    "does not accept a fresh account with another $field",
-    async ({ change }) => {
-      const committedAccount = githubAccount(1, {
-        status: "connected",
-        revision: 4,
-      });
-      const world: GithubWorld = {
-        accounts: [NOT_CONNECTED],
-        start: (pressId) => startedAnswer(pressId),
-        press: (pressId) => {
-          world.accounts = [{ ...committedAccount, ...change }];
-          return committed(pressId, committedAccount);
-        },
-      };
-      const page = mountGithubProposal(world, "editor");
-      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-      await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-      page.focusWindow();
-
-      expect(
-        await screen.findByText("The GitHub connection changed. Try again."),
-      ).toBeTruthy();
-    },
-  );
-
-  it("shows no line when the person cancels in the app", async () => {
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId) => install(pressId, "cancelled"),
-    };
-    mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-
-    await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
-    );
-    expect(githubPosts("/cancel")).toHaveLength(1);
-    expect(
-      screen.queryByText("Cancelled on GitHub. Nothing changed."),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-  });
-
-  it.each([
-    ["denied", "GitHub denied access."],
-    ["expired", "This request expired. Connect again."],
-    ["cancelled", "Cancelled on GitHub. Nothing changed."],
-  ] as const)(
-    "says %s once and leaves the account list alone",
-    async (kind, line) => {
-      const world: GithubWorld = {
-        accounts: [NOT_CONNECTED],
-        start: (pressId) => startedAnswer(pressId),
-        press: (pressId) => install(pressId, kind),
-      };
-      const page = mountGithubProposal(world, "editor");
-      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-      await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-      page.focusWindow();
-
-      expect(await screen.findByText(line)).toBeTruthy();
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull();
-      expect(githubPosts("/start")).toHaveLength(1);
-    },
-  );
-
-  it("cancels the press with its purpose and reads a late commit as the result", async () => {
-    const account = githubAccount(1, { status: "connected", revision: 2 });
-    const world: GithubWorld = {
-      accounts: [NOT_CONNECTED],
-      start: (pressId) => startedAnswer(pressId),
-      press: (pressId, operation) => {
-        if (operation !== "cancel") return install(pressId, "pending");
-        world.accounts = [account];
-        return committed(pressId, account);
-      },
-    };
-    mountGithubProposal(world, "editor");
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-
-    expect(await screen.findByText("Connected")).toBeTruthy();
-    const cancels = githubPosts("/cancel");
-    expect(cancels).toHaveLength(1);
-    expect(jsonBody(cancels[0])).toEqual({
-      purpose: "install",
-    });
-  });
-
-  it("shows the update line for a start refused with 409 connector_app_update_required", async () => {
-    mountGithubProposal(
-      {
-        accounts: [NOT_CONNECTED],
-        start: () =>
-          jsonResponse(409, { code: "connector_app_update_required" }),
-        press: (pressId) => install(pressId, "pending"),
-      },
-      "editor",
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-
-    expect(
-      await screen.findByText("Update Traycer to connect GitHub."),
-    ).toBeTruthy();
-    expect(openedLinks.open).not.toHaveBeenCalled();
-  });
-
-  it("offers a viewer no Connect", async () => {
-    mountGithubProposal(
-      {
-        accounts: [NOT_CONNECTED],
-        start: (pressId) => startedAnswer(pressId),
-        press: (pressId) => install(pressId, "pending"),
-      },
-      "viewer",
-    );
-
-    expect(await screen.findByText("GitHub")).toBeTruthy();
-    await waitFor(() => expect(servicesCalls.length).toBeGreaterThan(0));
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(githubPosts("/start")).toEqual([]);
-  });
-
-  it("refreshes bot reads on the mounted watcher's return that reads Slack connected", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    // An early focus reads it disconnected: the watch holds and nothing else
-    // runs.
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await waitFor(() =>
-      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
-    );
-    expect(press.botRefreshes()).toBe(0);
-
-    connected = true;
-    press.focusWindow();
-    await waitFor(() => expect(press.botRefreshes()).toBe(1));
-
-    // The watch retired on that return: a further focus reads nothing.
-    const readsAfter = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(servicesCalls.length).toBe(readsAfter);
-    expect(press.botRefreshes()).toBe(1);
-  });
-
-  it("confirms nothing on a return once the card that pressed Connect is dismissed", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    press.live.dismissPrimary();
-    connected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    // The press's own lifetime ended with its proposal: the watcher reads no
-    // combined list and refreshes nothing.
-    expect(servicesCalls.length).toBe(readsBefore);
-    expect(press.botRefreshes()).toBe(0);
-  });
-
-  it("confirms nothing on a return once the card shows another proposal block", async () => {
-    let connected = false;
-    const press = await pressMountedConnect({ connected: () => connected });
-
-    press.live.replacePrimaryBlock("block-2");
-    connected = true;
-    const readsBefore = servicesCalls.length;
-    press.focusWindow();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(servicesCalls.length).toBe(readsBefore);
-    expect(press.botRefreshes()).toBe(0);
-  });
-
-  it("presses a real connect through its write, its own refresh, and the return hand-off", async () => {
-    if (runtime === null) throw new Error("auth runtime was not started");
-    const slackStartPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
-    const openLink = vi.fn<UnifiedConnectorConnectRuntime["openLink"]>(() =>
-      Promise.resolve(),
-    );
-    const invalidateBotConnectorSettings =
-      vi.fn<UnifiedConnectorConnectRuntime["invalidateBotConnectorSettings"]>();
-    let connected = false;
-    let focusListener: (() => void) | null = null;
-    const watchReturn: UnifiedConnectorConnectRuntime["watchReturn"] = () => {
-      focusListener = () => {
-        if (!connected) return;
-        focusListener = null;
-        invalidateBotConnectorSettings();
-      };
-    };
-    transport?.restore();
-    transport = installOwnEnvironmentTransport(
-      (request) => {
-        const services = servicesAnswer(request);
-        if (services !== undefined) return services;
-        if (
-          request.method === "POST" &&
-          request.url.pathname === slackStartPath
-        ) {
-          return jsonResponse(200, {
-            url: "https://slack.com/oauth/v2/authorize?client_id=1",
-          });
-        }
-        return undefined;
-      },
-      { environments: [] },
-    );
-    const unbindRuntime = bindUnifiedConnectorConnectRuntime(() => ({
-      cloud: () => runtime?.auth.environmentCloud() ?? null,
-      openLink,
-      signInUrl: null,
-      teamHandle: () => null,
-      stillCurrent: () => true,
-      invalidate: () => undefined,
-      invalidateBotConnectorSettings,
-      watchReturn,
-    }));
-    // Slack's own events, so the press is the one start this service takes.
-    servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: [
-          {
-            catalogueId: CATALOGUE_ID,
-            tools: null,
-            events: { status: "disconnected", installs: [] },
-            actionSnapshot: { tools: null, install: null },
-          },
-        ],
-      });
-
-    try {
-      renderLive({
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: (input) => connectUnifiedConnectorService(input),
-        dismiss: vi.fn(),
-      });
-
-      const button = await screen.findByRole("button", { name: "Connect" });
-      fireEvent.click(button);
-
-      await waitFor(() => expect(openLink).toHaveBeenCalledTimes(1));
-      expect(openLink).toHaveBeenCalledWith(
-        "https://slack.com/oauth/v2/authorize?client_id=1",
-        "auth",
-      );
-      // The press's own refresh must not surface as a refusal.
-      expectNoUrlOrReason();
-      await waitFor(() => {
-        expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
-          "disabled",
-          false,
-        );
-      });
-
-      // An early focus still reads it disconnected: the wait holds, and the
-      // bot settings refresh does not run yet.
-      act(() => {
-        focusListener?.();
-      });
-      expect(invalidateBotConnectorSettings).not.toHaveBeenCalled();
-
-      // The completing focus, once it reads connected, ends the wait.
-      connected = true;
-      act(() => {
-        focusListener?.();
-      });
-      expect(invalidateBotConnectorSettings).toHaveBeenCalledTimes(1);
-    } finally {
-      unbindRuntime();
-    }
-  });
-
   it("does not connect when the rendered list no longer has the catalogue row", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveListed(CATALOGUE_ID, "disconnected");
@@ -1875,7 +1165,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     const mounted = mountedServicesQuery(live.queryClient);
     const answer = live.queryClient.getQueryData<{
       readonly value: {
@@ -1891,7 +1181,7 @@ describe("ConnectorProposalLive", () => {
       await Promise.resolve();
     });
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
 
@@ -1904,7 +1194,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     const signedIn = runtime;
     if (signedIn === null) throw new Error("auth runtime was not started");
     const era = signedIn.auth.currentAuthEra();
@@ -1915,7 +1205,7 @@ describe("ConnectorProposalLive", () => {
     fireEvent.click(button);
 
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1939,13 +1229,13 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -1969,14 +1259,14 @@ describe("ConnectorProposalLive", () => {
       peerBlockId: "block-peer",
     });
 
-    const buttons = await screen.findAllByRole("button", { name: "Connect" });
+    const buttons = await screen.findAllByRole("button", { name: /^Connect/ });
     expect(buttons).toHaveLength(2);
     fireEvent.click(buttons[0]);
     await waitFor(() => {
       expect(entered).toBe(true);
     });
     live.unmountPrimary();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     const readsAtRefusal = servicesCalls.length;
 
     await act(async () => {
@@ -1984,10 +1274,10 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     expect(servicesCalls).toHaveLength(readsAtRefusal);
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -2014,7 +1304,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2045,12 +1335,14 @@ describe("ConnectorProposalLive", () => {
     const refused = mountedServicesQuery(live.queryClient);
     expect(refused.state.status).toBe("error");
     expect(readRefusalKind(refused.state.error)).toBe("not_readable");
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     const restored = live.queryClient.getQueryData<{
       readonly sequence: number;
     }>(refused.queryKey);
@@ -2082,7 +1374,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    await screen.findByRole("button", { name: "Connect" });
+    await screen.findByRole("button", { name: /^Connect/ });
     phase = "held";
     void live.queryClient
       .refetchQueries({ queryKey: scopeKey() })
@@ -2090,9 +1382,9 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(servicesCalls).toHaveLength(2);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
     const readsAtRefusal = servicesCalls.length;
 
@@ -2104,7 +1396,7 @@ describe("ConnectorProposalLive", () => {
       await Promise.resolve();
     });
     expect(servicesCalls).toHaveLength(readsAtRefusal);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     const refused = mountedServicesQuery(live.queryClient);
     expect(refused.state.data).toBeUndefined();
@@ -2127,16 +1419,18 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
       rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
       await rotated.promise;
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -2159,20 +1453,20 @@ describe("ConnectorProposalLive", () => {
 
     await waitFor(() => {
       expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     });
-    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
@@ -2189,12 +1483,12 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     bumpCachedServicesSequence(live.queryClient);
     fireEvent.click(button);
 
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBe(button);
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2218,7 +1512,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -2233,12 +1527,12 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(2);
     });
@@ -2267,7 +1561,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(1);
     });
@@ -2277,7 +1571,7 @@ describe("ConnectorProposalLive", () => {
     });
     await waitFor(() => {
       expect(servicesCalls.length).toBeGreaterThan(readsAtPress);
-      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     });
 
     await act(async () => {
@@ -2285,12 +1579,12 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(calls).toBe(2);
     });
@@ -2306,11 +1600,11 @@ describe("ConnectorProposalLive", () => {
       dismiss,
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
     fireEvent.click(button);
     expect(dismiss).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBe(button);
     expectNoUrlOrReason();
   });
 
@@ -2348,7 +1642,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(button).toHaveProperty("disabled", true);
 
     const older = vi.fn<UnifiedConnectorConnect>();
@@ -2358,7 +1652,7 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterOlder = registerUnifiedConnectorConnect(older);
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       false,
     );
@@ -2369,12 +1663,12 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterOlder();
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       false,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(newer).toHaveBeenCalledTimes(1);
     });
@@ -2382,7 +1676,7 @@ describe("ConnectorProposalLive", () => {
     expectConnectArguments(newer.mock.calls, ENVIRONMENT_ID);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
         "disabled",
         false,
       );
@@ -2390,7 +1684,7 @@ describe("ConnectorProposalLive", () => {
     act(() => {
       unregisterNewer();
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       true,
     );
@@ -2415,7 +1709,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
 
@@ -2487,7 +1781,9 @@ describe("ConnectorProposalLive", () => {
       fresh.resolve(listed(CATALOGUE_ID, "disconnected"));
       await fresh.promise;
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2521,7 +1817,9 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2550,13 +1848,15 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(403, { code: "environment_action_forbidden" }));
       await older;
     });
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -2586,14 +1886,16 @@ describe("ConnectorProposalLive", () => {
     await act(async () => {
       await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
     });
-    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
 
     await act(async () => {
       held.resolve(jsonResponse(401, { code: "unauthorized" }));
       await held.promise;
     });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     });
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
@@ -2657,7 +1959,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(servicesCalls).toEqual([PERSONAL_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -2705,7 +2007,7 @@ describe("ConnectorProposalLive", () => {
       ),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2738,7 +2040,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2771,7 +2073,7 @@ describe("ConnectorProposalLive", () => {
       transcriptHostId: WINDOW_HOST,
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2807,7 +2109,7 @@ describe("ConnectorProposalLive", () => {
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await waitFor(() => {
       expect(entered).toBe(true);
     });
@@ -2829,9 +2131,9 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Connect/ })).toHaveProperty(
       "disabled",
       true,
     );
@@ -2847,10 +2149,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
     live.dismissPrimary();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(await held.release()).toBe(false);
   });
 
@@ -2863,7 +2165,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    const connect = await screen.findByRole("button", { name: /^Connect/ });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(connect);
     await held.entered();
     live.makeViewer();
     expect(await held.release()).toBe(false);
@@ -2878,7 +2183,10 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(connect);
     await held.entered();
     live.makeNonEditor();
     expect(await held.release()).toBe(false);
@@ -2893,7 +2201,7 @@ describe("ConnectorProposalLive", () => {
       dismiss: vi.fn(),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
     await held.entered();
     live.replacePrimaryBlock("block-2");
     expect(await held.release()).toBe(false);
@@ -2937,7 +2245,7 @@ describe("ConnectorProposalLive", () => {
       binding: { ...named, hostId: HOST_ID },
     });
 
-    const button = await screen.findByRole("button", { name: "Connect" });
+    const button = await screen.findByRole("button", { name: /^Connect/ });
     expect(servicesCalls).toEqual([TEAM_B_ID]);
     fireEvent.click(button);
     await waitFor(() => {
@@ -2991,7 +2299,7 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
@@ -3007,7 +2315,7 @@ describe("ConnectorProposalLive", () => {
     expect(await screen.findByText("Slack")).toBeTruthy();
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -3038,7 +2346,1568 @@ describe("ConnectorProposalLive", () => {
     });
     expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
+});
+
+const FAMILY_ID = "test-session-family";
+const PHASE_TWO = "33333333-3333-4333-8333-333333333333";
+const PHASE_THREE = "44444444-4444-4444-8444-444444444444";
+// 43 canonical unpadded base64url bytes: the last digit must be one of AEIMQUYcgkosw048.
+const SECOND_NONCE = `${"B".repeat(42)}A`;
+const RECEIPT = "E".repeat(43);
+const OTHER_ATTEMPT_ID = "88888888-8888-4888-8888-888888888888";
+const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999998";
+const SLACK_GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const UNMATCHED_NOTICE =
+  "We couldn't match this return. Open Traycer where you started the connection.";
+const LAUNCH_URL = `https://authn.example.test${LAUNCH_PATH}#${WIRE_LAUNCH_NONCE}`;
+const GITHUB_ACCOUNT = githubAccount(1, {});
+const SLACK_CONNECTED = {
+  kind: "connected",
+  actionSnapshot: {
+    tools: null,
+    install: {
+      installKey: SLACK_INSTALL_KEY,
+      ownershipGeneration: SLACK_GENERATION,
+      credentialRevision: 1,
+    },
+  },
+  githubLink: null,
+} as const;
+
+const AUTHORIZE_URLS = new Map<string, string>([
+  ["slack", "https://slack.com/oauth/v2/authorize?client_id=1"],
+  ["discord", "https://discord.com/oauth2/authorize?client_id=1"],
+  [
+    "teams",
+    "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
+  ],
+  ["github", GITHUB_AUTHORIZE_URL],
+]);
+
+function authorizeUrl(provider: string): string {
+  const url = AUTHORIZE_URLS.get(provider);
+  if (url === undefined)
+    throw new Error(`No authorization page for ${provider}`);
+  return url;
+}
+
+function base64url(text: string): string {
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** A syntactic session token naming a family; its signature is never checked. */
+function familyToken(): string {
+  const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const payload = base64url(
+    JSON.stringify({ id: VIEWER_ID, familyId: FAMILY_ID }),
+  );
+  return `${header}.${payload}.signature`;
+}
+
+/** The mounted runtime needs a sign-in that carries a session family. */
+async function signInWithFamily(): Promise<void> {
+  runtime?.dispose();
+  runtime = createOwnEnvironmentAuthRuntime();
+  await signInOwnEnvironmentAs(runtime, VIEWER_ID, familyToken());
+}
+
+class MemoryReturnStore implements ConnectorReturnStore {
+  private readonly records = new Map<
+    string,
+    {
+      readonly scope: ConnectorAttemptScope;
+      readonly record: ConnectorAttemptRecord;
+    }
+  >();
+
+  save(
+    scope: ConnectorAttemptScope,
+    record: ConnectorAttemptRecord,
+  ): Promise<void> {
+    this.records.set(record.attemptId, {
+      scope: { ...scope },
+      record: structuredClone(record),
+    });
+    return Promise.resolve();
+  }
+
+  remove(scope: ConnectorAttemptScope, attemptId: string): Promise<void> {
+    const held = this.records.get(attemptId);
+    if (held?.scope.userId === scope.userId) this.records.delete(attemptId);
+    return Promise.resolve();
+  }
+
+  restore(
+    scope: ConnectorAttemptScope,
+  ): Promise<readonly ConnectorAttemptRecord[]> {
+    return Promise.resolve(
+      [...this.records.values()]
+        .filter(
+          (held) =>
+            held.scope.userId === scope.userId &&
+            held.scope.familyId === scope.familyId,
+        )
+        .map((held) => structuredClone(held.record)),
+    );
+  }
+
+  saved(): ConnectorAttemptRecord[] {
+    return [...this.records.values()].map((held) =>
+      structuredClone(held.record),
+    );
+  }
+}
+
+interface RecordingRunner {
+  readonly runner: IRunnerHost;
+  /** The URLs the mounted runtime handed to the system browser, in order. */
+  readonly launchUrls: string[];
+  /** Settles when the mount first publishes the attempts it owns. */
+  readonly ready: Promise<void>;
+  readonly deliver: (delivery: ConnectorReturnDelivery) => void;
+  readonly saved: () => ConnectorAttemptRecord[];
+}
+
+function recordingRunner(): RecordingRunner {
+  const store = new MemoryReturnStore();
+  const launchUrls: string[] = [];
+  const handlers = new Set<(delivery: ConnectorReturnDelivery) => void>();
+  const first = Promise.withResolvers<void>();
+  const base = new MockRunnerHost({
+    signInUrl: "https://authn.example.test/sign-in",
+    authnBaseUrl: "https://authn.example.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  const runner = new Proxy(base, {
+    get(target, property, receiver) {
+      if (property === "connectorReturnStore") return store;
+      if (property === "connectorReturnScheme") return "traycer-dev";
+      if (property === "setConnectorReturnOwners") return () => first.resolve();
+      if (property === "onConnectorReturn") {
+        return (
+          handler: (delivery: ConnectorReturnDelivery) => void,
+        ): Disposable => {
+          handlers.add(handler);
+          return { dispose: () => void handlers.delete(handler) };
+        };
+      }
+      if (property === "openExternalLink") {
+        return (url: string): Promise<void> => {
+          launchUrls.push(url);
+          return Promise.resolve();
+        };
+      }
+      const value: unknown = Reflect.get(target, property, receiver);
+      return value;
+    },
+  });
+  return {
+    runner,
+    launchUrls,
+    ready: first.promise,
+    deliver: (delivery) => {
+      for (const handler of handlers) handler(delivery);
+    },
+    saved: () => store.saved(),
+  };
+}
+
+interface ReturnCall {
+  readonly method: string;
+  readonly path: string;
+  readonly body: Record<string, unknown>;
+  readonly headers: Headers;
+}
+
+/** The connect-return wire as the test serves it; an answer may be a result or a whole response. */
+interface ReturnsWire {
+  readonly calls: ReturnCall[];
+  readonly providers: readonly string[];
+  phaseId: string;
+  /** Holds the prepare answer until it settles. */
+  prepareGate: Promise<void> | null;
+  start: ((provider: string) => unknown) | null;
+  status: () => unknown;
+  redeem: () => unknown;
+  choose: () => unknown;
+  cancel: () => unknown;
+}
+
+function newReturnsWire(providers: readonly string[]): ReturnsWire {
+  return {
+    calls: [],
+    providers,
+    phaseId: WIRE_PHASE_ID,
+    prepareGate: null,
+    start: null,
+    status: () => ({ kind: "waiting" }),
+    redeem: () => ({ kind: "pending" }),
+    choose: () => ({ kind: "pending" }),
+    cancel: () => ({ kind: "cancelled" }),
+  };
+}
+
+function bodyRecord(body: BodyInit | null): Record<string, unknown> {
+  if (typeof body !== "string") return {};
+  const parsed: unknown = JSON.parse(body);
+  return typeof parsed === "object" && parsed !== null
+    ? Object.fromEntries(Object.entries(parsed))
+    : {};
+}
+
+function attemptIdOf(body: Record<string, unknown>): string {
+  return typeof body.attemptId === "string" ? body.attemptId : "";
+}
+
+function refusalResponse(status: number, code: string): Response {
+  return jsonResponse(status, { statusCode: status, error: "refused", code });
+}
+
+function attemptEnvelope(
+  wire: ReturnsWire,
+  attemptId: string,
+  result: unknown,
+): Response {
+  if (result instanceof Response) return result;
+  return jsonResponse(200, {
+    attemptId,
+    phaseId: wire.phaseId,
+    expiresAtMs: Date.now() + 600_000,
+    result,
+  });
+}
+
+async function preparedAnswer(
+  wire: ReturnsWire,
+  attemptId: string,
+): Promise<Response> {
+  await wire.prepareGate;
+  return jsonResponse(200, { attemptId, expiresAtMs: Date.now() + 60_000 });
+}
+
+function returnsRoute(
+  wire: ReturnsWire,
+  request: OwnEnvironmentTransportRequest,
+): Response | Promise<Response> | undefined {
+  const prefix = `/api/v3/environments/${ENVIRONMENT_ID}/connector-returns/`;
+  const path = request.url.pathname;
+  if (!path.startsWith(prefix)) return undefined;
+  const body = bodyRecord(request.body);
+  wire.calls.push({
+    method: request.method,
+    path,
+    body,
+    headers: request.headers,
+  });
+  const segments = path.slice(prefix.length).split("/");
+  const subject = segments[0] ?? "";
+  const operation = segments[1] ?? "";
+  if (subject === "capabilities") {
+    return jsonResponse(200, {
+      version: 1,
+      providers: wire.providers,
+      fixedMcpCatalogueIds: [],
+    });
+  }
+  if (operation === "prepare") return preparedAnswer(wire, attemptIdOf(body));
+  if (operation === "start") {
+    const answer =
+      wire.start === null
+        ? {
+            kind: "authorize",
+            url: authorizeUrl(subject),
+            launchNonce: WIRE_LAUNCH_NONCE,
+          }
+        : wire.start(subject);
+    return attemptEnvelope(wire, attemptIdOf(body), answer);
+  }
+  if (operation === "status") {
+    return attemptEnvelope(wire, subject, wire.status());
+  }
+  if (operation === "redeem") {
+    return attemptEnvelope(wire, subject, wire.redeem());
+  }
+  if (operation === "choose") {
+    return attemptEnvelope(wire, subject, wire.choose());
+  }
+  if (operation === "cancel") {
+    return attemptEnvelope(wire, subject, wire.cancel());
+  }
+  return undefined;
+}
+
+function wireCalls(wire: ReturnsWire, operation: string): ReturnCall[] {
+  return wire.calls.filter((call) => call.path.endsWith(`/${operation}`));
+}
+
+/** The requests that reached the wire, as "METHOD operation" in order. */
+function returnSteps(wire: ReturnsWire): string[] {
+  const marker = "connector-returns/";
+  return wire.calls.map(
+    (call) =>
+      `${call.method} ${call.path.slice(call.path.indexOf(marker) + marker.length)}`,
+  );
+}
+
+/** The first request of `operation` that reached the wire; the step must have run. */
+function firstCall(wire: ReturnsWire, operation: string): ReturnCall {
+  const call = wireCalls(wire, operation).at(0);
+  if (call === undefined) throw new Error(`the app sent no ${operation}`);
+  return call;
+}
+
+function startedAttemptId(wire: ReturnsWire): string {
+  return attemptIdOf(firstCall(wire, "prepare").body);
+}
+
+function slackServices(connected: boolean): EnvironmentConnectorsResponse {
+  if (!connected) {
+    return {
+      connectors: [
+        {
+          catalogueId: CATALOGUE_ID,
+          tools: null,
+          events: { status: "disconnected", installs: [] },
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        },
+      ],
+    };
+  }
+  return {
+    connectors: [
+      {
+        catalogueId: CATALOGUE_ID,
+        tools: null,
+        events: {
+          status: "connected",
+          installs: [
+            {
+              id: SLACK_INSTALL_KEY,
+              environmentId: ENVIRONMENT_ID,
+              provider: "slack",
+              vendorAccountId: null,
+              vendorAccountLabel: null,
+              botAddress: null,
+              status: "connected",
+              statusReason: null,
+            },
+          ],
+        },
+        actionSnapshot: SLACK_CONNECTED.actionSnapshot,
+      },
+    ],
+  };
+}
+
+function githubServices(accounts: readonly GithubConnectorAccount[]): Response {
+  return jsonResponse(200, { connectors: [githubRow(accounts, false)] });
+}
+
+function renderedRow(catalogueId: string): EnvironmentConnectorSummary {
+  const client = queryClient;
+  if (client === null) throw new Error("query client was not started");
+  const query = mountedServicesQuery(client);
+  const answer = client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(query.queryKey);
+  const row = answer?.value.connectors.find(
+    (connector) => connector.catalogueId === catalogueId,
+  );
+  if (row === undefined) throw new Error("expected the rendered connector row");
+  return row;
+}
+
+function renderedGithubRow(): GithubConnectorSummary {
+  const row = renderedRow("github");
+  if (!("github" in row)) throw new Error("expected a GitHub account row");
+  return row;
+}
+
+/** Replaces the rendered list with `accounts`, as a read that finished earlier would have. */
+function seedGithubServices(
+  client: QueryClient,
+  accounts: readonly GithubConnectorAccount[],
+): void {
+  const query = mountedServicesQuery(client);
+  const answer = client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(query.queryKey);
+  if (answer === undefined) throw new Error("missing services answer");
+  act(() => {
+    client.setQueryData(query.queryKey, {
+      value: { connectors: [githubRow(accounts, false)] },
+      sequence: answer.sequence + 1,
+    });
+  });
+}
+
+/** Everything the app keeps in memory for a connect: no vendor page, nonce or login may sit in it. */
+function heldState(client: QueryClient): string {
+  return JSON.stringify([
+    client
+      .getQueryCache()
+      .getAll()
+      .map((query) => [query.queryKey, query.state.data]),
+    client
+      .getMutationCache()
+      .getAll()
+      .map((mutation) => mutation.state.variables),
+  ]);
+}
+
+function expectNoVendorPage(card: MountedCard): void {
+  const held = heldState(card.live.queryClient);
+  expect(held).not.toContain(GITHUB_AUTHORIZE_URL);
+  expect(held).not.toContain(WIRE_LAUNCH_NONCE);
+  expect(JSON.stringify(card.runner.saved())).not.toContain(
+    GITHUB_AUTHORIZE_URL,
+  );
+  expect(document.body.textContent).not.toContain(WIRE_LAUNCH_NONCE);
+  expectNoUrlOrReason();
+}
+
+interface MountedCard {
+  readonly live: LiveRender;
+  readonly runner: RecordingRunner;
+  readonly botRefreshes: () => number;
+}
+
+/** Renders the card over the signed-in app's own Connect runtime and the served wire. */
+async function mountCard(input: {
+  readonly wire: ReturnsWire;
+  readonly catalogueId: string;
+  readonly directory: EnvironmentListResponseV11;
+}): Promise<MountedCard> {
+  await signInWithFamily();
+  const recording = recordingRunner();
+  transport?.restore();
+  transport = installOwnEnvironmentTransport(
+    (request) => servicesAnswer(request) ?? returnsRoute(input.wire, request),
+    { environments: input.directory.environments },
+  );
+  const live = renderLive({
+    environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+    connect: undefined,
+    dismiss: vi.fn(),
+    catalogueId: input.catalogueId,
+    runner: recording.runner,
+  });
+  const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
+  await act(async () => {
+    await recording.ready;
+  });
+  return {
+    live,
+    runner: recording,
+    botRefreshes: () =>
+      invalidate.mock.calls.filter((call) => {
+        const key = call[0]?.queryKey;
+        return Array.isArray(key) && key[0] === "bot-connector-settings";
+      }).length,
+  };
+}
+
+async function pressConnect(name: string): Promise<void> {
+  expect(await screen.findByText(`Connect ${name} to Personal`)).toBeTruthy();
+  const button = await screen.findByRole("button", { name: "Connect" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+}
+
+/**
+ * Presses Connect and waits for the launcher to open: "Waiting for" also shows
+ * while the attempt is still starting, so only the dispatched launch proves the
+ * prepare and start were answered.
+ */
+async function pressUntilWaiting(
+  card: MountedCard,
+  name: string,
+): Promise<void> {
+  await pressConnect(name);
+  await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
+  expect(await screen.findByText(`Waiting for ${name}`)).toBeTruthy();
+}
+
+function deliverReturn(card: MountedCard, wire: ReturnsWire): void {
+  act(() => {
+    card.runner.deliver({
+      attemptId: startedAttemptId(wire),
+      receipt: RECEIPT,
+    });
+  });
+}
+
+/** A GitHub press on the mounted runtime, driven to a delivered return that answers `result`. */
+async function githubReturn(input: {
+  /** The accounts the list holds once the return was delivered. */
+  readonly after: readonly GithubConnectorAccount[];
+  readonly result: unknown;
+  /** A list the cache holds before the return, as an earlier read left it. */
+  readonly cached: readonly GithubConnectorAccount[] | null;
+}): Promise<{
+  readonly card: MountedCard;
+  readonly wire: ReturnsWire;
+  readonly trace: string[];
+}> {
+  let delivered = false;
+  const trace: string[] = [];
+  servicesRoute = () => {
+    trace.push("services");
+    return githubServices(delivered ? input.after : []);
+  };
+  const wire = newReturnsWire(["github"]);
+  wire.redeem = () => {
+    trace.push("redeem");
+    delivered = true;
+    return input.result;
+  };
+  const card = await mountCard({
+    wire,
+    catalogueId: "github",
+    directory: proposalDirectory,
+  });
+  await pressUntilWaiting(card, "GitHub");
+  if (input.cached !== null)
+    seedGithubServices(card.live.queryClient, input.cached);
+  deliverReturn(card, wire);
+  return { card, wire, trace };
+}
+
+/** A GitHub press whose return is the picker over two approved accounts. */
+async function githubPicker(allowAnother: boolean): Promise<{
+  readonly card: MountedCard;
+  readonly wire: ReturnsWire;
+  readonly serve: (accounts: readonly GithubConnectorAccount[]) => void;
+}> {
+  let served: readonly GithubConnectorAccount[] = [];
+  servicesRoute = () => githubServices(served);
+  const wire = newReturnsWire(["github"]);
+  wire.redeem = () =>
+    githubChooseResult([githubCandidate(1), githubCandidate(2)], allowAnother);
+  const card = await mountCard({
+    wire,
+    catalogueId: "github",
+    directory: proposalDirectory,
+  });
+  await pressUntilWaiting(card, "GitHub");
+  wire.phaseId = PHASE_TWO;
+  deliverReturn(card, wire);
+  expect(await screen.findByText("Choose a GitHub account")).toBeTruthy();
+  return {
+    card,
+    wire,
+    serve: (accounts) => {
+      served = accounts;
+    },
+  };
+}
+
+const teamViewerDirectory: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-team",
+      label: "Acme",
+      effectiveRole: "viewer",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: "acme",
+    },
+  ],
+};
+
+describe("ConnectorProposalLive through the mounted connector runtime", () => {
+  it("presses Slack through prepare and start, opens only the launcher, and refreshes bot reads once on the delivered return", async () => {
+    let connected = false;
+    servicesRoute = () => jsonResponse(200, slackServices(connected));
+    const wire = newReturnsWire(["slack"]);
+    wire.redeem = () => SLACK_CONNECTED;
+    const card = await mountCard({
+      wire,
+      catalogueId: "slack",
+      directory: proposalDirectory,
+    });
+
+    await pressUntilWaiting(card, "Slack");
+
+    expect(returnSteps(wire)).toEqual([
+      "GET capabilities",
+      "POST slack/prepare",
+      "POST slack/start",
+    ]);
+    expect(firstCall(wire, "prepare").body).toMatchObject({
+      purpose: "install",
+      selection: { catalogueId: "slack", part: "events", serverId: null },
+    });
+    expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+    expect(
+      transport?.requests.filter((request) =>
+        request.url.pathname.includes("/connector-installs/"),
+      ),
+    ).toEqual([]);
+    expect(card.botRefreshes()).toBe(0);
+    expectNoUrlOrReason();
+
+    connected = true;
+    deliverReturn(card, wire);
+
+    await waitFor(() => expect(card.botRefreshes()).toBe(1));
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.queryByText("Waiting for Slack")).toBeNull();
+    expect(wireCalls(wire, "redeem")).toHaveLength(1);
+    expect(firstCall(wire, "redeem").body).toMatchObject({
+      proof: { kind: "receipt", receipt: RECEIPT },
+    });
+    expect(card.botRefreshes()).toBe(1);
+    expectNoUrlOrReason();
+  });
+
+  it("redeems nothing for a return of another attempt and once for the matching one", async () => {
+    let connected = false;
+    servicesRoute = () => jsonResponse(200, slackServices(connected));
+    const wire = newReturnsWire(["slack"]);
+    wire.redeem = () => SLACK_CONNECTED;
+    const notice = vi.spyOn(toast, "info").mockReturnValue("notice");
+    const card = await mountCard({
+      wire,
+      catalogueId: "slack",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "Slack");
+
+    act(() => {
+      card.runner.deliver({ attemptId: OTHER_ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+    expect(wireCalls(wire, "redeem")).toEqual([]);
+    expect(card.botRefreshes()).toBe(0);
+    expect(screen.getByText("Waiting for Slack")).toBeTruthy();
+
+    connected = true;
+    deliverReturn(card, wire);
+    await waitFor(() => expect(card.botRefreshes()).toBe(1));
+
+    // The attempt is settled: the same return finds no owner and redeems nothing more.
+    deliverReturn(card, wire);
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(2));
+    expect(wireCalls(wire, "redeem")).toHaveLength(1);
+    expect(card.botRefreshes()).toBe(1);
+    notice.mockRestore();
+  });
+
+  it.each([
+    { catalogueId: "slack", name: "Slack", retire: "dismissed" },
+    { catalogueId: "slack", name: "Slack", retire: "replaced" },
+    { catalogueId: "github", name: "GitHub", retire: "dismissed" },
+    { catalogueId: "github", name: "GitHub", retire: "replaced" },
+  ])(
+    "starts nothing and cancels the $name attempt once its card is $retire during prepare",
+    async ({ catalogueId, name, retire }) => {
+      servicesRoute = () =>
+        catalogueId === "slack"
+          ? jsonResponse(200, slackServices(false))
+          : githubServices([]);
+      const wire = newReturnsWire([catalogueId]);
+      const gate = deferred<void>();
+      wire.prepareGate = gate.promise;
+      const card = await mountCard({
+        wire,
+        catalogueId,
+        directory: proposalDirectory,
+      });
+
+      await pressConnect(name);
+      await waitFor(() => expect(wireCalls(wire, "prepare")).toHaveLength(1));
+      // The capability read and the list read ran before the card retired.
+      expect(returnSteps(wire)).toEqual([
+        "GET capabilities",
+        `POST ${catalogueId}/prepare`,
+      ]);
+      if (retire === "dismissed") card.live.dismissPrimary();
+      else card.live.replacePrimaryBlock("block-2");
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await waitFor(() => expect(wireCalls(wire, "cancel")).toHaveLength(1));
+      expect(firstCall(wire, "cancel").path).toBe(
+        GITHUB_RETURN_PATHS.cancel(startedAttemptId(wire)),
+      );
+      expect(wireCalls(wire, "start")).toEqual([]);
+      expect(card.runner.launchUrls).toEqual([]);
+      expect(card.botRefreshes()).toBe(0);
+    },
+  );
+
+  it("finishes an attempt already waiting when its card is dismissed, without showing the card", async () => {
+    let connected = false;
+    servicesRoute = () => jsonResponse(200, slackServices(connected));
+    const wire = newReturnsWire(["slack"]);
+    wire.redeem = () => SLACK_CONNECTED;
+    const card = await mountCard({
+      wire,
+      catalogueId: "slack",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "Slack");
+
+    card.live.dismissPrimary();
+    connected = true;
+    deliverReturn(card, wire);
+
+    // The started attempt is the operation's, not the card's: it commits and
+    // refreshes the app's reads while the retired card stays gone.
+    await waitFor(() => expect(wireCalls(wire, "redeem")).toHaveLength(1));
+    await waitFor(() => expect(card.botRefreshes()).toBe(1));
+    expect(screen.queryByTestId("connector-proposal")).toBeNull();
+  });
+
+  it.each([
+    ["discord", "Discord"],
+    ["teams", "Teams"],
+  ])(
+    "starts the service-only %s proposal through the broker",
+    async (catalogueId, name) => {
+      servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: [
+            {
+              catalogueId,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+            },
+          ],
+        });
+      const wire = newReturnsWire([catalogueId]);
+      const card = await mountCard({
+        wire,
+        catalogueId,
+        directory: proposalDirectory,
+      });
+
+      await pressUntilWaiting(card, name);
+
+      expect(returnSteps(wire)).toEqual([
+        "GET capabilities",
+        `POST ${catalogueId}/prepare`,
+        `POST ${catalogueId}/start`,
+      ]);
+      expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+      expect(
+        transport?.requests.filter((request) =>
+          request.url.pathname.includes("/connector-installs/"),
+        ),
+      ).toEqual([]);
+    },
+  );
+});
+
+describe("ConnectorProposalLive GitHub", () => {
+  it("hands connect the rendered GitHub row and starts nothing itself", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    servicesRoute = () => githubServices([]);
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      catalogueId: "github",
+    });
+
+    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    const button = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+    expect(connect).not.toHaveBeenCalled();
+    fireEvent.click(button);
+
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    const input = connect.mock.calls[0][0];
+    expect(input.environmentId).toBe(ENVIRONMENT_ID);
+    expect(input.catalogueId).toBe("github");
+    expect(input.row).toBe(renderedRow("github"));
+    expect("github" in input.row && input.row.github.selectionVersion).toBe(
+      GITHUB_SELECTION_VERSION,
+    );
+    expect(typeof input.githubConnected).toBe("function");
+    expect(
+      transport?.requests.filter((request) =>
+        request.url.pathname.includes("/connector-returns"),
+      ),
+    ).toEqual([]);
+    expectNoUrlOrReason();
+  });
+
+  it("prepares the selection frozen from the rendered row and starts once under the github-connect capability", async () => {
+    servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "GitHub");
+
+    expect(returnSteps(wire)).toEqual([
+      "GET capabilities",
+      "POST github/prepare",
+      "POST github/start",
+    ]);
+    const prepare = firstCall(wire, "prepare");
+    const start = firstCall(wire, "start");
+    expect(prepare.path).toBe(GITHUB_RETURN_PATHS.prepare);
+    expect(start.path).toBe(GITHUB_RETURN_PATHS.start);
+    for (const call of [prepare, start]) {
+      expect(call.headers.get(GITHUB_CAPABILITY_HEADER.name)).toBe(
+        GITHUB_CAPABILITY_HEADER.value,
+      );
+    }
+    expect(prepare.body).toMatchObject({
+      purpose: "install",
+      selection: githubSelection(renderedGithubRow(), "events"),
+    });
+    expect(start.body.attemptId).toBe(prepare.body.attemptId);
+    // Only the launcher opens: the GitHub page itself never reaches the app.
+    expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+    expect(screen.queryByText(/link my account/i)).toBeNull();
+    expectNoVendorPage(card);
+  });
+
+  it("starts one attempt for two presses in one tick", async () => {
+    servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    const button = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+
+    await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(wireCalls(wire, "prepare")).toHaveLength(1);
+    expect(wireCalls(wire, "start")).toHaveLength(1);
+    expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+  });
+
+  it("refuses before the capability read when the list moved since the card rendered", async () => {
+    let moved = false;
+    servicesRoute = () => {
+      const row = githubRow([], false);
+      return jsonResponse(200, {
+        connectors: [
+          {
+            ...row,
+            github: {
+              ...row.github,
+              selectionVersion: moved
+                ? "6".repeat(64)
+                : GITHUB_SELECTION_VERSION,
+            },
+          },
+        ],
+      });
+    };
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    const readsBefore = servicesCalls.length;
+    moved = true;
+
+    await pressConnect("GitHub");
+
+    expect(
+      await screen.findByText("The GitHub connection changed. Try again."),
+    ).toBeTruthy();
+    // The press read the list again, and that read refused it.
+    expect(servicesCalls.length).toBeGreaterThan(readsBefore);
+    expect(wire.calls).toEqual([]);
+    expect(card.runner.launchUrls).toEqual([]);
+    expect(card.botRefreshes()).toBe(0);
+  });
+
+  it("offers no Connect and reads no capability for the released row shape", async () => {
+    servicesRoute = () =>
+      jsonResponse(200, { connectors: [releasedGithubRow()] });
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      catalogueId: "github",
+    });
+
+    await waitFor(() => expect(servicesCalls).toContain(ENVIRONMENT_ID));
+    await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
+    expect(
+      transport?.requests.filter((request) =>
+        request.url.pathname.includes("/connector-returns"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses before any write when the deployment lacks the GitHub capability", async () => {
+    servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["slack"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+
+    await pressConnect("GitHub");
+
+    expect(
+      await screen.findByText(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
+      ),
+    ).toBeTruthy();
+    expect(returnSteps(wire)).toEqual(["GET capabilities"]);
+    expect(card.runner.launchUrls).toEqual([]);
+  });
+
+  it("shows the update line for a start refused with 409 connector_app_update_required", async () => {
+    servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    wire.start = () => refusalResponse(409, "connector_app_update_required");
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+
+    await pressConnect("GitHub");
+
+    expect(
+      await screen.findByText("Update Traycer to connect GitHub."),
+    ).toBeTruthy();
+    expect(returnSteps(wire)).toEqual([
+      "GET capabilities",
+      "POST github/prepare",
+      "POST github/start",
+    ]);
+    expect(card.runner.launchUrls).toEqual([]);
+    expect(card.botRefreshes()).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "a team viewer",
+      directory: teamViewerDirectory,
+      canEdit: true,
+      viewer: false,
+    },
+    {
+      name: "a non-editor",
+      directory: proposalDirectory,
+      canEdit: false,
+      viewer: false,
+    },
+    {
+      name: "a chat viewer",
+      directory: proposalDirectory,
+      canEdit: true,
+      viewer: true,
+    },
+  ])(
+    "offers $name no GitHub Connect, destination or picker",
+    async (access) => {
+      transport?.restore();
+      const installed = installOwnEnvironmentTransport(
+        (request) => servicesAnswer(request),
+        { environments: access.directory.environments },
+      );
+      transport = installed;
+      servicesRoute = () => githubServices([]);
+      const live = renderLive({
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn<UnifiedConnectorConnect>(),
+        dismiss: vi.fn(),
+        catalogueId: "github",
+        canEdit: access.canEdit,
+        viewer: access.viewer,
+      });
+
+      expect(await screen.findByText("GitHub")).toBeTruthy();
+      await waitFor(() => expect(servicesCalls).toContain(ENVIRONMENT_ID));
+      await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+      // The environment directory was read, so the card was judged on its role.
+      expect(
+        installed.requests.some(
+          (request) => request.url.pathname === "/api/environments",
+        ),
+      ).toBe(true);
+      expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+    },
+  );
+
+  it("keeps the connected account out of a viewer's card", async () => {
+    servicesRoute = () => githubServices([GITHUB_ACCOUNT]);
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      catalogueId: "github",
+      viewer: true,
+    });
+
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.getByText("GitHub")).toBeTruthy();
+    expect(screen.queryByText(/octo-1/)).toBeNull();
+    expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+  });
+
+  it("keeps the Focused GitHub subject catalogue-only for a viewer", async () => {
+    const live = renderFocusedConnectorLive({
+      canEdit: true,
+      viewer: true,
+      toolsStatus: "disconnected",
+      catalogueId: "github",
+    });
+
+    expect(await screen.findByText("GitHub")).toBeTruthy();
+    await waitFor(() => expect(servicesCalls).toContain(PERSONAL_ID));
+    await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByText(/Connect GitHub to/)).toBeNull();
+    expect(screen.queryByText(/octo-1/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+  });
+
+  describe("picker", () => {
+    it("shows the approved accounts and posts the chosen installation with the current phase", async () => {
+      const { card, wire, serve } = await githubPicker(true);
+
+      for (const name of ["candidate-1", "candidate-2", "Another account"]) {
+        expect(screen.getByRole("button", { name })).toBeTruthy();
+      }
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+      expect(wireCalls(wire, "redeem")).toHaveLength(1);
+      expect(wireCalls(wire, "choose")).toEqual([]);
+
+      serve([GITHUB_ACCOUNT]);
+      wire.choose = () => githubConnectedResult(GITHUB_ACCOUNT);
+      fireEvent.click(screen.getByRole("button", { name: "candidate-1" }));
+
+      await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
+      const choose = firstCall(wire, "choose");
+      expect(choose.path).toBe(
+        GITHUB_RETURN_PATHS.choose(startedAttemptId(wire)),
+      );
+      const { verifier, ...chosen } = choose.body;
+      expect(typeof verifier).toBe("string");
+      expect(chosen).toEqual({
+        phaseId: PHASE_TWO,
+        choice: {
+          kind: "github",
+          installationId: githubCandidate(1).installationId,
+        },
+      });
+      await waitFor(() => expect(card.botRefreshes()).toBe(1));
+      expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
+      expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+      expectNoVendorPage(card);
+    });
+
+    it.each([true, false])(
+      "offers Another account only when it is allowed (allowAnother %s)",
+      async (allowAnother) => {
+        const { card, wire } = await githubPicker(allowAnother);
+
+        const another = screen.queryByRole("button", {
+          name: "Another account",
+        });
+        expect(another !== null).toBe(allowAnother);
+        if (another === null) return;
+
+        wire.phaseId = PHASE_THREE;
+        wire.choose = () => ({
+          kind: "authorize",
+          url: GITHUB_AUTHORIZE_URL,
+          launchNonce: SECOND_NONCE,
+        });
+        fireEvent.click(another);
+
+        await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
+        // A failed dispatch would show the browser line instead of a second launch.
+        await waitFor(() => {
+          expect(
+            screen.queryByText(GITHUB_CONNECT_COPY.browserFailed),
+          ).toBeNull();
+          expect(card.runner.launchUrls).toHaveLength(2);
+        });
+        expect(card.runner.launchUrls[1]).toBe(
+          `https://authn.example.test${LAUNCH_PATH}#${SECOND_NONCE}`,
+        );
+        expect(firstCall(wire, "choose").body).toMatchObject({
+          phaseId: PHASE_TWO,
+          choice: { kind: "github-another" },
+        });
+        expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+        expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+        expectNoVendorPage(card);
+      },
+    );
+
+    it.each(["a chat viewer", "a non-editor"])(
+      "retires the picker when the card turns to %s",
+      async (viewer) => {
+        const { card, wire } = await githubPicker(true);
+
+        if (viewer === "a chat viewer") card.live.makeViewer();
+        else card.live.makeNonEditor();
+
+        expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "candidate-1" }),
+        ).toBeNull();
+        expect(wireCalls(wire, "choose")).toEqual([]);
+      },
+    );
+
+    it("sends nothing from a button of an earlier phase", async () => {
+      const { wire, serve } = await githubPicker(true);
+      const earlier = screen.getByRole("button", { name: "candidate-1" });
+
+      // A status read moves the attempt to a new phase with one account.
+      wire.phaseId = PHASE_THREE;
+      wire.status = () => githubChooseResult([githubCandidate(1)], false);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(wireCalls(wire, "status")).toHaveLength(1));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Another account" }),
+        ).toBeNull(),
+      );
+
+      fireEvent.click(earlier);
+      expect(wireCalls(wire, "choose")).toEqual([]);
+
+      serve([GITHUB_ACCOUNT]);
+      wire.choose = () => githubConnectedResult(GITHUB_ACCOUNT);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "candidate-1" }),
+      );
+      await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
+      expect(firstCall(wire, "choose").body).toMatchObject({
+        phaseId: PHASE_THREE,
+      });
+    });
+  });
+
+  describe("return", () => {
+    it("shows Connected with the account only after a fresh read holds the committed link", async () => {
+      const { card, trace } = await githubReturn({
+        after: [GITHUB_ACCOUNT],
+        result: githubConnectedResult(GITHUB_ACCOUNT),
+        cached: null,
+      });
+
+      await waitFor(() => expect(card.botRefreshes()).toBe(1));
+      expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
+      // A list read began after the redeem answered, and settled the card.
+      expect(trace.slice(trace.indexOf("redeem") + 1)).toContain("services");
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+      expect(screen.queryByText(/link my account/i)).toBeNull();
+      expectNoVendorPage(card);
+    });
+
+    it("accepts a fresh account whose revision moved past the committed one", async () => {
+      const { card } = await githubReturn({
+        after: [githubAccount(1, { revision: 5 })],
+        result: githubConnectedResult(GITHUB_ACCOUNT),
+        cached: null,
+      });
+
+      await waitFor(() => expect(card.botRefreshes()).toBe(1));
+      expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
+    });
+
+    it.each([
+      {
+        name: "another link",
+        committed: GITHUB_ACCOUNT,
+        fresh: githubAccount(1, {
+          linkId: "aaaaaaaa-0000-4000-8000-000000000001",
+        }),
+      },
+      {
+        name: "another ownership generation",
+        committed: GITHUB_ACCOUNT,
+        fresh: githubAccount(1, {
+          ownershipGeneration: "bbbbbbbb-0000-4000-8000-000000000001",
+        }),
+      },
+      {
+        name: "another install key",
+        committed: GITHUB_ACCOUNT,
+        fresh: githubAccount(1, { installKey: `github:${"7".repeat(64)}` }),
+      },
+      {
+        name: "an older revision",
+        committed: githubAccount(1, { revision: 3 }),
+        fresh: githubAccount(1, { revision: 2 }),
+      },
+      {
+        name: "an account still awaiting approval",
+        committed: GITHUB_ACCOUNT,
+        fresh: githubAccount(1, { status: "awaiting_approval" }),
+      },
+    ])(
+      "does not connect when the fresh read holds $name",
+      async ({ committed, fresh }) => {
+        const { card, trace } = await githubReturn({
+          after: [fresh],
+          result: githubConnectedResult(committed),
+          cached: null,
+        });
+
+        expect(
+          await screen.findByText("The GitHub connection changed. Try again."),
+        ).toBeTruthy();
+        expect(trace.slice(trace.indexOf("redeem") + 1)).toContain("services");
+        expect(card.botRefreshes()).toBe(0);
+        expect(screen.queryByText(/Connected/)).toBeNull();
+      },
+    );
+
+    it("reads the list again after the return instead of trusting a cached matching row", async () => {
+      const { card, trace } = await githubReturn({
+        after: [
+          githubAccount(1, { linkId: "aaaaaaaa-0000-4000-8000-000000000001" }),
+        ],
+        result: githubConnectedResult(GITHUB_ACCOUNT),
+        cached: [GITHUB_ACCOUNT],
+      });
+
+      expect(
+        await screen.findByText("The GitHub connection changed. Try again."),
+      ).toBeTruthy();
+      expect(trace.slice(trace.indexOf("redeem") + 1)).toContain("services");
+      expect(card.botRefreshes()).toBe(0);
+      expect(screen.queryByText(/Connected/)).toBeNull();
+    });
+
+    it("does not connect on awaiting_approval and refreshes no bot read", async () => {
+      const { card, wire } = await githubReturn({
+        after: [],
+        result: GITHUB_AWAITING_RESULT,
+        cached: null,
+      });
+
+      await waitFor(() => expect(wireCalls(wire, "redeem")).toHaveLength(1));
+      await waitFor(() =>
+        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      );
+      expect(screen.queryByText(/Connected/)).toBeNull();
+      expect(card.botRefreshes()).toBe(0);
+      expect(
+        await screen.findByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      {
+        code: "connector_access_denied",
+        extra: {},
+        line: "GitHub denied access.",
+      },
+      {
+        code: "connector_state_expired",
+        extra: {},
+        line: "This request expired. Connect again.",
+      },
+      {
+        code: "revision_conflict",
+        extra: {},
+        line: "The GitHub connection changed. Try again.",
+      },
+      {
+        code: "github_identity_mismatch",
+        extra: {},
+        line: "Couldn't connect",
+      },
+      {
+        code: "github_owner_required",
+        extra: {},
+        line: "Only an owner of this account on GitHub can connect it here.",
+      },
+    ])(
+      "shows the approved line for $code without a label: $line",
+      async ({ code, extra, line }) => {
+        const { card } = await githubReturn({
+          after: [],
+          result: { kind: "refused", code, reason: null, ...extra },
+          cached: null,
+        });
+
+        expect(await screen.findByText(line)).toBeTruthy();
+        expect(screen.queryByText(/Connected/)).toBeNull();
+        expect(card.botRefreshes()).toBe(0);
+        expectNoUrlOrReason();
+      },
+    );
+
+    it.each([
+      {
+        code: "github_identity_mismatch",
+        extra: { linkedLogin: "octo-1" },
+        login: "octo-1",
+        line: "You're signed in to GitHub as a different user. Sign in as octo-1 and press Connect again.",
+      },
+      {
+        code: "github_owner_required",
+        extra: { accountLogin: "octo-2" },
+        login: "octo-2",
+        line: "Only an owner of octo-2 on GitHub can connect it here.",
+      },
+    ])(
+      "shows the approved line for $code with its label: $line",
+      async ({ code, extra, login, line }) => {
+        const { card } = await githubReturn({
+          after: [],
+          result: { kind: "refused", code, reason: null, ...extra },
+          cached: null,
+        });
+
+        expect(await screen.findByText(line)).toBeTruthy();
+        expect(screen.queryByText(/Connected/)).toBeNull();
+        expect(card.botRefreshes()).toBe(0);
+        // The login rides only in the line, never in the cache, store or reason.
+        expect(heldState(card.live.queryClient)).not.toContain(login);
+        expect(JSON.stringify(card.runner.saved())).not.toContain(login);
+        expectNoUrlOrReason();
+      },
+    );
+  });
+});
+
+describe("ConnectorProposalLive while the services read fails", () => {
+  const refreshServices = async (card: MountedCard): Promise<void> => {
+    await act(async () => {
+      await card.live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+  };
+
+  it.each([
+    {
+      name: "a 5xx answer",
+      fail: (): Response | Promise<Response> =>
+        jsonResponse(503, { code: "server_error" }),
+    },
+    {
+      name: "a lost response",
+      fail: (): Response | Promise<Response> =>
+        Promise.reject(new TypeError("network")),
+    },
+  ])(
+    "keeps only Cancel after $name and restores the waiting controls on a good read",
+    async ({ fail }) => {
+      let failing = false;
+      servicesRoute = () => (failing ? fail() : githubServices([]));
+      const wire = newReturnsWire(["github"]);
+      const card = await mountCard({
+        wire,
+        catalogueId: "github",
+        directory: proposalDirectory,
+      });
+      await pressUntilWaiting(card, "GitHub");
+      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+
+      failing = true;
+      await refreshServices(card);
+
+      await waitFor(() =>
+        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      );
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      expect(screen.getByText("Connect GitHub to Personal")).toBeTruthy();
+      for (const name of ["Copy link", "Enter return code", "Refresh"]) {
+        expect(screen.queryByRole("button", { name })).toBeNull();
+      }
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText(/octo-/)).toBeNull();
+      expect(wireCalls(wire, "cancel")).toEqual([]);
+      expectNoVendorPage(card);
+
+      failing = false;
+      await refreshServices(card);
+
+      expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    },
+  );
+
+  it("cancels once from the Cancel that stays while the read is unavailable", async () => {
+    let failing = false;
+    servicesRoute = () =>
+      failing
+        ? jsonResponse(503, { code: "server_error" })
+        : githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "GitHub");
+    failing = true;
+    await refreshServices(card);
+    await waitFor(() =>
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    // The waiting controls' own Cancel is gone: press the one that stays.
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+
+    act(() => {
+      fireEvent.click(cancel);
+      fireEvent.click(cancel);
+    });
+
+    await waitFor(() => expect(wireCalls(wire, "cancel")).toHaveLength(1));
+    expect(firstCall(wire, "cancel").path).toBe(
+      GITHUB_RETURN_PATHS.cancel(startedAttemptId(wire)),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+    );
+    expect(wireCalls(wire, "cancel")).toHaveLength(1);
+    expect(card.botRefreshes()).toBe(0);
+  });
+
+  it("leaves no dead Cancel after a cancel the outage refused, and restores the waiting controls on a good read", async () => {
+    let outage = false;
+    servicesRoute = () =>
+      outage ? jsonResponse(503, { code: "server_error" }) : githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    wire.cancel = () =>
+      outage
+        ? jsonResponse(503, { code: "server_error" })
+        : { kind: "cancelled" };
+    wire.status = () =>
+      outage
+        ? jsonResponse(503, { code: "server_error" })
+        : { kind: "waiting" };
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "GitHub");
+    outage = true;
+    await refreshServices(card);
+    await waitFor(() =>
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    // The waiting controls' own Cancel is gone: press the one that stays.
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+
+    fireEvent.click(cancel);
+
+    await waitFor(() => expect(wireCalls(wire, "cancel")).toHaveLength(1));
+    // The cancel and the status read that follows it are one operation: settle
+    // on its idle edge, then no Cancel may be left to press.
+    await waitFor(() =>
+      expect(
+        card.live.queryClient.isMutating({
+          mutationKey: environmentMutationKeys.connectorReturn(),
+        }),
+      ).toBe(0),
+    );
+    expect(wireCalls(wire, "status")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(wireCalls(wire, "cancel")).toHaveLength(1);
+
+    outage = false;
+    await refreshServices(card);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(wireCalls(wire, "cancel")).toHaveLength(1);
+    expect(card.botRefreshes()).toBe(0);
+  });
+
+  it("shows no picker, login or vendor page while the read is unavailable, and restores the picker on a good read", async () => {
+    const { card, wire } = await githubPicker(true);
+    servicesRoute = () => jsonResponse(503, { code: "server_error" });
+
+    await refreshServices(card);
+
+    await waitFor(() =>
+      expect(screen.queryByText("Choose a GitHub account")).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.queryByText(/candidate-/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Another account" }),
+    ).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(wireCalls(wire, "choose")).toEqual([]);
+    expectNoVendorPage(card);
+
+    servicesRoute = () => githubServices([]);
+    await refreshServices(card);
+
+    expect(await screen.findByText("Choose a GitHub account")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "candidate-1" })).toBeTruthy();
+  });
+
+  it.each([
+    { status: 401, code: "unauthorized" },
+    { status: 403, code: "environment_action_forbidden" },
+    { status: 404, code: "environment_not_found" },
+  ])(
+    "hides every private control, including Cancel, after a $status refusal",
+    async ({ status, code }) => {
+      const { card, wire } = await githubPicker(true);
+      servicesRoute = () => jsonResponse(status, { code });
+
+      await refreshServices(card);
+
+      await waitFor(() =>
+        expect(screen.queryByText("Choose a GitHub account")).toBeNull(),
+      );
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(screen.queryByText(/candidate-/)).toBeNull();
+      expect(screen.queryByText(/Waiting for/)).toBeNull();
+      expect(screen.queryByText(/octo-/)).toBeNull();
+      expect(wireCalls(wire, "cancel")).toEqual([]);
+      expect(wireCalls(wire, "choose")).toEqual([]);
+      expectNoVendorPage(card);
+    },
+  );
 });

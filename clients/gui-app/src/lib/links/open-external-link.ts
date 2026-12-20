@@ -1,3 +1,5 @@
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { use, useCallback } from "react";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
@@ -7,10 +9,8 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 
 const UNAVAILABLE = "The desktop link opener is unavailable.";
 
-export type ExternalLinkTarget = string | { readonly githubConnect: string };
-
 // An authorization URL can carry state. Give each call its own one-use
-// handoff before TanStack yields. Only the failure destination is cached.
+// handoff before TanStack yields, leaving the cached variables empty.
 function handoff(url: string) {
   let held: string | null = url;
   return () => {
@@ -33,32 +33,28 @@ function handoff(url: string) {
 export function useOpenExternalLink() {
   const runnerHost = use(RunnerHostContext);
   const { set, read } = useSubmittedSecretInput<() => string>(UNAVAILABLE);
-  const mutation = usePressCapturedMutation<
-    void,
-    Error,
-    "github-connect" | undefined,
-    () => string
-  >(read, {
-    mutationKey: runnerMutationKeys.openExternalLink(),
-    retry: false,
-    mutationFn: async (_input, take) => {
-      const url = take();
-      if (runnerHost === null) {
-        throw new Error(UNAVAILABLE);
-      }
-      await runnerHost.openExternalLink(url);
+  const mutation = usePressCapturedMutation<void, Error, void, () => string>(
+    read,
+    {
+      mutationKey: runnerMutationKeys.openExternalLink(),
+      retry: false,
+      mutationFn: async (_input, take) => {
+        const url = take();
+        if (runnerHost === null) {
+          throw new Error(UNAVAILABLE);
+        }
+        await runnerHost.openExternalLink(url);
+      },
+      onError: (error) => {
+        toastFromRunnerError(error, "Couldn't open link");
+      },
     },
-    onError: (error, kind) => {
-      // The GitHub press owns its inline message and its sign-in lifetime.
-      if (kind === "github-connect") return;
-      toastFromRunnerError(error, "Couldn't open link");
-    },
-  });
+  );
   const { mutateAsync: send } = mutation;
   const mutateAsync = useCallback(
-    (target: ExternalLinkTarget) => {
-      set(handoff(typeof target === "string" ? target : target.githubConnect));
-      return send(typeof target === "string" ? undefined : "github-connect");
+    (url: string) => {
+      set(handoff(url));
+      return send();
     },
     [send, set],
   );
@@ -69,4 +65,89 @@ export function useOpenExternalLink() {
     [mutateAsync],
   );
   return { ...mutation, mutate, mutateAsync };
+}
+
+/** A launcher is a capability. Neither its URL nor bridge errors enter Query state. */
+export function useConnectorLauncher() {
+  const runner = use(RunnerHostContext);
+  const client = useQueryClient();
+  return createConnectorLauncher(runner, client);
+}
+
+function createConnectorLauncher(
+  runner: IRunnerHost | null,
+  client: QueryClient,
+) {
+  function launchUrl(nonce: string): string {
+    if (!runner) throw new Error("Couldn't open your browser. Try again.");
+    const base = new URL(runner.authnBaseUrl);
+    if (
+      base.protocol !== "https:" &&
+      !(
+        base.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)
+      )
+    )
+      throw new Error("Couldn't open your browser. Try again.");
+    base.pathname =
+      base.pathname.replace(/\/$/, "") + "/api/connector-returns/launch";
+    base.search = "";
+    base.hash = nonce;
+    return base.href;
+  }
+  return {
+    copyLaunch: async (nonce: Promise<string | null>) => {
+      const clipboard = navigator.clipboard;
+      if (
+        typeof ClipboardItem === "function" &&
+        typeof clipboard.write === "function"
+      ) {
+        // WebKit needs the write itself inside the press. Only the one-use
+        // launcher produced after that press can supply the bytes.
+        const text = nonce.then((value) => {
+          if (value === null)
+            throw new Error("Couldn't open your browser. Try again.");
+          return new Blob([launchUrl(value)], { type: "text/plain" });
+        });
+        // Construction or write can fail before the browser observes the item.
+        void text.catch(() => undefined);
+        await clipboard.write([new ClipboardItem({ "text/plain": text })]);
+        return;
+      }
+      const value = await nonce;
+      if (value !== null) await clipboard.writeText(launchUrl(value));
+    },
+    openLaunch: async (
+      nonce: string,
+      current: () => boolean,
+    ): Promise<boolean> => {
+      let once: string | null = launchUrl(nonce);
+      let dispatched = false;
+      const mutation = client
+        .getMutationCache()
+        .build<void, Error, void, unknown>(client, {
+          mutationKey: runnerMutationKeys.connectorLaunch(),
+          gcTime: 0,
+          networkMode: "always",
+          retry: 0,
+          mutationFn: async () => {
+            const url = once;
+            once = null;
+            if (!url || !runner || !current()) return;
+            try {
+              dispatched = true;
+              await runner.openExternalLink(url);
+            } catch {
+              throw new Error("Couldn't open your browser. Try again.");
+            }
+          },
+        });
+      try {
+        await mutation.execute(undefined);
+        return dispatched;
+      } finally {
+        client.getMutationCache().remove(mutation);
+      }
+    },
+  };
 }

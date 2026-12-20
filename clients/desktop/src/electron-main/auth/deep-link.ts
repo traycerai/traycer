@@ -1,3 +1,7 @@
+import {
+  parseConnectorReturn,
+  type ConnectorReturnDelivery,
+} from "@traycer-clients/shared/platform/connector-return";
 import { app } from "electron";
 import { config, DESKTOP_PROTOCOL_SCHEME } from "../../config";
 import { log } from "../app/logger";
@@ -53,6 +57,31 @@ function isAuthCallbackUri(uri: string): boolean {
   return path === AUTH_CALLBACK_PATH;
 }
 
+/** The deployment stamp and OS registration must both name this app. */
+export function connectorReturnScheme(): string | null {
+  if (!app.isPackaged || process.defaultApp) return null;
+  switch (config.environment) {
+    case "production":
+      if (PROTOCOL_SCHEME !== "traycer") return null;
+      break;
+    case "staging":
+      if (PROTOCOL_SCHEME !== "traycer-staging") return null;
+      break;
+    case "dev":
+      if (DESKTOP_PROTOCOL_SCHEME !== "traycer-dev") return null;
+      break;
+    default:
+      return null;
+  }
+  try {
+    return app.isDefaultProtocolClient(PROTOCOL_SCHEME)
+      ? PROTOCOL_SCHEME
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Registers the `traycer://` custom protocol and wires the platform-specific
  * entry points:
@@ -67,10 +96,11 @@ function isAuthCallbackUri(uri: string): boolean {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Non-auth traycer URIs are ignored.
+ * payload and drives no exchange. Connector returns use a separate handler.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
+  onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
 ): void {
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
@@ -83,61 +113,34 @@ export function registerDeepLinkHandling(
   }
 
   const deliver = (uri: string): void => {
-    if (!isAuthCallbackUri(uri)) {
+    if (isAuthCallbackUri(uri)) {
+      log.info("[deep-link] auth return signal - nudging the device poll");
+      handler();
       return;
     }
-    log.info("[deep-link] auth return signal - nudging the device poll");
-    handler();
+    const delivery = parseConnectorReturn(uri, connectorReturnScheme());
+    if (delivery !== null) onConnectorReturn(delivery);
   };
 
   app.on("open-url", (event, url) => {
     event.preventDefault();
-    log.info("[deep-link] open-url", { url: redactDeepLinkUrl(url) });
     deliver(url);
   });
 
   app.on("second-instance", (_event, argv) => {
-    const url = findTraycerUrlInArgv(argv);
-    if (url !== null) {
-      log.info("[deep-link] second-instance", { url: redactDeepLinkUrl(url) });
-      deliver(url);
+    for (const uri of argv) {
+      if (isTraycerUrl(uri)) deliver(uri);
     }
   });
 
-  const initial = findTraycerUrlInArgv(process.argv);
-  if (initial !== null) {
-    log.info("[deep-link] initial argv contained deep link", {
-      url: redactDeepLinkUrl(initial),
-    });
-    app.whenReady().then(() => deliver(initial));
-  }
-}
-
-/**
- * Strips the query string (and anything after it) from a deep-link URL before
- * logging. A legacy redirect callback could still carry a stray `?code=…`, so
- * keep only the scheme/host/path for diagnostics rather than logging it.
- */
-function redactDeepLinkUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  } catch {
-    return "<malformed>";
+  const initial = process.argv.filter(isTraycerUrl);
+  if (initial.length > 0) {
+    void app.whenReady().then(() => initial.forEach(deliver));
   }
 }
 
 function isTraycerUrl(value: string): boolean {
   return value.startsWith(`${PROTOCOL_SCHEME}://`);
-}
-
-function findTraycerUrlInArgv(argv: readonly string[]): string | null {
-  for (const arg of argv) {
-    if (isTraycerUrl(arg)) {
-      return arg;
-    }
-  }
-  return null;
 }
 
 export { PROTOCOL_SCHEME };

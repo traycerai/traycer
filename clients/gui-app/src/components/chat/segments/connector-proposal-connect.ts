@@ -1,4 +1,5 @@
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import type { GithubChoice } from "@/components/settings/environment/connector-selection";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
 
@@ -17,7 +18,8 @@ export interface UnifiedConnectorConnectInput {
   /** The rendered services row. Connect retires this query and does not look one up. */
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
-  readonly actionSnapshot: ConnectorServiceActionSnapshot;
+  readonly row: EnvironmentConnectorSummary;
+  readonly githubConnected?: (choice: GithubChoice) => void;
 }
 
 export type UnifiedConnectorConnect = (
@@ -43,7 +45,7 @@ function readRegistered(): UnifiedConnectorConnect | null {
 }
 
 /**
- * Registers generic service actions. GitHub owns its press on the card. The returned
+ * Registers the Connect the service row already runs. The returned
  * function removes that registration when it is still the current one.
  * Until a function is registered, the proposal card leaves Connect disabled
  * and sends nothing.

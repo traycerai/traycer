@@ -10,7 +10,10 @@ import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
-import { app, dialog, nativeImage } from "electron";
+import { app, dialog, nativeImage, safeStorage } from "electron";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
+import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
 import type { Event as ElectronEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -38,6 +41,7 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -397,6 +401,7 @@ export async function runDesktopStartup(): Promise<void> {
 }
 
 interface BootState {
+  readonly connectorReturns: ConnectorReturnInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -486,6 +491,7 @@ async function runTestStartupPhases(
         state.bridge?.safeSendToWindow(windowId, channel, request) ?? false,
     ),
     config: testHooks.config,
+    connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -509,6 +515,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
         state.bridge?.safeSendToWindow(windowId, channel, request) ?? false,
     ),
     config,
+    connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -673,7 +680,10 @@ export function runPreReady(state: BootState): void {
   registerAppScheme();
   installProcessGoneListeners();
 
-  registerDeepLinkHandling(() => deliverAuthReturnSignal(state));
+  registerDeepLinkHandling(
+    () => deliverAuthReturnSignal(state),
+    (delivery) => state.connectorReturns.receive(delivery),
+  );
 }
 
 // Post-ready configuration. These steps are independent of one another, so
@@ -1326,6 +1336,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
+  registerConnectorAttemptIpc(
+    bridge,
+    windowRegistry,
+    new DesktopConnectorAttemptStore({
+      credentialsPath: cliCredentialsPath(config.environment),
+      installation: app.getPath("userData"),
+      authnBaseUrl: config.authnBaseUrl,
+      credentials: authTokenStore,
+      keyring: () => safeStorage,
+      platform: process.platform,
+    }),
+  );
   bridge.disposeFns.push(() => {
     authSession.off("change", refreshVerifiedLanding);
     stopLandingAccounts();
@@ -1469,15 +1491,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
   }
 
-  for (const record of windowRegistry.records()) {
-    void windowRegistry.loadById(record.windowId).catch((err) => {
-      log.warn("[desktop] restored window load failed", {
-        windowId: record.windowId,
-        err,
-      });
-    });
-  }
-
   wireAppLifecycle(
     state,
     {
@@ -1499,6 +1512,15 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       appExitAuthorized = true;
     },
   );
+
+  for (const record of windowRegistry.records()) {
+    void windowRegistry.loadById(record.windowId).catch((err) => {
+      log.warn("[desktop] restored window load failed", {
+        windowId: record.windowId,
+        err,
+      });
+    });
+  }
 
   return {
     host,
@@ -1971,6 +1993,23 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
+  state.connectorReturns.install(
+    services.bridge,
+    services.windowRegistry,
+    () => {
+      if (services.quitState.isQuitting()) return;
+      if (services.windowRegistry.records().length === 0) {
+        openWindowWithoutLiveWindow(services);
+      } else {
+        // Dead renderers still occupy their saved window IDs.
+        void services.windowRegistry.create({
+          initialRoute: null,
+          beforeLoad: null,
+        });
+      }
+    },
+  );
+
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.
     if (process.platform !== "darwin") {

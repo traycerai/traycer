@@ -9,14 +9,11 @@ import {
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
   githubAccountActions,
-  githubAppStartResponseReaderSchema,
   githubConnectorInstallStartBodySchema,
   githubConnectorInstallStartResponseSchema,
   githubPersonLinkStartBodySchema,
   githubPersonUnlinkBodySchema,
   githubPersonUnlinkResponseReaderSchema,
-  githubPressResponseReaderSchema,
-  githubPressResponseSchema,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 
@@ -780,166 +777,65 @@ describe("GitHub account connector summaries", () => {
   });
 });
 
-describe("GitHub start, press, and unlink contracts", () => {
-  it("requires an app press correlation and accepts the dashboard's strict start shape", () => {
-    const snapshot = { tools: null, install: null };
-    const appInstall = {
-      origin: "app",
-      selectionVersion: SELECTION_VERSION,
-      pressId: PRESS_ID,
-      actionSnapshot: snapshot,
-    };
-    const appPersonLink = {
-      origin: "app",
-      selectionVersion: SELECTION_VERSION,
-      pressId: PRESS_ID,
-    };
-    const dashboardInstall = {
-      origin: "dashboard",
-      selectionVersion: SELECTION_VERSION,
-      actionSnapshot: snapshot,
-    };
-    const dashboardPersonLink = {
-      origin: "dashboard",
-      selectionVersion: SELECTION_VERSION,
-    };
+describe("GitHub dashboard start and unlink contracts", () => {
+  const snapshot = { tools: null, install: null };
+  const dashboardInstall = {
+    origin: "dashboard",
+    selectionVersion: SELECTION_VERSION,
+    actionSnapshot: snapshot,
+  };
+  const dashboardPersonLink = {
+    origin: "dashboard",
+    selectionVersion: SELECTION_VERSION,
+  };
 
-    expect(githubConnectorInstallStartBodySchema.parse(appInstall)).toEqual(
-      appInstall,
-    );
-    expect(githubPersonLinkStartBodySchema.parse(appPersonLink)).toEqual(
-      appPersonLink,
-    );
+  it("accepts only the dashboard's strict install and person-link start bodies", () => {
     expect(
       githubConnectorInstallStartBodySchema.parse(dashboardInstall),
     ).toEqual(dashboardInstall);
     expect(githubPersonLinkStartBodySchema.parse(dashboardPersonLink)).toEqual(
       dashboardPersonLink,
     );
-    expect(
-      githubPersonLinkStartBodySchema.safeParse({
-        ...dashboardPersonLink,
-        futureStartFact: true,
-      }).success,
-    ).toBe(false);
-    expect(
-      githubConnectorInstallStartBodySchema.safeParse({
-        ...appInstall,
-        pressId: undefined,
-      }).success,
-    ).toBe(false);
-    expect(
-      githubConnectorInstallStartBodySchema.safeParse({
-        ...dashboardInstall,
-        pressId: PRESS_ID,
-      }).success,
-    ).toBe(false);
-    expect(
-      githubConnectorInstallStartBodySchema.safeParse({
-        ...dashboardInstall,
-        futureStartFact: true,
-      }).success,
-    ).toBe(false);
-
-    expect(
-      githubConnectorInstallStartResponseSchema.parse({
-        url: "https://github.com/apps/traycer/installations/new",
-      }),
-    ).toEqual({ url: "https://github.com/apps/traycer/installations/new" });
-    expect(
-      githubAppStartResponseReaderSchema.parse({
-        url: "https://github.com/login/oauth/authorize?state=opaque",
-        pressId: PRESS_ID,
-        expiresAtMs: 1_800_000_000_000,
-        futureResponseFact: true,
-      }),
-    ).toEqual({
-      url: "https://github.com/login/oauth/authorize?state=opaque",
-      pressId: PRESS_ID,
-      expiresAtMs: 1_800_000_000_000,
-    });
-    expect(
-      githubConnectorInstallStartResponseSchema.safeParse({
-        url: "https://github.com.attacker.test/install",
-      }).success,
-    ).toBe(false);
+    for (const refused of [
+      { ...dashboardInstall, origin: "app", pressId: PRESS_ID },
+      { ...dashboardInstall, origin: "app" },
+      { ...dashboardInstall, pressId: PRESS_ID },
+      { ...dashboardInstall, futureStartFact: true },
+    ]) {
+      expect(
+        githubConnectorInstallStartBodySchema.safeParse(refused).success,
+      ).toBe(false);
+    }
+    for (const refused of [
+      { ...dashboardPersonLink, origin: "app", pressId: PRESS_ID },
+      { ...dashboardPersonLink, origin: "app" },
+      { ...dashboardPersonLink, pressId: PRESS_ID },
+      { ...dashboardPersonLink, futureStartFact: true },
+    ]) {
+      expect(githubPersonLinkStartBodySchema.safeParse(refused).success).toBe(
+        false,
+      );
+    }
   });
 
-  it.each([
-    { code: "github_identity_mismatch", field: "linkedLogin", login: "octo-1" },
-    {
-      code: "github_owner_required",
-      field: "accountLogin",
-      login: "traycerai",
-    },
-  ] as const)(
-    "keeps $field on a $code refusal for producers and readers, and rejects it on another code",
-    ({ code, field, login }) => {
-      const press = (result: Record<string, unknown>) => ({
-        pressId: PRESS_ID,
-        purpose: "install",
-        result,
-      });
-      const withLogin = press({ kind: "refused", code, [field]: login });
-      const bare = press({ kind: "refused", code });
-
-      expect(githubPressResponseSchema.parse(withLogin)).toEqual(withLogin);
-      expect(githubPressResponseSchema.parse(bare)).toEqual(bare);
+  it("returns exactly a GitHub-origin url from the dashboard start", () => {
+    const url = "https://github.com/apps/traycer/installations/new";
+    expect(githubConnectorInstallStartResponseSchema.parse({ url })).toEqual({
+      url,
+    });
+    for (const refused of [
+      { url, pressId: PRESS_ID },
+      { url, pressId: PRESS_ID, expiresAtMs: 1_800_000_000_000 },
+      { url: "https://github.com.attacker.test/install" },
+      { url: "https://gitlab.com/apps/traycer/installations/new" },
+    ]) {
       expect(
-        githubPressResponseReaderSchema.parse({
-          ...withLogin,
-          result: { ...withLogin.result, futureResultFact: true },
-        }),
-      ).toEqual(withLogin);
-      for (const other of ["revision_conflict", "github_new_code"]) {
-        expect(
-          githubPressResponseSchema.safeParse(
-            press({ kind: "refused", code: other, [field]: login }),
-          ).success,
-        ).toBe(false);
-      }
-      // The other login belongs to the other code.
-      const crossed = field === "linkedLogin" ? "accountLogin" : "linkedLogin";
-      expect(
-        githubPressResponseSchema.safeParse(
-          press({ kind: "refused", code, [crossed]: login }),
-        ).success,
+        githubConnectorInstallStartResponseSchema.safeParse(refused).success,
       ).toBe(false);
-    },
-  );
+    }
+  });
 
-  it("keeps press outcomes tied to their purpose and projects additive read fields", () => {
-    const installPress = {
-      pressId: PRESS_ID,
-      purpose: "install",
-      result: { kind: "awaiting_approval" },
-    } as const;
-    const personPress = {
-      pressId: PRESS_ID,
-      purpose: "person-link",
-      result: { kind: "linked" },
-    } as const;
-    expect(githubPressResponseSchema.parse(installPress)).toEqual(installPress);
-    expect(githubPressResponseSchema.parse(personPress)).toEqual(personPress);
-    expect(
-      githubPressResponseReaderSchema.parse({
-        ...personPress,
-        futurePressFact: true,
-        result: { ...personPress.result, futureResultFact: true },
-      }),
-    ).toEqual(personPress);
-    expect(
-      githubPressResponseSchema.safeParse({
-        ...personPress,
-        result: { kind: "awaiting_approval" },
-      }).success,
-    ).toBe(false);
-    expect(
-      githubPressResponseSchema.safeParse({
-        ...installPress,
-        result: { kind: "linked" },
-      }).success,
-    ).toBe(false);
+  it("keeps person unlink strict and projects additive response fields", () => {
     expect(
       githubPersonUnlinkBodySchema.parse({
         selectionVersion: SELECTION_VERSION,

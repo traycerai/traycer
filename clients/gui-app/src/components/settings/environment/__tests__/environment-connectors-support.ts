@@ -2,7 +2,6 @@ import { notifyManager, defaultScheduler } from "@tanstack/react-query";
 import type {
   GithubConnectorAccount,
   GithubConnectorSummary,
-  GithubPressResponse,
 } from "@traycer/protocol/environment/connector-installs";
 
 export const SELECTED_TOOLS_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -33,22 +32,35 @@ export const serviceOnlyCases = [
   },
 ] as const;
 
-/** The paths the native GitHub actions use in `env-a`. */
+/** The paths GitHub's per-account actions use in `env-a`. The app start is the v1 return wire below. */
 export const GITHUB_PATHS = {
-  start: githubStartPath("env-a"),
-  personStart:
-    "/api/v3/environments/env-a/connector-installs/github/person-link/start",
   unlink:
     "/api/v3/environments/env-a/connector-installs/github/person-link/unlink",
-  status: (pressId: string) =>
-    `/api/v3/environments/env-a/connector-installs/github/presses/${pressId}/status`,
-  cancel: (pressId: string) =>
-    `/api/v3/environments/env-a/connector-installs/github/presses/${pressId}/cancel`,
   disconnect: (linkId: string) =>
     `/api/v3/environments/env-a/connector-installs/github/links/${linkId}/disconnect`,
 } as const;
 
+const RETURNS_BASE = "/api/v3/environments/env-a/connector-returns";
+
+/** The connect-return wire paths GitHub uses in `env-a`. */
+export const GITHUB_RETURN_PATHS = {
+  capabilities: `${RETURNS_BASE}/capabilities`,
+  prepare: `${RETURNS_BASE}/github/prepare`,
+  start: `${RETURNS_BASE}/github/start`,
+  status: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/status`,
+  cancel: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/cancel`,
+  redeem: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/redeem`,
+  choose: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/choose`,
+} as const;
+
+/** The capability GitHub's list read, prepare and start each carry. */
+export const GITHUB_CAPABILITY_HEADER = {
+  name: "x-traycer-host-capabilities",
+  value: "github-connect",
+} as const;
+
 export const GITHUB_SELECTION_VERSION = "5".repeat(64);
+/** Where a v1 GitHub start sends the person; only the launcher's page ever carries it. */
 export const GITHUB_AUTHORIZE_URL =
   "https://github.com/apps/traycer/installations/new";
 const GITHUB_MANAGE_URL = "https://github.com/settings/installations/";
@@ -114,37 +126,71 @@ export function releasedGithubRow() {
   } as const;
 }
 
-export function githubStartAnswer(pressId: string): {
-  readonly url: string;
-  readonly pressId: string;
-  readonly expiresAtMs: number;
-} {
+/**
+ * The selection a v1 GitHub prepare freezes from the row the press rendered:
+ * events for an install, person for Link my account. GitHub never selects tools.
+ */
+export function githubSelection(
+  row: GithubConnectorSummary,
+  part: "events" | "person",
+) {
   return {
-    url: GITHUB_AUTHORIZE_URL,
-    pressId,
-    expiresAtMs: Date.now() + 10 * 60_000,
-  };
+    catalogueId: "github",
+    serverId: null,
+    part,
+    selectionVersion: row.github.selectionVersion,
+    offer: { tools: null, events: row.events.status },
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+  } as const;
 }
 
-/** A committed install result, from the account it created or changed. */
-export function committedInstall(
-  pressId: string,
-  account: GithubConnectorAccount,
-): GithubPressResponse {
+/** The committed link a connected result carries; its key is a GitHub install key, not a UUID. */
+export function githubConnectedLink(account: GithubConnectorAccount) {
   if (account.installKey === null)
     throw new Error("A committed link has a key.");
   return {
-    pressId,
-    purpose: "install",
-    result: {
-      kind: "connected",
-      linkId: account.linkId,
-      ownershipGeneration: account.ownershipGeneration,
-      revision: account.revision,
-      installKey: account.installKey,
-    },
+    linkId: account.linkId,
+    ownershipGeneration: account.ownershipGeneration,
+    revision: account.revision,
+    installKey: account.installKey,
+  } as const;
+}
+
+/** A v1 connected result for an install that committed `account`. */
+export function githubConnectedResult(account: GithubConnectorAccount) {
+  return {
+    kind: "connected",
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+    githubLink: githubConnectedLink(account),
+  } as const;
+}
+
+interface GithubCandidate {
+  readonly installationId: string;
+  readonly accountLogin: string;
+  readonly accountType: string;
+}
+
+/** One approved account the picker offers, derived from `n` (1 to 9). */
+export function githubCandidate(n: number): GithubCandidate {
+  return {
+    installationId: `${n}${n}${n}${n}${n}${n}`,
+    accountLogin: `candidate-${n}`,
+    accountType: "Organization",
   };
 }
+
+export function githubChooseResult(
+  candidates: readonly GithubCandidate[],
+  allowAnother: boolean,
+) {
+  return { kind: "choose-github", candidates, allowAnother } as const;
+}
+
+/** The v1 result of a person link whose settlement committed. */
+export const GITHUB_LINKED_RESULT = { kind: "linked" } as const;
+/** The v1 result of a recorded request still waiting for GitHub owner approval. */
+export const GITHUB_AWAITING_RESULT = { kind: "awaiting_approval" } as const;
 
 /** A managed MCP server wire row the combined tools read folds into GitHub. */
 export function managedGithubServer(account: GithubConnectorAccount) {
@@ -185,7 +231,4 @@ export async function withHeldConnectorNotifications(run: () => Promise<void>) {
     notifyManager.setScheduler(defaultScheduler);
     for (const callback of held) callback();
   }
-}
-export function githubStartPath(environmentId: string) {
-  return `/api/v3/environments/${environmentId}/connector-installs/github/start`;
 }

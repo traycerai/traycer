@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { log } from "../../app/logger";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -1088,5 +1089,45 @@ describe("BrowserViewDownloads published name", () => {
       filename: "file.txt",
       savePath: join(DIRECTORY, "file.txt"),
     });
+  });
+});
+
+describe("BrowserViewDownloads private connector URLs", () => {
+  const callbackUrl =
+    "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test";
+  const callbackRoute =
+    "https://authn.dev.traycer.ai/api/connector-returns/callback/jira";
+
+  class PrivateUrlItem extends FakeItem {
+    getURL(): string {
+      return callbackUrl;
+    }
+  }
+
+  class PrivateUrlWebContents extends FakeWebContents {
+    getURL(): string {
+      return callbackUrl;
+    }
+  }
+
+  it("reports and logs only the route of a download that started on a private URL", () => {
+    const h = harness();
+
+    h.downloads.handle(
+      new PrivateUrlItem("file.txt", 100),
+      new PrivateUrlWebContents(1),
+    );
+
+    expect(lastChange(h).url).toBe(callbackRoute);
+    expect(log.info).toHaveBeenCalledWith(
+      "[browser-view] download accepted",
+      expect.objectContaining({
+        url: callbackRoute,
+        initiatedBy: callbackRoute,
+      }),
+    );
+    expect(
+      JSON.stringify([h.changes, vi.mocked(log.info).mock.calls]),
+    ).not.toContain("synthetic-test");
   });
 });

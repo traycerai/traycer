@@ -93,6 +93,11 @@ export function TriggerProposalCardFixture() {
 
 const CONNECTOR = {
   name: "Sentry",
+  readOnly: false,
+  environmentLabel: undefined,
+  returnControls: null,
+  waiting: false,
+  workspace: null,
   connected: false,
   dismissed: false,
   showConnect: true,
@@ -197,7 +202,7 @@ function PendingRequestsFixture() {
           <ProposalRequestShell request={request} askedAt={askedAt} />
         )}
       />
-      <ConnectorProposalCard {...CONNECTOR} />
+      <ConnectorProposalCard {...CONNECTOR} renderRequest={undefined} />
     </main>
   );
 }

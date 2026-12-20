@@ -1,0 +1,575 @@
+import { StrictMode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ConnectorAttemptRecord,
+  ConnectorAttemptScope,
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
+import { useUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
+import {
+  connectorKey,
+  retireSignedOutConnections,
+  returnView,
+} from "@/components/settings/environment/connector-return-broker";
+import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
+import {
+  createOwnEnvironmentAuthRuntime,
+  installOwnEnvironmentTransport,
+  jsonResponse,
+  signInOwnEnvironmentAs,
+  type OwnEnvironmentAuthRuntime,
+  type OwnEnvironmentTransport,
+} from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
+import { toast } from "sonner";
+import {
+  githubAccount,
+  githubRow,
+  githubSelection,
+} from "./environment-connectors-support";
+
+const USER_ID = "user-1";
+const FAMILY_ID = "test-session-family";
+const ENVIRONMENT_ID = "env-1";
+const ATTEMPT_ID = "11111111-1111-4111-8111-111111111111";
+const UNKNOWN_ATTEMPT_ID = "33333333-3333-4333-8333-333333333333";
+const PHASE_ID = "22222222-2222-4222-8222-222222222222";
+const VERIFIER = "A".repeat(43);
+const RECEIPT = "E".repeat(43);
+const UNMATCHED_NOTICE =
+  "We couldn't match this return. Open Traycer where you started the connection.";
+
+const DIRECTORY: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "user",
+      ownerId: USER_ID,
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
+
+function base64url(text: string): string {
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** A syntactic session token naming a family; its signature is never checked. */
+function familyToken(familyId: string): string {
+  const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const payload = base64url(JSON.stringify({ id: USER_ID, familyId }));
+  return `${header}.${payload}.signature`;
+}
+
+/** The record a restart finds; its deadline is set when it is seeded. */
+let seededDeadline = 0;
+function seededRecord(): ConnectorAttemptRecord {
+  seededDeadline = Date.now() + 60_000;
+  return {
+    attemptId: ATTEMPT_ID,
+    verifier: VERIFIER,
+    environmentId: ENVIRONMENT_ID,
+    provider: "slack",
+    selection: {
+      catalogueId: "slack",
+      part: "events",
+      offer: { tools: null, events: "disconnected" },
+      actionSnapshot: { tools: null, install: null },
+      serverId: null,
+    },
+    phaseId: PHASE_ID,
+    expiresAtMs: seededDeadline,
+    copies: 0,
+  };
+}
+
+class ScopedReturnStore implements ConnectorReturnStore {
+  private readonly records = new Map<
+    string,
+    {
+      readonly scope: ConnectorAttemptScope;
+      readonly record: ConnectorAttemptRecord;
+    }
+  >();
+  constructor(private readonly events: string[]) {}
+  /** When set, a restore answers only once this settles. */
+  restoreGate: Promise<void> | null = null;
+
+  seed(scope: ConnectorAttemptScope, record: ConnectorAttemptRecord): void {
+    this.records.set(record.attemptId, { scope: { ...scope }, record });
+  }
+
+  save(
+    scope: ConnectorAttemptScope,
+    record: ConnectorAttemptRecord,
+  ): Promise<void> {
+    this.records.set(record.attemptId, { scope: { ...scope }, record });
+    return Promise.resolve();
+  }
+
+  remove(scope: ConnectorAttemptScope, attemptId: string): Promise<void> {
+    const saved = this.records.get(attemptId);
+    if (
+      saved?.scope.userId === scope.userId &&
+      saved.scope.familyId === scope.familyId
+    )
+      this.records.delete(attemptId);
+    return Promise.resolve();
+  }
+
+  restore(
+    scope: ConnectorAttemptScope,
+  ): Promise<readonly ConnectorAttemptRecord[]> {
+    this.events.push("restore:begin");
+    const records = [...this.records.values()]
+      .filter(
+        ({ scope: saved }) =>
+          saved.userId === scope.userId && saved.familyId === scope.familyId,
+      )
+      .map(({ record }) => structuredClone(record));
+    const finish = () => {
+      this.events.push("restore:end");
+      return records;
+    };
+    const gate = this.restoreGate;
+    return gate === null ? Promise.resolve(finish()) : gate.then(finish);
+  }
+}
+
+/** The platform seam the mount reads: a runner whose delivery the test controls. */
+interface ConnectorMountRunner {
+  readonly runner: IRunnerHost;
+  readonly store: ScopedReturnStore;
+  readonly publishedOwners: string[][];
+  readonly subscriptionCount: () => number;
+  /** One delivery the next subscription drains, as a cold start buffers it. */
+  readonly bufferColdDelivery: (delivery: ConnectorReturnDelivery) => void;
+  /** A delivery to the handler the mount still holds, as a warm start sends it. */
+  readonly deliver: (delivery: ConnectorReturnDelivery) => void;
+}
+
+function connectorRunner(
+  store: ScopedReturnStore,
+  events: string[],
+): ConnectorMountRunner {
+  const base = new MockRunnerHost({
+    signInUrl: "https://authn.example.test/sign-in",
+    authnBaseUrl: "https://authn.example.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  let cold: ConnectorReturnDelivery | null = null;
+  let subscriptionCount = 0;
+  const handlers = new Set<(delivery: ConnectorReturnDelivery) => void>();
+  const publishedOwners: string[][] = [];
+  const runner = new Proxy(base, {
+    get(target, property, receiver) {
+      if (property === "connectorReturnStore") return store;
+      if (property === "connectorReturnScheme") return null;
+      if (property === "setConnectorReturnOwners")
+        return (attemptIds: readonly string[]) =>
+          publishedOwners.push([...attemptIds]);
+      if (property === "onConnectorReturn") {
+        return (
+          handler: (value: ConnectorReturnDelivery) => void,
+        ): Disposable => {
+          subscriptionCount += 1;
+          events.push(`subscribe:${subscriptionCount}`);
+          handlers.add(handler);
+          // The buffer is the platform's one cold delivery: taken once.
+          const buffered = cold;
+          cold = null;
+          if (buffered !== null) handler(buffered);
+          return { dispose: () => void handlers.delete(handler) };
+        };
+      }
+      const value: unknown = Reflect.get(target, property, receiver);
+      return value;
+    },
+  });
+  return {
+    runner,
+    store,
+    publishedOwners,
+    subscriptionCount: () => subscriptionCount,
+    bufferColdDelivery: (delivery) => {
+      cold = delivery;
+    },
+    deliver: (delivery) => {
+      for (const handler of handlers) handler(delivery);
+    },
+  };
+}
+
+interface RouteSignals {
+  readonly status: PromiseWithResolvers<void>;
+  readonly redeem: PromiseWithResolvers<void>;
+}
+
+type StoredAuth = Pick<
+  AuthState,
+  "status" | "profile" | "contextMetadata" | "shareableTeams"
+>;
+
+let authRuntime: OwnEnvironmentAuthRuntime | null = null;
+let transport: OwnEnvironmentTransport | null = null;
+let previousAuth: StoredAuth | null = null;
+let eventTrace: string[] = [];
+let signals: RouteSignals | null = null;
+
+function responseRoute(
+  request: { readonly url: URL; readonly method: string },
+  events: string[],
+  routeSignals: RouteSignals,
+): Response | undefined {
+  const path = request.url.pathname;
+  if (path.endsWith(`/${ATTEMPT_ID}/status`)) {
+    events.push("status");
+    routeSignals.status.resolve();
+    return jsonResponse(200, {
+      attemptId: ATTEMPT_ID,
+      phaseId: PHASE_ID,
+      expiresAtMs: seededDeadline,
+      result: { kind: "waiting" },
+    });
+  }
+  if (path.endsWith(`/${ATTEMPT_ID}/redeem`)) {
+    events.push("redeem");
+    routeSignals.redeem.resolve();
+    return jsonResponse(200, {
+      attemptId: ATTEMPT_ID,
+      phaseId: PHASE_ID,
+      expiresAtMs: seededDeadline,
+      result: { kind: "pending" },
+    });
+  }
+  return undefined;
+}
+
+function requestsTo(suffix: string) {
+  return (transport?.requests ?? []).filter((request) =>
+    request.url.pathname.endsWith(suffix),
+  );
+}
+
+/** Whether the proposal card's Connect is registered, as the card reads it. */
+function ConnectProbe() {
+  const connect = useUnifiedConnectorConnect();
+  return (
+    <p data-testid="proposal-connect">
+      {connect === null ? "withdrawn" : "published"}
+    </p>
+  );
+}
+
+function renderMount(
+  runner: ConnectorMountRunner,
+  client: QueryClient,
+  strict: boolean,
+) {
+  if (authRuntime === null)
+    throw new Error("verified auth fixture is unavailable");
+  const tree = (
+    <QueryClientProvider client={client}>
+      <RunnerHostContext.Provider value={runner.runner}>
+        <OwnEnvironmentAuthProvider binding={authRuntime.binding}>
+          <>
+            <UnifiedConnectorConnectMount />
+            <ConnectProbe />
+          </>
+        </OwnEnvironmentAuthProvider>
+      </RunnerHostContext.Provider>
+    </QueryClientProvider>
+  );
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+}
+
+/** The verified sign-in's own scope, which a seeded record must carry. */
+function verifiedScope(): ConnectorAttemptScope {
+  if (authRuntime === null)
+    throw new Error("verified auth fixture is unavailable");
+  const chosen = authRuntime.auth.chosenSignIn();
+  if (chosen.userId !== USER_ID || chosen.sessionFamily !== FAMILY_ID)
+    throw new Error("verified auth scope is not the fixture's");
+  return { userId: chosen.userId, familyId: chosen.sessionFamily };
+}
+
+beforeEach(async () => {
+  const { status, profile, contextMetadata, shareableTeams } =
+    useAuthStore.getState();
+  previousAuth = { status, profile, contextMetadata, shareableTeams };
+  eventTrace = [];
+  signals = {
+    status: Promise.withResolvers<void>(),
+    redeem: Promise.withResolvers<void>(),
+  };
+  const routeSignals = signals;
+  transport = installOwnEnvironmentTransport(
+    (request) => responseRoute(request, eventTrace, routeSignals),
+    DIRECTORY,
+  );
+  authRuntime = createOwnEnvironmentAuthRuntime();
+  await signInOwnEnvironmentAs(authRuntime, USER_ID, familyToken(FAMILY_ID));
+});
+
+afterEach(() => {
+  cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
+  retireSignedOutConnections();
+  authRuntime?.dispose();
+  authRuntime = null;
+  transport?.restore();
+  transport = null;
+  signals = null;
+  if (previousAuth !== null) useAuthStore.setState(previousAuth);
+  previousAuth = null;
+  vi.restoreAllMocks();
+});
+
+function newClient(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+describe("UnifiedConnectorConnectMount return subscription", () => {
+  it("redeems the cold delivery for a stored GitHub person link once and publishes its owner", async () => {
+    if (signals === null) throw new Error("route signals were not created");
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), {
+      ...seededRecord(),
+      provider: "github",
+      selection: githubSelection(
+        githubRow([githubAccount(1, {})], false),
+        "person",
+      ),
+    });
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await signals.redeem.promise;
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    expect(runner.subscriptionCount()).toBe(1);
+    expect(requestsTo("/redeem")).toHaveLength(1);
+    // A restored attempt only reads its status: nothing is prepared or started.
+    expect(requestsTo("/prepare")).toEqual([]);
+    expect(requestsTo("/start")).toEqual([]);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("subscribes once under StrictMode at a verified first mount and redeems the cold delivery once", async () => {
+    if (signals === null) throw new Error("route signals were not created");
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, true);
+    await signals.redeem.promise;
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    // The discarded first effect never subscribed, so it never took the one
+    // cold buffer: a single subscription redeemed it a single time.
+    expect(runner.subscriptionCount()).toBe(1);
+    expect(requestsTo("/redeem")).toHaveLength(1);
+    expect(events.filter((event) => event === "status")).toHaveLength(1);
+    expect(events.indexOf("subscribe:1")).toBeLessThan(
+      events.indexOf("redeem"),
+    );
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("defers while unverified, restores before the cold delivery, and redeems once across a StrictMode remount", async () => {
+    if (signals === null) throw new Error("route signals were not created");
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+    act(() => useAuthStore.setState({ status: "unverified" }));
+
+    const mounted = renderMount(runner, client, true);
+    // Effects have run: an unverified sign-in reads and subscribes to nothing.
+    expect(events).toEqual([]);
+    expect(runner.subscriptionCount()).toBe(0);
+    expect(requestsTo("/status")).toHaveLength(0);
+
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    await signals.redeem.promise;
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+    await waitFor(() =>
+      expect(
+        returnView(connectorKey(ENVIRONMENT_ID, "slack", null))?.state.kind,
+      ).toBe("pending"),
+    );
+    expect(events.lastIndexOf("restore:end")).toBeLessThan(
+      events.indexOf("subscribe:1"),
+    );
+    expect(events.indexOf("status")).toBeLessThan(
+      events.indexOf("subscribe:1"),
+    );
+    expect(events.indexOf("subscribe:1")).toBeLessThan(
+      events.indexOf("redeem"),
+    );
+    expect(requestsTo("/redeem")).toHaveLength(1);
+
+    const publications = runner.publishedOwners.length;
+    mounted.unmount();
+    const remounted = renderMount(runner, client, true);
+    await waitFor(() => expect(runner.subscriptionCount()).toBe(2));
+    await waitFor(() =>
+      expect(runner.publishedOwners.length).toBeGreaterThan(publications),
+    );
+    expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
+    // The cold buffer was taken once: the remount redeems nothing more.
+    expect(requestsTo("/redeem")).toHaveLength(1);
+    remounted.unmount();
+    client.clear();
+  });
+
+  it("reads nothing and publishes only empty ownership while the store reads signed out", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+      }),
+    );
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() => expect(runner.publishedOwners).toEqual([[]]));
+
+    expect(runner.subscriptionCount()).toBe(1);
+    expect(events).toEqual(["subscribe:1"]);
+    expect(requestsTo("/status")).toHaveLength(0);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("restores again for a warm delivery no owner matches, then shows the approved notice without reading or redeeming it", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() => expect(runner.publishedOwners).toEqual([[]]));
+    expect(runner.subscriptionCount()).toBe(1);
+    expect(events.filter((event) => event === "restore:begin")).toHaveLength(1);
+
+    act(() =>
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT }),
+    );
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(events.filter((event) => event === "restore:begin")).toHaveLength(2);
+    expect(requestsTo("/status")).toHaveLength(0);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("keeps the proposal Connect withdrawn until the initial restoration finishes", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const restoring = Promise.withResolvers<void>();
+    store.restoreGate = restoring.promise;
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() => expect(events).toContain("restore:begin"));
+
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+    restoring.resolve();
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("withdraws the proposal Connect when the sign-in resets and publishes it again after the next restoration", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+    const restoring = Promise.withResolvers<void>();
+    store.restoreGate = restoring.promise;
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    await waitFor(() =>
+      expect(events.filter((event) => event === "restore:begin")).toHaveLength(
+        2,
+      ),
+    );
+    expect(screen.getByTestId("proposal-connect").textContent).toBe(
+      "withdrawn",
+    );
+
+    restoring.resolve();
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+    mounted.unmount();
+    client.clear();
+  });
+});

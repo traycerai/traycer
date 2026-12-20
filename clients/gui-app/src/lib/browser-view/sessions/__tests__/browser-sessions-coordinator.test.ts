@@ -94,6 +94,7 @@ function createDownTransportHarness(): {
 
 function buildRuntime(
   openTransport: (hostId: string) => DurableStreamTransport,
+  deployment: { readonly authnBaseUrl: string } | null | undefined,
 ): {
   readonly browserView: null;
   readonly userId: string;
@@ -101,6 +102,7 @@ function buildRuntime(
   readonly presentation: null;
   readonly navigateNested: () => null;
   readonly openTransport: (hostId: string) => DurableStreamTransport;
+  readonly deployment?: { readonly authnBaseUrl: string } | null;
 } {
   return {
     browserView: null,
@@ -109,6 +111,7 @@ function buildRuntime(
     presentation: null,
     navigateNested: () => null,
     openTransport,
+    ...(deployment === undefined ? {} : { deployment }),
   };
 }
 
@@ -159,6 +162,7 @@ describe("browser sessions coordinator registry", () => {
   function acquire(args: {
     readonly scope: HostResourceScope;
     readonly openTransport: (hostId: string) => DurableStreamTransport;
+    readonly deployment?: { readonly authnBaseUrl: string };
   }): { readonly key: string; readonly release: () => void } {
     const key = coordinatorKey(args.scope, {});
     const release = acquireBrowserSessionsCoordinator({
@@ -166,7 +170,7 @@ describe("browser sessions coordinator registry", () => {
       consumerId: Symbol("consumer"),
       scope: args.scope,
       owner: owner({}),
-      runtime: buildRuntime(args.openTransport),
+      runtime: buildRuntime(args.openTransport, args.deployment ?? null),
       createIfMissing: true,
     });
     releasers.push(release);
@@ -193,6 +197,60 @@ describe("browser sessions coordinator registry", () => {
     second.release();
     expect(session.closed).toBe(true);
     expect(hasBrowserSessionsCoordinator(first.key)).toBe(false);
+  });
+
+  it("refuses private local Authn callbacks before sending openTab and preserves ordinary GitHub queries", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: independentScope(),
+      openTransport: harness.openTransport,
+      deployment: { authnBaseUrl: "http://localhost:5010" },
+    });
+    const session = soleSession(soleClient(harness.clients));
+    const state = browserSessionsCoordinatorState(key);
+    if (state === null) throw new Error("expected coordinator state");
+
+    await expect(
+      state.openTab(
+        null,
+        "http://localhost:5010/api/connector-returns/callback/other?state=synthetic-value",
+      ),
+    ).rejects.toThrow("Return to the app and try again.");
+    expect(session.sentFrames.some((frame) => frame.kind === "openTab")).toBe(
+      false,
+    );
+
+    session.emit(
+      {
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [sessionInfo({ sessionId: "session-1" })],
+      },
+      null,
+    );
+    const ordinaryUrl = "http://localhost:5010/github?tab=home";
+    const ordinaryOpen = state.openTab(null, ordinaryUrl);
+    const ordinaryFrame = sentFrameOfKind(session, "openTab");
+    expect(ordinaryFrame.url).toBe(ordinaryUrl);
+    session.emit(
+      {
+        kind: "openTabResult",
+        hasBinaryPayload: false,
+        requestId: requestIdOf(ordinaryFrame),
+        result: {
+          ok: true,
+          sessionId: "session-1",
+          tabId: "tab-ordinary",
+          handoffToken: null,
+        },
+      },
+      null,
+    );
+    await expect(ordinaryOpen).resolves.toEqual({
+      sessionId: "session-1",
+      tabId: "tab-ordinary",
+      handoffToken: null,
+    });
   });
 
   // The Start Page panel's shape: its authority arm holds `{independent,
@@ -2162,7 +2220,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
       consumerId: Symbol("direct-consumer"),
       scope: directScope,
       owner: owner({ hostId: "remote-direct" }),
-      runtime: buildRuntime(harness.openTransport),
+      runtime: buildRuntime(harness.openTransport, undefined),
       createIfMissing: true,
     });
     onTestFinished(releaseDirect);

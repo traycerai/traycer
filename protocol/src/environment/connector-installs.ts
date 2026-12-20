@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** The app uses connector returns. The dashboard can still offer its token form. */
+export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
 
 const connectorActionToolsSchema = lazySchema(() =>
   z.strictObject({
@@ -23,7 +25,7 @@ export const connectorServiceActionSnapshotSchema = lazySchema(() =>
     install: connectorActionInstallSchema.nullable(),
   }),
 );
-const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
+export const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
   connectorServiceActionSnapshotSchema.strip().extend({
     tools: connectorActionToolsSchema.strip().nullable(),
     install: connectorActionInstallSchema.strip().nullable(),
@@ -93,19 +95,6 @@ const githubInstallKey = lazySchema(() =>
 const githubSnapshotSchema = lazySchema(() =>
   z.strictObject({ tools: z.null(), install: z.null() }),
 );
-export const githubPressIdSchema = lazySchema(() => z.uuidv4());
-export const githubPressStatusBodySchema = lazySchema(() => z.strictObject({}));
-// Cancellation can reach the server before the start that records the purpose.
-export const githubPressCancelBodySchema = lazySchema(() =>
-  z.strictObject({ purpose: z.enum(["install", "person-link"]) }),
-);
-const githubAppStart = lazySchema(() =>
-  z.strictObject({
-    origin: z.literal("app"),
-    selectionVersion: githubSelectionVersion,
-    pressId: githubPressIdSchema,
-  }),
-);
 const githubDashboardStart = lazySchema(() =>
   z.strictObject({
     origin: z.literal("dashboard"),
@@ -113,28 +102,12 @@ const githubDashboardStart = lazySchema(() =>
   }),
 );
 export const githubConnectorInstallStartBodySchema = lazySchema(() =>
-  z.discriminatedUnion("origin", [
-    githubAppStart.extend({ actionSnapshot: githubSnapshotSchema }),
-    githubDashboardStart.extend({ actionSnapshot: githubSnapshotSchema }),
-  ]),
+  githubDashboardStart.extend({ actionSnapshot: githubSnapshotSchema }),
 );
-export const githubPersonLinkStartBodySchema = lazySchema(() =>
-  z.discriminatedUnion("origin", [githubAppStart, githubDashboardStart]),
-);
-const githubAppStartResponse = lazySchema(() =>
-  z.strictObject({
-    url: githubUrl,
-    pressId: githubPressIdSchema,
-    expiresAtMs: z.number().int().positive(),
-  }),
-);
+export const githubPersonLinkStartBodySchema = githubDashboardStart;
 export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
-  z.union([githubAppStartResponse, z.strictObject({ url: githubUrl })]),
+  z.strictObject({ url: githubUrl }),
 );
-export const githubAppStartResponseReaderSchema = lazySchema(() =>
-  githubAppStartResponse.strip(),
-);
-export type GithubAppStartResponse = z.infer<typeof githubAppStartResponse>;
 export const githubPersonUnlinkBodySchema = lazySchema(() =>
   z.strictObject({ selectionVersion: githubSelectionVersion }),
 );
@@ -617,90 +590,12 @@ export function githubAccountActions(
   }
 }
 
-// A browser return for one press cannot be inferred from another account
-// already being connected, or from a colleague changing the same environment.
-const githubCommittedLink = lazySchema(() =>
+export const githubCommittedLinkSchema = lazySchema(() =>
   githubConnectorDisconnectBodySchema.extend({
-    kind: z.literal("connected"),
     linkId: z.string().uuid(),
     installKey: githubInstallKey,
   }),
 );
-const githubPressState = lazySchema(() =>
-  z.strictObject({
-    kind: z.enum(["pending", "denied", "cancelled", "expired"]),
-  }),
-);
-const githubPressRefusalFields = lazySchema(() =>
-  z.strictObject({
-    kind: z.literal("refused"),
-    code: z.string().min(1),
-    linkedLogin: z.string().min(1).optional(),
-    accountLogin: z.string().min(1).optional(),
-  }),
-);
-export const githubPressRefusalBodyReaderSchema = lazySchema(() =>
-  githubPressRefusalFields.omit({ kind: true }).strip(),
-);
-const githubPressRefusal = lazySchema(() =>
-  githubPressRefusalFields.refine(
-    ({ code, linkedLogin, accountLogin }) =>
-      (linkedLogin === undefined || code === "github_identity_mismatch") &&
-      (accountLogin === undefined || code === "github_owner_required"),
-  ),
-);
-const githubPressWait = lazySchema(() =>
-  z.strictObject({ kind: z.literal("awaiting_approval") }),
-);
-const githubPersonLinked = lazySchema(() =>
-  z.strictObject({ kind: z.literal("linked") }),
-);
-const githubInstallPress = lazySchema(() =>
-  z.strictObject({
-    pressId: githubPressIdSchema,
-    purpose: z.literal("install"),
-    result: z.discriminatedUnion("kind", [
-      githubPressState,
-      githubPressRefusal,
-      githubPressWait,
-      githubCommittedLink,
-    ]),
-  }),
-);
-const githubPersonPress = lazySchema(() =>
-  z.strictObject({
-    pressId: githubPressIdSchema,
-    purpose: z.literal("person-link"),
-    result: z.discriminatedUnion("kind", [
-      githubPressState,
-      githubPressRefusal,
-      githubPersonLinked,
-    ]),
-  }),
-);
-export const githubPressResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("purpose", [githubInstallPress, githubPersonPress]),
-);
-export const githubPressResponseReaderSchema = lazySchema(() =>
-  z.discriminatedUnion("purpose", [
-    githubInstallPress.strip().extend({
-      result: z.discriminatedUnion("kind", [
-        githubPressState.strip(),
-        githubPressRefusalFields.strip(),
-        githubPressWait.strip(),
-        githubCommittedLink.strip(),
-      ]),
-    }),
-    githubPersonPress.strip().extend({
-      result: z.discriminatedUnion("kind", [
-        githubPressState.strip(),
-        githubPressRefusalFields.strip(),
-        githubPersonLinked.strip(),
-      ]),
-    }),
-  ]),
-);
-export type GithubPressResponse = z.infer<typeof githubPressResponseSchema>;
 
 const githubAccountsSchema = lazySchema(() =>
   z.strictObject({
