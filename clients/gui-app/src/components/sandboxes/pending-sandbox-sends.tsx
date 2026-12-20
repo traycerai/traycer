@@ -474,7 +474,6 @@ function giveBackStopped(
     : returnPendingSandboxSendToDraft(send.id);
 }
 
-/** Attention is local to the requesting mounted strip and never persisted. */
 function afterSandboxReturn(
   id: string,
   returned: ReturnedPendingSandboxSend,
@@ -492,6 +491,7 @@ function afterSandboxReturn(
     .catch(() => undefined);
 }
 
+/** Attention is local to the requesting mounted strip and never persisted. */
 function returnStoppedPendingSend(
   id: string,
   rowState: HostSandboxState | null,
