@@ -23,6 +23,8 @@ export interface MoveChat {
   readonly title: string;
   /** The computer that runs it. */
   readonly hostId: string;
+  /** The key that owns it: a person's, or an environment's for a team's agent. */
+  readonly ownerUserId: string;
   /** The person's own private chat; it moves only if ticked. */
   readonly isPrivate: boolean;
   /** The provider its agent runs on, `null` when this app cannot tell. */
@@ -375,7 +377,7 @@ export function taskMoveRefusalSentence(
     case "CO_OWNER_OUTSIDE_TEAM":
       return `A co-owner of this task is not in ${teamName}. Add them to ${teamName} or remove them as owner, then move.`;
     case "TASK_MOVING":
-      return "This task is already moving.";
+      return "This task already has a move or a request in progress. Cancel it first, or wait for it to end.";
     case "TASK_LOCAL_ONLY":
       return "This task is still saving to Traycer cloud. Try again in a moment.";
     case "TARGET_HOST_INVALID":
@@ -564,12 +566,15 @@ function hostStates(inputs: MoveInputs): {
 
 function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
   const { offHosts, copyHosts } = hostStates(inputs);
-  const staysOnTeam = inputs.chats.filter((chat) =>
-    inputs.teamHostIds.has(chat.hostId),
-  );
-  const candidates = inputs.chats.filter(
-    (chat) => !inputs.teamHostIds.has(chat.hostId),
-  );
+  // The server leaves out a chat the target already owns, whatever computer
+  // runs it; an agent a member owns moves with its tree even on a team
+  // computer. A person's own computers are told apart by host.
+  const staysWithTarget = (chat: MoveChat): boolean =>
+    inputs.direction === "team-to-person"
+      ? inputs.teamHostIds.has(chat.hostId)
+      : chat.ownerUserId === inputs.environmentId;
+  const staysOnTeam = inputs.chats.filter(staysWithTarget);
+  const candidates = inputs.chats.filter((chat) => !staysWithTarget(chat));
   const trees = treesOf(candidates);
   const privateTrees = trees.filter((tree) => tree.root.isPrivate);
   const wanted = trees.filter(
@@ -1201,10 +1206,14 @@ function kindBlockers(
   return moving
     .filter((chat) => unsettled.has(chat.chatId))
     .map((chat) => {
-      const label =
-        inputs.sources.find((source) => source.hostId === chat.hostId)?.label ??
-        "its computer";
-      return `${chat.title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`;
+      const source = inputs.sources.find(
+        (candidate) => candidate.hostId === chat.hostId,
+      );
+      const label = source?.label ?? "its computer";
+      // Only an agent on a switched-off computer can be left with the person.
+      return source?.state === "off"
+        ? `${chat.title} hasn't finished syncing from ${label}. Turn ${label} on, or leave the agent with you.`
+        : `${chat.title} hasn't finished syncing from ${label}. Keep ${label} on, then try again.`;
     });
 }
 

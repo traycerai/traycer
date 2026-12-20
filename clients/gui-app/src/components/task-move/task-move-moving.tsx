@@ -504,8 +504,10 @@ function moveHostKey(
 /**
  * Asks the move's computers to catch up while the move prepares or rolls
  * back, again every `NUDGE_AGAIN_MS` on the move's own poll until it leaves
- * that state, and each time its hidden dialog is shown again. A nudge that did
- * not get through is tried again at the next tick.
+ * that state, once when it first reads `committed` or `done` (so the target
+ * announces the adopted chats now, not at its next pass), and each time its
+ * hidden dialog is shown again. A nudge that did not get through is tried
+ * again after `NUDGE_AGAIN_MS`.
  */
 function useMoveNudges(
   move: TaskMove | null,
@@ -516,10 +518,14 @@ function useMoveNudges(
   const last = useRef<{ readonly key: string; readonly at: number } | null>(
     null,
   );
-  const waiting =
+  const repeats =
     move !== null &&
     (move.state === "preparing" || move.state === "rolling_back");
-  const key = waiting ? `${move.moveId}:${move.state}` : null;
+  const key =
+    move !== null &&
+    (repeats || move.state === "committed" || move.state === "done")
+      ? `${move.moveId}:${move.state}`
+      : null;
   useEffect(() => {
     if (key === null) {
       last.current = null;
@@ -529,13 +535,13 @@ function useMoveNudges(
     if (
       last.current !== null &&
       last.current.key === key &&
-      now - last.current.at < NUDGE_AGAIN_MS
+      (!repeats || now - last.current.at < NUDGE_AGAIN_MS)
     ) {
       return;
     }
     last.current = { key, at: now };
     nudge();
-  }, [key, readAt, nudge]);
+  }, [key, repeats, readAt, nudge]);
   const wasHidden = useRef(hidden);
   useEffect(() => {
     if (wasHidden.current && !hidden) nudge();
@@ -843,6 +849,8 @@ function rereadMovedTask(
   invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
+const NO_HOSTS: ReadonlyMap<string, string> = new Map();
+
 /**
  * On `done`, every open tab of a moved chat that still points at another
  * computer than the chat's record names is swapped for one on that computer, and the task's lists are
@@ -860,15 +868,38 @@ function useMovedTabSwap(
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const done = move?.state === "done" ? move : null;
+  // The computer each chat's record named while the move ran: the source.
+  const [seen, setSeen] = useState<{
+    readonly moveId: string;
+    readonly hosts: ReadonlyMap<string, string>;
+  }>({ moveId: "", hosts: NO_HOSTS });
+  if (move !== null) {
+    const kept = seen.moveId === move.moveId ? seen.hosts : NO_HOSTS;
+    const added =
+      move.state === "done"
+        ? []
+        : [...agentHosts].filter(([chatId]) => !kept.has(chatId));
+    if (kept !== seen.hosts || added.length > 0) {
+      setSeen({
+        moveId: move.moveId,
+        hosts: new Map([...kept, ...added]),
+      });
+    }
+  }
+  const sourceHosts = seen.hosts;
+  const hosts = useMemo(
+    () => ({ record: agentHosts, source: sourceHosts }),
+    [agentHosts, sourceHosts],
+  );
   const offTarget = useEpicCanvasStore(
     (state) =>
-      done !== null && movedChatTileOffTarget(state, epicId, done, agentHosts),
+      done !== null && movedChatTileOffTarget(state, epicId, done, hosts),
   );
   useEffect(() => {
     if (done === null) return;
-    if (swapMovedTaskTabs(epicId, done, titles, agentHosts)) {
+    if (swapMovedTaskTabs(epicId, done, titles, hosts)) {
       rereadMovedTask(queryClient, epicId, userId);
     }
     // `offTarget` is read only to run this again when such a tab opens.
-  }, [done, epicId, queryClient, titles, agentHosts, userId, offTarget]);
+  }, [done, epicId, queryClient, titles, hosts, userId, offTarget]);
 }

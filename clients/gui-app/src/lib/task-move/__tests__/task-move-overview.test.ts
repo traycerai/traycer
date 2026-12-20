@@ -686,8 +686,20 @@ describe("buildMoveOverview blockers", () => {
     expect(overview.blockers).toEqual([
       "This task has more than 1,000 agents. A task this large can't be moved yet.",
       "Acme Platform already has Find the p99 regression in this task.",
-      "Compare pool sizes hasn't finished syncing from Mac mini. Keep Mac mini on, then try again.",
+      "Compare pool sizes hasn't finished syncing from Mac mini. Turn Mac mini on, or leave the agent with you.",
     ]);
+  });
+
+  it("drops the block of an agent of no stated kind once the person leaves it with them", () => {
+    const inputs = withPreview({
+      blockingChats: [{ chatId: "c-pool", reason: "kind-unsettled" }],
+    });
+    const left = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      offline: { "c-pool": "leave" },
+    });
+    expect(left.blockers).toEqual([]);
+    expect(left.plan?.leaveChatIds).toEqual(["c-pool"]);
   });
 
   it("blocks when no team computer is on, and names a team that loses access by its environment label", () => {
@@ -790,6 +802,7 @@ describe("buildMoveOverview for a team's task", () => {
           chatId: "c-dana",
           title: "Dana's profiling",
           hostId: "host-dana",
+          ownerUserId: "user-me",
           isPrivate: false,
           providerId: null,
           parentChatId: null,
@@ -825,6 +838,7 @@ describe("buildMoveOverview details", () => {
           chatId: "c-scratch-child",
           title: "Scratch helper",
           hostId: LAPTOP,
+          ownerUserId: "user-me",
           isPrivate: true,
           providerId: null,
           parentChatId: "c-scratch",
@@ -878,9 +892,34 @@ describe("buildMoveOverview trees, as the server decides them by their top agent
     chatId,
     title: chatId,
     hostId: LAPTOP,
+    ownerUserId: "user-me",
     isPrivate,
     providerId: null,
     parentChatId,
+  });
+
+  it("moves a member-owned sub-agent that runs on a team computer with its tree, and leaves an agent the team already owns where it is", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        { ...sub("c-scratch-box", "c-scratch", true), hostId: "host-box" },
+        {
+          ...sub("c-team-owned", "c-api", false),
+          hostId: "host-box",
+          ownerUserId: "env-acme",
+        },
+      ],
+    };
+    const overview = buildMoveOverview(inputs, {
+      ...ANSWERED,
+      privateTicked: new Set(["c-scratch"]),
+    });
+    // c-api, c-notes, c-scratch and its sub-agent; Compare pool sizes needs a choice.
+    expect(overview.comesAlong).toBe("4 agents and their 2 folders");
+    expect(overview.notes).toContain(
+      "1 agent is already on Acme Platform's computers and stay where they are.",
+    );
   });
 
   it("brings a shared agent's private sub-agent and says the team will see it; keeps an unticked private agent's shared sub-agent", () => {

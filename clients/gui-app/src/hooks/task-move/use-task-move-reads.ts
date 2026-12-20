@@ -460,6 +460,7 @@ function moveChatsOf(
         firstUserMessage: null,
       }),
       hostId: chat.ownerHostId,
+      ownerUserId: chat.identity.ownerUserId,
       isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),

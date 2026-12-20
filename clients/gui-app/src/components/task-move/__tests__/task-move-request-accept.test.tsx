@@ -219,7 +219,7 @@ describe("a team's task moving to one of its members", () => {
     );
   });
 
-  it("names the recipient the server holds, and a changed recipient after a failed send goes out under a new move id", async () => {
+  it("a changed recipient after a failed send goes out under a new move id, and a task that already has a request tells why", async () => {
     const user = userEvent.setup();
     mount();
     useTaskMoveDialogStore.getState().openRequest({
@@ -235,14 +235,12 @@ describe("a team's task moving to one of its members", () => {
     await user.click(screen.getByTestId("task-move-send-request"));
     await waitFor(() => expect(sent("request")).toHaveLength(2));
     await user.click(screen.getByLabelText(/You/));
-    // The server already holds a request to Dana for this task.
+    // The server already holds a request for this task.
     harness.taskMove.mockImplementation((call: TaskMoveCall) =>
       Promise.resolve(answers[call.op]),
     );
-    answers.request = {
-      kind: "move",
-      move: { ...request(), to: { kind: "personal", userId: "user-dana" } },
-    };
+    harness.toastError.mockClear();
+    answers.request = { kind: "refused", code: "TASK_MOVING" };
     await user.click(screen.getByTestId("task-move-send-request"));
     await waitFor(() => expect(sent("request")).toHaveLength(3));
     const [first, retry, other] = sent("request").map((call) =>
@@ -252,8 +250,8 @@ describe("a team's task moving to one of its members", () => {
     expect(other?.recipientUserId).toBe("user-me");
     expect(other?.moveId).not.toBe(first?.moveId);
     await waitFor(() =>
-      expect(harness.toast).toHaveBeenCalledWith(
-        expect.stringMatching(/already has a request out to .*Dana/),
+      expect(harness.toastError).toHaveBeenCalledWith(
+        expect.stringMatching(/already has a move or a request/),
       ),
     );
     expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();

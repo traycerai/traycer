@@ -167,10 +167,6 @@ export function TaskMoveRequestDialog(props: {
       held?.to.kind === "personal" ? held.to.userId : call.body.recipientUserId;
     const name =
       members?.find((member) => member.userId === recipient)?.label ?? "them";
-    if (recipient !== call.body.recipientUserId) {
-      toast(`“${taskTitle}” already has a request out to ${name}.`);
-      return;
-    }
     if (recipient === viewerId) {
       openAccept({
         taskId: target.taskId,

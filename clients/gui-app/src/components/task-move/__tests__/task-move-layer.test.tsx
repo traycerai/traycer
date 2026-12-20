@@ -275,7 +275,7 @@ describe("TaskMoveLayer", () => {
     expect(harness.nudge).toHaveBeenCalledTimes(1);
   });
 
-  it("nudges again every 30 seconds while the move waits, also in a window that did not start it, and stops when it leaves that state", () => {
+  it("nudges again every 30 seconds while the move waits, also in a window that did not start it, and once when it is committed", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       useTaskMoveDialogStore.setState({ started: null });
@@ -300,9 +300,13 @@ describe("TaskMoveLayer", () => {
 
       harness.move = moveIn("committed", {});
       harness.readAt += 1;
+      rerender();
+      expect(harness.nudge).toHaveBeenCalledTimes(4);
+
+      harness.readAt += 1;
       vi.setSystemTime(Date.now() + 60_000);
       rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(3);
+      expect(harness.nudge).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
