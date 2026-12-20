@@ -193,6 +193,16 @@ interpreted event lacks the key, so publication preserves the provenance. Both
 head and shard move together; no reader floor changes. Older stream subscribers
 receive the frozen event without the key through the negotiated-minor projection.
 
+### Logged change: a Codex goal on a resume trigger
+
+`chat.subscribe` 1.67 adds optional `codexGoal: { objective }` to an
+`autonomous_resume` block's trigger, naming the Codex goal whose continuation
+the turn is. It is optional, not defaulted, so every stored record decodes as
+before: no row digest moves and the fold-state stamp stays. The chat-sync shard
+surface carries the key; an older reader strips it on parse. Lines 1.44 through
+1.66 bind `autonomousResumeBlockSchemaPreCodexGoal` and never see it. The epic
+record is unchanged.
+
 ### Logged change: cloud chat metadata states kind and history
 
 `epic.listCloudChats` 1.3 and `epic.resolveCloudChatHead` 1.3 add optional
@@ -203,6 +213,31 @@ stated", never as a kind or history value. `epic.listCloudChats` starts at 1.3:
 every peer that passes the compatibility epoch speaks it. On
 `epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
 summary is unchanged.
+
+`epic.listCloudChats` 1.4 adds optional `firstMessageAt` and
+`anchorMessageId` to a cloud chat summary, copied from the cloud row as the
+owning host stated them on the chat's record row (`epic.listChatRecords` 1.14,
+`host.chatRecords.subscribe` 1.13). `firstMessageAt` is `null` when nothing was
+ever sent in the chat; `anchorMessageId` is `null` when the chat was not started
+from a message. A 1.3 peer's rows upgrade with both keys absent, which a caller
+reads as not known: written, and possibly anchored.
+
+### Logged change: a steer with other settings ends the turn
+
+`chat.subscribe` 1.65 is 1.64's schema plus one optional key on the active
+turn (snapshot and `turnStateChanged`): `midTurnSettings`
+(`{ model, reasoningEffort }`), the settings the turn's harness switches to
+inside a running turn. The host strips it for every line below 1.65. From
+1.65, an `after_safe_point` send whose settings (model, reasoning effort,
+service tier, profile or harness) differ from the running turn's ends that turn
+at its next step gap instead of running next, and runs as the follow-up under
+its own settings; a send that differs only in settings `midTurnSettings` names
+instead folds into the running turn and switches it (if the provider refuses
+the switch, the turn ends at its next step gap as above). A send that switches
+folders still runs next. The host decides from the sending subscriber's line
+(`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`): a client below 1.65 may have
+told the person the message runs after the current turn, so for it such a send
+still runs next.
 
 ## Frozen epic-schema guard
 

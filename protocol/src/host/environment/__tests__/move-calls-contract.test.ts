@@ -9,8 +9,10 @@ import {
 } from "@traycer/protocol/host/environment/move-contracts";
 import {
   environmentStatusUpgradeV12ToV13,
+  environmentStatusUpgradeV13ToV14,
   environmentStatusV12,
   environmentStatusV13,
+  environmentStatusV14,
 } from "@traycer/protocol/host/environment-contracts";
 import { environmentPreviewLocalFactsV10 } from "@traycer/protocol/host/environment/contracts";
 import { TEAM_TRANSFER_DISCLOSURE_VERSION } from "@traycer/protocol/host/environment/team-transfer-disclosure";
@@ -231,6 +233,46 @@ describe("dormant move call contracts", () => {
     expect(environmentStatusV13.responseSchema.parse(upgraded)).toEqual(
       upgraded,
     );
+  });
+
+  it("upgrades a parsed status@1.3 answer with no sharing generation and no move destination", () => {
+    const oldAnswer =
+      environmentStatusV13.responseSchema.parse(statusV12Answer);
+    const upgraded =
+      environmentStatusUpgradeV13ToV14.upgradeResponse(oldAnswer);
+    expect(upgraded).toEqual({
+      ...oldAnswer,
+      sharingGeneration: null,
+      moveDestination: null,
+    });
+    expect(environmentStatusV14.responseSchema.parse(upgraded)).toEqual(
+      upgraded,
+    );
+  });
+
+  it("carries status@1.4's generation and each destination, and a status@1.3 reader drops both", () => {
+    for (const moveDestination of [
+      { kind: "personal" as const },
+      { kind: "local" as const },
+      { kind: "team" as const, teamName: "traycerai" },
+    ]) {
+      const answer = environmentStatusV14.responseSchema.parse({
+        ...statusV12Answer,
+        sharingGeneration: 9,
+        moveDestination,
+      });
+      expect(answer.sharingGeneration).toBe(9);
+      expect(answer.moveDestination).toEqual(moveDestination);
+      const asOlder = environmentStatusV13.responseSchema.parse(answer);
+      expect("sharingGeneration" in asOlder).toBe(false);
+      expect("moveDestination" in asOlder).toBe(false);
+    }
+    expect(() =>
+      environmentStatusV14.responseSchema.parse({
+        ...statusV12Answer,
+        moveDestination: { kind: "team" },
+      }),
+    ).toThrow();
   });
 
   it("keeps stage hash and team disclosure bounds on both sides", () => {

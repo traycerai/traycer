@@ -6,6 +6,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { SPOKEN_CONTROL_ATTR } from "@/lib/speech/spoken-reply-dom";
+import { cn } from "@/lib/utils";
 
 export interface NextStepActionHandler {
   readonly canSend: boolean;
@@ -19,6 +20,11 @@ interface NextStepsActionGroupProps {
   readonly lockedOptionIds: ReadonlySet<string>;
   readonly actionHandler: NextStepActionHandler | null;
   readonly onLockOption: (blockId: string, optionId: string) => void;
+  /**
+   * The rows' corner when they stand beside a shape whose corner they match
+   * (a bot's bubble); `null` keeps the button's own.
+   */
+  readonly rowCorner: string | null;
 }
 
 const COPIED_RESET_MS = 1600;
@@ -55,6 +61,7 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
             actionHandler={actionHandler}
             blockId={props.blockId}
             onLockOption={props.onLockOption}
+            corner={props.rowCorner}
           />
         );
       })}
@@ -69,6 +76,7 @@ interface NextStepActionProps {
   readonly actionHandler: NextStepActionHandler | null;
   readonly blockId: string;
   readonly onLockOption: (blockId: string, optionId: string) => void;
+  readonly corner: string | null;
 }
 
 function NextStepAction(props: NextStepActionProps) {
@@ -90,7 +98,10 @@ function NextStepAction(props: NextStepActionProps) {
         type="button"
         variant="outline"
         size="sm"
-        className="h-auto min-h-7 w-full min-w-0 items-start justify-start whitespace-normal py-2 pr-10 pl-1 text-left"
+        className={cn(
+          "h-auto min-h-7 w-full min-w-0 items-start justify-start whitespace-normal py-2 pr-10 pl-1 text-left",
+          props.corner,
+        )}
         disabled={props.disabled}
         // Read aloud with the reply: the label is the step's prose.
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}

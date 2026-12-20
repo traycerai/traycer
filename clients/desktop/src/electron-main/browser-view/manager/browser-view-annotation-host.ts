@@ -145,6 +145,12 @@ export class BrowserViewAnnotationHost {
     this.end(entry, "cancelled");
   }
 
+  async awaitInFlightCapture(entry: BrowserViewEntry): Promise<void> {
+    const session = entry.annotationSession;
+    if (session === null) return;
+    await session.awaitInFlightCapture();
+  }
+
   async preserveBeforeViewportChange(entry: BrowserViewEntry): Promise<void> {
     const session = entry.annotationSession;
     if (session === null) return;

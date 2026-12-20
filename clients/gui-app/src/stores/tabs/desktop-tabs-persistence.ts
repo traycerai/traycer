@@ -24,6 +24,7 @@ import {
   emptyTabStripLayout,
   findStripItemForRef,
   flattenLayoutRefs,
+  flattenStripItemRefs,
   focusLayoutRef,
   repairLayout,
   removeLayoutRef,
@@ -416,7 +417,7 @@ export function desktopPendingBindStillCurrent(
   );
 }
 
-/** Whether the pending bind can still preserve the startup neutral layout. */
+/** Whether the pending bind can still lend its navigation's selection. */
 export function desktopPendingBindHasLiveProof(
   pendingBind: DesktopPendingBind,
 ): boolean {
@@ -537,13 +538,14 @@ function hydrateDesktopTabsWithSelection(
     (snapshot.landingAdmissionId !== undefined ||
       pendingNeutralLayout !== null) &&
     hasStartupNavigationIntent();
-  const preservedLayout = preserveNavigation
+  const navigationLayout = preserveNavigation
     ? (pendingNeutralLayout ?? currentLayout())
     : null;
-  if (preservedLayout !== null) layout = preservedLayout;
+  if (navigationLayout !== null)
+    layout = withStartupNavigationSelection(layout, navigationLayout);
   const placements = landingPlacementsOf(snapshot);
   if (placements.length > 0)
-    layout = placeLandingDrafts(layout, placements, preservedLayout);
+    layout = placeLandingDrafts(layout, placements, navigationLayout);
   const savedRef = savedDraftSelection(snapshot);
   if (
     !preserveNavigation &&
@@ -561,6 +563,67 @@ function hydrateDesktopTabsWithSelection(
       : `/draft/${encodeURIComponent(heldDraftId)}`;
   rememberRestoredRoute(snapshot, layout, restoredRoute);
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
+}
+
+/**
+ * The account's own strip with a startup navigation's selected item. Before
+ * the account is admitted, the window's strip holds only what that navigation
+ * opened. Selecting a single tab focuses it in its saved split, even if
+ * the other pane is empty. An incoming split can replace saved items that
+ * show only its tabs, but must leave unrelated tabs in their original split.
+ */
+function withStartupNavigationSelection(
+  saved: PersistedTabStripLayout,
+  navigation: PersistedTabStripLayout,
+): PersistedTabStripLayout {
+  function systemTab(kind: SystemTab["kind"]): SystemTab | null {
+    const existing = saved.systemTabs[kind];
+    const incoming = navigation.systemTabs[kind];
+    if (existing === null) return incoming;
+    return incoming?.openedAsTab === true
+      ? { ...existing, openedAsTab: true }
+      : existing;
+  }
+  const systemTabs = {
+    history: systemTab("history"),
+    settings: systemTab("settings"),
+  };
+  const selected = navigation.items.find(
+    (item) => item.id === navigation.activeItemId,
+  );
+  if (selected === undefined) return { ...saved, systemTabs };
+  const shown = new Set(flattenStripItemRefs(selected).map(refKey));
+  const overlaps = (item: StripItem): boolean =>
+    flattenStripItemRefs(item).some((ref) => shown.has(refKey(ref)));
+  const keepSavedSplit = (item: StripItem): boolean =>
+    item.kind === "split" &&
+    overlaps(item) &&
+    (selected.kind === "tab" ||
+      flattenStripItemRefs(item).some((ref) => !shown.has(refKey(ref))));
+  if (saved.items.some(keepSavedSplit)) {
+    const ref = routeBackingRef(selected);
+    const layout = { ...saved, systemTabs };
+    return ref === null
+      ? layout
+      : focusLayoutRef(createLayoutItem(layout, ref), ref);
+  }
+  const first = saved.items.findIndex(overlaps);
+  const kept = saved.items.filter((item) => !overlaps(item));
+  const at = first === -1 ? kept.length : first;
+  const activated = navigation.activationHistory ?? [];
+  const activatedKeys = new Set(activated.map(refKey));
+  return {
+    ...saved,
+    systemTabs,
+    items: [...kept.slice(0, at), selected, ...kept.slice(at)],
+    activeItemId: selected.id,
+    activationHistory: [
+      ...activated,
+      ...(saved.activationHistory ?? []).filter(
+        (ref) => !activatedKeys.has(refKey(ref)),
+      ),
+    ],
+  };
 }
 
 /** A saved landing draft's header position, with its place in focus history. */
@@ -607,7 +670,7 @@ function landingPlacementsOf(
 function placeLandingDrafts(
   layout: PersistedTabStripLayout,
   placements: readonly LandingPlacement[],
-  preservedLayout: PersistedTabStripLayout | null,
+  navigationLayout: PersistedTabStripLayout | null,
 ): PersistedTabStripLayout {
   const selectionBeforePlacements = layout;
   let placed = sanitizeDesktopLayout(
@@ -620,11 +683,11 @@ function placeLandingDrafts(
         TAB_KIND_SPLIT_ELIGIBILITY[ref.kind] === "eligible",
     ),
   );
-  if (preservedLayout === null)
+  if (navigationLayout === null)
     placed = withPlacementHistory(placed, placements);
   if (
     selectionBeforePlacements.activeItemId !== null ||
-    preservedLayout !== null ||
+    navigationLayout !== null ||
     layoutHomeIsActive(selectionBeforePlacements)
   )
     placed = keepSelectionAfterPlacements(placed, selectionBeforePlacements);
@@ -998,9 +1061,13 @@ function createDesktopTabsPersistenceController(
     }
     pending = null;
     const { sequence, projection, route, landingAdmission } = offer;
+    let rejectedByAdmission = false;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
+        // Capture the floor before awaiting the write so a newer snapshot
+        // applied while main waits on its write batch does not look stale.
+        const floor = revisionFloor;
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
@@ -1008,33 +1075,41 @@ function createDesktopTabsPersistenceController(
             ? {}
             : { landingAdmissionId: landingAdmission }),
         });
+        if (acknowledgement?.landingRejected === true) {
+          rejectedByAdmission = true;
+        }
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
             "Desktop did not acknowledge a durable tab projection",
           );
         }
         // Main can durably acknowledge an unchanged projection at the same revision.
-        if (acknowledgement.revision < revisionFloor) {
+        if (acknowledgement.revision < floor) {
           throw new Error(
             "Desktop acknowledged a stale tab projection revision",
           );
         }
-        revisionFloor = acknowledgement.revision;
+        revisionFloor = Math.max(revisionFloor, acknowledgement.revision);
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
         return acknowledgement;
       });
     writeChain = write;
     return write.catch((error: unknown) => {
-      if (
+      const admissionStillActive =
         landingAdmission ===
-        agreedDesktopLandingAdmission(appliedLandingAdmission)
-      ) {
+          agreedDesktopLandingAdmission(appliedLandingAdmission) &&
+        (landingAdmission === null ||
+          landingAdmission === appliedLandingAdmission);
+      if (!rejectedByAdmission && admissionStillActive) {
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
       } else {
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
-        if (pending === null) schedule();
+        if (pending === null) {
+          if (rejectedByAdmission && admissionStillActive) declined = true;
+          else schedule();
+        }
       }
       throw error;
     });

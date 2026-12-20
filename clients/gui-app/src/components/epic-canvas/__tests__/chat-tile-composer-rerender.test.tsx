@@ -289,6 +289,7 @@ function props(
     queue: QUEUE,
     composer: COMPOSER,
     todo: todoSnapshot(`token-${token}`),
+    codexGoal: null,
     restoreContext: restoreContext(),
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,

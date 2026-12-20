@@ -30,7 +30,6 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -65,7 +64,6 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
-import { useRefreshProviders } from "@/hooks/providers/use-refresh-providers";
 import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
@@ -104,7 +102,6 @@ import {
   ProviderSections,
 } from "./providers-layout";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
-import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   providerIdToGuiHarnessId,
@@ -173,9 +170,8 @@ type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
+import { ProvidersGlobalStatus } from "./providers-global-status";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
 type ProvidersListResponse = ResponseOfMethod<
@@ -242,6 +238,11 @@ const VIEW_COPY: Readonly<
       "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
     empty: "No provider on this host supports MCP servers.",
   },
+  skills: {
+    title: "Skills",
+    description: "The skills each coding agent can use.",
+    empty: "No provider on this host supports skills.",
+  },
 };
 
 /**
@@ -259,6 +260,18 @@ function localProvidersDescription(hostName: string): string {
 export function McpServersSettingsPanel(): ReactNode {
   return (
     <ProvidersPanelViewContext.Provider value="mcp-servers">
+      <ProvidersSettingsPanel />
+    </ProvidersPanelViewContext.Provider>
+  );
+}
+
+/**
+ * Settings > Environment > Skills on a Local computer: the computer's own
+ * provider rail narrowed to local folder skills.
+ */
+export function SkillsLocalSettingsPanel(): ReactNode {
+  return (
+    <ProvidersPanelViewContext.Provider value="skills">
       <ProvidersSettingsPanel />
     </ProvidersPanelViewContext.Provider>
   );
@@ -323,64 +336,6 @@ function focusedSettingsProfile(
     profiles,
     removedProfiles,
     focusProfileId === AMBIENT_PROFILE_ID_SENTINEL ? null : focusProfileId,
-  );
-}
-
-function hasPendingProviderProbe(
-  providers: readonly ProviderCliState[],
-): boolean {
-  return providers.some(
-    (provider) =>
-      // A disabled provider's probes are irrelevant (the host clears these
-      // flags for disabled providers at the wire boundary); don't render a
-      // stuck "checking…" for one, and stay correct against an older host that
-      // still surfaces the flags.
-      provider.enabled &&
-      (provider.authPending ||
-        provider.availabilityPending ||
-        provider.candidates.some((candidate) => candidate.versionPending)),
-  );
-}
-
-function latestProviderCheckedAt(
-  providers: readonly ProviderCliState[],
-): number | null {
-  return providers.reduce<number | null>((latest, provider) => {
-    if (provider.checkedAt === null) return latest;
-    if (latest === null) return provider.checkedAt;
-    return Math.max(latest, provider.checkedAt);
-  }, null);
-}
-
-function ProviderLastChecked({
-  checkedAt,
-  checking,
-}: {
-  readonly checkedAt: number | null;
-  readonly checking: boolean;
-}) {
-  if (checking) {
-    return (
-      <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
-        <MutedAgentSpinner />
-        Checking providers
-      </span>
-    );
-  }
-  if (checkedAt === null) return null;
-  return <ProviderCheckedTimestamp checkedAt={checkedAt} />;
-}
-
-function ProviderCheckedTimestamp({
-  checkedAt,
-}: {
-  readonly checkedAt: number;
-}) {
-  const relative = useRelativeTimestamp(checkedAt);
-  return (
-    <span className="text-ui-xs text-muted-foreground">
-      Checked {relative.toLocaleLowerCase()}
-    </span>
   );
 }
 
@@ -536,17 +491,6 @@ function ProvidersSettingsPanelInner({
   );
 }
 
-/**
- * "All providers · Checked …" plus Refresh, for the panel heading row.
- *
- * Named for its SCOPE because that is what was unclear: `checkedAt` is a max
- * over every provider and Refresh re-probes all of them, which read as
- * per-provider when it sat at the card's top-right.
- *
- * Mounted only on a USABLE scope - see `headerAction` above. Its hooks resolve
- * `useHostClient()`, so on `connecting` / `unreachable` / `vanished` they would
- * resolve the ambient host instead of the one the page names.
- */
 function OpenSecretsLink(): ReactNode {
   return (
     <Button
@@ -560,38 +504,6 @@ function OpenSecretsLink(): ReactNode {
     >
       Open Secrets
     </Button>
-  );
-}
-
-function ProvidersGlobalStatus(): ReactNode {
-  // SUBSCRIBED, like the body's instance. `subscribed: false` was avoiding a
-  // duplicate that does not exist - two observers of one key share a fetch -
-  // while buying a real defect: an unsubscribed observer renders the cache at
-  // mount and then ignores it, so a refresh would update the rows below and
-  // leave this row's "Checked …" and its spinner frozen on the old answer.
-  // That is precisely the state this control exists to report.
-  const query = useProvidersList({ enabled: true, subscribed: true });
-  const providers = query.data?.providers ?? [];
-  const checking = query.isFetching || hasPendingProviderProbe(providers);
-  const refreshProviders = useRefreshProviders();
-  return (
-    <div
-      className="flex items-center gap-2"
-      data-testid="providers-global-status"
-    >
-      <span className="text-ui-xs font-medium text-muted-foreground">
-        All providers
-      </span>
-      <ProviderLastChecked
-        checkedAt={latestProviderCheckedAt(providers)}
-        checking={checking}
-      />
-      <RefreshIconButton
-        onRefresh={refreshProviders}
-        label="Refresh all providers"
-        refreshing={checking}
-      />
-    </div>
   );
 }
 
@@ -1701,6 +1613,7 @@ function ProviderDetail({
         inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
         offHintNamesKey
         canEnable
+        environmentName={null}
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
@@ -1912,7 +1825,6 @@ function ProviderTabBody({
           providers={providers}
           hostId={hostId}
           accountContext={antigravityAccountContext}
-          packVersionMenu
         />
       );
   }
@@ -1928,7 +1840,6 @@ function ProviderMcpTabBody(props: {
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const { state, accountContext } = props;
-  const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
     return (
@@ -1938,12 +1849,6 @@ function ProviderMcpTabBody(props: {
       />
     );
   }
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderMcpTab providerId={state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
   return (
     <ProviderMcpTab
       providerId={state.providerId}

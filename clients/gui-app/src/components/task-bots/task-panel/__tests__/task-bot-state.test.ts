@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -66,10 +67,11 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
     turn,
     working: new Set([...turn, ...(reads.background ?? [])]),
   };
+  const ids = { artifactIds: [], uncheckedChatIds: [] };
   return {
     chats,
-    artifactIds: [],
-    uncheckedChatIds: [],
+    ...ids,
+    census: censusOf({ chatIds: chats.map((chat) => chat.id), ...ids }),
     activity,
     needsYou: new Map(reads.needsYou ?? []),
     failures: new Map(
@@ -583,6 +585,49 @@ describe("a bot's archived threads", () => {
     const byId = new Map(archived.map((entry) => [entry.chat.id, entry]));
     expect(byId.get("blank-bot")?.threadIds).toEqual(["blank-bot-thread"]);
     expect(byId.get("bare-bot")?.threadIds).toEqual([]);
+  });
+
+  it("offers an archived bot only if it was written in, has a name, or has an archived thread listed under it", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("never-bot", {
+          title: "",
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("named-never-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("never-bot-with-thread", {
+          title: "",
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        thread("its-thread", {
+          threadOf: "never-bot-with-thread",
+          archivedAt: 6,
+        }),
+        chat("written-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: 3,
+        }),
+        chat("older-host-bot", { chatKind: "bot", archivedAt: 5 }),
+      ],
+      artifactIds: [],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "named-never-bot",
+      "never-bot-with-thread",
+      "older-host-bot",
+      "written-bot",
+    ]);
   });
 
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {

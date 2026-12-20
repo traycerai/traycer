@@ -26,13 +26,14 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * Where a bot created, edited or deleted documents of the task, in its
- * conversation: one quiet centred line, as the "Messaged" line is, in place
- * of a card per change. A row per kind of change: "Created" names each new
+ * conversation: one quiet activity row on the bot's side, as the "Messaged"
+ * row is, in place of a card per change. A row per kind of change: "Created" names each new
  * document by its mark and title, which opens it; "Updated" and "Deleted"
  * name a single document and count several. A deleted document does not open.
  * Each row never wraps: titles shorten instead. The line is itself a button,
  * behind its names, that opens the list of its documents under it and closes
- * it again; its chevron says so.
+ * it again; its caret says so, on hover and focus as every activity row's
+ * does, and always on touch or while the list is open.
  */
 export function CourierDocumentsLine(props: {
   /** The line's segment id, which stays as later changes join the line. */
@@ -55,15 +56,15 @@ export function CourierDocumentsLine(props: {
       data-mobile-shell-touch-scope=""
       // On touch the names' taller hit areas reach past the line into the
       // bubble drawn after it, so the line stands above that bubble there.
-      className="flex w-full flex-col items-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
+      className="flex w-full flex-col items-start py-0.5 pointer-coarse:relative pointer-coarse:z-10"
     >
-      <div className="relative flex max-w-full min-w-0">
+      <div className="group/documents relative flex max-w-full min-w-0">
         {/* The whole line opens the list; the names, drawn above it, open
             their own documents. */}
         <Button
           type="button"
-          variant="plain-link"
-          size="inline"
+          variant="muted"
+          size="activity-row"
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-label={
@@ -78,7 +79,7 @@ export function CourierDocumentsLine(props: {
         />
         <div
           className={cn(
-            "pointer-events-none flex max-w-full min-w-0 flex-col items-center gap-1 text-center text-ui-xs text-muted-foreground",
+            "pointer-events-none flex max-w-full min-w-0 flex-col items-start gap-1 px-1 py-1 text-left text-ui-sm text-muted-foreground",
             // Stacked on touch, each row is a finger's height, which its
             // names' hit areas fill, so no row's names reach into another's.
             stacked && "pointer-coarse:gap-0",
@@ -88,7 +89,7 @@ export function CourierDocumentsLine(props: {
             <p
               key={row.verb}
               className={cn(
-                "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 whitespace-nowrap",
+                "m-0 flex max-w-full min-w-0 items-center gap-x-1 whitespace-nowrap",
                 stacked && "pointer-coarse:min-h-11",
               )}
             >
@@ -107,8 +108,8 @@ export function CourierDocumentsLine(props: {
               {index === rows.length - 1 ? (
                 <ChevronRight
                   className={cn(
-                    "size-3 shrink-0 transition-transform",
-                    open && "rotate-90",
+                    "size-3.5 shrink-0 -translate-x-1 opacity-0 transition-[opacity,transform] group-hover/documents:translate-x-0 group-hover/documents:opacity-100 group-has-focus-visible/documents:translate-x-0 group-has-focus-visible/documents:opacity-100 pointer-coarse:translate-x-0 pointer-coarse:opacity-100",
+                    open && "translate-x-0 rotate-90 opacity-100",
                   )}
                   aria-hidden
                 />
@@ -228,15 +229,16 @@ function DocumentNameView(props: {
     <Button
       type="button"
       variant="plain-link"
-      size="inline-xs"
+      size="inline"
       {...press}
       aria-label={`Open ${display.title}`}
-      // Stacked on touch, a name's hit area fills its own 44px row.
+      // Stacked on touch, a name's hit area fills its own 44px row: its 20px
+      // line and 12px above and below, so no name reaches into the next row.
       data-own-hit-area={stacked ? "" : undefined}
       className={cn(
         "pointer-events-auto relative max-w-80 min-w-0 shrink",
         stacked &&
-          "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5 pointer-coarse:after:content-['']",
+          "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']",
       )}
     >
       {mark}

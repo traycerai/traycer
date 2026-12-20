@@ -3,13 +3,13 @@
  * entry, Alerts follows Sounds, and the Application group ends with Layout,
  * then Diagnostics - the tenth desktop entry, which takes leader digit 0.
  * Account follows it, so Sessions - the first Account entry - and everything
- * after it (the rest of Account, all of Environment, the host group) has no
- * digit, Providers included. Desktop's Host ("Overview") is the twenty-ninth
- * entry. Mobile omits
- * Keybindings and Link mobile app. This suite pins the positions against
- * `visibleSettingsSections()`, the same list the leader-digit dispatcher walks.
- * Vitest runs as a dev build, so that list includes the two dev-only proof
- * pages, which sit after Environment and ahead of the host group.
+ * after it (the rest of Account, all of Environment) has no digit, Providers
+ * included. Hosts is an Environment page immediately after Environments.
+ * Worktrees and host Diagnostics stay in the table but are retired from the
+ * offered list. Mobile omits Keybindings and Link mobile app. This suite pins
+ * the positions against `visibleSettingsSections()`, the same list the
+ * leader-digit dispatcher walks. Vitest runs as a dev build, so that list
+ * includes the two dev-only proof pages, which sit after Environment.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -101,11 +101,13 @@ describe("Layout section placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // The five desktop Account pages sit ahead of Providers.
-    expect(providersIndex).toBe(15);
+    // Four desktop Account pages, Environments and Hosts sit ahead of Providers.
+    expect(providersIndex).toBe(16);
     for (const id of [
       "devices",
       "link-phone",
+      "environments",
+      "host",
       "providers",
       "mcp-servers",
       "skills",
@@ -119,9 +121,6 @@ describe("Layout section placement and digit reassignment", () => {
       "sandboxes",
       "storage",
       "members",
-      "host",
-      "worktrees",
-      "diagnostics",
     ]) {
       const index = sections.findIndex((section) => section.id === id);
       expect(index, id).toBeGreaterThanOrEqual(SINGLE_DIGIT_LEADER_INDEX_LIMIT);
@@ -134,8 +133,11 @@ describe("Layout section placement and digit reassignment", () => {
       (section) => section.group === "personal",
     );
     expect(environment.map((section) => section.label)).toEqual([
+      "Environments",
+      "Hosts",
       "Providers",
       "Connectors",
+      "Skills",
       "Permissions",
       "Agents",
       "Model routing",
@@ -158,13 +160,13 @@ describe("Layout section placement and digit reassignment", () => {
     expect(new Set(runs).size).toBe(runs.length);
   });
 
-  it("places Skills straight after Credits in Account, and not in Environment", () => {
+  it("places Skills straight after Connectors in Environment", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const ids = sections.map((section) => section.id);
-    expect(ids.indexOf("skills")).toBe(ids.indexOf("credits") + 1);
+    expect(ids.indexOf("skills")).toBe(ids.indexOf("mcp-servers") + 1);
     expect(sections.find((section) => section.id === "skills")?.group).toBe(
-      "account",
+      "personal",
     );
   });
 
@@ -178,11 +180,13 @@ describe("Layout section placement and digit reassignment", () => {
     ).toBe("personal");
   });
 
-  it("pushes host (Overview) to index 27, past the single-digit leader limit", () => {
+  it("places Hosts at index 15, immediately after Environments", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(27);
+    expect(hostIndex).toBe(15);
+    expect(sections[hostIndex - 1]?.id).toBe("environments");
+    expect(sections[hostIndex + 1]?.id).toBe("providers");
   });
 
   it("no longer offers Notifications, and moves no leader digit by it", () => {

@@ -962,7 +962,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     });
 
     it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
-      botsListState.unreadDone = new Set(["th1"]);
+      botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList(SEED);
 
       expect(

@@ -312,6 +312,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
       },
       sandbox: {
         state: input.state,
+        registryState: input.state,
         frozen: input.frozen,
         summary: null,
         ownerKind: "unknown",
@@ -409,6 +410,7 @@ describe("sandboxWordYieldsToHealth", () => {
       },
       sandbox: {
         state: input.state,
+        registryState: input.state,
         frozen: false,
         summary: null,
         ownerKind: "unknown",

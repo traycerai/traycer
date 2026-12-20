@@ -21,11 +21,23 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
+  sandboxIdleKind,
+  type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxPeriodLabel,
+  sandboxRestingUnreported,
+  sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
+import {
+  NODE_DELETED_STOPPED_LINE,
+  PROVIDER_LOST_STOPPED_LINE,
+  SANDBOX_NODE_DELETED_CODE,
+  SETUP_BUILD_REMOVAL_LINE,
+  sandboxStoppedUnexpectedly,
+  teamPossessive,
+} from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * The sandbox card's per-state copy and actions, kept free of React so the
@@ -286,6 +298,10 @@ function stoppedFailureLine(failureCode: string): string {
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
+  if (failureCode === SANDBOX_NODE_DELETED_CODE)
+    return NODE_DELETED_STOPPED_LINE;
+  if (sandboxStoppedUnexpectedly(failureCode))
+    return PROVIDER_LOST_STOPPED_LINE;
   const reference = sandboxSupportReference(failureCode);
   return reference === null
     ? "The last start didn't finish. Start tries again."
@@ -384,9 +400,46 @@ function formatMinutes(minutes: number): string {
   return Number.isInteger(hours) ? `${hours} h` : `${hours.toFixed(1)} h`;
 }
 
+/** A failed refresh can leave the summary one lifecycle behind the registry. */
+export function sandboxCardIdleKind(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+): SandboxIdleKind {
+  return sandboxIdleKind(
+    state === null || state === summary.state ? summary : { ...summary, state },
+  );
+}
+
+export function sandboxCardRestingRetentionLine(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+  summaryStale: boolean,
+): string | null {
+  // After a failed refresh the cached deadline may belong to an earlier rest.
+  if (summaryStale || frozen || summary.frozen) return null;
+  const effectiveState = state ?? summary.state;
+  if (effectiveState !== "suspended" && effectiveState !== "stopped")
+    return null;
+  if (
+    summary.kind === "automation" ||
+    sandboxCardIdleKind(summary, state) !== "suspends" ||
+    sandboxRetentionIsWithdrawn(summary)
+  )
+    return null;
+  if (summary.destroyAt !== null) {
+    return `Will be removed on ${formatSandboxDate(summary.destroyAt, true)}`;
+  }
+  if (sandboxRestingUnreported(summary)) return null;
+  const period = summary.destroyAfterRestingMinutes;
+  if (period === null || period === 0) return "Kept until you destroy it";
+  return `Destroyed after ${sandboxPeriodLabel(period)} suspended or stopped`;
+}
+
 /**
- * The idle rule as the card states it. A burst sandbox is destroyed, not
- * suspended, once idle for its period; the Automations
+ * The idle rule as the card states it. A sandbox suspends once idle for its
+ * period; a failed agent's sandbox is destroyed instead, and a setup build's
+ * is removed when its build ends. The Automations
  * row is released, its files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
@@ -401,9 +454,14 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  return summary.burst
-    ? `Destroyed after ${formatMinutes(minutes)} idle`
-    : `Suspends after ${formatMinutes(minutes)} idle`;
+  switch (sandboxCardIdleKind(summary, state)) {
+    case "destroys":
+      return `Destroyed after ${formatMinutes(minutes)} idle`;
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_LINE;
+    case "suspends":
+      return `Suspends after ${formatMinutes(minutes)} idle`;
+  }
 }
 
 /**
@@ -477,8 +535,8 @@ export function sandboxHostVouches(hostState: HostHealthState): boolean {
  * `null` when there is nothing to say: the sandbox is not awake (its grants
  * are refused until it is, and the state line already says where it stands),
  * its host is not reachable, the server reports no phase (one from before the
- * field, or a sandbox with no brokered secrets), or the phase is one this
- * build does not know - which is shown as nothing, never as ready.
+ * field), or the phase is one this build does not know - which is shown as
+ * nothing, never as ready.
  *
  * The phase is the one the host LAST reported, so the line stands only while
  * `sandboxHostVouches(hostState)`.

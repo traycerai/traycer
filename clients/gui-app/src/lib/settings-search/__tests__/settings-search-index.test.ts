@@ -132,7 +132,6 @@ describe("settings search index", () => {
     const hostReadingGroups = new Set<SettingsSectionGroupId>([
       "personal",
       "account",
-      "host",
     ]);
     const hostSections = new Set(
       SETTINGS_SECTIONS.filter((section) =>

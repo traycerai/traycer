@@ -155,6 +155,14 @@ export function unavailableAccessReportContext(
   });
 }
 
+/** Whether a Bots row omits the migration placeholder for an ordinary team chat. */
+export function omitsTeamMigrationLine(
+  powers: ChatPowers,
+  ordinaryTeamChat: boolean,
+): boolean {
+  return ordinaryTeamChat && (powers === "unknown" || powers === "updating");
+}
+
 /** Readable, taking no person's message: `unchecked` or `updating`. */
 export function isReadOnlyChatPowers(
   powers: ChatPowers,
@@ -226,6 +234,14 @@ function kindlessPowers(
   // A run that stopped early labelled none it had not reached, and no update
   // of them is under way: they could not be checked, with Try again.
   if (result.outcome === "could-not-finish") return "unchecked";
+  // A held file can block creation while its existing chats remain usable.
+  // The chat stream still decides whether this subscriber can send.
+  if (
+    record !== null &&
+    result.chatCreateReadiness === "file-converting" &&
+    !result.kindlessAreUpdating
+  )
+    return "full";
   if (saysNothingYet(result)) return "unknown";
   return "updating";
 }

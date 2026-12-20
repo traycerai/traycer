@@ -51,6 +51,7 @@ import {
   resolveChangedSelection,
   resolveProvisionalReview,
   isListed,
+  reviewPositionOf,
   reviewSteps,
   followingAt,
   followingName,
@@ -82,7 +83,7 @@ import {
   type DeletedRow,
   type ListRow,
   type SkillListsStatus,
-  type WaitingLine,
+  type WaitingRow,
 } from "./skill-list-model";
 
 /**
@@ -92,6 +93,7 @@ import {
 export function SkillsForPick(props: {
   readonly pick: SkillsPick;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
 }): ReactNode {
   const { environmentId } = props.pick.environment;
   const list = useSkillListQuery(environmentId);
@@ -131,7 +133,6 @@ export function SkillsForPick(props: {
     shown,
     steps,
     onDecided,
-    openSkill,
     openManually,
     openListed,
     clearReview,
@@ -210,8 +211,8 @@ export function SkillsForPick(props: {
             search={search}
             onSearch={setSearch}
             onPick={props.onPick}
+            onChangeNewSkills={props.onChangeNewSkills}
             onOpen={openManually}
-            onOpenSkill={openSkill}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -351,10 +352,10 @@ function OpenedBuiltIn(props: {
   const rows =
     listing.list === undefined
       ? undefined
-      : // A built-in opened by name is its own row, never a team's changed
+      : // A built-in opened by name is its own row, never a store-backed
         // copy of it, which opens as a skill.
         listedRows(listing.list.groups).filter(
-          (row) => row.builtIn !== null && !row.builtIn.customized,
+          (row) => row.opens.kind === "built-in",
         );
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const openedAt =
@@ -550,7 +551,6 @@ function usePageSelection(input: {
   readonly steps: ReviewSteps | null;
   /** The review on screen: its own Accept or Decline landed. */
   readonly onDecided: (review: ReviewShown) => void;
-  readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
   /** Opens a listed skill as its row would, clearing any review asked for. */
   readonly openListed: (skill: ListedSkill) => void;
@@ -651,20 +651,12 @@ function usePageSelection(input: {
     clearReview();
     setOpen(selection);
   };
-  const openSkill = (skill: ListedSkill, version: string): void => {
-    openManually(
-      skill.builtIn !== null && skill.inUse === null
-        ? { kind: "built-in-waiting", skillId: skill.skillId, version }
-        : { kind: "skill", skillId: skill.skillId },
-    );
-  };
   return {
     open,
     setOpen,
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
-    openSkill,
     openManually,
     openListed: (skill) => {
       clearReview();
@@ -708,40 +700,45 @@ function useReviewQueue(input: {
   readonly deciding: boolean;
   readonly onDecided: (review: ReviewShown) => void;
 } {
-  const lines = input.listing.list?.waiting;
+  const rows = input.listing.list?.waiting;
   const [decided, setDecided] = useState<ReviewShown | null>(null);
   const held = useHeldReview(input.open, input.shown, input.writing, decided);
   if (decided !== null) setDecided(null);
-  const shown = input.shown ?? held;
+  const shown = held ?? input.shown;
   const review = shown?.kind === "review" ? shown : null;
   // A held review has left the list, and keeps its place until it moves on.
   const counted =
     review !== null &&
-    lines !== undefined &&
-    (held !== null || isListed(review, lines));
+    rows !== undefined &&
+    ((input.shown === null && held !== null) || isListed(review, rows));
   return {
     shown,
-    steps: counted ? reviewSteps(review, lines) : null,
+    steps: counted
+      ? reviewSteps(reviewPositionOf(review.skill, review.change.at), rows)
+      : null,
     afterDecision:
       decided === null
         ? undefined
-        : reviewAfterDecision(decided, input.listsStatus, lines),
+        : reviewAfterDecision(decided, input.listsStatus, rows),
     deciding: input.writing && reviewOf(review, input.open),
     onDecided: setDecided,
   };
 }
 
 /**
- * The change after `decided` in Needs approval as the decision's reads left
+ * The skill after `decided` in Needs approval as the decision's reads left
  * it, or null, which closes the review, when those reads did not both answer.
  */
 function reviewAfterDecision(
   decided: ReviewShown,
   listsStatus: SkillListsStatus,
-  lines: readonly WaitingLine[] | undefined,
+  rows: readonly WaitingRow[] | undefined,
 ): OpenOverList | null {
-  if (listsStatus !== "ready" || lines === undefined) return null;
-  return reviewSteps(decided, lines)?.next ?? null;
+  if (listsStatus !== "ready" || rows === undefined) return null;
+  return (
+    reviewSteps(reviewPositionOf(decided.skill, decided.change.at), rows)
+      ?.next ?? null
+  );
 }
 
 type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
@@ -760,18 +757,20 @@ function useHeldReview(
 ): ReviewShown | null {
   const [lastShown, setLastShown] = useState<ReviewShown | null>(null);
   const review = shown?.kind === "review" ? shown : null;
-  if (review !== null && !sameChange(review, lastShown)) setLastShown(review);
+  // Keep the review body and footer stable while its own decision is in flight,
+  // even if a background refetch adds or removes a sibling waiting change.
+  if (writing && reviewOf(lastShown, open)) return lastShown;
+  if (
+    review !== null &&
+    (lastShown === null ||
+      review.skill !== lastShown.skill ||
+      review.change !== lastShown.change)
+  ) {
+    setLastShown(review);
+  }
   if (review !== null) return null;
   if (decided !== null) return decided;
-  return writing && reviewOf(lastShown, open) ? lastShown : null;
-}
-
-function sameChange(review: ReviewShown, other: ReviewShown | null): boolean {
-  return (
-    other !== null &&
-    review.skill.skillId === other.skill.skillId &&
-    review.change.version === other.change.version
-  );
+  return null;
 }
 
 function reviewOf(

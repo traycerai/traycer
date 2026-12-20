@@ -80,6 +80,7 @@ function storeCredential(token: string, identity: ManagedCliIdentity): void {
     token,
     expiresAtMs: Date.now() + 3_600_000,
     identity,
+    actorId: identity.kind === "user" ? identity.id : null,
   });
 }
 
@@ -233,6 +234,43 @@ describe("createManagedHostRequest", () => {
       5,
       "The model list is taking longer than expected. Try again in a moment.",
     );
+  });
+
+  it("reports a dropped model-list answer as unreadable and safe to retry", async () => {
+    const request = createManagedHostRequest()(
+      "agent.listHarnessModels",
+      {
+        epicId: null,
+        senderAgentId: null,
+        harnessId: "codex",
+        profileId: null,
+      },
+      PLAIN_DISPATCH,
+    );
+    const socket = await peer.nextSocket();
+    socket.fireOpen();
+    const open = await socket.waitForFrame(
+      (frame) => frame.kind === "open",
+      undefined,
+    );
+    if (open.kind !== "open") throw new Error("Expected a managed open");
+    socket.fireMessage({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: open.optionalManifest,
+      capabilities: [],
+    });
+    await socket.waitForFrame((frame) => frame.kind === "request", undefined);
+    socket.onclose?.({
+      code: 1006,
+      reason: "connection lost",
+      wasClean: false,
+    });
+
+    await expect(request).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: "The model list could not be read. Try again in a moment.",
+    });
   });
 
   it("reports a late answer for other calls and preserves the account error for other transport failures", async () => {

@@ -329,7 +329,6 @@ function renderSectionWith(
         state={state}
         providers={providers}
         hostId={hostId}
-        packVersionMenu
       />
     </TooltipProvider>,
   );
@@ -1457,6 +1456,7 @@ describe("ProviderCliCandidatesSection: version menu capability gate", () => {
       managedVersions,
       refusedVersions: [],
       runningMacos: null,
+      environmentPin: null,
     });
   });
 });

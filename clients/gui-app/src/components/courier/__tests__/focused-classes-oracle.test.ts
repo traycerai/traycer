@@ -7,9 +7,13 @@ import {
   RETRY_RECOVERED_ERROR_CODE,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
-import { UNCHECKED_COMMAND_NOTICE_PREFIX } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  BOTS_VIEW_RULE_VERSION,
+  UNCHECKED_COMMAND_NOTICE_PREFIX,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
-import type { FocusedSliceModel } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import { focusedTurnBody } from "@traycer/protocol/persistence/chat-transcript/focused-body";
+import { type FocusedSliceModel } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
 import {
   projectTranscriptRows,
   type TranscriptRowDescriptor,
@@ -1244,6 +1248,154 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.pendingInterview).toBeGreaterThanOrEqual(10);
     expect(seedCounts.decorationOnlySlice).toBeGreaterThanOrEqual(10);
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
+  });
+
+  it("keeps only stamped trigger and connector proposals in the GUI and focused mirror", () => {
+    const triggerProposal = (dismissed: boolean) => ({
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      scopeLabel: "checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      reason: "Private trigger reason",
+      installSnapshot: { state: "connected", installKeys: ["install-1"] },
+      dismissed,
+    });
+    const connectorProposal = (dismissed: boolean) => ({
+      catalogueId: "github",
+      reason: "Private connector reason",
+      dismissed,
+    });
+    const setupProposal = {
+      versionId: "00000000-0000-4000-8000-000000000001",
+      environmentId: "environment-1",
+      repositories: [{ owner: "traycerai", repo: "traycer" }],
+    };
+    const sandbox = {
+      sandboxId: "sandbox-1",
+      hostId: "host-1",
+      name: "Sandbox",
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    };
+    function calls(nested: boolean) {
+      const where = nested ? "nested" : "top";
+      const call = (id: string, toolName: string, stamp: RawBlock) => ({
+        blockId: id + "-" + where,
+        type: "tool_call",
+        status: "completed",
+        timestamp: nested ? 57 : 51,
+        toolName,
+        error: null,
+        parentBlockId: nested ? "proposal-card" : null,
+        ...stamp,
+      });
+      return [
+        call("raw-trigger", "traycer_propose_trigger", {}),
+        call("trigger", "traycer_propose_trigger", {
+          triggerProposal: triggerProposal(nested),
+        }),
+        call("connector", "traycer_propose_connector", {
+          connectorProposal: connectorProposal(!nested),
+        }),
+        call("setup", "Propose", { sandboxSetupProposal: setupProposal }),
+        call("sandbox", "CreateSandbox", { sandbox }),
+        call("raw-connector", "traycer_propose_connector", {}),
+      ];
+    }
+    const assistant = messageSchema.parse({
+      role: "assistant",
+      messageId: "m-t-proposals",
+      sender: agentSender("claude"),
+      blocks: [
+        ...calls(false),
+        {
+          blockId: "proposal-card",
+          status: "completed",
+          timestamp: 56,
+          type: "subagent",
+          name: "helper",
+          task: "work",
+          progressUpdates: [],
+          result: null,
+          spawnToolCallId: null,
+        },
+        ...calls(true),
+      ],
+      startedAt: 50,
+      timestamp: 70,
+      turnId: "t-proposals",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      imageResolutions: [],
+    });
+    const messages = [makeUserMessage("m-user-0", false, 10), assistant];
+    const input: RenderedMessagesInput = {
+      messages,
+      events: [],
+      rowContext: {},
+      pendingUserMessages: [],
+      withdrawnMessageId: null,
+      liveAssistantMessage: null,
+      activeTurn: null,
+      runStatus: "idle",
+      setupCardWindows: [],
+      epicId: "epic-1",
+      ownerId: "chat-1",
+      ownerKind: "chat",
+      viewTabId: "tab-1",
+    };
+    function renderTurn(source: RenderedMessagesInput) {
+      const { result, unmount } = renderHook(() =>
+        useRenderedMessages(source, DISPLAY_CONTEXT),
+      );
+      const drawn = projectCourierTranscript({
+        exchangePeers: NO_EXCHANGE_PEERS,
+        messages: result.current,
+        judgingApprovalIds: new Set(),
+      });
+      unmount();
+      const row = drawn.find((message) => message.role === "assistant");
+      if (!row || row.role !== "assistant")
+        throw new Error("missing proposal row");
+      return row;
+    }
+    const expected = [
+      "trigger-top",
+      "connector-top",
+      "trigger-nested",
+      "connector-nested",
+    ];
+    const appRow = renderTurn(input);
+    expect(appRow.segments.map((segment) => segment.id)).toEqual(expected);
+    const descriptors = projectTranscriptRows({
+      messages,
+      events: [],
+      activeTurnId: null,
+      chatId: "chat-1",
+    });
+    const { classes, checked } = focusedRowClasses(descriptors, messages, []);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(8);
+    expect(
+      classes[
+        descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
+      ],
+    ).toBe("drawn");
+    const turnKey = "t-proposals";
+    const turn = checked.get(turnKey);
+    if (!turn || turn === "unknown")
+      throw new Error("unclassified proposal turn");
+    expect(turn.models.get(0)?.drawnIds).toEqual(expected);
+    const reduced = focusedTurnBody({ ...turn, turnKey, live: false });
+    if ("declined" in reduced) throw new Error(reduced.declined);
+    expect(reduced.slices.get(0)?.partIds).toEqual(expected);
+    const copied = renderTurn({
+      ...input,
+      messages: reduced.records.map((record) => messageSchema.parse(record)),
+    });
+    expect(copied.segments.map((segment) => segment.id)).toEqual(expected);
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

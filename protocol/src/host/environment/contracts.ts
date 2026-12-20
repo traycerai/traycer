@@ -449,6 +449,65 @@ export const environmentHostListUpgradeV11ToV12 = defineUpgradePath<
   }),
 });
 
+export const environmentHostUpdatePolicySchema = lazySchema(() =>
+  z.enum(["manual", "auto"]),
+);
+export type EnvironmentHostUpdatePolicy = z.infer<
+  typeof environmentHostUpdatePolicySchema
+>;
+
+/**
+ * `environment.host.list@1.3`: adds optional version, update-policy, sandbox
+ * state, and override-count inventory fields so the Hosts split pane renders
+ * without opening N host sockets.
+ */
+export const environmentHostRecordSchemaV13 = lazySchema(() =>
+  environmentHostRecordSchemaV12.extend({
+    appVersion: z.string().nullable().optional(),
+    desiredVersion: z.string().nullable().optional(),
+    updatePolicy: environmentHostUpdatePolicySchema.optional(),
+    updatesExternallyManaged: z.boolean().optional(),
+    sandboxState: z.string().nullable().optional(),
+    overrideCount: z.number().int().nonnegative().optional(),
+    latestAvailableVersion: z.string().nullable().optional(),
+  }),
+);
+export type EnvironmentHostRecordV13 = z.infer<
+  typeof environmentHostRecordSchemaV13
+>;
+
+export const environmentHostListResponseSchemaV13 = lazySchema(() =>
+  z.object({
+    hosts: z.array(environmentHostRecordSchemaV13),
+  }),
+);
+export type EnvironmentHostListResponseV13 = z.infer<
+  typeof environmentHostListResponseSchemaV13
+>;
+
+export const environmentHostListV13 = defineRpcContract({
+  method: "environment.host.list",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: environmentHostListRequestSchema,
+  responseSchema: environmentHostListResponseSchemaV13,
+});
+
+/**
+ * A `@1.2` answer carries none of the `@1.3` inventory fields; each optional
+ * field remains omitted rather than inventing a version, policy, or count.
+ */
+export const environmentHostListUpgradeV12ToV13 = defineUpgradePath<
+  typeof environmentHostListV12,
+  typeof environmentHostListV13
+>({
+  from: environmentHostListV12.schemaVersion,
+  to: environmentHostListV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    hosts: response.hosts.map((host) => ({ ...host })),
+  }),
+});
+
 export const environmentMembersRequestSchema = lazySchema(() =>
   z.object({
     environmentId: z.string().min(1),

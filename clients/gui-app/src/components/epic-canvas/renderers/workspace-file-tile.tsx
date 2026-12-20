@@ -461,6 +461,7 @@ function WorkspaceDocumentFileTile(props: {
       <div className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground">
         <Viewer
           url={assetState.url}
+          scrollInstanceId={node.instanceId}
           fileName={node.filePath}
           compact={false}
           toolbarActions={

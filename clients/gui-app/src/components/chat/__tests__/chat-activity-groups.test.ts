@@ -1141,7 +1141,7 @@ describe("chat activity grouping", () => {
     expect(timeline[2]?.id).toBe("promoted:subagent-2");
   });
 
-  it("promotes the bot's stamped reaction call out of generic activity groups, a clear included", () => {
+  it("keeps the bot's stamped reaction call folded into generic activity groups, a clear included", () => {
     const stamped = (
       id: string,
       emoji: "👍" | null,
@@ -1156,17 +1156,10 @@ describe("chat activity grouping", () => {
       commandSegment("command-1", "bun test", false, null),
     ]);
 
-    expect(timeline.map((item) => item.kind)).toEqual([
-      "activity_group",
-      "segment",
-      "segment",
-      "activity_group",
-    ]);
+    expect(timeline.map((item) => item.kind)).toEqual(["activity_group"]);
     expect(
-      timeline.flatMap((item) =>
-        item.kind === "segment" ? [item.segment.id] : [],
-      ),
-    ).toEqual(["react-1", "react-2"]);
+      soleGroup(timeline, 0).segments.map((segment) => segment.id),
+    ).toEqual(["tool-1", "react-1", "react-2", "command-1"]);
   });
 
   it("promotes A2A send-message tools out of generic activity groups", () => {

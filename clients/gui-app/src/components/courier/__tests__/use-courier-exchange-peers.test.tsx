@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -107,12 +107,50 @@ function setup(
       </EpicSessionContext>
     ),
   });
-  return result.current;
+  return { result, handle };
 }
 
 describe("useCourierExchangePeers", () => {
+  it("adds and removes a missing-parent team bot when only host qualification changes", () => {
+    const { handle, result } = setup(BOT, BOT, [
+      chatProjection("team-orphan", {
+        userId: "env_team",
+        parentId: "missing-parent",
+      }),
+    ]);
+    act(() => {
+      handle.store.setState((state) => ({
+        chatRecords: state.chats,
+        chatRecordListAuthoritative: true,
+        hostTransportStatus: "open",
+        snapshotLoaded: true,
+        accessLost: false,
+        permissionRole: "editor",
+        chatMigration: {
+          ...state.chatMigration,
+          result: {
+            runId: 0,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+          },
+        },
+      }));
+    });
+    expect(result.current.has("team-orphan")).toBe(false);
+    act(() => handle.store.setState({ ordinaryTeamCensusHostId: "host-a" }));
+    expect(result.current.get("team-orphan")).toBe("team-orphan");
+    act(() => handle.store.setState({ ordinaryTeamCensusHostId: null }));
+    expect(result.current.has("team-orphan")).toBe(false);
+  });
+
   it("maps other bots to themselves, their threads to the bot, own threads to themselves, and omits workers and self", () => {
-    const peers = setup(BOT, BOT, []);
+    const peers = setup(BOT, BOT, []).result.current;
     expect(peers.get("other-bot")).toBe("other-bot");
     expect(peers.get("other-thread")).toBe("other-bot");
     expect(peers.get(THREAD)).toBe(THREAD);
@@ -122,7 +160,7 @@ describe("useCourierExchangePeers", () => {
     expect(peers.has("wrong-owner-thread")).toBe(false);
   });
   it("maps the bot and sibling thread from a thread, and omits the current thread", () => {
-    const peers = setup(THREAD, BOT, []);
+    const peers = setup(THREAD, BOT, []).result.current;
     expect(peers.get(BOT)).toBe(BOT);
     expect(peers.get("own-thread-sibling")).toBe("own-thread-sibling");
     expect(peers.has(THREAD)).toBe(false);
@@ -159,7 +197,7 @@ describe("useCourierExchangePeers", () => {
       seq: 0,
       viewerGeneration: 0,
     };
-    const ambiguous = setup(BOT, BOT, [shared, sharedThread]);
+    const ambiguous = setup(BOT, BOT, [shared, sharedThread]).result.current;
     expect(ambiguous.has("shared-bot")).toBe(false);
     expect(ambiguous.has("shared-thread")).toBe(false);
   });
@@ -193,7 +231,7 @@ describe("useCourierExchangePeers", () => {
         },
       },
     };
-    const local = setup(BOT, BOT, [shared, sharedThread]);
+    const local = setup(BOT, BOT, [shared, sharedThread]).result.current;
     expect(local.get("shared-bot")).toBe("shared-bot");
     expect(local.get("shared-thread")).toBe("shared-bot");
   });
@@ -206,7 +244,7 @@ describe("useCourierExchangePeers", () => {
         parentId: BOT,
         title: "Worker",
       }),
-    ]);
+    ]).result.current;
     expect(peers.has("worker-x")).toBe(false);
     const send: ToolSegment = {
       id: "worker-send",

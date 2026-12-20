@@ -252,7 +252,7 @@ for (const layout of LAYOUTS) {
       expect(Math.abs(ada.left - bubble.left)).toBeLessThanOrEqual(2);
     });
 
-    test("the Detailed view says each reaction on a plain line", async ({
+    test("the Detailed view folds bot reactions into the activity group and lists people's reactions on plain lines", async ({
       page,
     }) => {
       await openFixture(page);
@@ -261,13 +261,19 @@ for (const layout of LAYOUTS) {
 
       const lines = page.getByTestId("courier-reaction-line");
       await expect(lines).toHaveText([
-        "Reacted to your message with👍",
-        "Reacted to Ada's message with😄",
         "You reacted with❤️",
         "Ada reacted with🎉",
       ]);
       await expect(page.getByTestId("courier-bot-reactions")).toHaveCount(0);
       await expect(page.getByTestId("courier-person-reactions")).toHaveCount(0);
+
+      await page.getByRole("button", { name: "Used 2 tools" }).click();
+      await expect(lines).toHaveText([
+        "Reacted to your message with👍",
+        "Reacted to Ada's message with😄",
+        "You reacted with❤️",
+        "Ada reacted with🎉",
+      ]);
     });
   });
 }

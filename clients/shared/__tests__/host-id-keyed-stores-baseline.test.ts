@@ -325,6 +325,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
+  "gui-app/src/lib/host/host-directory-service.ts::answeredSandboxNotes": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The control plane's answer to this person's destroy of a sandbox, written over that host's directory row; not a host process's answer. The first refresh started after the note retires it, and a commit under another identity drops it",
+  },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",
     reason: "Retry listeners; holds no answer",

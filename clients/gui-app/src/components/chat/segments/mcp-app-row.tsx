@@ -1,7 +1,6 @@
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   useCallback,
-  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -32,7 +31,6 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -151,12 +149,11 @@ function grantedPermissions(
  */
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   // Shown again, as the account now signed in, when that account changes.
   const account = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  if (scope === null || readOnly) return props.fallback;
+  if (scope === null) return props.fallback;
   return (
     <LiveMcpApp
       key={account}

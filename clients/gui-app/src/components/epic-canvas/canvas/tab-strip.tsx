@@ -333,8 +333,8 @@ export function TabStrip(props: TabStripProps) {
   // Grouped by the tab's OWN bound host, not asked of the app-wide active one.
   // A strip can hold a retained cross-host tab beside a local one, and
   // `indicatorState` only ever answers about the rows its own host holds: the
-  // active-host read left host B's `pendingFork` permanently dark and could
-  // light a tab from an unrelated chat on A that shares its host-minted id.
+  // active-host read could light a tab from an unrelated chat on A that shares
+  // its host-minted id.
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const indicatorScopes = useMemo(
     () =>
@@ -349,9 +349,9 @@ export function TabStrip(props: TabStripProps) {
         : [],
     [sessionReady, tabs],
   );
-  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
-  // `home: local` partition in mixed mode instead of the pendingFork-only
-  // import a whole-origin answer permits.
+  // Every chat tab on this strip belongs to the strip's epic; naming the
+  // owner lets a host layer ask for its exact `home: local` partition in
+  // mixed mode.
   const chatEpicIds = useMemo<Readonly<Record<string, string>>>(
     () =>
       Object.fromEntries(

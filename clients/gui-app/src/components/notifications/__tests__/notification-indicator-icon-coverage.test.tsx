@@ -21,7 +21,6 @@ import type { IndicatorRunningKind } from "@/components/notifications/notificati
 
 const CLEAN_STATE: NotificationIndicatorState = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,

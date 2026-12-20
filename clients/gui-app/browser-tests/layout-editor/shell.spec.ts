@@ -2046,9 +2046,8 @@ const ACTIVE_ROW_AGENTS_PROBE = `(() => {
 
 /**
  * Where the task list says what the active task's agents do: its row's words
- * at the trailing edge, on the title's line and whole inside the row before
- * the panel toggle, which opens the task's panel with its agents and sits
- * inside the row and the strip on the same line.
+ * at the trailing edge, on the title's line and whole inside the row. The
+ * active row has no panel toggle on the wide desktop.
  */
 async function assertActiveRowAgents(page: Page): Promise<void> {
   await settleShell(page);
@@ -2073,26 +2072,12 @@ async function assertActiveRowAgents(page: Page): Promise<void> {
       Math.abs(words.cy - title.cy) <= 0.5,
       `the row's words are centred at y=${words.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
     );
-    const end = toggle === null ? row.x + row.width : toggle.x;
     violations.check(
       words.x >= title.x + title.width - 0.5 &&
-        words.x + words.width <= end + 0.5,
-      `the row's words ${boxText(words)} are not whole between the title ${boxText(title)} and x=${end.toFixed(1)}`,
+        words.x + words.width <= row.x + row.width + 0.5,
+      `the row's words ${boxText(words)} are not whole between the title ${boxText(title)} and the row's right edge`,
     );
-    if (toggle === null) {
-      violations.add("the active row draws no panel toggle");
-    } else {
-      violations.check(
-        toggle.x >= row.x - 0.5 &&
-          toggle.x + toggle.width <= row.x + row.width + 0.5 &&
-          toggle.x + toggle.width <= strip.x + strip.width + 0.5,
-        `the panel toggle ${boxText(toggle)} leaves the row ${boxText(row)} or the strip ${boxText(strip)}`,
-      );
-      violations.check(
-        Math.abs(toggle.cy - title.cy) <= 0.5,
-        `the panel toggle is centred at y=${toggle.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
-      );
-    }
+    violations.check(toggle === null, "the active row draws a panel toggle");
   }
   violations.assertNone("D9: the active row's agents");
 }
@@ -2848,7 +2833,7 @@ test.describe("the shell with the panel loaded on the left", () => {
     });
   });
 
-  test("the active task's row says what its agents do at its trailing edge, on its title's line and whole before its panel toggle", async () => {
+  test("the active task's row says what its agents do at its trailing edge, on its title's line and whole to the row's right edge, with no panel toggle", async () => {
     const page = getPage();
     await setActivity(page);
     await assertActiveRowAgents(page);

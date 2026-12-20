@@ -1072,6 +1072,7 @@ function SurfaceBody(): ReactNode {
               tabId: TASK_TAB_ID,
               factoryBadge: null,
               environmentName: null,
+              counts: null,
               close: {
                 label: "Close",
                 testId: "surface-close",

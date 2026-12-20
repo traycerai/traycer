@@ -40,6 +40,8 @@ const SIDEBAR_NODE_SOURCE_DATA = {
   ownerUserId: null,
   mentionOnly: false,
   chatRow: false,
+  rowKind: null,
+  title: null,
 } as const;
 
 const TERMINAL_TILE_SOURCE_DATA = {

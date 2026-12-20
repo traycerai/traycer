@@ -178,6 +178,7 @@ export interface SandboxSetupLineActions {
 /** The facts the line reads beyond the stage. */
 export interface SandboxSetupLineFacts {
   readonly readinessLine?: string | null;
+  readonly setupHeld?: "held" | "recovered" | null;
   /** The cost line of the staged shape, shown when the line is expanded. */
   readonly costLine: string;
   /** The region and shape, for the shape refusal. */
@@ -300,6 +301,8 @@ export function SandboxSetupLine(props: {
       </div>
     ) : null;
   }
+  if (props.facts.setupHeld)
+    return <HeldSetupLine {...props} actions={actions} />;
   return (
     <SandboxProgressLine
       stage={stage}
@@ -308,6 +311,21 @@ export function SandboxSetupLine(props: {
       facts={props.facts}
       actions={actions}
     />
+  );
+}
+
+function HeldSetupLine(props: Parameters<typeof SandboxSetupLine>[0]) {
+  const { stage, actions } = props;
+  return (
+    <div data-testid="sandbox-setup-line" className="flex flex-wrap gap-2">
+      {props.name}
+      {props.facts.setupHeld === "recovered" &&
+      props.withdrawalAllowed === undefined &&
+      !preparingDraft(stage) ? (
+        <FailedRetryButton gone={false} resuming actions={actions} />
+      ) : null}
+      <SettingsFailureButtons stage={stage} actions={actions} held />
+    </div>
   );
 }
 
@@ -898,6 +916,7 @@ function ProgressBranchButtons(props: {
 }
 
 function SettingsFailureButtons(props: {
+  readonly held?: boolean;
   readonly stage: StagedSandbox;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
@@ -905,7 +924,7 @@ function SettingsFailureButtons(props: {
   const sandboxId = props.stage.createdSandboxId;
   return (
     <>
-      {sandboxId === null ? null : (
+      {props.held || sandboxId === null ? null : (
         <>
           <LineButton
             label={RETRY_APPLYING}
@@ -924,7 +943,7 @@ function SettingsFailureButtons(props: {
       <LineButton
         label={OPEN_TERMINAL}
         testId="sandbox-setup-open-terminal"
-        onClick={actions.onOpenTerminal}
+        onClick={props.held ? null : actions.onOpenTerminal}
       />
       <LineButton
         label={STOP}

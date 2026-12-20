@@ -790,11 +790,17 @@ export interface AssistantTurnMeta {
   readonly serviceTier: string | null;
   readonly serviceTierLabel: string | null;
   /**
-   * Cumulative billed cost for the turn in USD, from the turn's final usage.
-   * `null` for harnesses that don't price the turn (Codex/Cursor) and for live/
-   * pending turns whose cost isn't known until completion.
+   * Cumulative cost for the turn in USD, from the turn's final usage (either
+   * reported by the provider SDK or estimated from public catalog rates).
+   * `null` when unavailable and for live/pending turns whose cost isn't known
+   * until completion.
    */
   readonly costUsd: number | null;
+  /**
+   * `true` when `costUsd` was estimated from public catalog rates rather than
+   * reported directly by the provider SDK. `false` when exact or absent.
+   */
+  readonly costEstimated: boolean;
 }
 
 /**

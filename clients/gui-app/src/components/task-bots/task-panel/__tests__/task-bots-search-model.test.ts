@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -176,8 +177,11 @@ function setup(
 ) {
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
-    artifactIds,
-    uncheckedChatIds: [],
+    census: censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      artifactIds,
+      uncheckedChatIds: [],
+    }),
     activity: EMPTY_EPIC_AGENT_ACTIVITY,
     needsYou: new Map(),
     failures: new Map(),
@@ -282,6 +286,36 @@ describe("taskSearchResults", () => {
       ["archived-bot", "bot"],
       ["archived-thread", "thread"],
     ]);
+  });
+
+  it("matches no thread nobody has written in, but a written one, one whose host states nothing, one started from a message, and a never-written bot", () => {
+    const search = setup(
+      [
+        bot("quiet-bot", { title: "Quiet helper", firstMessageAt: null }),
+        thread("never", "quiet-bot", {
+          title: "Quiet never review",
+          firstMessageAt: null,
+        }),
+        thread("written", "quiet-bot", {
+          title: "Quiet written review",
+          firstMessageAt: 5,
+        }),
+        thread("older-host", "quiet-bot", { title: "Quiet older review" }),
+        thread("anchored", "quiet-bot", {
+          title: "Quiet anchored review",
+          firstMessageAt: null,
+          anchorMessageId: "message-1",
+        }),
+      ],
+      [],
+      [],
+    );
+
+    expect(
+      search("quiet", titlesOnly(false))
+        .inBots.map(({ key }) => key)
+        .sort(),
+    ).toEqual(["anchored", "older-host", "quiet-bot", "written"]);
   });
 
   it("includes archived titles only when requested and matches an empty thread title as New thread", () => {
@@ -457,8 +491,11 @@ describe("taskSearchResults", () => {
     ];
     const bots = summarizeTaskBots({
       chats,
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        artifactIds: [],
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),

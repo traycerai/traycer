@@ -39,10 +39,8 @@ SettingsLayout
         ├── FallbackSettingsPanel
         ├── KeybindingsSettingsPanel
         ├── ShellSettingsPanel
-        ├── WorktreesSettingsPanel
-        ├── HostSettingsPanel
+        ├── HostsPage
         ├── AppDiagnosticsSettingsPanel
-        ├── DiagnosticsSettingsPanel
         └── UsageSettingsPanel
 ```
 
@@ -172,7 +170,7 @@ desktop in its own flag (`moveInvitationAnswered`), not the reminder's, so
 someone who dismissed the reminder long ago is still asked once; it settles
 the reminder too. Afterwards the checklist's move card is the only place the
 move waits. A computer that runs a team's settings, or has moved, is never
-asked (`useThisComputersMove` answers `team` or `moved`); a computer whose
+asked (`useThisComputersMove` answers `team`, `moving` or `moved`); a computer whose
 move waits for consent is asked again whatever its planes read. One ask at a time:
 while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is
@@ -798,6 +796,18 @@ name, endpoint route and active byte counters inline with wrapping rows.
   `SettingsGroupDefinition`; `showTitle={false}` drops the label where the page
   heading already names the card. `tone: "danger"` gives Danger Zone its
   restrained-red card without a separate component.
+- `environments/environments-page.tsx` & `environments/environments.definitions.ts`
+  The two-pane **Environments** page (`/settings/environments`), preview-only on
+  row selection and search, with `<768px` phone single-column list → detail
+  drill-down, unified environment and host search (showing 4-character short IDs
+  on duplicate names and clearing stale selections when search changes), and
+  Zustand-backed preview state (`stores/settings/environments-page-store.ts`)
+  preserved across modal-to-tab promotion and reset on normal unmount.
+- `environment/environment-sidebar-switcher.tsx` &
+  `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
+  (`← <Env> · This Mac` quick return button whenever the active pick differs
+  from this Mac's environment), the Environment switcher card opening
+  `section: "environments"`, and the mounted pick upkeep.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
 - `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
@@ -918,16 +928,19 @@ Host-source panels preserve their existing behavior.
 
 Providers uses one searchable rail, provider header and section bar for
 Local, Personal and teams. A filter only changes which rows the rail shows.
-The selected computer supplies enablement and supported sections. An unknown
+The selected computer supplies enablement and supported sections, plus the
+header's global refresh (`All providers · Checked …` + Refresh). An unknown
 enablement state appears under All only. Environment profiles, keys, variables
-and MCP remain available without a connected computer. **CLI & Args** includes
-the saved pack policy when the selected computer reports a pack; the
-computer's own version menu is hidden there, since a computer refuses a pack
-change its environment holds. The header does not link to Secrets.
+and MCP remain available without a connected computer. **CLI & Args** uses the
+same candidate table and **Managed** row version-manager popover across Local,
+Personal and teams (no separate text-input pack policy box); on Personal and
+teams, version pins and auto-download changes save to the environment's
+`pack_policy` item and hand over to the viewed computer, while viewers can
+still open the version menu read-only with write controls disabled. The header
+does not link to Secrets.
 The rail reads **off** when the provider is off on the selected computer, and
-that computer's own sections (Permissions, Plugins, Skills, Model Providers,
-and the computer's part of CLI & Args) are dimmed and inert until it is turned
-on; the environment's pack setting in CLI & Args stays live. Otherwise a subtitle
+that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
 Admins and editors change the selected computer's own sections (including
@@ -936,12 +949,12 @@ refuses a person once it no longer serves that team. Antigravity's Plugins and
 Skills tabs carry the selected computer's account picker so they list and act
 on the chosen account.
 Viewers can navigate every section, inspect profiles (including disabled ones),
-open skill details, search and filter lists without changing anything.
-Write controls stay disabled or hidden, and off-provider hints omit "Turn it on"
-when the person cannot enable the provider. The Account
-tab shows key status without an editable field for team viewers. Sign-ins run
-on the person's session, so a computer that serves the window read-only does
-not withhold them.
+open the Managed version menu and skill details, search and filter lists
+without changing anything. Write controls stay disabled or hidden, and
+off-provider hints omit "Turn it on" when the person cannot enable the
+provider. The Account tab shows key status without an editable field for team
+viewers. Sign-ins run on the person's session, so a computer that serves the
+window read-only does not withhold them.
 
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
@@ -949,11 +962,11 @@ uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
 The profile picker and the selected profile's config, actions and embedded rate
-limits share one **Profiles** card (matching the host panel), scoped only to
-the chosen profile. The provider header holds the viewing-host selector
-(`as reported by <host> · Use another host`) rather than a separate Rate limits
-box, and **Profiles & Limits** omits the next-run executable line (which lives
-on **CLI & Args**). The picker lists environment profiles first, with the names of the
+limits (with its own Refresh usage limits control) share one **Profiles** card
+(matching the host panel), scoped only to the chosen profile. The provider
+header holds the viewing-host selector (`as reported by <host> · Use another
+host`) rather than a separate Rate limits box, and **Profiles & Limits** omits
+the next-run executable line (which lives on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
@@ -988,23 +1001,36 @@ Account; the rest is the app itself.
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
   the row; **Sign out everywhere** is on the list.
-- **Environment** (group id `personal`) - Providers, MCP servers, Skills,
-  Permissions, Agents (id `agents`:
-  the selection guide), Model routing, Variables & shells
+- **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
+  `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
+  Environment switcher card opening **Environments** (`environments`), followed
+  by Providers, Connectors (id `mcp-servers`), Skills, Permissions, Agents
+  (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  row shows only Providers, Permissions, Agents,
-  Model routing, Variables & shells and Secrets. Browser agent access is the
-  Browser tab of Permissions (a region below the policy on a team, whose page
-  has no tabs). `agent-definitions`,
-  `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
-  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
-  setup's per-OS script runs only on a sandbox without the newer sandbox
-  setup, which Sandboxes edits. These pages
-  read through the window's own host (`usePersonalHostScope()`), never
-  through the picker.
-- **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
-  Its open menu names the configuration when known and offers **Add host**.
+  pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
+  (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
+  Permissions, Agents, Model routing, Variables & shells and Secrets. On
+  Personal or a team, `Skills` is scoped to the active environment (its cloud
+  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  counts waiting approvals for the active environment only. Browser agent access
+  is the Browser tab of Permissions (a region below the policy on a team, whose
+  page has no tabs). `agent-definitions`, `browser-agent-access` and
+  `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to
+  Agents, Permissions and Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their
+  routes). Machine setup's per-OS script runs only on a sandbox without the
+  newer sandbox setup, which Sandboxes edits. These pages read through the
+  window's own host (`usePersonalHostScope()`), never through the picker.
+- **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
+  sits in the Environment group, after Environments. The sidebar label is
+  **Hosts**, or **Host** on a Local row. The page is the collection and the
+  detail: a Local row, or a configuration with one host and no still-local
+  computers, opens that host full width; otherwise a virtualized list sits
+  beside the selected host (on a phone, list then detail). Selecting a row
+  does not wake a suspended sandbox and does not dial a host. `worktrees` and
+  `diagnostics` stay in `SETTINGS_SECTIONS` so a remembered path resolves, and
+  both are in `RETIRED_SETTINGS_SECTION_IDS`. `/settings/worktrees` and
+  `/settings/diagnostics` arm `{ section: "host", tab }` and redirect to
+  `/settings/host` (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1026,7 +1052,10 @@ today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A resting clock appends
+**created by {agent} for {task}** on an agent sandbox. A personal Automations
+row ends with its rate and **uses your credits** when it has a price, **no
+charge** when the server gives it none, and no cost before its first shell
+starts it. A resting clock appends
 **storage uses your credits** on Personal, or **storage uses {team}'s
 credits** on a team: the team's credits pay for a team sandbox whoever wakes
 it. A frozen team row says **{team}'s credits ran out.**, and its primary is
@@ -1039,7 +1068,22 @@ show **Retry applying** (or **Repair setup** on an older host), applicable
 starter and keeper, agent/task purpose, session counts and names, and setup
 evidence with support references. **Details** retains lifecycle status, settings
 diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A size option carries its hourly rate
+or the team) once. A team
+pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
+when that label is another row's too, or the pod list does not name the pod,
+the end of its sandbox ID tells colliding labels apart across the whole list.
+Search matches the label shown, and the row, **More**, Stop and Destroy use it,
+the typed confirmation included. A member the team read confirms gets **Stop**
+on an awake pod, **Start** on a released one and **Destroy** where the host
+card offers it, after **Rename** in **More**; the server still checks each. A
+pod's Stop asks first, in Settings and on its host card: running shells stop,
+files are kept, and the next shell starts it again. Its Destroy says running
+shells end while its row or its host reports it awake, starting or resuming,
+or while its host has no answer; it says nothing is running only when both
+report it at rest. A pod's failed Stop or
+Destroy shows only where that action is offered now, and its **Retry** asks
+for the confirmation again. The host card's confirmations close once it no
+longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
 the suspended and stopped rates beside the selection. The defaults shape
 control is the operating system, the resources, that rate, and how waking
@@ -1303,16 +1347,12 @@ the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.
 
-**Two sections are both called "Diagnostics"**, one per group, and the group
-heading above each is what distinguishes them - the same way the rail already
-distinguishes everything else. Their ids do not collide: the host one keeps
-`diagnostics` (it is the one in existing bookmarks and remembered tab paths)
-and the app one is `app-diagnostics`. The one surface with no group headings is
-the command palette's settings sub-page, which is a flat list, so
-`navigation.source.ts` gives every section row its group label as a
-`statusBadge` rather than badging only the pair that collides - an absence of
-badge would otherwise start meaning something, and the next duplicate label
-would ship looking unambiguous.
+**Application Diagnostics** (`app-diagnostics`) stays its own section. A host's
+logs are the Diagnostics tab of Hosts, not a second sidebar section. The id
+`diagnostics` stays in `SETTINGS_SECTIONS` for bookmarks and remembered paths,
+and that route opens Hosts on the Diagnostics tab. The command palette's
+settings sub-page is a flat list, so `navigation.source.ts` gives every
+section row its group label as a `statusBadge`.
 
 Usage sits in **Account**, not Host (ticket 13). What it reports is the
 ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
@@ -1337,13 +1377,35 @@ made the host a tier (tabs across the content, an accordion of host cards in
 the rail) all pushed the deepest page four levels down. The picker is
 navigation only.
 
-**One place per host verb.** There is no Hosts page. A separate collection page
-looks harmless but is a second lifecycle surface the moment it can change an
-update policy, which is exactly what the old "My Hosts" list did - so adding,
-comparing and updating hosts all resolve to: the picker lists them, the `+`
-footer adds one, and everything else about a host lives on that host's Overview
-(`host-scope/host-registry-updates.tsx` holds the registry half of Updates,
-beside the local controller's own region in the SAME card).
+**One place per host verb.** Hosts (`hosts/hosts-page.tsx`) is that place.
+The list (`HostsListPane`, model in `hosts-page-model.ts`) is computers and
+sandboxes of the picked configuration, plus still-local computers. Search
+hosts is shown only when the list has more than eight rows
+(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
+it. A Differs heading counts only hosts that still differ; while the summary
+has not loaded (`summaryByHostId === null`) the heading does not treat an
+empty map as "no differences". A host whose last difference just cleared stays
+visible for the open visit and is not counted, so the heading can read
+**No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
+(`hosts-batch-update.ts`): a `denied` route is left out, the target is
+`latestAvailableVersion`, and one press is one batch. **Remove N offline
+sandboxes** offers only stopped or failed sandboxes. It excludes automation
+and frozen sandboxes. The server rechecks the freeze under the transition
+lock for both offline and idle batches. A target with sessions requires
+typed confirmation. Cancel sends nothing. **Save and next** walks the filtered Differs list
+(Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
+opens the existing add-host dialog. The old "My Hosts" policy list is not a
+second page: per-host lifecycle stays on that host's Overview, and the fleet
+writes live on this list. Each of those writes takes `useWriteSlot` once per
+press.
+
+**Removing a folder skill from Hosts.** In Providers → Skills the selected
+host lists its local folders alongside environment skills. A confirmation
+belongs to one settled read of that host, provider and account. A refresh
+requires a new confirmation. The host supplies an opaque folder identity
+on `providers.list@10.22` and checks it on `providers.nativeMutate@1.7`.
+An older host can list skills but needs an update for removal from this
+page. The client never retries a refused removal without the identity.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -6358,7 +6420,10 @@ aria-live="polite"` carrying the equivalent text for
     (`envOverrideSet` new → `envOverrideDelete` old) with an inline unique-key +
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
-- `Worktrees` Two stacked cards, no section headings: a compact **branch-
+- `Worktrees` is the Worktrees tab of Hosts, not its own sidebar section.
+  `/settings/worktrees` arms the worktrees-tab intent and redirects to
+  `/settings/host`. The tab body is still two stacked cards, no section
+  headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page
   header, then the **worktree inventory** (the pre-existing host-scoped
   management list, unchanged) taking all remaining height. Earlier this was
@@ -6738,11 +6803,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     merged progress to claim. A row nothing in Traycer references says **Not
     used by any Task**. A Task whose title is unknown is muted **Owner
     unresolved** text, not a chip. A named Task is a chip that opens it.
-- `Host` **Overview**: ONE page about one host - the scoped one - and the same
-  page whether that host is on this desk or in a datacenter. The cross-device
-  **My Hosts** list and the separate **This machine** section are both gone; the
-  sidebar switcher is the collection, and every lifecycle verb lives on the
-  Overview of the host it describes.
+- `Hosts` (`hosts/hosts-page.tsx`, section id `host`) is the collection and
+  the detail, the same page whether the selected host is on this desk or in a
+  datacenter. A Local row, or a configuration with one host and no still-local
+  computers, opens that host full width. Otherwise the page is a virtualized
+  list beside the selected host's detail (on a phone, list then detail). The
+  old **My Hosts** policy list and the separate **This machine** section stay
+  gone: lifecycle verbs live on the selected host's Overview, and fleet writes
+  live on the list.
 
   **One pinned host header and tab body** (`host-overview-tabs.tsx`). The page
   title is Overview. On a phone, under that title and before the description,
@@ -6763,47 +6831,52 @@ set-state-in-effect` forbids the effect form, and an effect would also
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
-  personal sandbox adds "{amount} today", or **Free today** for a personal
-  Automations host, when a ledger row exists. The rate itself reads Free for
-  personal Automations hosts, Not billing, or the hourly rate, and is left out
-  when no price is known. Team Automations hosts show the same rates as team
-  sandboxes. During a transition, the header omits the current rate until the
-  ledger supplies it; personal Automations remain Free and frozen sandboxes
-  show Not billing.
+  personal sandbox adds "{amount} today" when a ledger row exists. The rate
+  itself reads Not billing or the hourly rate, and is left out when no price
+  is known. A personal Automations host reads Free and **Free today** only
+  when the server gives it no price; a priced one reads like any personal
+  sandbox. Team Automations hosts show the same rates as team sandboxes.
+  During a transition, the header omits the current rate until the ledger
+  supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
   The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
-  CLI-floor remedies stay on Updates.
+  CLI-floor remedies stay on Overview.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
-  The Environment row is omitted when the host is not usable, there is no
-  client, the status read is unsupported or failed, or the binding read is
-  unsupported or failed. When it shows, the label is **Environment** and
-  Details stays beside the description. A team binding is a disabled select
-  whose value is the team name and whose description is "Runs the team's
-  settings." A personal or local host is a select. Its description is "Runs
-  Personal" or "Runs its own settings, not in Personal yet." The options are
-  **Personal** (detail "Runs Personal") and the host's own name with a
-  **Local** badge, tooltip "Settings on this computer only", detail "its own
-  settings, not in Personal yet." Choosing Personal opens the move; choosing
-  the local option opens stop sharing. A move in progress keeps a disabled
-  **Personal**; a stopped move keeps a disabled select of the host's name.
+  The Environment row is a sentence plus a Move button, not a select. On a
+  computer it is `HostEnvironmentSection`: **Move to Personal…** while the
+  host is local, **Move to…** while it is on Personal. Both call
+  `openMoveDialog`. The Move button is hidden on a local host while
+  `useLocalUpgradeCardShown` is true. An offline computer that is not a
+  sandbox shows **Move when online** (disabled), except a team computer,
+  which still offers **Move to…**. A sandbox draws the row with no Move
+  button. Remote access is the sentence under that row ("Reach {host} from
+  your other devices", or the team members sentence), not a switch. There is
+  no Name row; the host header keeps the name.
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  **Installation · Updates · Data · Ports** come first. **Secrets** appears
-  for sandboxes and for connected computers with a confirmed environment.
-  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
-  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
+  The permanent tabs (`HOST_OVERVIEW_TABS`) are Overview, Providers, Variables
+  & shell, Worktrees, Ports, Simulators, Data and Diagnostics. The page opens
+  on Overview (`DEFAULT_HOST_OVERVIEW_TAB`). Providers and Variables are
+  omitted when the host's settings are its own (no environment id), including
+  a Local row, so six tabs show; a host bound to an environment shows all
+  eight. Secrets and Costs are not tabs. A sandbox's secrets and costs, and a
+  connected computer's inventory, render inside Overview. Providers and
+  Variables are filled by T7; until then those tabs are stubs.
+  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
   room line). On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
-  Only a registry-confirmed computer starts the additional inventory reads.
+  Overview mounts a computer's inventory on open, so the names read starts
+  with the page rather than on a Secrets tab. Only a registry-confirmed
+  computer starts those reads.
   A sandbox keeps its own panel even while its summary is pending. An unknown
   kind starts no inventory reads. On first visit to Secrets, the signed-in
   viewer's environment host list must also identify the selected host as a
@@ -6838,9 +6911,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Sandboxes keep Secrets and
-    Costs in every state. A computer needs a current environment binding
-    to show Secrets. The header, the strip and
+    stopped, not installed, update required. Secrets and Costs are regions of
+    Overview, not their own tabs. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6851,23 +6923,25 @@ set-state-in-effect` forbids the effect form, and an effect would also
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
-  - **Tab state.** Every host opens on Installation
+  - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes. While the selected tab is unavailable, the page shows Installation.
-    `OpenSettingsModalOpts.tab` opens the named tab (read through
-    `useSettingsOpenIntent("host")`, acknowledged with
+    changes. While the stored tab has no trigger on this host (Providers or
+    Variables on a host with no environment id), the bar shows Overview and
+    does not write that fallback back. `OpenSettingsModalOpts.tab` opens the
+    named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
     Settings scope before paint, as Permissions does); a tab this page does
-    not have is ignored, except a RETIRED name, which selects its replacement
-    (`hostOverviewTabForIntent`: `"status"` opens Updates, and `"sandbox"`
-    opens Installation). The four links
+    not have is ignored and the intent is still spent, except a retired name,
+    which selects Overview (`hostOverviewTabForIntent`: `installation`,
+    `updates`, `secrets`, `costs`, `status`, `sandbox` and `access`). The four links
     into `section: "host"` (the resource monitor's and the rate-limit
     popover's Manage hosts, the composer's host section, the chat tile's host
-    update) name `tab: "updates"`, so an Overview already open on another tab
-    comes back to the version and the update answer, on the same host or a
-    new one - a link with no tab arms no intent and would leave the tab where
-    it was. A settings-search landing on a tab's anchor switches to it during
-    render (`hostOverviewTabForAnchor`); a page result moves nothing. Nothing
+    update) name `tab: "updates"`. That name is retired, so the intent opens
+    Overview, where the version and the update answer now live. A link with
+    no tab arms no intent and leaves the tab where it was. A settings-search
+    landing on a tab's anchor switches to it during render
+    (`hostOverviewTabForAnchor`); the old Installation and Updates anchors
+    open Overview, and a page result moves nothing. Nothing
     switches tabs by itself, and nothing inside the page selects a tab: the
     strip is on every tab, and the version list is directly under the version
     card. The selected tab is held by `HostSettingsPanel`
@@ -6947,10 +7021,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        that shows the computer: "Giving this computer to <team>", from
        `status.move`'s target and the environment list's name for it. One that
        stopped leaves the row as it was, with "Giving this computer to <team>
-       was not finished." under it until the status shows another attempt. A
-       give dialog open in a window that did not start the give is replaced by
-       `GiveUnderWayDialog`, which closes by itself once an owner read names
-       the team. Details retains dates and the sharing history. A team
+       was not finished." under it until the status shows another attempt.
+       Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
@@ -7036,22 +7108,31 @@ set-state-in-effect` forbids the effect form, and an effect would also
       points at its Show installation help), and the page's 30 s floor
       recheck runs for as long as a floor applies, which is only honest while
       the fix it is for is on screen.
-    - **A refused or failed attempt** (`failureDescription`, clearing on the
-      next try) is a red footer under whichever answer shows, or - under a
-      quiet answer or in flight - a destructive card of its own
-      (`data-answer="failed-attempt"`). It is not the
-      answer too: `describeCheckState` lost its failure-first arm, so the
+    - **A refused or failed update attempt** (`attemptFailureDescription`,
+      covering an install refusal the host gave a reason for (a store-format
+      floor, `cli-too-old`, `setup-not-finished`), `forceRefusal`, or
+      `installFailure` and clearing on the next try) is a red footer under
+      whichever answer shows
+      (via `failureDescription`), or - under a quiet answer or in flight - a
+      destructive card of its own (`data-answer="failed-attempt"`). It is not
+      the answer too: `describeCheckState` lost its failure-first arm, so the
       answer beside it is what the catalog still says. It is not held to the
       in-flight rule: a refused Force update… is answered during the very
       park that counts as in flight, and its dialog closes on the refusal
-      expecting this card to say why.
+      expecting this card to say why. A catalog check failure (`check.transient`)
+      is not an update attempt and is withheld with the rest of the catalog
+      answer while an update is in flight (never promoted into a standalone
+      `failed-attempt` card).
     - **A check that settled with no catalog** (the host's CLI failed, or
       answered in a format this app can't read) is "Update check failed" over
-      "Couldn't check for updates on build-box.", with the reason in the
-      footer like any other failure. The footer is never promoted to the
-      card's line: `failureDescription` is the last ATTEMPT's failure
-      (`installFailure ?? check.transient`, or a store-format refusal), so an
-      earlier install's error would read as what the check reported. It never
+      "Couldn't check for updates on build-box." while nothing is in flight,
+      with the reason in the footer like any other failure; while an update is
+      in flight it is withheld with the rest of the catalog answer. The footer
+      is never promoted to the card's line: `failureDescription` is
+      `attemptFailureDescription ?? checkFailureDescription` (a reasoned
+      install refusal, `forceRefusal`, `installFailure`, or
+      `check.transient`), so an earlier install's error would read as what the
+      check reported. It never
       falls through to "Checking for updates…", which is the first load's
       alone and draws no card.
     - **The stranded answer** ends "…Pick it from the versions below to
@@ -7064,16 +7145,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
       and states the policy itself.
 
   - **Updates ▸ Update row** (`HostOverviewUpdateRow`), under the answer card
-    and above Auto-update. On the desktop app’s own machine, Traycer Desktop
-    shows the app updater. On other machines and in the web app, the same row
-    uses the selected machine’s display name and a live automatic or
-    support-floor attempt. An attempt waiting for activation already has its
-    target installed and shows “vY ready”. An attempt waiting for work shows
-    “vY ready” when the staged or installed version matches its target and
-    “vY available” otherwise. Restart activates the installed target or
-    continues the work wait. It asks before ending work and proceeds without
-    force when idle. Only the Updates tab shows these automatic parks.
-    Manual attempts keep their notices across tabs.
+    and above Auto-update. **Traycer Desktop** app version and app-updater
+    actions (`HostOverviewDesktopAppRow` via `DesktopAppUpdatesBridge`, gated by
+    `isDesktopAppUpdatesRowAvailable`) live on **General** (`GeneralSettingsPanel`),
+    while `traycer-host` version and host updates remain on Host Overview. On
+    machines without the local desktop bridge, the update row uses the selected
+    machine’s display name and a live automatic or support-floor attempt. An
+    attempt waiting for activation already has its target installed and shows
+    “vY ready”. An attempt waiting for work shows “vY ready” when the staged or
+    installed version matches its target and “vY available” otherwise. Restart
+    activates the installed target or continues the work wait. It asks before
+    ending work and proceeds without force when idle. Only the Updates tab shows
+    these automatic parks. Manual attempts keep their notices across tabs.
     - **Desktop source.** `host.isLocalMachine` and a desktop updater bridge
       (`useDesktopAppUpdates().bridge !== null`), decided in the panel. A
       remote host's page says nothing about the app in this window, and a
@@ -7143,7 +7226,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     | Tab               | File                                 | What lives there                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
     | ----------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
     | Installation      | `host-overview-installation-tab.tsx` | Sandbox facts when this host is one (titled Sandbox, above About), then About this host (Host ID with copy, Added to account, Last seen, Last reported version, Platform) when the account has a record; while connecting, the loading shape; when unreachable, one needs-a-connection line replaces the install record and OS service while About remains; when both reads are unsupported, one update sentence replaces both; otherwise the Install record group and OS service (`host-overview-os-service-section.tsx`, identifier and manifest path); then Command-line tools (this computer only, `host-settings-package-manager-upgrade-hint.tsx`, which also draws the trigger's dot), the Danger zone last                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-    | Updates           | `host-overview-updates-tab.tsx`      | The answer card, only when the answer has news or an action (`host-overview-updates.tsx`: icon, title, the update answer, Update now or the command-line-tools fix, the failed-attempt footer), the update row (`host-overview-update-row.tsx`: the local desktop app’s update or the selected machine’s held automatic update), a single-row auto-update group without a drawn label, then Install a different version (`host-overview-version-picker.tsx`) with Check now on its heading, its release-candidate choice, version list and inline refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+    | Updates           | `host-overview-main-tab.tsx`         | On the Overview tab: the answer card, only when the answer has news or an action (`host-overview-updates.tsx`: icon, title, the update answer, Update now or the command-line-tools fix, the failed-attempt footer), the update row (`host-overview-update-row.tsx`: the local desktop app’s update or the selected machine’s held automatic update), a single-row auto-update group without a drawn label, then Install a different version (`host-overview-version-picker.tsx`) with Check now on its heading, its release-candidate choice, version list and inline refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
     | Data              | `host-overview-data-tab.tsx`         | Import & migration (`HostImportMigrationSection`), Version history (`ArtifactVersionSettingsSection`), then an unlabeled File edit snapshots group (`HostFileEditSnapshotsSection`); one disk connection line replaces all groups when unreachable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
     | Ports             | `host-overview-ports-tab.tsx`        | `HostPortForwardsCard`, on every host: one sentence when there is no list (connecting, unreachable, older host, failed read, nothing forwarded), else Forwards on this host and Ports other machines hold here, then Refresh; the trigger's count                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
     | Mobile simulators | `host-overview-simulators-tab.tsx`   | One card: the **Use mobile simulators** switch (`config.simulator.get`/`.set`; one sentence in its place while the host has not advertised them or cannot), with the platform status folded into its description while off ("Checking what <host> can run." while the status read is in flight, "Couldn't check what <host> can run." when it fails, and the pack's own reason in place of the platform list when the pack is `unsupported` although a platform is available - the processor or registry case). While off, turning on waits for a status read that says the machine can run something: the switch is disabled while that read is in flight, failed or `unsupported` (never for turning off, and unchanged on a host that does not advertise `simulator.status`), and an `unsupported` read adds a hint saying why - "Set up a platform on <host> to turn this on." with an offer, "<host> can't run mobile simulators." without one; **Platforms** only while on; **Check again** (`useSimulatorRecheck`: asks this host's `simulator.status`, `simulator.list` and `simulator.instances` (which holds the palette's inventory) again, and the host probes for Xcode and the Android SDK on each read) whenever a platform is unavailable or the status read failed, beside the switch while off and on Platforms while on, so a toolchain installed after the first read shows without a restart; **Set up with an agent** beside it whenever a platform is unavailable with `setupSupported: true` (`simulatorSetupPlatforms`; a host that omits the field never offers it, nor does an `unsupported` pack while a platform is available): `useStartSimulatorSetupAgent` mints a fresh start-page draft - never an existing one, on the mobile app too - in chat mode whatever mode was last used (only a chat agent gets the simulator tools before they are on), with THIS page's host's run settings and folders, and NAMES that host on the draft row (`LandingDraftTab.namedHostId`: kept across a fork, Drafts delete-and-undo, reload and the desktop window projection; never adopted by the draft mirror, so a setup draft stays on this device until it is sent and never appears in another device's Drafts); the window's own composer pin is left alone. The draft's composer passes the named host to `useComposerPlacement` as a caller-named override and stages under its own surface (`landingDraftSurfaceKey`), so its picker is fixed to that host, no sandbox staged for the window's other drafts takes its Send, and Send refuses while the host is offline instead of creating on the pin or the effective host. The prompt names the host by name and id (`simulatorSetupPromptContent`: what the host reported, reuse compatible installs first, official installs only for what is missing, ask before any system package or administrator action, verify boot, video and control, stop if not on that host); nothing is sent. A host whose lease is already gone gets the button disabled with "<host> is offline. Reconnect it to set up with an agent."; **Simulator tools** while on (Installing with a bar, Installed with the version, Failed with Try again, Not needed), and while off only when the tools are still downloaded ("Downloaded, N MB. Mobile simulators are off." with Remove, behind a confirm). No agent row: the one switch grants agents the device too. On a `@1.1` host, while on: **Running now** (`host-overview-simulator-instances.tsx`, `simulator.instances` polled every 10 s while shown): every instance booted on the machine, with its OS version, "Copy of …" for a clone, a link to each task holding it that the viewer can see (its title from the app's task lists, else the short id) and "+N other" for the rest, the Agent badge while an agent drives it and the idle countdown; **Power off** (`simulator.powerOff`, first with `confirm: false`; a `confirm-required` answer, a mid-turn agent on it, asks before sending `confirm: true`) and, for an instance Traycer booted, **Keep running** (`simulator.setKeepRunning`); and **Power off when idle**, the idle window in minutes, written as `{ enabled: null, idleMinutes }` so it never flips the switch. The tab trigger carries the running count (`HostOverviewSimulatorsCount`) |
@@ -7370,8 +7453,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       `host-overview-update-attempt-failed` notice clears on the next try. A
       transient refused Install appears under the list and on the answer
       card, both on Updates, from that one failure state; the version rows
-      unfreeze and the page stays on Updates. A structural refusal (for
-      example, a CLI that disappeared after the list was read) withdraws the
+      unfreeze and the page stays on Updates. An install refused with
+      `cli-failed {setup-not-finished}` (a sandbox whose setup is still
+      running or has failed; the host started nothing) reads "<host name> is
+      still being set up, so the update can't start yet. Try again when it's
+      ready." in those same places. It is kept as a refusal with no
+      store-format evidence, so it withholds no version: Update now, the rows
+      and Force update… stay offered, and it clears on Check now, on the next
+      install dispatch, when the running version changes, or when an update
+      goes in flight after it (the host's own updater starts once setup
+      settles, and "can't start yet" must not sit beside that update). A
+      refusal answered while an update is already in flight (Force update…
+      over a park) stays, since that flight is the one it refused. A
+      structural refusal (for example, a CLI that disappeared after the list
+      was read) withdraws the
       list and the inline refusal with it; the answer card above states the
       not-manageable reason once.
       Connecting or restarting shows a loading shape in the list's place.
@@ -7583,11 +7678,20 @@ set-state-in-effect` forbids the effect form, and an effect would also
       second dispatch is never offered beside one already in flight.
       Outcomes (D18): `dispatch-indeterminate` maps `nothing-to-do` →
       "already up to date", `recovered-complete` / `recovered-failed` → what
-      the last run did, every `refused-attempt-gone` /
-      `refused-unverifiable` / `refused-install-changed` → "the host changed
-      while the update was being prepared", anything else → today's
+      the last run did, `refused-attempt-moved` → "The update moved on while
+      you were deciding, so <host name> did not act on it. Re-read the
+      confirmation and confirm again.", every `refused-attempt-gone` /
+      `refused-install-changed` → "The host changed while the update was
+      being prepared. Try again.", `refused-unverifiable` → "<host name> could
+      not verify this request against the update record, so nothing was
+      started.", anything else → today's
       "couldn't confirm" WITH the reason; `cli-failed {cli-too-old}` → "this
-      computer's Traycer CLI is too old to resume the update". All of them
+      computer's Traycer CLI is too old to resume the update";
+      `cli-failed {setup-not-finished}`, which the host sends only on a
+      continue that needs a fresh download while a sandbox's setup is still
+      running or has failed, → "<host name> is still being set up, so the
+      update can't start yet. Try again when it's ready.", the install
+      refusal's sentence from the same function. All of them
       release the accepted latch; only the indeterminate arm re-reads.
     - **The card's controls come from the ATTEMPT when there is one.**
       `waiting-to-activate` renders **Restart**, which opens the activation
@@ -7938,7 +8042,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     the Traycer CLI (web, mobile) never got a reduced page and still do not:
     with the console gone, every shell renders the same RPC Overview.
 
-- **Diagnostics is TWO panels**, split 2026-08-14. Both render a **Log detail**
+- **Diagnostics** split in 2026-08-14, and the host half is now the
+  Diagnostics tab of Hosts. `/settings/diagnostics` arms that tab and redirects
+  to `/settings/host`. Application Diagnostics (`app-diagnostics`) stays its
+  own section. Both still render a **Log detail**
   `SettingsGroup` and a **Recent logs** viewer that may use the remaining height
   - a design pass (`settings-related-panels-core-flows` artifact) separated
     capture controls from the evidence viewer and added a reset reminder.
@@ -7977,7 +8084,7 @@ level`, `Host log level` and the host's log tails described the selected host.
   diagnostics are available on the desktop app.", and no placeholder cards. A
   bridge that is present still draws only its own group.
 
-- `Diagnostics` (Host, `diagnostics-settings-panel.tsx`) `CLI log level`,
+- `Diagnostics` (Hosts ▸ Diagnostics, `diagnostics-settings-panel.tsx`) `CLI log level`,
   `Host log level` and that host's own log files, over its
   `config.logLevels.*` / `diagnostics.logs.*` RPCs. Each row arrives as a
   `LogLevelControl` carrying its row definition and with its transport already

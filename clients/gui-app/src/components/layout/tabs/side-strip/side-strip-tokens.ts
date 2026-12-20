@@ -202,7 +202,7 @@ export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
-export type MeterPip = "turn" | "background" | "waiting" | "failed" | "unread";
+export type MeterPip = "turn" | "background" | "waiting" | "failed";
 /**
  * What each pip kind fills with. The strip's nested agent rows draw their dot
  * from it too, so a task's meter and its rows never say one state two ways.
@@ -212,8 +212,6 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
   background: "ring-1 ring-inset ring-muted-foreground",
   waiting: "bg-warning",
   failed: "bg-destructive",
-  // The completed tone's green, verified >=3:1 on the strip's grounds.
-  unread: "bg-success-foreground",
 };
 /**
  * A task's nested agents in the Activity view (D9): a column under the task's

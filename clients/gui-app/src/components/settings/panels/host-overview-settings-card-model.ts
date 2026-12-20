@@ -1,6 +1,9 @@
 import { unresolvedSetupText } from "@/components/settings/environment/environment-picker-model";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import { planesOfferStopSharing } from "@/components/settings/move/status-planes";
 import {
   localRowCohort,
@@ -39,15 +42,43 @@ export type HostSettingsCardState =
   | { readonly kind: "other" };
 
 /** Never `0 of 0`: no count until the move has registered an item. */
-export function moveProgressText(applied: number, total: number): string {
+export function moveProgressText(
+  applied: number,
+  total: number,
+  destination: string,
+): string {
   return total === 0
-    ? "Moving this computer's settings to Personal"
-    : `Moving this computer's settings to Personal · ${String(applied)} of ${String(total)} items applied`;
+    ? `Moving this computer's settings to ${destination}`
+    : `Moving this computer's settings to ${destination} · ${String(applied)} of ${String(total)} items applied`;
 }
 
-/** `Moving stopped: it timed out. 3 items left.` */
+/** `Moving stopped: it timed out. 3 items left.`, with no count when no item is left. */
 export function moveStoppedText(reason: string, left: number): string {
+  if (left <= 0) return `Moving stopped: ${reason}.`;
   return `Moving stopped: ${reason}. ${left === 1 ? "1 item" : `${String(left)} items`} left.`;
+}
+
+/**
+ * Where a move that is still owing steps is taking the computer, as the
+ * computer's status names it (`moveDestination`, set while a one-plan move
+ * asked has no verdict yet or a committed one still owes steps): Personal, or
+ * a team's name. A move to Local, an empty
+ * team name, and a status that names none (an older computer's) have no
+ * destination to name.
+ */
+export function statusDestination(
+  status: Pick<EnvironmentStatusResponseV14, "moveDestination">,
+): string | null {
+  const destination = status.moveDestination;
+  if (destination === null) return null;
+  switch (destination.kind) {
+    case "personal":
+      return "Personal";
+    case "local":
+      return null;
+    case "team":
+      return destination.teamName === "" ? null : destination.teamName;
+  }
 }
 
 /**
@@ -68,8 +99,16 @@ export function moveItemCounts(status: EnvironmentStatusResponseV11): {
   const items = status.items.filter(
     (item) => !UNREPORTED_ITEM_KINDS.has(item.kind),
   );
-  const applied = items.filter((item) => item.status === "applied").length;
-  return { applied, total: items.length + status.pendingUploads.length };
+  const reported = new Set(items.map((item) => `${item.kind}:${item.key}`));
+  // A staged operation is a row until authn has it, then an accepted one; one
+  // the reader already lists as an item counts once, as that item.
+  const rows = status.pendingUploads.filter(
+    (row) => !reported.has(`${row.kind}:${row.key}`),
+  );
+  const applied =
+    items.filter((item) => item.status === "applied").length +
+    rows.filter((row) => row.receipt === "accepted").length;
+  return { applied, total: items.length + rows.length };
 }
 
 export function hostSettingsCardState(

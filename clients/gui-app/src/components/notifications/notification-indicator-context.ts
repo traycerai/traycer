@@ -202,6 +202,72 @@ export function useChatFailuresIn(
   return useStableValue(failures, sameFailures);
 }
 
+/** No app-local failure: a reply is the host's alone. */
+const NO_LOCAL_FAILURES: UnreadLocalFailures = {
+  terminal: false,
+  nonTerminal: false,
+};
+
+/**
+ * Whether an entity holds a message a bot sent the person that they have not
+ * read: its `unreadDone` under `originHostId`, the same value
+ * {@link useSurfaceNotificationIndicatorState} reads for it. A reader selects
+ * this one boolean, so it re-renders only when it changes and reads no
+ * app-local notice: a reply is the host's alone.
+ */
+export function useUnreadReply(
+  entity: HostNotificationsEntityRef,
+  originHostId: string | null,
+): boolean {
+  const { epicId, chatId } = entity;
+  const select = useCallback(
+    (indicators: SurfaceNotificationIndicators): boolean =>
+      notificationIndicatorStateOf(
+        NO_LOCAL_FAILURES,
+        entityRefOf(epicId, chatId),
+        originHostId,
+        indicators,
+      ).unreadDone,
+    [epicId, chatId, originHostId],
+  );
+  return useNotificationIndicatorsSelector(select, Object.is);
+}
+
+/**
+ * Whether each of `entities` holds a message a bot sent the person that they
+ * have not read: the chat's `unreadDone` under its host, as
+ * {@link useUnreadReply} reads it. Keyed by `chatFailureKey`; an answer equal
+ * to the last is the same map.
+ */
+export function useChatUnreadReplies(
+  entities: ReadonlyArray<ChatFailureEntity>,
+): ReadonlyMap<string, boolean> {
+  const held = useStableValue(entities, sameEntities);
+  const select = useCallback(
+    (
+      indicators: SurfaceNotificationIndicators,
+    ): ReadonlyMap<string, boolean> => {
+      if (held.length === 0) return EMPTY_CHAT_FAILURES;
+      const unread = new Map<string, boolean>();
+      for (const entity of held) {
+        const state = notificationIndicatorStateOf(
+          NO_LOCAL_FAILURES,
+          { epicId: entity.epicId, chatId: entity.chatId },
+          entity.originHostId,
+          indicators,
+        );
+        unread.set(
+          chatFailureKey(entity.originHostId, entity.chatId),
+          state.unreadDone,
+        );
+      }
+      return unread;
+    },
+    [held],
+  );
+  return useNotificationIndicatorsSelector(select, sameFailures);
+}
+
 /** Each of `entities`' failure tone, by `chatFailureKey`. */
 function chatFailuresIn(
   entities: ReadonlyArray<ChatFailureEntity>,
@@ -283,7 +349,6 @@ export function sameIndicatorState(
     left.unreadFailure === right.unreadFailure &&
     left.unreadNonTerminalFailure === right.unreadNonTerminalFailure &&
     left.unreadTerminalFailure === right.unreadTerminalFailure &&
-    left.pendingFork === right.pendingFork &&
     left.pendingApproval === right.pendingApproval &&
     left.pendingInterview === right.pendingInterview &&
     left.unreadDone === right.unreadDone

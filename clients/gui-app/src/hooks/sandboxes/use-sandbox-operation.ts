@@ -4,6 +4,7 @@ import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxSupportReference,
   type SandboxLifecycleVerb,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
@@ -110,20 +111,39 @@ export function useSandboxOperation(
 }
 
 /**
- * The operation a surface shows, by what it offers now. A transition refused
- * as a conflict only says the sandbox moved; once the surface no longer
- * offers that verb, its state line says where, and a Retry would ask the same
- * question again. Every other failure stays: its Retry can still succeed.
+ * The operation a surface shows, by what it offers now. Failures follow a
+ * sandbox across surfaces, and a pod's Retry may act only where that surface
+ * offers the action now, so a pod's failure shows only there. For any other
+ * sandbox, a transition refused as a conflict only says the sandbox moved;
+ * once the surface no longer offers that verb, its state line says where,
+ * and a Retry would ask the same question again. Every other failure stays:
+ * its Retry can still succeed.
  */
 export function sandboxOperationShown(
+  kind: SandboxSummary["kind"],
   operation: SandboxRowOperation | null,
   offers: (verb: SandboxRowVerb) => boolean,
 ): SandboxRowOperation | null {
   return operation?.kind === "failed" &&
-    operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT &&
+    (kind === "automation" ||
+      operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT) &&
     !offers(operation.verb)
     ? null
     : operation;
+}
+
+/**
+ * The confirmation a Retry reopens instead of acting, or `null` when it acts
+ * at once. A pod's Stop and Destroy end its running shells, and it may have
+ * woken or been renamed since the press that failed, so its Retry asks again,
+ * on what the surface shows now.
+ */
+export function sandboxRetryConfirmation(
+  kind: SandboxSummary["kind"],
+  verb: SandboxRowVerb,
+): "stop" | "destroy" | null {
+  if (kind !== "automation") return null;
+  return verb === "stop" || verb === "destroy" ? verb : null;
 }
 
 function isRowVerb(value: unknown): value is SandboxRowVerb {
@@ -145,6 +165,16 @@ function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
     "startedBy" in value &&
     (typeof value.startedBy === "string" || value.startedBy === null)
   ) {
+    if (
+      "guard" in value &&
+      (value.guard === "offline" || value.guard === "idle")
+    ) {
+      return {
+        idleOnly: true,
+        startedBy: value.startedBy,
+        guard: value.guard,
+      };
+    }
     return { idleOnly: true, startedBy: value.startedBy };
   }
   return undefined;

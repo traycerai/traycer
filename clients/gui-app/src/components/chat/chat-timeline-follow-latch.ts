@@ -676,6 +676,9 @@ type UnreadRowSize = number | null | undefined;
  *  lift records and the candidate a toward-end gesture arms, which read it
  *  the same way (`readerEndShift`). */
 interface ReaderEndTracking {
+  /** The content end at input. Growth below the tracked block must not
+   *  move the destination of a gesture already in flight. */
+  readonly targetContentEnd: number;
   readonly tailBlock: TailBlock | null;
   readonly lastRow: ListRowTop | null;
   /** How tall the list held `lastRow` when there was no tail block to
@@ -688,17 +691,8 @@ interface ReaderEndCandidate {
   readonly readerGestureGeneration: number;
   readonly viewportAtGesture: number;
   readonly scrollTopAtGesture: number;
-  /** As `ReaderMomentumEnd.targetContentEnd`, for the gesture's end. */
-  readonly targetContentEnd: number;
-  /** As `ReaderMomentumEnd.tailBlock`, for the gesture's end. */
-  readonly tailBlock: TailBlock | null;
-  /** As `ReaderMomentumEnd.unreadRowSize`, for the gesture's end. */
-  readonly unreadRowSize: UnreadRowSize;
-  /** The list's last row when the gesture began, read only when the tail
-   *  block cannot be (`tailBlockShift`). Rows above the reader that the list
-   *  remeasures since move it, and the list moves the reader with them, so
-   *  the end the gesture headed for has moved by the same amount. */
-  readonly lastRow: ListRowTop | null;
+  /** Null when the last row at the gesture was only a slice boundary. */
+  readonly end: ReaderEndTracking | null;
   /** The reader reached the strict bottom while a recovering transcript held
    *  reattachment off; the settle that lifts the hold lets them follow. */
   readonly reached: boolean;
@@ -708,22 +702,8 @@ interface ReaderEndCandidate {
  *  from. The two are read in different ways because the list moves them in
  *  different ways. */
 interface ReaderMomentumEnd {
-  /** Where the content that ended the transcript at the lift then stood,
-   *  measured down the content and not as an offset of the view
-   *  (`endScrollTopOf`). It is the content the finger was thrown at, so it
-   *  moves only as that content moves - with `lastRow`, and never with a
-   *  tail that grows below it. A row growing in view pushes it down without
-   *  moving the view at all, which is why this end cannot be read from the
-   *  writes the list announces. */
-  readonly targetContentEnd: number;
-  /** The last block of that content, which is what the end moves with
-   *  (`tailBlockOf`). Read first; the row is the fallback. */
-  readonly tailBlock: TailBlock | null;
-  /** The list's last row at the lift, as `ReaderEndCandidate.lastRow`. */
-  readonly lastRow: ListRowTop | null;
-  /** How tall the list held that row at the lift, when it had rendered no
-   *  tail block to capture; null when it had. See `readerEndShift`. */
-  readonly unreadRowSize: UnreadRowSize;
+  /** Null when the actual chat end was outside the slice at lift. */
+  readonly end: ReaderEndTracking | null;
   /** Where the view stood at the lift, carried with every announced write
    *  since (`noteScrollerMoved`), so it stays an offset this view can be
    *  read against. Momentum travels from the lift toward the end: a view
@@ -884,9 +864,9 @@ function deferRecoveryReattach(
   owned: boolean,
   touch: boolean,
   following: boolean,
-  suppressed: boolean,
+  suppressed: (() => boolean) | undefined,
 ): boolean {
-  return !owned && !touch && !following && suppressed;
+  return !owned && !touch && !following && suppressed?.() === true;
 }
 
 function readerReachedStrictEnd(input: {
@@ -912,6 +892,7 @@ function deferredReaderArrival(input: {
         geometry: input.geometry,
         arm: input.arm,
         list: input.list,
+        tailOutside: false,
         readerGestureGeneration: input.generation,
       })
     : input.candidate;
@@ -1320,6 +1301,7 @@ function readerEndCandidateFor(input: {
   readonly arm: ArmedReaderDeparture;
   readonly readerGestureGeneration: number;
   readonly list: LegendListRef | null;
+  readonly tailOutside: boolean;
   readonly accountedOrigin?: number | null;
 }): ReaderEndCandidate | null {
   const { geometry } = input;
@@ -1331,17 +1313,11 @@ function readerEndCandidateFor(input: {
   ) {
     return null;
   }
-  const tailBlock = tailBlockOf(input.list);
-  const lastRow = lastListRowTop(input.list);
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
-    targetContentEnd: geometry.scrollHeight,
-    tailBlock,
-    unreadRowSize:
-      tailBlock === null ? lastRowSizeOf(input.list, lastRow) : null,
-    lastRow,
+    end: input.tailOutside ? null : readerEndTrackingFor(geometry, input.list),
     reached: false,
   };
 }
@@ -1361,7 +1337,9 @@ function readerEndArrivalProven(input: {
     return false;
   if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
   const residual = geometry.scrollTop - travel.accountedTop;
-  const shift = readerEndShift(list, candidate);
+  if (candidate.end === null)
+    return residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+  const shift = readerEndShift(list, candidate.end);
   if (shift === null) return false;
   // Only movement shared by the target and accounted origin translates both
   // into the same frame. Unrelated list writes cannot reduce required travel.
@@ -1371,7 +1349,7 @@ function readerEndArrivalProven(input: {
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
-    endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
+    endScrollTopOf(candidate.end.targetContentEnd, geometry, shift) -
       candidate.scrollTopAtGesture -
       sharedShift,
   );
@@ -1385,7 +1363,7 @@ function readerEndArrivalProven(input: {
     Math.abs(shift) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
     requiredTravel <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
     geometry.clientHeight > candidate.viewportAtGesture &&
-    geometry.scrollHeight >= candidate.targetContentEnd
+    geometry.scrollHeight >= candidate.end.targetContentEnd
   );
 }
 
@@ -1418,10 +1396,12 @@ function readerEndCandidateMet(
     return "short";
   }
   if (candidate.reached) return "met";
-  const shift = readerEndShift(list, candidate);
+  if (candidate.end === null)
+    return isChatTimelineAtStrictBottom(geometry) ? "met" : "short";
+  const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
+    endScrollTopOf(candidate.end.targetContentEnd, geometry, shift) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -1648,10 +1628,10 @@ function lastListRowTop(list: LegendListRef | null): ListRowTop | null {
     : null;
 }
 
-function readerMomentumEndFor(
+function readerEndTrackingFor(
   geometry: ChatTimelineScrollGeometry,
   list: LegendListRef | null,
-): ReaderMomentumEnd {
+): ReaderEndTracking {
   const tailBlock = tailBlockOf(list);
   const lastRow = lastListRowTop(list);
   return {
@@ -1659,7 +1639,6 @@ function readerMomentumEndFor(
     tailBlock,
     lastRow,
     unreadRowSize: tailBlock === null ? lastRowSizeOf(list, lastRow) : null,
-    liftScrollTop: geometry.scrollTop,
   };
 }
 
@@ -3097,12 +3076,15 @@ export function useChatTimelineFollowLatch(
           geometry,
         );
       }
+      // A slice edge can stay mounted when the list extends. Track the
+      // gesture's travel, but only the live chat bottom can finish it.
       readerEndCandidateRef.current = readerEndCandidateFor({
         direction: intent.direction,
         geometry,
         arm: armedReaderDepartureRef.current,
         readerGestureGeneration,
         list: listRef.current,
+        tailOutside: isTailOutsideList?.() === true,
         accountedOrigin: gestureAccountedOrigin(readerAnchorTravelRef.current),
       });
       if (
@@ -3123,6 +3105,7 @@ export function useChatTimelineFollowLatch(
     },
     [
       cancelActiveCorrection,
+      isTailOutsideList,
       listRef,
       retireEndWrites,
       startReaderAnchorTravel,
@@ -3551,6 +3534,35 @@ export function useChatTimelineFollowLatch(
     [isCorrectionSuppressed, resolveSuppressedEndLanding],
   );
 
+  // A report or a maintenance read can see a slice edge during recovery.
+  // Only travel beyond that edge can take the reader to the actual end.
+  const observeSliceEdge = useCallback(
+    (geometry: ChatTimelineScrollGeometry): boolean => {
+      if (permissionRef.current || isTailOutsideList?.() !== true) return false;
+      if (armedReaderDepartureRef.current?.source === "touch")
+        armedReaderDepartureRef.current = touchArmAt(geometry, listRef.current);
+      const candidate = readerEndCandidateRef.current;
+      const travel = readerAnchorTravelRef.current;
+      if (candidate !== null) {
+        if (travel?.kind === "gesture")
+          travel.accountedTop = restingScrollTop(geometry);
+        readerEndCandidateRef.current = {
+          ...candidate,
+          end: null,
+          reached: false,
+        };
+      }
+      if (readerMomentumEndRef.current !== null) {
+        readerMomentumEndRef.current = {
+          liftScrollTop: geometry.scrollTop,
+          end: null,
+        };
+      }
+      return true;
+    },
+    [isTailOutsideList, listRef],
+  );
+
   const reconcileStrictBottom = useCallback(
     (
       geometry: ChatTimelineScrollGeometry,
@@ -3559,6 +3571,7 @@ export function useChatTimelineFollowLatch(
       observedReaderTravel: boolean,
     ): void => {
       cancelActiveCorrection();
+      if (observeSliceEdge(geometry)) return;
       const readerCandidate = readerEndCandidateRef.current;
       const candidateArrived = readerEndArrivalProven({
         candidate: readerCandidate,
@@ -3595,7 +3608,7 @@ export function useChatTimelineFollowLatch(
           isOwnedLanding,
           isTouchContact,
           permissionRef.current,
-          isReattachSuppressed?.() === true,
+          isReattachSuppressed,
         )
       ) {
         // A recovering transcript's clamp can land a detached reader at the
@@ -3659,6 +3672,7 @@ export function useChatTimelineFollowLatch(
       grantFollow,
       isReattachSuppressed,
       listRef,
+      observeSliceEdge,
       oweDepartureAtView,
       setFollowIntent,
       suppressionLetsStrictBottomFollow,
@@ -4091,7 +4105,12 @@ export function useChatTimelineFollowLatch(
       // re-bases the lift (`noteReportAfterLiftLanding`), so the guard has
       // to be here rather than at either caller.
       if (liftAwaitsLandingRef.current) return false;
-      const shift = readerEndShift(listRef.current, momentum);
+      const traveled =
+        geometry.scrollTop >
+        momentum.liftScrollTop + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
+      if (momentum.end === null)
+        return traveled && isChatTimelineAtStrictBottom(geometry);
+      const shift = readerEndShift(listRef.current, momentum.end);
       // Unreadable once is unreadable for the rest of the gesture, as the
       // candidate's `unreadable` is: an end nothing can place does not
       // become placeable because the row went back to the size it was.
@@ -4100,11 +4119,10 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       return (
+        traveled &&
         geometry.scrollTop >=
-          endScrollTopOf(momentum.targetContentEnd, geometry, shift) -
-            CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
-        geometry.scrollTop >
-          momentum.liftScrollTop + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+          endScrollTopOf(momentum.end.targetContentEnd, geometry, shift) -
+            CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
       );
     },
     [isCorrectionSuppressed, isReattachSuppressed, listRef],
@@ -4157,9 +4175,20 @@ export function useChatTimelineFollowLatch(
       isChatTimelineGeometryMeasurable(geometry) &&
       isReattachSuppressed?.() !== true &&
       isCorrectionSuppressed?.() !== true
-        ? readerMomentumEndFor(geometry, listRef.current)
+        ? {
+            liftScrollTop: geometry.scrollTop,
+            end:
+              isTailOutsideList?.() === true
+                ? null
+                : readerEndTrackingFor(geometry, listRef.current),
+          }
         : null;
-  }, [isCorrectionSuppressed, isReattachSuppressed, listRef]);
+  }, [
+    isCorrectionSuppressed,
+    isReattachSuppressed,
+    isTailOutsideList,
+    listRef,
+  ]);
 
   // A detached reader whose momentum arrived follows, as a reader end
   // candidate reached does (`tryReattachReader`).
@@ -4465,6 +4494,7 @@ export function useChatTimelineFollowLatch(
       observedReaderTravel: boolean,
       momentumArrived: boolean,
     ): void => {
+      if (observeSliceEdge(geometry)) return;
       if (isCorrectionSuppressed?.() === true) {
         // A partial hydration restore may be temporarily clamped to its own
         // short snapshot's end. Maintenance is not reader evidence and must
@@ -4542,6 +4572,7 @@ export function useChatTimelineFollowLatch(
       isCorrectionSuppressed,
       isReattachSuppressed,
       listRef,
+      observeSliceEdge,
       reconcileStrictBottom,
     ],
   );

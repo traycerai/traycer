@@ -19,6 +19,7 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   useChatFailures,
+  useChatUnreadReplies,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
@@ -26,7 +27,7 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
+import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -59,9 +60,13 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
+  writtenThreadsOnly,
 } from "./task-bots-model";
 import { useFirstTaskBot } from "./use-first-task-bot";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  taskChatCensus,
+  uncheckedTaskChatIds,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 const rowsByChats = new WeakMap<
   ChatsSlice,
@@ -162,6 +167,11 @@ const archivedByRows = new WeakMap<
   }
 >();
 const NO_CHAT_IDS: readonly string[] = [];
+const EMPTY_TASK_CENSUS = censusOf({
+  chatIds: NO_CHAT_IDS,
+  artifactIds: NO_CHAT_IDS,
+  uncheckedChatIds: NO_CHAT_IDS,
+});
 const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
 
 function sharedTaskDerivation<T>(
@@ -230,7 +240,27 @@ export function useTaskChatFailures(
   taskId: string,
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, boolean> {
-  const entities = useMemo(() => {
+  const entities = useTaskChatEntities(taskId, chats);
+  return heldFailures(entities, useChatFailures(entities));
+}
+
+/**
+ * Whether a bot sent the person a message they have not read in each of a
+ * task's chats that is not archived, read as {@link useTaskChatFailures} reads
+ * failures. Keyed by `chatFailureKey`.
+ */
+export function useTaskChatUnreadReplies(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, boolean> {
+  return useChatUnreadReplies(useTaskChatEntities(taskId, chats));
+}
+
+function useTaskChatEntities(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<ChatFailureEntity> {
+  return useMemo(() => {
     if (chats.length === 0) return NO_FAILURE_ENTITIES;
     let byTask = entitiesByRows.get(chats);
     if (byTask === undefined) {
@@ -247,7 +277,6 @@ export function useTaskChatFailures(
     byTask.set(taskId, result);
     return result;
   }, [chats, taskId]);
-  return heldFailures(entities, useChatFailures(entities));
 }
 
 /**
@@ -283,7 +312,7 @@ function sameFailures(
   return true;
 }
 
-/** The open task's bots, their states and threads. */
+/** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
@@ -295,14 +324,21 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * Whether anything in the open task shows an unread failure: a bot, a thread,
- * or a worker under either. Reads without meeting the task's threads, so a row
- * that only shows the task leaves its threads unread.
+ * How many of the open task's conversations (bots and their threads) show an
+ * unread failure, as their rows read it: a bot whose own chat or direct worker
+ * failed (`TaskBotState.failed`), plus each thread whose own chat or worker
+ * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
+ * threads, so a row that only shows the task leaves its threads unread.
  */
-export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some(
-    (bot) => bot.state.failed || bot.threads.some((thread) => thread.failed),
-  );
+export function useOpenTaskFailedCount(epicId: string): number {
+  let count = 0;
+  for (const bot of useOpenTaskBotSummaries(epicId)) {
+    if (bot.state.failed) count += 1;
+    for (const thread of bot.threads) {
+      if (thread.failed) count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -313,15 +349,7 @@ export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useMaybeEpicStore(
-    (state) => state.artifacts,
-    EMPTY_PROJECTED_SLICES.artifacts,
-  );
-  const deletedArtifacts = useMaybeEpicStore(
-    (state) => state.deletedArtifacts,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts,
-  );
-  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -330,35 +358,19 @@ export function useOpenTaskBotSummaries(
       sharedTaskDerivation(
         summariesByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-        ],
+        [activity, census, epicId, failures, needsYou],
         () =>
-          summarizeTaskBots({
-            chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-            uncheckedChatIds,
-            activity,
-            needsYou,
-            failures,
-          }),
+          writtenThreadsOnly(
+            summarizeTaskBots({
+              chats: rows,
+              census,
+              activity,
+              needsYou,
+              failures,
+            }),
+          ),
       ),
-    [
-      activity,
-      artifacts,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      rows,
-    ],
+    [activity, census, epicId, failures, needsYou, rows],
   );
 }
 

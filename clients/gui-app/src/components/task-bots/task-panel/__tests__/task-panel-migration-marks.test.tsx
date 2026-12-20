@@ -1,3 +1,4 @@
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 /**
  * Which rows of the task panel's Bots list carry a chat migration reason, and
  * which of them still offer New thread: the real bots model and the real Bots
@@ -28,12 +29,30 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  NotificationIndicatorsContext,
+  createNotificationIndicatorsStore,
+} from "@/components/notifications/notification-indicator-context";
+import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type RecordStandIns,
+} from "@/stores/epics/open-epic/types";
+import { listChatRecords } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import {
+  noteChatCreatedHere,
+  forgetChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
 
@@ -67,6 +86,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 const EPIC_ID = "epic-migration-marks";
 const HOST = "host-a";
 const OWNER = "owner-1";
+const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -114,6 +134,125 @@ function warmTask(): void {
   recordNegotiatedHostManifest("host-b", {
     "epic.createChat": { major: 1, minor: 6 },
   });
+}
+
+const TEAM_BOT = "team-bot";
+const TEAM_ORPHAN = "team-orphan";
+const TEAM_THREAD = "team-thread";
+const TEAM_CREATED_HERE = "team-created-here";
+const TEAM_PARENT = "team-parent";
+
+const TEAM_RECORD_OWNER = "env_team_census";
+
+function teamRecord(
+  chatId: string,
+  parentChatId: string | null,
+  options: {
+    readonly chatKind?: "bot" | "thread";
+    readonly threadOf?: string;
+    readonly firstMessageAt?: number;
+  },
+): CompatibleChatRecordSummary {
+  return {
+    ...chatListRow(chatId, "Team " + chatId, 1),
+    ownerUserId: TEAM_RECORD_OWNER,
+    originHostId: HOST,
+    parentChatId,
+    ...options,
+  };
+}
+
+function teamCensusRecords(
+  parentArrived: boolean,
+): CompatibleChatRecordSummary[] {
+  return [
+    teamRecord(TEAM_BOT, null, {}),
+    teamRecord(TEAM_ORPHAN, TEAM_PARENT, {}),
+    teamRecord(TEAM_THREAD, TEAM_ORPHAN, {
+      chatKind: "thread",
+      threadOf: TEAM_ORPHAN,
+      firstMessageAt: 2,
+    }),
+    teamRecord(TEAM_CREATED_HERE, null, {}),
+    ...(parentArrived
+      ? [teamRecord(TEAM_PARENT, null, { chatKind: "bot" })]
+      : []),
+  ];
+}
+
+/** A team host's ordinary unlabelled records, admitted by the real list path. */
+function warmTeamCensusTask(): void {
+  const records = teamCensusRecords(false);
+  warmEpic(
+    EPIC_ID,
+    records.map((record) =>
+      chatProjection(record.chatId, {
+        title: record.title,
+        userId: record.ownerUserId,
+        hostId: record.originHostId,
+        parentId: record.parentChatId,
+        chatKind: record.chatKind,
+        threadOf: record.threadOf,
+        firstMessageAt: record.firstMessageAt,
+      }),
+    ),
+  );
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(EPIC_ID + " is not warm");
+  handleHostIds.set(handle, HOST);
+  act(() => {
+    handle.store.setState({
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: false,
+      accessLost: false,
+      permissionRole: "editor",
+      ordinaryTeamCensusHostId: HOST,
+      recordStandIns: EMPTY_RECORD_STAND_INS,
+    });
+  });
+  listChatRecords(handle, records);
+}
+
+function setRecordStandIns(recordStandIns: RecordStandIns): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(EPIC_ID + " is not warm");
+  act(() => handle.store.setState({ recordStandIns }));
+}
+
+async function captureTeamRows(): Promise<{
+  readonly rows: string[];
+  readonly powers: ReadonlyArray<string | undefined>;
+  readonly threadIds: ReadonlyArray<string | undefined>;
+  readonly botMenu: boolean;
+  readonly offersNewThread: ReadonlyArray<boolean>;
+}> {
+  const ids = [TEAM_BOT, TEAM_ORPHAN, TEAM_CREATED_HERE];
+  return {
+    rows: botRowIds(),
+    powers: ids.map((id) => rowOf(id).dataset.chatPowers),
+    threadIds: screen
+      .getAllByTestId("task-panel-thread-row")
+      .map((row) => row.dataset.sidebarNodeId),
+    botMenu:
+      within(rowOf(TEAM_ORPHAN)).queryByTestId(
+        "epic-sidebar-more-" + TEAM_ORPHAN,
+      ) !== null,
+    offersNewThread: [
+      await offersNewThread(TEAM_ORPHAN),
+      await offersNewThread(TEAM_CREATED_HERE),
+    ],
+  };
+}
+
+function teamUnchecked(
+  ids: readonly string[],
+): ChatMigrationResult["uncheckedChatIds"] {
+  return ids.map((chatId) => ({
+    ownerUserId: TEAM_RECORD_OWNER,
+    chatId,
+    reason: "team",
+  }));
 }
 
 function setResult(result: Partial<ChatMigrationResult>): void {
@@ -180,11 +319,13 @@ function renderBotsTab(): void {
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <EpicSessionContext
-          value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
-        >
-          <BotsTab />
-        </EpicSessionContext>
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          <EpicSessionContext
+            value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
+          >
+            <BotsTab />
+          </EpicSessionContext>
+        </NotificationIndicatorsContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -192,6 +333,10 @@ function renderBotsTab(): void {
 
 function rows(): HTMLElement[] {
   return screen.getAllByTestId("task-panel-bot-row");
+}
+
+function botRowIds(): string[] {
+  return rows().map((row) => row.dataset.chatId ?? "");
 }
 
 function rowOf(chatId: string): HTMLElement {
@@ -222,16 +367,220 @@ async function offersNewThread(chatId: string): Promise<boolean> {
 
 beforeEach(() => {
   taskPanelLayout.reset();
+  indicators.setState({ epics: {}, chats: {} }, true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   warmTask();
 });
 
 afterEach(() => {
   cleanup();
+  forgetChatCreatedHere(TEAM_CREATED_HERE);
   coolAllEpics();
+  indicators.setState({ epics: {}, chats: {} }, true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useDesktopDialogStore.setState(useDesktopDialogStore.getInitialState(), true);
 });
 
+async function searchTeamOrphan() {
+  const user = userEvent.setup();
+  const input = screen.getByTestId("task-panel-bots-search-input");
+  await user.type(input, "Team team-orphan");
+  const results = await screen.findByRole("region", { name: "Results" });
+  const title = within(results).getByRole("button", {
+    name: /^Bot:\s*Team team-orphan/,
+  });
+  const found = {
+    kind: title.closest("li")?.dataset.resultKind,
+    text: title.textContent,
+  };
+  await user.clear(input);
+  return found;
+}
+
 describe("the task panel's Bots list while chats carry a reason", () => {
+  it("keeps ordinary team bots and a written thread when the host stops synthesizing team unchecked entries", async () => {
+    coolAllEpics();
+    warmTeamCensusTask();
+    useTaskPanelStore.getState().setThreadFilter("tab-1", "all");
+    noteChatCreatedHere(TEAM_CREATED_HERE);
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderBotsTab();
+
+    const beforeStatus = botRowIds();
+    expect(beforeStatus).toContain(TEAM_BOT);
+    expect(beforeStatus).not.toContain(TEAM_ORPHAN);
+
+    const oldFrame = {
+      runId: 0,
+      outcome: "done",
+      kindlessAreUpdating: false,
+      uncheckedChatIds: teamUnchecked([
+        TEAM_BOT,
+        TEAM_ORPHAN,
+        TEAM_CREATED_HERE,
+      ]),
+      setAsideChatIds: [],
+      counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+    } satisfies Partial<ChatMigrationResult>;
+    setResult(oldFrame);
+    const oldState = await captureTeamRows();
+
+    const oldSearch = await searchTeamOrphan();
+
+    // The new host frame omits the synthetic team entries.
+    cleanup();
+    setResult({
+      runId: 0,
+      outcome: "done",
+      uncheckedChatIds: [],
+      setAsideChatIds: [],
+    });
+    renderBotsTab();
+    const newState = await captureTeamRows();
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(EPIC_ID + " is not warm");
+    const chatsBeforeStandInChanges = handle.store.getState().chats;
+    const recordsBeforeStandInChanges = handle.store.getState().chatRecords;
+    setRecordStandIns({
+      pendingChatIds: [TEAM_CREATED_HERE],
+      provisionalChatSourceHosts: {},
+    });
+    const pendingTeamIds = taskChatCensus(
+      handle.store.getState(),
+    ).ordinaryTeamChatIds;
+    setRecordStandIns({
+      pendingChatIds: [],
+      provisionalChatSourceHosts: { [TEAM_CREATED_HERE]: HOST },
+    });
+    const provisionalTeamIds = taskChatCensus(
+      handle.store.getState(),
+    ).ordinaryTeamChatIds;
+    setRecordStandIns(EMPTY_RECORD_STAND_INS);
+    const realTeamIds = taskChatCensus(
+      handle.store.getState(),
+    ).ordinaryTeamChatIds;
+    const createdHereReal = {
+      powers: rowOf(TEAM_CREATED_HERE).dataset.chatPowers,
+      offersNewThread: await offersNewThread(TEAM_CREATED_HERE),
+    };
+
+    expect(handle.store.getState().chats).toBe(chatsBeforeStandInChanges);
+    expect(handle.store.getState().chatRecords).toBe(
+      recordsBeforeStandInChanges,
+    );
+
+    const newSearch = await searchTeamOrphan();
+
+    setResult({
+      runId: 0,
+      uncheckedChatIds: [],
+      setAsideChatIds: [{ chatId: TEAM_BOT, ownerUserId: TEAM_RECORD_OWNER }],
+    });
+    expect(rowOf(TEAM_BOT).dataset.chatPowers).toBe("set-aside");
+    expect(
+      within(rowOf(TEAM_BOT)).getByRole("button", {
+        name: "Report issue",
+      }),
+    ).toBeTruthy();
+    expect(rowOf(TEAM_CREATED_HERE).dataset.chatPowers).toBe("full");
+    expect(
+      within(rowOf(TEAM_CREATED_HERE)).queryByRole("button", {
+        name: "Report issue",
+      }),
+    ).toBeNull();
+    expect(await offersNewThread(TEAM_CREATED_HERE)).toBe(false);
+    setResult({ runId: 0 });
+
+    act(() => {
+      listChatRecords(handle, teamCensusRecords(true));
+    });
+    const afterParent = botRowIds();
+
+    expect({ oldState, newState }).toEqual({
+      oldState: {
+        rows: [TEAM_BOT, TEAM_CREATED_HERE, TEAM_ORPHAN],
+        powers: ["unchecked", "unchecked", "unchecked"],
+        threadIds: [TEAM_THREAD],
+        botMenu: true,
+        offersNewThread: [false, false],
+      },
+      newState: {
+        rows: [TEAM_BOT, TEAM_CREATED_HERE, TEAM_ORPHAN],
+        powers: ["unknown", "unknown", "full"],
+        threadIds: [TEAM_THREAD],
+        botMenu: true,
+        offersNewThread: [false, false],
+      },
+    });
+    expect(pendingTeamIds).not.toContain(TEAM_CREATED_HERE);
+    expect(provisionalTeamIds).not.toContain(TEAM_CREATED_HERE);
+    expect(realTeamIds).toContain(TEAM_CREATED_HERE);
+    expect(createdHereReal).toEqual({ powers: "full", offersNewThread: false });
+    expect([oldSearch.kind, newSearch.kind]).toEqual(["bot", "bot"]);
+    expect(oldSearch.text).toContain("Couldn't be checked");
+    expect(newSearch.text).not.toContain("Not ready yet");
+    expect(afterParent).toContain(TEAM_PARENT);
+    expect(afterParent).not.toContain(TEAM_ORPHAN);
+    expect(afterParent).toContain(TEAM_BOT);
+  });
+
+  it("adds and removes a missing-parent team bot mark as its stand-in retires", () => {
+    coolAllEpics();
+    warmTeamCensusTask();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(EPIC_ID + " is not warm");
+    setResult({ runId: 0 });
+    setRecordStandIns({
+      pendingChatIds: [TEAM_ORPHAN],
+      provisionalChatSourceHosts: {},
+    });
+    const chats = handle.store.getState().chats;
+    const records = handle.store.getState().chatRecords;
+    const artifacts = handle.store.getState().artifacts;
+    const status = handle.store.getState().chatMigration.result;
+    renderBotsTab();
+    const tab = within(
+      render(
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <TaskChatTabIcon
+              tab={{
+                chatId: TEAM_ORPHAN,
+                hostId: HOST,
+                ownerUserId: TEAM_RECORD_OWNER,
+              }}
+              thread={null}
+              worker={null}
+              fallback={null}
+              botStateTile={null}
+            />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      ).container,
+    );
+    const mascot = `bot-mascot-${TEAM_ORPHAN}`;
+
+    expect(botRowIds()).not.toContain(TEAM_ORPHAN);
+    expect(tab.queryByTestId(mascot)).toBeNull();
+
+    setRecordStandIns(EMPTY_RECORD_STAND_INS);
+    expect(botRowIds()).toContain(TEAM_ORPHAN);
+    expect(tab.queryByTestId(mascot)).not.toBeNull();
+
+    setRecordStandIns({
+      pendingChatIds: [TEAM_ORPHAN],
+      provisionalChatSourceHosts: {},
+    });
+    expect(botRowIds()).not.toContain(TEAM_ORPHAN);
+    expect(tab.queryByTestId(mascot)).toBeNull();
+
+    expect(handle.store.getState().chats).toBe(chats);
+    expect(handle.store.getState().chatRecords).toBe(records);
+    expect(handle.store.getState().artifacts).toBe(artifacts);
+    expect(handle.store.getState().chatMigration.result).toBe(status);
+  });
+
   it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer", () => {
     renderBotsTab();
     setResult(HELD);
@@ -300,6 +649,87 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
       "This bot couldn't be updated",
     );
+  });
+});
+
+describe("unread replies on set-aside rows", () => {
+  it("marks a set-aside bot and thread unread without adding open controls", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task is not warm");
+    const state = handle.store.getState();
+    const setAsideThread = chatProjection("set-aside-thread", {
+      title: "Read only thread",
+      userId: OWNER,
+      hostId: HOST,
+      chatKind: "thread",
+      threadOf: "set-aside",
+      parentId: "set-aside",
+      updatedAt: 3,
+    });
+    handle.store.setState({
+      chats: {
+        ...state.chats,
+        allIds: [...state.chats.allIds, setAsideThread.id],
+        byId: { ...state.chats.byId, [setAsideThread.id]: setAsideThread },
+      },
+    });
+    indicators.setState({
+      epics: {},
+      chats: {},
+      byOriginHostId: {
+        [HOST]: {
+          epics: {},
+          chats: {
+            "set-aside": {
+              ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              pendingFork: false,
+              unreadDone: true,
+              unreadCount: 0,
+            },
+            "set-aside-thread": {
+              ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              pendingFork: false,
+              unreadDone: true,
+              unreadCount: 0,
+            },
+          },
+        },
+      },
+    });
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    useTaskPanelStore.getState().setThreadFilter("tab-1", "all");
+    renderBotsTab();
+    setResult({
+      ...HELD,
+      setAsideChatIds: [
+        ...(HELD.setAsideChatIds ?? []),
+        named("set-aside-thread"),
+      ],
+    });
+
+    const bot = rowOf("set-aside");
+    expect(bot.textContent).toContain(", unread");
+    expect(bot.querySelector(".font-semibold")).not.toBeNull();
+    expect(
+      within(bot)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual([""]);
+    expect(
+      within(bot).getByRole("button", { name: "Report issue" }),
+    ).toBeTruthy();
+
+    const thread = screen
+      .getAllByTestId("task-panel-thread-row")
+      .find((row) => row.dataset.chatPowers === "set-aside");
+    if (thread === undefined)
+      throw new Error("set-aside thread row is missing");
+    expect(thread.textContent).toContain(", unread");
+    expect(thread.className).toContain("font-semibold");
+    expect(
+      within(thread).getByRole("button", { name: "Report issue" }),
+    ).toBeTruthy();
+    expect(within(thread).getAllByRole("button")).toHaveLength(1);
   });
 });
 

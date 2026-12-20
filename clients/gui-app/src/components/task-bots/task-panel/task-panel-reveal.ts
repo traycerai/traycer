@@ -32,7 +32,8 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
  * Shows Bots and asks it to reveal a chat's row: a bot's own, or a thread's
  * under its bot, switching the list to All threads when the person did not
  * start this one. Only a chat with such a row is revealed
- * ({@link revealableTaskChat}): Bots has none for a worker.
+ * ({@link revealableTaskChat}): Bots has none for a worker or for a thread
+ * nobody has written in.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,

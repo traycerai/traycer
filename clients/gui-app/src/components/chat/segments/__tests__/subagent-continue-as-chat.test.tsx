@@ -207,6 +207,7 @@ describe("useSubagentContinueAsChat", () => {
                 serviceTier: null,
                 serviceTierLabel: null,
                 costUsd: null,
+                costEstimated: false,
               },
       };
     }

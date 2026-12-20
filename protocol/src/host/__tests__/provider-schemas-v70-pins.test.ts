@@ -860,6 +860,7 @@ describe("downgradeProviderCliStateToV10 strips every later-than-v1.0 field", ()
       nativeMemory: false,
       nativeMemorySupported: true,
       hiddenModelProviders: ["openrouter"],
+      provenance: { enabled: "environment" },
     });
 
   it("has a non-empty obligation set, so nothing below can pass vacuously", () => {

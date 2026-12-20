@@ -54,7 +54,6 @@ const NEXT_PAGE_MARGIN_PX = 36;
 
 const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
   { value: "all", label: "All" },
-  { value: "environments", label: "Environments" },
   { value: "tasks", label: "Tasks" },
   { value: "bots", label: "Bots" },
 ];
@@ -62,8 +61,7 @@ const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
 /**
  * A kind with nothing in it, before anything is typed: "Clear search and
  * filters" could only undo the kind just chosen, so the list says there are
- * none yet instead of "No matches". Environments always holds the person's
- * own, so it is never empty.
+ * none yet instead of "No matches".
  */
 const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
   {
@@ -72,9 +70,8 @@ const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
   };
 
 /**
- * What the Skills page shows skills for, and the picker that changes it: one
- * search, run on the server, across the environments the person belongs to
- * and the tasks and bots they can open.
+ * What the Skills page shows skills for within the active environment, and the
+ * picker that changes it. All, Tasks, and Bots search inside that environment.
  */
 export function SkillsPicker(props: {
   readonly pick: SkillsPick;
@@ -104,15 +101,14 @@ export function SkillsPicker(props: {
         setOpen(next);
       }}
     >
-      {/* The page lays its parts out in a column, which would stretch the
-          button into a bar: it keeps to its name, at the left, and a long
-          name truncates at the page's width. */}
+      {/* Keeps to its name, at the left of the picker row, and truncates a
+          long name at the row's width. */}
       <PopoverTrigger asChild>
         <Button
           ref={triggerRef}
           type="button"
           variant="outline"
-          className="max-w-full min-w-0 self-start"
+          className="max-w-full min-w-0"
         >
           <PickedPlace pick={props.pick} />
           <ChevronDown
@@ -173,7 +169,7 @@ function SkillsPickerPanel({
   const places = useSkillPlacesQuery({
     query,
     kind,
-    environmentId: null,
+    environmentId: pick.environment.environmentId,
     taskId: null,
   });
   return (
@@ -201,8 +197,8 @@ function SkillsPickerPanel({
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search environments, tasks and bots"
-          aria-label="Search environments, tasks and bots"
+          placeholder="Search tasks and bots"
+          aria-label="Search tasks and bots"
           autoComplete="off"
           spellCheck={false}
         />

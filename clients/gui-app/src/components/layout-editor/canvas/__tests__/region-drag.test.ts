@@ -517,13 +517,14 @@ describe("a dock whose members are not all the same size", () => {
     dragBy(nodes[2], { clientY: -60 });
 
     // `background` moved; `runningAgents`, drawn in the other container and no
-    // part of this gesture, keeps its place after `changedFiles`. `todo` keeps
-    // the front of the stored order although this scene draws nothing for it
-    // (L-142), which is the same claim one step further: a drop writes back
-    // the WHOLE stored order, and a member the canvas never showed cannot be
-    // moved by one.
+    // part of this gesture, keeps its place after `changedFiles`. `todo` and
+    // `goal` keep the front of the stored order although this scene draws
+    // nothing for them (L-142), which is the same claim one step further: a
+    // drop writes back the WHOLE stored order, and a member the canvas never
+    // showed cannot be moved by one.
     expect(useLayoutStore.getState().arrangement.dock).toEqual([
       "todo",
+      "goal",
       "background",
       "changedFiles",
       "runningAgents",
@@ -545,6 +546,7 @@ describe("a dock whose members are not all the same size", () => {
 
     expect(useLayoutStore.getState().arrangement.dock).toEqual([
       "todo",
+      "goal",
       "background",
       "changedFiles",
       "runningAgents",

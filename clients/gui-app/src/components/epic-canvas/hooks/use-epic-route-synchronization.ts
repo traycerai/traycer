@@ -169,10 +169,8 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import {
-  taskChatCensus,
-  uncheckedTaskChatIds,
-} from "@/lib/bots-in-tasks/task-chat-census";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -220,9 +218,8 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
-  // The chats the task's computer could not check settle as bots only once
-  // its answer arrives, which changes no record: the landing reads it.
-  const uncheckedChatIds = useStore(handle.store, uncheckedTaskChatIds);
+  // A status answer can settle a bot without changing its record.
+  const census = useStore(handle.store, taskChatCensus);
   const heldRecordIds = useHeldArtifactRecordIds(snapshotLoaded);
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatRecordListFailed = useEpicChatRecordListFailed();
@@ -327,12 +324,8 @@ export function useEpicRouteSynchronization(
   // token rate.
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
-    records: autoOpenCandidates(
-      records,
-      false,
-      handle.store.getState(),
-      sessionHostId,
-    ),
+    hasLandingChat: () =>
+      landingHasChat(records, handle.store.getState(), sessionHostId),
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
@@ -423,7 +416,7 @@ export function useEpicRouteSynchronization(
     root: canvas.root,
     ready: snapshotLoaded && chatRecordListAuthoritative,
     records,
-    uncheckedChatIds,
+    census,
     handle,
   });
   const nestedRouteTarget = useMemo(
@@ -1036,7 +1029,7 @@ export function useEpicRouteSynchronization(
     cloudChatList,
     sessionHostId,
     servingWitnessPresent,
-    uncheckedChatIds,
+    census,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -1235,9 +1228,30 @@ function autoOpenCandidates(
   laneHostId: string | null,
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
+  return records.filter(landingCandidate(epicState, laneHostId));
+}
+
+/**
+ * Whether a landing's {@link autoOpenCandidates} hold a chat, read up to the
+ * first one rather than over every record.
+ */
+function landingHasChat(
+  records: ReadonlyArray<AutoOpenRecord>,
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): boolean {
+  const candidate = landingCandidate(epicState, laneHostId);
+  return records.some((record) => record.type === "chat" && candidate(record));
+}
+
+/** Whether a landing keeps a record among {@link autoOpenCandidates}. */
+function landingCandidate(
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): (record: AutoOpenRecord) => boolean {
   const chats = epicState.chats.byId;
   const census = taskChatCensus(epicState);
-  return records.filter((record) => {
+  return (record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
@@ -1247,7 +1261,7 @@ function autoOpenCandidates(
     }
     const role = settledTaskChatRole(classifiableChat(chat), census);
     return role !== null && role !== "thread" && role !== "agent";
-  });
+  };
 }
 
 /**
@@ -1523,10 +1537,10 @@ function useLegacyTaskPaneRoles(args: {
   readonly ready: boolean;
   readonly records: ReadonlyArray<AutoOpenRecord>;
   /** Read again when it changes, which changes no record. */
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly handle: OpenEpicStoreHandle;
 }): void {
-  const { tabId, root, ready, records, uncheckedChatIds, handle } = args;
+  const { tabId, root, ready, records, census, handle } = args;
   useEffect(() => {
     if (!ready || root === null || records.length === 0) return;
     const epicState = handle.store.getState();
@@ -1537,7 +1551,7 @@ function useLegacyTaskPaneRoles(args: {
         census: taskChatCensus(epicState),
       }),
     );
-  }, [handle, ready, records, root, tabId, uncheckedChatIds]);
+  }, [handle, ready, records, root, tabId, census]);
 }
 
 /**
@@ -1664,12 +1678,12 @@ function boundHostOfRequest(
  * Whether every chat a landing may choose has been heard of: this device's
  * chat records, and the chats only the cloud lists, a collaborator's above
  * all. The cloud list is waited for only when the records hold no chat a
- * landing may open (`records` are its candidates): the viewer's own chat wins
- * whatever that list says.
+ * landing may open (`hasLandingChat`, read only once the rest leaves it to
+ * decide): the viewer's own chat wins whatever that list says.
  */
 function areLandingChatsAnswered(args: {
   readonly chatRecordListAuthoritative: boolean;
-  readonly records: ReadonlyArray<{ readonly type: string }>;
+  readonly hasLandingChat: () => boolean;
   readonly cloudChats: {
     readonly isEnabled: boolean;
     readonly isSuccess: boolean;
@@ -1679,14 +1693,15 @@ function areLandingChatsAnswered(args: {
 }): boolean {
   const {
     chatRecordListAuthoritative,
-    records,
+    hasLandingChat,
     cloudChats,
     poolLandingAnswered,
   } = args;
   if (!chatRecordListAuthoritative) return false;
   if (poolLandingAnswered !== undefined) return poolLandingAnswered;
-  if (records.some((record) => record.type === "chat")) return true;
-  return !cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError;
+  if (!cloudChats.isEnabled || cloudChats.isSuccess || cloudChats.isError)
+    return true;
+  return hasLandingChat();
 }
 
 /** The resolver's chats input: `null` until the landing's chats are complete. */

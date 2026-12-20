@@ -16,7 +16,6 @@ import {
 
 const DEFAULT_STATE = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -44,7 +43,6 @@ describe("<NotificationIndicatorIcon />", () => {
     const { rerender } = renderIcon(
       {
         unreadFailure: true,
-        pendingFork: true,
         pendingApproval: true,
         pendingInterview: true,
         unreadDone: false,
@@ -63,25 +61,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: true,
-          pendingApproval: true,
-          pendingInterview: true,
-          unreadDone: true,
-        },
-        "turn",
-      ),
-    );
-    expect(
-      screen.getByTestId("indicator-fork-subject-1").getAttribute("class"),
-    ).toContain("text-warning-foreground");
-    expect(
-      screen.getByTestId("indicator-fork-subject-1").getAttribute("class"),
-    ).toContain("lucide-git-fork");
-    rerender(
-      renderIconContent(
-        {
-          unreadFailure: false,
-          pendingFork: false,
           pendingApproval: true,
           pendingInterview: true,
           unreadDone: true,
@@ -95,7 +74,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: true,
           pendingInterview: false,
           unreadDone: true,
@@ -112,7 +90,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: false,
           pendingInterview: false,
           unreadDone: true,
@@ -127,7 +104,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: false,
           pendingInterview: false,
           unreadDone: true,
@@ -164,7 +140,6 @@ describe("<NotificationIndicatorIcon />", () => {
     renderIcon(
       {
         unreadFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,
@@ -181,7 +156,6 @@ describe("<NotificationIndicatorIcon />", () => {
       {
         unreadFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,
@@ -198,7 +172,6 @@ describe("<NotificationIndicatorIcon />", () => {
       {
         unreadFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: false,
@@ -216,7 +189,6 @@ describe("<NotificationIndicatorIcon />", () => {
         unreadFailure: true,
         unreadNonTerminalFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,

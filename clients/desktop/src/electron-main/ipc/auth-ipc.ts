@@ -77,6 +77,7 @@ import {
   cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
   destroySandboxViaHttp,
+  type SandboxDestroyGuard,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxViaHttp,
@@ -88,6 +89,7 @@ import {
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
+  type SandboxCancelWakeFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isVoiceName,
@@ -144,6 +146,15 @@ function assertBoolean(
 ): asserts value is boolean {
   if (typeof value !== "boolean") {
     throw new Error(`${context} requires a boolean argument`);
+  }
+}
+
+function assertDestroyGuard(
+  value: unknown,
+  context: string,
+): asserts value is SandboxDestroyGuard {
+  if (value !== "offline" && typeof value !== "boolean") {
+    throw new Error(`${context} requires a boolean or "offline" argument`);
   }
 }
 
@@ -978,8 +989,8 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     ) => {
       assertString(bearerToken, "destroySandbox.bearerToken");
       assertString(sandboxId, "destroySandbox.sandboxId");
-      const idle = onlyIfIdle === undefined ? false : onlyIfIdle;
-      assertBoolean(idle, "destroySandbox.onlyIfIdle");
+      const guard = onlyIfIdle === undefined ? false : onlyIfIdle;
+      assertDestroyGuard(guard, "destroySandbox.onlyIfIdle");
       if (answerOnceRecorded !== undefined)
         assertBoolean(answerOnceRecorded, "destroySandbox.answerOnceRecorded");
       const args = [
@@ -987,7 +998,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         sandboxId,
-        idle,
+        guard,
       ] as const;
       return answerOnceRecorded === true
         ? destroySandboxViaHttp(...args, true)
@@ -1098,14 +1109,23 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearerToken: unknown,
       sandboxId: unknown,
       operationId: unknown,
-    ) => {
+    ): Promise<SandboxCancelWakeFetchResult> => {
       assertString(bearerToken, "cancelSandboxWake.bearerToken");
-      assertString(sandboxId, "cancelSandboxWake.sandboxId");
-      if (!SANDBOX_ID_PATTERN.test(sandboxId))
-        throw new Error("cancelSandboxWake requires a sandbox id");
+      // The runner host's calls answer a failure as a result, as the HTTP
+      // helper does for the same ids; a throw would reject the renderer's call.
+      if (
+        typeof sandboxId !== "string" ||
+        !SANDBOX_ID_PATTERN.test(sandboxId)
+      ) {
+        return {
+          kind: "network-error",
+          detail: "the sandbox id is not one the control plane mints",
+        };
+      }
       const request = sandboxCancelWakeRequestSchema.safeParse({ operationId });
-      if (!request.success)
-        throw new Error("cancelSandboxWake requires a wake operation id");
+      if (!request.success) {
+        return { kind: "network-error", detail: "invalid wake operation id" };
+      }
       return cancelSandboxWakeViaHttp(
         config.serverBaseUrl,
         bearerToken,

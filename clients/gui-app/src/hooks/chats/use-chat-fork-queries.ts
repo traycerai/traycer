@@ -9,7 +9,6 @@ import { useHostClient } from "@/lib/host/runtime";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import { invalidateNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import { invalidateChatPublicationTargets } from "@/hooks/chats/use-chat-publication-targets";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -23,12 +22,11 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * by a notification afterwards, so there is nothing for a client to arbitrate
  * and nothing to block on.
  *
- * What is left is the per-chat `pendingFork` indicator's live edge. An open
- * episode is real host state - now for the seconds between detection and
- * adoption, and for longer only while the report cannot be filed - and the
- * host's indicator holder is authoritative about it. This query exists purely
- * to notice the open/close transitions the indicator query has no push channel
- * for.
+ * What is left is the live edge of an episode. An open episode is real host
+ * state - now for the seconds between detection and adoption, and for longer
+ * only while the report cannot be filed. This query exists purely to notice
+ * its open/close transitions, which the fork-derived caches have no push
+ * channel for.
  *
  * App-wide, not tab-scoped: a fork episode is a HOST fact, not tied to any one
  * open tab (`useHostClient()`, never `useTabHostClient()`).
@@ -49,13 +47,11 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * `HOST_METHOD_POLL_TABLE["host.chatFork.get"]`) rather than left to refetch
  * on mount/focus alone: no host-pushed invalidation channel exists for this
  * event today, so without a cadence a fork detected after this query first
- * cached would never surface. Each change in the open episode invalidates the
- * existing notification-indicator query family: the host's indicator holder is
- * authoritative, while this poll supplies the missing live open/close edge.
+ * cached would never surface.
  *
- * That same edge is the only fork signal any OTHER client-side cache gets, so
- * it drives the fork-derived caches too - today the chat publication-target
- * map (see `useRefreshForkDerivedCachesOnForkLifecycle`). Anything whose
+ * That edge is the only fork signal any client-side cache gets, so it drives
+ * the fork-derived caches - today the chat publication-target map (see
+ * `useRefreshForkDerivedCachesOnForkLifecycle`). Anything whose
  * correctness changes the moment a fork mints a redirect belongs on this edge
  * rather than on its own poll.
  */
@@ -86,7 +82,7 @@ export function useChatForkEventQuery(): UseQueryResult<
   return query;
 }
 
-interface ObservedForkIndicatorLifecycle {
+interface ObservedForkLifecycle {
   readonly hostId: string;
   readonly key: string | null;
 }
@@ -95,21 +91,15 @@ interface ObservedForkIndicatorLifecycle {
  * Every cache whose answer a fork can invalidate, refreshed on the open/close
  * edges of the host's fork episode.
  *
- * Two of them, and they fail differently, which is why both hang off one edge
- * rather than each growing its own poll:
+ * `epic.listChatPublicationTargets` owns the chat -> publication-row redirect
+ * the sidebar folds the cloud list on, and caches it for five minutes because
+ * a redirect is minted once in a chat's life. A FORK is that once. Without
+ * this, a sidebar mounted before the fork keeps folding post-fork rows under
+ * the pre-fork `chatId` for the rest of that stale window, and the forked
+ * chat renders its own backup as a phantom second row.
  *
- * - `host.notifications.indicatorState` owns the per-chat `pendingFork` bit and
- *   has no push channel, so an episode that opens after its last read stays
- *   invisible.
- * - `epic.listChatPublicationTargets` owns the chat -> publication-row redirect
- *   the sidebar folds the cloud list on, and caches it for five minutes because
- *   a redirect is minted once in a chat's life. A FORK is that once. Without
- *   this, a sidebar mounted before the fork keeps folding post-fork rows under
- *   the pre-fork `chatId` for the rest of that stale window, and the forked
- *   chat renders its own backup as a phantom second row.
- *
- * Both are host-scoped and this query is app-wide, so the ACTIVE host id is the
- * right scope for both: a fork episode is a fact about the host that detected
+ * It is host-scoped and this query is app-wide, so the ACTIVE host id is the
+ * right scope: a fork episode is a fact about the host that detected
  * it. `hostId` is captured in the observed key so a host swap re-establishes a
  * baseline instead of reading the previous host's episode as an edge.
  */
@@ -118,30 +108,29 @@ function useRefreshForkDerivedCachesOnForkLifecycle(
   response: ResponseOfMethod<HostRpcRegistry, "host.chatFork.get"> | undefined,
 ): void {
   const queryClient = useQueryClient();
-  const previousRef = useRef<ObservedForkIndicatorLifecycle | null>(null);
+  const previousRef = useRef<ObservedForkLifecycle | null>(null);
 
   useEffect(() => {
     if (hostId === null || response === undefined) return;
-    const nextKey = forkIndicatorLifecycleKey(response);
+    const nextKey = forkLifecycleKey(response);
     const previous = previousRef.current;
     const previousKey = previous?.hostId === hostId ? previous.key : undefined;
     previousRef.current = { hostId, key: nextKey };
 
     // The initial empty read establishes a baseline. An initial OPEN read is
-    // still an edge: indicatorState may have won the mount race with a stale
-    // false response immediately before the holder opened.
+    // still an edge: a fork-derived cache may have been read just before the
+    // episode opened.
     if (
       previousKey === nextKey ||
       (previousKey === undefined && nextKey === null)
     ) {
       return;
     }
-    invalidateNotificationIndicators(queryClient, hostId, null);
     invalidateChatPublicationTargets(queryClient, hostId);
   }, [hostId, queryClient, response]);
 }
 
-function forkIndicatorLifecycleKey(
+function forkLifecycleKey(
   response: ResponseOfMethod<HostRpcRegistry, "host.chatFork.get">,
 ): string | null {
   const event = response.event;

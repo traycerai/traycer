@@ -40,7 +40,12 @@ export function usePersonalEnvironment(enabled: boolean): PersonalEnvironment {
   const retry = useCallback(() => {
     void refetch();
   }, [refetch]);
-  const data = environmentReadData(environments);
+  // A stand-in query can omit `error`. `environmentReadData` only treats
+  // `null` as "no refusal"; `undefined` would be read as a refusal and throw.
+  const data = environmentReadData({
+    data: environments.data,
+    error: environments.error ?? null,
+  });
   if (!enabled || (environments.isError && data === undefined))
     return { ...HOST_OWN, absent: false, retry };
   if (data === undefined) return { ...PENDING, absent: false, retry };

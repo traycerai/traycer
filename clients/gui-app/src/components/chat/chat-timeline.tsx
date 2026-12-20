@@ -1343,9 +1343,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room, and the float on
- * its bottom edge hangs into those 8px, inside its own row, which paints
- * nothing outside its box. A new run stands apart by
+ * inner boundary included; a bubble's actions take no room: the capsule on
+ * its top edge rises into the gap above it, which its row's paint clip
+ * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */
@@ -1378,6 +1378,7 @@ function CourierNewDivider() {
   return (
     <div
       data-unread-divider
+      data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
@@ -1452,7 +1453,10 @@ function CourierTimelineRow({
       style={{ maxWidth: readingWidth.maxWidth }}
     >
       {day === undefined ? null : (
-        <span className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground">
+        <span
+          data-legend-list-anchor-skip=""
+          className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground"
+        >
           {day}
         </span>
       )}

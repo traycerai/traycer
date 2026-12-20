@@ -19,7 +19,7 @@ const TOKEN_TTL_MS = 55 * 60 * 1000;
 const REFRESH_LEEWAY_MS = 5 * 60 * 1000;
 
 /** Bounds one acquisition, as the host does, so a wedged endpoint cannot hold the cache. */
-const ACQUISITION_TIMEOUT_MS = 15_000;
+export const ACQUISITION_TIMEOUT_MS = 15_000;
 
 /** The assertion's own lifetime, Google's maximum. */
 const ASSERTION_LIFETIME_S = 3600;

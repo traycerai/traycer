@@ -121,6 +121,7 @@ export type AnalyticsSettingsSection =
   | "dev-canvas-proof"
   | "devices"
   | "diagnostics"
+  | "environments"
   | "fallback"
   | "general"
   | "getting-started"
@@ -427,6 +428,7 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
   | "storageFileEditSnapshots"
@@ -1430,6 +1432,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     background: true,
     sandboxes: true,
     todo: true,
+    goal: true,
     attachImage: true,
     access: true,
     model: true,
@@ -1494,6 +1497,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "dev-canvas-proof": true,
     devices: true,
     diagnostics: true,
+    environments: true,
     fallback: true,
     general: true,
     "getting-started": true,
@@ -1568,6 +1572,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
     storageFileEditSnapshots: true,

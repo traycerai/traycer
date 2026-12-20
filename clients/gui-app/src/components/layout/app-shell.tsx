@@ -88,10 +88,9 @@ function AppShellBody(props: AppShellProps) {
   const showStatusBar = useStatusBarVisible();
   // Observed, never rendered. A publication fork resolves itself now - the
   // banner and the dialog that used to read this query are gone - but the
-  // per-chat `pendingFork` indicator is derived from an open fork episode and
-  // its own query has no push channel for the moment one opens or closes. One
-  // app-wide mount supplies that edge, because an episode is a HOST fact and
-  // not a property of any open tab.
+  // caches a fork invalidates have no push channel for the moment an episode
+  // opens or closes. One app-wide mount supplies that edge, because an episode
+  // is a HOST fact and not a property of any open tab.
   useChatForkEventQuery();
   // App-wide rather than composer-local: every text entry in the app raises the
   // same keyboard, and the drag that dismisses it usually starts on the content

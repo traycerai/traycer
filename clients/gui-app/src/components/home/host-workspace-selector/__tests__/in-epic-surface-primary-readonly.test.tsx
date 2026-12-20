@@ -1670,6 +1670,7 @@ describe("the chat chip is the composer's picker", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         ownerKind: "user",
         teamOwned: false,
@@ -1852,7 +1853,7 @@ describe("the chat chip is the composer's picker", () => {
     ).toBe("Manage sandboxes in Settings");
   });
 
-  it("lists the task's agent sandbox with who created it, when it goes, and whose it is", () => {
+  it("lists the task's agent sandbox with who created it, what idling does, and whose it is", () => {
     openChip();
 
     const row = screen.getByTestId("settings-host-switcher-option-box-agent");
@@ -1864,7 +1865,7 @@ describe("the chat chip is the composer's picker", () => {
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
-      "created by Planner · destroys itself after 2 idle min",
+      "created by Planner · suspends after 2 idle min",
     );
     expect(
       screen.queryByTestId("settings-host-switcher-option-box-automations"),
@@ -1907,7 +1908,7 @@ describe("the chat chip is the composer's picker", () => {
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
-      "created by Planner · destroys itself after 2 idle min",
+      "created by Planner · suspends after 2 idle min",
     );
   });
 

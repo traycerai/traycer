@@ -99,7 +99,7 @@ export interface BotsListState {
   tabId: string;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
-  unreadDone: ReadonlySet<string>;
+  unreadReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
@@ -110,27 +110,28 @@ export const botsListState: BotsListState = {
   tabId: "",
   inDrawer: false,
   unreadFailures: new Set(),
-  unreadDone: new Set(),
+  unreadReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
 };
 
 function indicators() {
-  const ids = new Set([
-    ...botsListState.unreadFailures,
-    ...botsListState.unreadDone,
-  ]);
   const chats = Object.fromEntries(
-    [...ids].map((id) => [
+    [
+      ...new Set([
+        ...botsListState.unreadFailures,
+        ...botsListState.unreadReplies,
+      ]),
+    ].map((id) => [
       id,
       {
         pendingApproval: false,
         pendingInterview: false,
         pendingFork: false,
         unreadFailure: botsListState.unreadFailures.has(id),
-        unreadDone: botsListState.unreadDone.has(id),
-        unreadCount: 1,
+        unreadDone: botsListState.unreadReplies.has(id),
+        unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
       },
     ]),
   );
@@ -310,7 +311,7 @@ export function resetBotsListBeforeEach(): void {
   setCloudChats([]);
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
-  botsListState.unreadDone = new Set();
+  botsListState.unreadReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }

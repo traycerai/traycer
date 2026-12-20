@@ -9,10 +9,13 @@ import {
 } from "@traycer-clients/shared/host-client/provider-api-key-change";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { useOpenLink } from "@/lib/links/open-link";
+import { API_KEY_DASHBOARD_URL } from "@/components/settings/panels/provider-api-key-dashboard";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
@@ -74,7 +77,6 @@ function CloudProviderApiKeyField(props: {
   readonly providerId: ProviderKeyProviderId;
   readonly query: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
 }): ReactNode {
-  const source = useConfigurationSource();
   const inputId = useId();
   const [draft, setDraft] = useState("");
   if (!props.scope.canEdit && draft !== "") setDraft("");
@@ -106,12 +108,6 @@ function CloudProviderApiKeyField(props: {
     (record) =>
       record.providerId === props.providerId && record.state === "live",
   );
-  if (
-    source.kind === "pool" &&
-    source.configuration === "team" &&
-    !props.scope.canEdit
-  )
-    return <p className="text-ui-sm">{configured ? "Key set" : "Not set"}</p>;
   const refusal = providerApiKeyRefusal(props.providerId, draft);
   const disabled = !props.scope.canEdit || mutation.isPending;
   const pendingAction = mutation.isPending ? mutation.variables.action : null;
@@ -155,6 +151,8 @@ function CloudProviderApiKeyControls(props: {
   readonly onChange: (action: "set" | "clear") => void;
   readonly custodyLine: string | null;
 }): ReactNode {
+  const openLink = useOpenLink();
+  const dashboardUrl = API_KEY_DASHBOARD_URL[props.providerId];
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -168,6 +166,19 @@ function CloudProviderApiKeyControls(props: {
           {props.configured ? "Key set" : "Not set"}
         </span>
       </div>
+      {dashboardUrl === null ? null : (
+        <button
+          type="button"
+          disabled={props.disabled}
+          onClick={() => {
+            void openLink(dashboardUrl, "docs", null);
+          }}
+          className="inline-flex w-fit items-center gap-1.5 rounded text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
+        >
+          Create an API key
+          <ExternalLink className="size-3" />
+        </button>
+      )}
       <div className="flex items-center gap-2">
         <Input
           id={props.inputId}

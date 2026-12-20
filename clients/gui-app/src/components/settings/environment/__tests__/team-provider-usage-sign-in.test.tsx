@@ -29,6 +29,7 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordsBodyWithHistory,
   hostIdsOf,
+  registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
   type TeamBoundaryPageHarness,
   type TeamPageRole,
@@ -235,6 +236,9 @@ async function mountTeamAntigravity(
   negotiateMethods(providerMethodVersions);
   for (const host of hosts) {
     negotiateMethodsOn(host.hostId, providerMethodVersions);
+    if (host.reachable) {
+      registerBorrowableRemoteSession(host.hostId);
+    }
   }
   harnessRef.current = harness;
   await waitFor(() => {

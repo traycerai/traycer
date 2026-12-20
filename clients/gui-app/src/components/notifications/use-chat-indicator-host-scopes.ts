@@ -13,7 +13,6 @@ import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import {
-  cloudFeedLiveElsewhere,
   EMPTY_INDICATOR_STATE_RESPONSE,
   NotificationIndicatorAccumulator,
   mergeIndicatorStateResponses,
@@ -23,6 +22,7 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 
 const NO_EPIC_IDS: ReadonlyArray<string> = [];
+const NO_UNASKED_HOSTS: ReadonlySet<string> = new Set();
 
 export interface ChatIndicatorHostScopesProps {
   readonly freshnessMode: "base" | "activity";
@@ -37,7 +37,12 @@ export interface ChatIndicatorHostScopesProps {
   readonly chatEpicIds?: Readonly<Record<string, string>>;
 }
 
-/** A single batch asks each chat's owner and folds its answer into the surface. */
+/**
+ * One batch for the chats on screen. In cloud mode every computer's dots are
+ * the cloud rows, and the serving host alone is asked, only while the cloud
+ * feed is not live and it serves this client no copy delta. Local mode asks
+ * each chat's own computer, because nothing else holds them.
+ */
 export function useChatIndicatorHostScopes(
   props: ChatIndicatorHostScopesProps,
 ) {
@@ -52,11 +57,7 @@ export function useChatIndicatorHostScopes(
   // The merged set, as the list shows it: the copy under every accepted
   // copy delta, with those deltas' rows, each under its own host
   // (`host-copy-delta.ts`).
-  const {
-    rows: cloudRows,
-    deltaRows,
-    forkOnlyHostIds,
-  } = useCloudIndicatorRows();
+  const { rows: cloudRows, deltaRows, deltaHostIds } = useCloudIndicatorRows();
   const cloudFresh = useCloudNotificationsStore(
     (state) => state.hasSnapshot && state.connectionState === "connected",
   );
@@ -110,8 +111,26 @@ export function useChatIndicatorHostScopes(
   const inheritedFresh = useContext(ChatIndicatorFreshHostsContext);
   const feedModeSettling = useNotificationFeedModeSettling();
   const servingHostId = useNotificationsServingHostId();
+  // While the cloud feed is live the serving host's local partition is empty,
+  // and under a copy delta the merged set already holds its rows: neither
+  // answer would add a row, so neither is asked for.
+  const unaskedHostIds = useMemo(() => {
+    if (!isCloud) return NO_UNASKED_HOSTS;
+    const unasked = new Set<string>();
+    for (const scope of scopes) {
+      if (
+        cloudFresh ||
+        scope.hostId !== servingHostId ||
+        deltaHostIds.has(scope.hostId)
+      ) {
+        unasked.add(scope.hostId);
+      }
+    }
+    return unasked;
+  }, [isCloud, scopes, servingHostId, cloudFresh, deltaHostIds]);
   const hosts = useFleetNotificationIndicators({
     scopes,
+    unaskedHostIds,
     chatEpicIds,
     freshnessMode: props.freshnessMode,
     isCloud,
@@ -122,10 +141,7 @@ export function useChatIndicatorHostScopes(
       hostId: host.hostId,
       chatIds: host.chatIds,
       data: host.data,
-      forkOnly:
-        isCloud &&
-        (cloudFeedLiveElsewhere(cloudFresh, servingHostId, host.hostId) ||
-          forkOnlyHostIds.has(host.hostId)),
+      asked: host.asked,
     })),
     (left, right) =>
       left.length === right.length &&
@@ -137,7 +153,7 @@ export function useChatIndicatorHostScopes(
             (a.chatIds.length === b.chatIds.length &&
               a.chatIds.every((id, i) => id === b.chatIds[i]))) &&
           sameIndicatorAnswer(a.data, b.data) &&
-          a.forkOnly === b.forkOnly
+          a.asked === b.asked
         );
       }),
   );
@@ -145,9 +161,10 @@ export function useChatIndicatorHostScopes(
     if (displayedHosts.length === 0) return base;
     const displayed = new NotificationIndicatorAccumulator(base);
     for (const host of displayedHosts) {
+      // An unasked computer has no answer. Its dots are the cloud rows
+      // already in `base`; folding an empty answer would replace them.
+      if (!host.asked) continue;
       if (!isCloud) displayed.merge(host.hostId, host.data);
-      else if (host.forkOnly)
-        displayed.mergePendingForks(host.hostId, host.data);
       else
         displayed.mergeLocalPartition(host.hostId, host.data, {
           epicIds: NO_EPIC_IDS,
@@ -158,19 +175,13 @@ export function useChatIndicatorHostScopes(
   }, [base, displayedHosts, isCloud]);
   const attestedInputs = useStableValue(
     hosts.map((host, index) => {
-      const fresh =
-        !host.dead &&
-        host.reachable &&
-        !feedModeSettling &&
-        host.hasAnswer &&
-        !host.isPending &&
-        host.error === null;
+      const fresh = hostAnswerFresh(host, feedModeSettling);
       return {
         hostId: host.hostId,
         answer: displayedHosts[index].data,
         fresh,
-        forkOnly: displayedHosts[index].forkOnly,
-        delta: forkOnlyHostIds.has(host.hostId)
+        asked: host.asked,
+        delta: deltaHostIds.has(host.hostId)
           ? (deltaByOrigin[host.hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE)
           : undefined,
       };
@@ -183,7 +194,7 @@ export function useChatIndicatorHostScopes(
           a.hostId === b.hostId &&
           a.answer === b.answer &&
           a.fresh === b.fresh &&
-          a.forkOnly === b.forkOnly &&
+          a.asked === b.asked &&
           a.delta === b.delta
         );
       }),
@@ -199,14 +210,8 @@ export function useChatIndicatorHostScopes(
     if (hosts.length === 0) return inheritedFresh;
     const next = { ...inheritedFresh };
     for (const host of hosts) {
-      const fresh =
-        !host.dead &&
-        host.reachable &&
-        !feedModeSettling &&
-        host.hasAnswer &&
-        !host.isPending &&
-        host.error === null;
-      next[host.hostId] = fresh && (!isCloud || cloudFresh);
+      next[host.hostId] =
+        hostAnswerFresh(host, feedModeSettling) && (!isCloud || cloudFresh);
     }
     return next;
   }, [inheritedFresh, hosts, feedModeSettling, cloudFresh, isCloud]);
@@ -215,25 +220,46 @@ export function useChatIndicatorHostScopes(
   return useStableValue(folded, sameFolded);
 }
 
+/**
+ * Whether a host's part of the surface is current. A host that is not asked
+ * has no answer to wait for: its part is the cloud rows.
+ */
+function hostAnswerFresh(
+  host: {
+    readonly dead: boolean;
+    readonly reachable: boolean;
+    readonly asked: boolean;
+    readonly hasAnswer: boolean;
+    readonly isPending: boolean;
+    readonly error: unknown;
+  },
+  feedModeSettling: boolean,
+): boolean {
+  if (feedModeSettling) return false;
+  // Nothing was asked of this computer, so nothing of it is outstanding.
+  // Whether it is reachable does not gate the cloud rows that stand for it.
+  if (!host.asked) return true;
+  if (host.dead || !host.reachable) return false;
+  return host.hasAnswer && !host.isPending && host.error === null;
+}
+
 function mergeHostAttestation(
   accumulator: NotificationIndicatorAccumulator,
   input: {
     readonly hostId: string;
     readonly answer: NotificationIndicatorRecords;
     readonly fresh: boolean;
-    readonly forkOnly: boolean;
+    readonly asked: boolean;
     readonly delta: NotificationIndicatorRecords | undefined;
   },
 ): void {
   if (input.delta !== undefined) {
     accumulator.merge(input.hostId, input.delta);
   }
-  if (!input.fresh) return;
-  if (input.forkOnly) {
-    accumulator.mergePendingForks(input.hostId, input.answer);
-  } else {
-    accumulator.merge(input.hostId, input.answer);
-  }
+  // A copy delta attests on its own. An unasked computer has no indicator
+  // answer to fold beside it.
+  if (!input.asked || !input.fresh) return;
+  accumulator.merge(input.hostId, input.answer);
 }
 
 function sameIndicatorAnswer(

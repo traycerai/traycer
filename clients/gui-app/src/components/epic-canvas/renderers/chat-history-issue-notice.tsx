@@ -113,20 +113,18 @@ function renderPendingHistoryNotice(input: {
   );
 }
 
-export function ChatHistoryIssueNotice(props: {
+function VisibleChatHistoryIssueNotice(props: {
   readonly chatId: string;
   readonly handle: ChatSessionStoreHandle;
   readonly isLiveSession: boolean;
-  readonly opening: boolean;
+  readonly visibleState: "pending" | "unavailable";
 }): ReactNode {
-  const history = useResolvedChatHistoryFact(props.chatId);
   const hostId = useChatHistoryHostId(props.chatId);
   const hostEntry = useHostDirectoryEntry(hostId);
   const hostRunsOlder = useHostRunsOlderTraycer(hostId ?? "");
   const chatKind = use(ChatTitleKindContext);
   const cloudContext = use(PublishedCloudChatHistoryContext);
   const keyboardUp = useSoftwareKeyboardOpen();
-  const snapshotLoaded = useStore(props.handle.store, (s) => s.snapshotLoaded);
   const liveHistory = useStore(props.handle.store, (s) => s.history);
   const historyFactProtocolSupported = useStore(
     props.handle.store,
@@ -149,14 +147,8 @@ export function ChatHistoryIssueNotice(props: {
     (s) => s.retryKeepingTranscript,
   );
 
-  const visibleState =
-    snapshotLoaded && !props.opening && history !== null ? history.state : null;
-  if (visibleState !== "pending" && visibleState !== "unavailable") {
-    return null;
-  }
-
   const noun = chatNoun(chatKind);
-  if (visibleState === "pending") {
+  if (props.visibleState === "pending") {
     const matchingCloud =
       cloudContext !== null && cloudContext.chatId === props.chatId
         ? cloudContext
@@ -208,5 +200,28 @@ export function ChatHistoryIssueNotice(props: {
         className="shrink-0"
       />
     </div>
+  );
+}
+
+export function ChatHistoryIssueNotice(props: {
+  readonly chatId: string;
+  readonly handle: ChatSessionStoreHandle;
+  readonly isLiveSession: boolean;
+  readonly opening: boolean;
+}): ReactNode {
+  const history = useResolvedChatHistoryFact(props.chatId);
+  const snapshotLoaded = useStore(props.handle.store, (s) => s.snapshotLoaded);
+  const visibleState =
+    snapshotLoaded && !props.opening && history !== null ? history.state : null;
+  if (visibleState !== "pending" && visibleState !== "unavailable") {
+    return null;
+  }
+  return (
+    <VisibleChatHistoryIssueNotice
+      chatId={props.chatId}
+      handle={props.handle}
+      isLiveSession={props.isLiveSession}
+      visibleState={visibleState}
+    />
   );
 }

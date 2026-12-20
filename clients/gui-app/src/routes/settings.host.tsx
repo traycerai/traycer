@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 
 export const Route = createFileRoute("/settings/host")({
-  component: HostSettingsPanel,
+  component: HostsPage,
 });

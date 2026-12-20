@@ -317,7 +317,6 @@ function managedLineRowsFor(args: {
   readonly state: ProviderCliState;
   readonly hostId: string | null;
   readonly supportsVersionManager: boolean | null;
-  readonly packVersionMenu: boolean;
 }): readonly ManagedLineRow[] {
   const lines: readonly ProviderManagedLine[] = args.state.managedLines ?? [];
   return lines
@@ -330,19 +329,16 @@ function managedLineRowsFor(args: {
         ...args.state,
         selected: { kind: "bundled", line: entry.line },
       }),
-      versionMenu: args.packVersionMenu
-        ? versionManagerPanelDataFor({
-            hostId: args.hostId,
-            supportsVersionManager: args.supportsVersionManager,
-            packId: entry.packId,
-            managedVersions: entry.managedVersions,
-            managedVersionsUnavailable: entry.managedVersionsUnavailable,
-            // The provider-level macOS verdict describes the provider's own
-            // pack, which is line 1's.
-            macosRequirement:
-              entry.line === 1 ? args.state.macosRequirement : null,
-          })
-        : null,
+      versionMenu: versionManagerPanelDataFor({
+        hostId: args.hostId,
+        supportsVersionManager: args.supportsVersionManager,
+        packId: entry.packId,
+        managedVersions: entry.managedVersions,
+        managedVersionsUnavailable: entry.managedVersionsUnavailable,
+        // The provider-level macOS verdict describes the provider's own
+        // pack, which is line 1's.
+        macosRequirement: entry.line === 1 ? args.state.macosRequirement : null,
+      }),
     }));
 }
 
@@ -603,17 +599,10 @@ export function ProviderCliCandidatesSection({
   state,
   providers,
   hostId,
-  packVersionMenu,
 }: {
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
   readonly hostId: string | null;
-  /**
-   * False where an environment holds the pack's version: the computer
-   * refuses a pin or auto-download change there, and the environment's own
-   * pack setting is the control.
-   */
-  readonly packVersionMenu: boolean;
 }): ReactNode {
   const providerId = state.providerId;
   const cliConfig = candidateConfigForProvider(state, providers);
@@ -691,16 +680,14 @@ export function ProviderCliCandidatesSection({
   // a red row and a blocking "Setup failed" for every pin-carrying provider on
   // the machine, at the moment the user is least able to tell it is wrong.
   const packPreparing = providerPackPreparingForProvider(state);
-  const versionManagerData = packVersionMenu
-    ? versionManagerPanelDataFor({
-        hostId,
-        supportsVersionManager,
-        packId: state.packId,
-        managedVersions: state.managedVersions,
-        managedVersionsUnavailable: state.managedVersionsUnavailable,
-        macosRequirement: state.macosRequirement,
-      })
-    : null;
+  const versionManagerData = versionManagerPanelDataFor({
+    hostId,
+    supportsVersionManager,
+    packId: state.packId,
+    managedVersions: state.managedVersions,
+    managedVersionsUnavailable: state.managedVersionsUnavailable,
+    macosRequirement: state.macosRequirement,
+  });
   // `availabilityPending` means the host's shell/PATH probe is still running,
   // and the protocol is explicit that `candidates` must not be trusted until
   // it settles ("A pending row always carries `available: false` semantically"
@@ -712,7 +699,6 @@ export function ProviderCliCandidatesSection({
     state,
     hostId,
     supportsVersionManager,
-    packVersionMenu,
   });
   const managedPick: ManagedPickMode = {
     linesMoveChats: managedLines.length > 0,
@@ -1558,6 +1544,7 @@ function VersionMenuTrigger({
             refusedVersions={data.refusedVersions}
             runningMacos={data.runningMacos}
             hostId={hostId}
+            environmentPin={null}
           />
         )}
       </PopoverContent>

@@ -120,20 +120,25 @@ export type HostUpdateKnownIndeterminateDispatchReason =
   (typeof HOST_UPDATE_KNOWN_INDETERMINATE_DISPATCH_REASONS)[number];
 
 /**
- * Every literal a producer puts on `cli-failed.reason`. **Closed**: all three
+ * Every literal a producer puts on `cli-failed.reason`. **Closed**: all four
  * are host-minted, none is generated, and no ACK reason reaches this arm — so
  * an exhaustive switch over this one IS honest, and no suffix strip applies.
  *
- * All three sites are in the host's bound dispatch resolver: `cli-unavailable`
+ * All four sites are in the host's bound dispatch resolver: `cli-unavailable`
  * when no CLI invocation resolves and when the spawn fails with a missing
  * executable, `cli-too-old` from both the preflight and the authoritative
  * parser-rejection check after the wait, `spawn-failed` for any other spawn
- * failure.
+ * failure, and `setup-not-finished` when a continue needs a fresh download
+ * while the sandbox's setup is still running or has failed. That refusal
+ * starts nothing; a continue that resumes bytes already on disk is not
+ * refused. `host.update.install` sends the same literal on its own open
+ * `cli-failed.reason` for the same condition.
  */
 export const HOST_UPDATE_CLI_FAILED_REASONS = [
   "cli-unavailable",
   "cli-too-old",
   "spawn-failed",
+  "setup-not-finished",
 ] as const;
 
 export type HostUpdateCliFailedReason =
@@ -196,8 +201,8 @@ export function narrowKnownIndeterminateDispatchReason(
 }
 
 /**
- * Narrows a `cli-failed.reason`. No strip: these three are minted by the host
- * as its own answer and are never echoed from an ACK, so the closure
+ * Narrows a `cli-failed.reason`. No strip: these are minted by the host as
+ * its own answer and are never echoed from an ACK, so the closure
  * decoration — an ACK-base phenomenon — cannot reach them.
  */
 export function isHostUpdateCliFailedReason(

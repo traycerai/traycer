@@ -253,10 +253,22 @@ export function TaskPanelVirtualList(props: {
   readonly arrange:
     | ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode)
     | null;
+  /**
+   * Also given the element the rows are placed in, whose parent is the
+   * scroller; `null` when nothing else needs it.
+   */
+  readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow } = props;
-  const [region, setRegion] = useState<HTMLDivElement | null>(null);
+  const { rows, canFocusRow, regionRef } = props;
+  const [region, setRegionState] = useState<HTMLDivElement | null>(null);
+  const setRegion = useCallback(
+    (element: HTMLDivElement | null) => {
+      setRegionState(element);
+      regionRef?.(element);
+    },
+    [regionRef],
+  );
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));

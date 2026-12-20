@@ -260,6 +260,14 @@ export interface RenderedMessagesInput {
    */
   readonly withdrawnMessageId: string | null;
   /**
+   * The opening the host's delivery view reports as `"started"`
+   * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
+   * row's lifecycle (including removal on edit or scrolling out of a windowed
+   * transcript), so an unconsumed handoff must not resurrect `opening.message`.
+   * Queued follow-ups remain unaffected.
+   */
+  readonly startedMessageId?: string | null;
+  /**
    * A new task's first message while it is on its way (`selectOpeningHandoff`),
    * and the messages queued behind it, or `null`. Each is drawn until a copy
    * of it is here, keyed by its message id. The first message and every copy
@@ -1325,6 +1333,7 @@ export function useRenderedMessages(
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
   const withdrawnMessageId = input.withdrawnMessageId;
+  const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
       buildTurnPauseAccounting({
@@ -1742,6 +1751,11 @@ export function useRenderedMessages(
     const dedupedPending = shownPending.filter(
       (message) =>
         !persistedIds.has(message.id) &&
+        !(
+          openingId !== null &&
+          message.id === openingId &&
+          message.id === startedMessageId
+        ) &&
         (!queuedPromptMessageIds.has(message.id) ||
           (message.id === openingId && openingQueuedUndrawn)),
     );
@@ -1864,6 +1878,7 @@ export function useRenderedMessages(
     opening,
     openingId,
     withdrawnMessageId,
+    startedMessageId,
     activeRunState,
     activeTurnId,
     activeRunMeta,
@@ -1930,7 +1945,11 @@ function activePresentationMeta(
   const envCredentialVar = recorded?.envCredentialVar ?? null;
   const costUsd = recorded?.costUsd ?? null;
   if (envCredentialVar === null && costUsd === null) return resolved;
-  return { ...resolved, envCredentialVar, costUsd };
+  const costEstimated =
+    costUsd === null
+      ? resolved.costEstimated
+      : (recorded?.costEstimated ?? false);
+  return { ...resolved, envCredentialVar, costUsd, costEstimated };
 }
 
 function presentActiveRows(args: {
@@ -2431,6 +2450,7 @@ function pendingTurnMeta(
     envCredentialVar: null,
     // Cost is unknown until the turn completes; the pending/live footer omits it.
     costUsd: null,
+    costEstimated: false,
   };
 }
 
@@ -2519,6 +2539,7 @@ interface AssistantTurnAccumulator {
   envCredentialVar: string | null;
   /** Cumulative turn cost (USD) from the contributing record's final usage. */
   costUsd: number | null;
+  costEstimated: boolean;
   /** The bot announcement a channel's bot row is; `null` on every other turn. */
   announcement: BotAnnouncement | null;
   /** The choices a bot reply offers; `null` on every other turn. */
@@ -3122,6 +3143,19 @@ function isPersonSendBlock(block: OpenContentBlock): boolean {
   );
 }
 
+function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
+  readonly costUsd: number | null;
+  readonly costEstimated: boolean;
+} {
+  if (usage?.costUsd === undefined) {
+    return { costUsd: null, costEstimated: false };
+  }
+  return {
+    costUsd: usage.costUsd,
+    costEstimated: usage.costEstimated === true,
+  };
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
@@ -3181,7 +3215,11 @@ function addAssistantMessageToAccumulator(
     // `costUsd` is cumulative-to-turn-end and lands on the completing record,
     // which may be processed after an earlier sibling. Take the LATEST non-null
     // (last-wins) so the final cumulative cost is not pinned to a stale partial.
-    existing.costUsd = message.usage?.costUsd ?? existing.costUsd;
+    const nextCost = recordedUsageCost(message.usage);
+    if (nextCost.costUsd !== null) {
+      existing.costUsd = nextCost.costUsd;
+      existing.costEstimated = nextCost.costEstimated;
+    }
     mergeBotRowFields(existing, message);
     existing.turnMessageIds = [
       ...(existing.turnMessageIds ?? [existing.messageId]),
@@ -3207,7 +3245,7 @@ function addAssistantMessageToAccumulator(
     reasoningEffort: message.reasoningEffort,
     serviceTier: message.serviceTier,
     envCredentialVar: message.envCredentialVar,
-    costUsd: message.usage?.costUsd ?? null,
+    ...recordedUsageCost(message.usage),
     announcement: null,
     options: null,
     question: null,
@@ -3959,6 +3997,7 @@ function renderAssistantTurnSlice(
     ),
     envCredentialVar: input.acc.envCredentialVar,
     costUsd: input.acc.costUsd,
+    costEstimated: input.acc.costEstimated,
   };
   const visibleBlocks = input.blocks.filter(
     (block) =>
@@ -4713,6 +4752,7 @@ function renderLiveAssistant(
     // A live turn has no final cost yet; it surfaces once the turn completes
     // and re-renders via the persisted path. The live footer is suppressed.
     costUsd: null,
+    costEstimated: false,
     // An announcement, like a reply's options, is a host-written record,
     // never a streamed turn.
     announcement: null,

@@ -12,7 +12,7 @@ export function useDashboardPageOpener(
 ): ((event: LinkClickEvent) => void) | null {
   const runnerHost = useRunnerHostOrNull();
   const openLink = useOpenLink();
-  if (runnerHost === null) return null;
+  if (runnerHost === null || !runnerHost.signInUrl) return null;
   const url = page(runnerHost.signInUrl);
   return (event) => {
     void openLink(url, "account", event).catch(ignoreError);

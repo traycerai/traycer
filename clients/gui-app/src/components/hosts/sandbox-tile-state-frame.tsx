@@ -32,7 +32,10 @@ import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCostsObserver } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  sandboxOperationShown,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxKeptFilesMc } from "@/lib/sandboxes/sandbox-balance";
@@ -319,6 +322,13 @@ function SandboxTileWakeButton(props: {
   const pending = operation?.kind === "pending";
   const showPending =
     pending && (operation.verb !== "resume" || props.verb === "resume");
+  // The overlay offers only its wake, so a pod's other failures are not said
+  // here and its Retry can send nothing else.
+  const shown = sandboxOperationShown(
+    props.summary.kind,
+    operation,
+    (offered) => offered === props.verb,
+  );
   return (
     <>
       <Button
@@ -342,9 +352,7 @@ function SandboxTileWakeButton(props: {
         hostId={props.summary.hostId}
         name={props.summary.displayName}
         operation={
-          operation?.kind === "failed" && operation.verb !== "destroy"
-            ? operation
-            : null
+          shown?.kind === "failed" && shown.verb !== "destroy" ? shown : null
         }
         busy={pending}
         onRetry={(pressed) => {

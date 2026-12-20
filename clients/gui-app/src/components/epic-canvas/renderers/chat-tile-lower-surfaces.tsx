@@ -217,6 +217,7 @@ import {
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 
 type ComposerSlotBottomSpacing = "normal" | "none";
 
@@ -238,6 +239,8 @@ export interface ChatLowerInteractionSurfacesProps {
   readonly queue: ChatLowerQueueState;
   readonly composer: ChatLowerComposerState;
   readonly todo: PinnedTodoSnapshot | null;
+  /** A Codex chat's goal (`chat.subscribe@1.67`), `null` when it has none. */
+  readonly codexGoal: CodexGoal | null;
   readonly restoreContext: ChatRestoreContextValue;
   /**
    * The chat's provider-fallback state, straight off the frame.
@@ -334,16 +337,24 @@ export const AGENT_CHAT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 
 /**
+ * Whether Send is open. Owner controls (`canAct`) keep the host's last answer
+ * while the verdict in force is pending; Send waits for that verdict.
+ */
+function sendOpen(access: ChatLowerAccessState): boolean {
+  return access.canAct && !access.accessPending;
+}
+
+/**
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
  * folds role and connection: a viewer can never act; a non-viewer with
  * `canAct === false` means the chat stream is not open (host reconnecting
- * after a drop / renderer resume) or its access verdict is still pending.
+ * after a drop / renderer resume) or the host has not answered yet.
  */
 function chatSendDisabledHint(
   access: ChatLowerAccessState,
   chatKind: ChatTitleKind,
 ): string | null {
-  if (access.canAct) return null;
+  if (sendOpen(access)) return null;
   if (access.accessPending) return "Checking access…";
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
@@ -372,6 +383,8 @@ export interface ChatLowerTurnState {
   /** Own live stream's draft-blob bridge capability. */
   readonly getDraftBlobBridgeSupported: () => boolean;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
+  /** Reads the live session: a steer with other settings ends the turn. */
+  readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
   /** Reads the live active turn at submit time for the Cmd+Enter drift check. */
   readonly getActiveTurnForSteer: () => ChatActiveTurn | null;
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
@@ -614,6 +627,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       props.turn.getDraftBlobBridgeSupported;
     const turnGetQueuedSteerRestartConfirmationSupported =
       props.turn.getQueuedSteerRestartConfirmationSupported;
+    const turnGetSteerWithOtherSettingsEndsTurn =
+      props.turn.getSteerWithOtherSettingsEndsTurn;
     const turnGetActiveTurnForSteer = props.turn.getActiveTurnForSteer;
     const turnGetStopConfirmationTarget = props.turn.getStopConfirmationTarget;
 
@@ -668,6 +683,8 @@ const ChatLowerInteractionSurfacesBody = memo(
         getDraftBlobBridgeSupported: turnGetDraftBlobBridgeSupported,
         getQueuedSteerRestartConfirmationSupported:
           turnGetQueuedSteerRestartConfirmationSupported,
+        getSteerWithOtherSettingsEndsTurn:
+          turnGetSteerWithOtherSettingsEndsTurn,
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
@@ -681,6 +698,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnUltracodeProtocolSupported,
         turnGetDraftBlobBridgeSupported,
         turnGetQueuedSteerRestartConfirmationSupported,
+        turnGetSteerWithOtherSettingsEndsTurn,
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
@@ -819,6 +837,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       sandboxes,
       queue: props.queue.value,
       todo: props.todo,
+      codexGoal: props.codexGoal,
     });
     // What each dock member DRAWS below the transcript, and what that means for
     // the composer's top edge: `lowerSurfaceFrame`
@@ -852,6 +871,10 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
+      goalHasContent: onScreen(
+        "goal",
+        props.runtime.snapshotLoaded && props.codexGoal !== null,
+      ),
     });
     const dockLine = drawnDockLine({
       dockShown,
@@ -980,6 +1003,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                       selfAgent={stopControls.self}
                       activeAgents={activeAgents}
                       todo={props.todo}
+                      codexGoal={props.codexGoal}
                       restore={props.restoreContext}
                       queue={props.queue.value}
                       folded={chrome.folded}
@@ -1115,6 +1139,7 @@ function drawnDockFrame(
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: 0,
+    goalHasContent: false,
   });
 }
 
@@ -2244,7 +2269,7 @@ function composerSendGate(
   return {
     disabled:
       model.access.isViewer ||
-      (!model.access.canAct &&
+      (!sendOpen(model.access) &&
         !restingMessage &&
         !evictedMessage &&
         !openingMessage),
@@ -2371,6 +2396,9 @@ function LiveChatComposer(props: {
       getDraftBlobBridgeSupported={model.turn.getDraftBlobBridgeSupported}
       getQueuedSteerRestartConfirmationSupported={
         model.turn.getQueuedSteerRestartConfirmationSupported
+      }
+      getSteerWithOtherSettingsEndsTurn={
+        model.turn.getSteerWithOtherSettingsEndsTurn
       }
       getActiveTurnForSteer={model.turn.getActiveTurnForSteer}
       editingQueueItemId={model.queue.editingItem?.queueItemId ?? null}

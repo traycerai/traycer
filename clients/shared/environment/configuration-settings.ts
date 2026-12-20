@@ -48,6 +48,7 @@ import {
   type AuthnItemRow,
   type AuthnMcpServer,
 } from "./authn-environment-schemas";
+import { sameConfigurationOs } from "./configuration-item-os";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
@@ -56,7 +57,7 @@ import {
   isRedirect,
   isSuccess,
   parseSettings,
-  readSettingsWithCapabilities,
+  readSettings,
   sendSettings,
   SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
@@ -124,28 +125,41 @@ export async function readConfigurationItemsSettled(
   return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
 }
 
+type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+
+/**
+ * Reads one `kind`'s items in `environmentId`. `capabilities` is what this
+ * reader declares to authn; none reads the released value shapes.
+ */
+export async function readConfigurationItemKind(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  kind: ConfigurationItemRouteKind,
+  capabilities: readonly string[],
+  signal: AbortSignal | null,
+): Promise<EnvironmentConfigurationItemsResponse> {
+  const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
+  const answer = await readSettings(cloud, path, capabilities, signal);
+  // An older authn has no route for a newer kind: that kind has no rows, and every
+  // other kind still reads.
+  if (
+    answer.status === 400 &&
+    errorBodyCode(answer.body) === "kind_not_item_route"
+  ) {
+    return { items: [] };
+  }
+  return parseSettings(answer, authnItemsResponseSchema);
+}
+
 async function readConfigurationItemsWithSettlement(
   cloud: EnvironmentCloud,
   environmentId: string,
   settleAll: boolean,
   capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  const reads = ITEM_ROUTE_KINDS.map(async (kind) => {
-    const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
-    const answer =
-      capabilities.length === 0
-        ? await sendSettings(cloud, "GET", path, null)
-        : await readSettingsWithCapabilities(cloud, path, capabilities);
-    // An older authn has no route for a newer kind: that kind has no rows, and every
-    // other kind still reads.
-    if (
-      answer.status === 400 &&
-      errorBodyCode(answer.body) === "kind_not_item_route"
-    ) {
-      return { items: [] };
-    }
-    return parseSettings(answer, authnItemsResponseSchema);
-  });
+  const reads = ITEM_ROUTE_KINDS.map((kind) =>
+    readConfigurationItemKind(cloud, environmentId, kind, capabilities, null),
+  );
   if (!settleAll) {
     const pages = await Promise.all(reads);
     return { items: pages.flatMap((page) => page.items) };
@@ -243,7 +257,8 @@ function refusalOf(
   if (answer.response.outcome !== "conflict") return null;
   if (from === null) return "key";
   const row = answer.conflicting;
-  return row === null || (row.key === from.key && row.os === from.os)
+  return row === null ||
+    (row.key === from.key && sameConfigurationOs(row.os, from.os))
     ? "from"
     : "key";
 }
@@ -1100,10 +1115,11 @@ export async function readManagedProfileBinding(
   profileId: string,
 ): Promise<ManagedProfileBinding | null> {
   const { items } = parseSettings(
-    await readSettingsWithCapabilities(
+    await readSettings(
       cloud,
       `${environmentPath(environmentId)}/items?kind=managed_profile`,
       [MANAGED_PROFILE_IDENTITY_CAPABILITY],
+      null,
     ),
     authnItemsResponseSchema,
   );

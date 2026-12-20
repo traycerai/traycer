@@ -58,7 +58,7 @@ import {
   browserGuestRegistrationOf,
   focusBrowserGuest,
   focusBrowserGuestOnceShown,
-  setBrowserGuestTakeoverHeld,
+  setBrowserGuestAgentInputHeld,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -82,20 +82,21 @@ import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaul
 import { samePageKey } from "@/lib/links/normalize-url";
 import { handlePrimaryFocus } from "@/lib/focus/primary-focus-coordinator";
 
-function useGuestOwnershipHold(
+function useGuestAgentInputHold(
   registrationId: string,
   instanceId: string,
   visible: boolean,
-  watchOnly: boolean,
+  agentHoldsInput: boolean,
 ): void {
   useLayoutEffect(() => {
-    setBrowserGuestTakeoverHeld(
+    setBrowserGuestAgentInputHeld(
       registrationId,
       instanceId,
-      visible && watchOnly,
+      visible && agentHoldsInput,
     );
-    return () => setBrowserGuestTakeoverHeld(registrationId, instanceId, false);
-  }, [registrationId, instanceId, visible, watchOnly]);
+    return () =>
+      setBrowserGuestAgentInputHeld(registrationId, instanceId, false);
+  }, [registrationId, instanceId, visible, agentHoldsInput]);
 }
 
 interface ElectronTabSurfaceNode {
@@ -310,11 +311,11 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     registrationId: props.binding.registrationId,
   });
   const claimViewport = viewport.claim;
-  useGuestOwnershipHold(
+  useGuestAgentInputHold(
     registrationId,
     props.node.instanceId,
     visible,
-    viewport.watchOnly,
+    viewport.agentHoldsInput,
   );
   const [surfaceAttachment, setSurfaceAttachment] =
     useState<SurfaceAttachmentState | null>(null);
@@ -524,7 +525,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         person &&
           change.disposition === "foreground" &&
           visible &&
-          !viewport.watchOnly &&
+          // An agent's click also has a gesture, so no open during its step takes focus.
+          !viewport.agentHoldsSize &&
           active &&
           browserGuestRegistrationOf(active) === registrationId
           ? captureBrowserLinkOpener(active)
@@ -540,7 +542,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     tileKey,
     registrationId,
     visible,
-    viewport.watchOnly,
+    viewport.agentHoldsSize,
   ]);
 
   const attachedBrowserView = surfaceReady ? browserView : null;
@@ -781,7 +783,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       <NativeBrowserToolbar
         controller={{
           ...chromeController,
-          disabled: viewport.watchOnly,
+          disabled: viewport.agentHoldsInput,
           computerName: remoteComputerName,
           viewport: viewport.controller,
         }}
@@ -797,7 +799,6 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         surfaceRef={surfaceRef}
         keyboardPanRef={null}
         focusTarget={null}
-        registrationId={registrationId}
       >
         <ElectronTabSurfaceBaseLayer
           showStartPage={showStartPage}
@@ -805,7 +806,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           scope={browserTileScope(placement)}
           hostId={hostId}
           onNavigate={(url) => {
-            if (viewport.watchOnly) return;
+            if (viewport.agentHoldsInput) return;
             void navigateToUrl(url);
           }}
         />

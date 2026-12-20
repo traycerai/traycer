@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -13,8 +14,13 @@ export {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+import {
+  CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  chatSubscribeSupportsCodexGoal,
+} from "./codex-goal";
 export {
   CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
   chatSubscribeSupportsAccessPublication,
@@ -76,6 +82,21 @@ const CHAT_SUBSCRIBE_DRAFT_IMAGE_CAUSE_MINOR = 12;
  * receives that code; the reasons are stripped for it all the same.
  */
 export const CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR = 40;
+
+/**
+ * Whether the negotiated line has a person's steer with other settings end
+ * the running turn at its next step gap
+ * ({@link CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR}).
+ */
+export function chatSubscribeSteerWithOtherSettingsEndsTurn(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR
+  );
+}
 
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
@@ -2425,6 +2446,27 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectCodexGoalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsCodexGoal(negotiated)) return frame;
+  if (frame.kind === "codexGoalChanged") {
+    throw new Error(
+      `codexGoalChanged requires chat.subscribe@1.${CHAT_SUBSCRIBE_CODEX_GOAL_MINOR} or newer`,
+    );
+  }
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "codexGoal" in frame.snapshot
+  ) {
+    const { codexGoal: _codexGoal, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2456,7 +2498,10 @@ export function projectChatServerFrameForVersion(
                   projectToolCallStampsFrame(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
-                        projectHistoryFactFrame(frame, negotiated),
+                        projectHistoryFactFrame(
+                          projectCodexGoalFrame(frame, negotiated),
+                          negotiated,
+                        ),
                         negotiated,
                       ),
                       negotiated,

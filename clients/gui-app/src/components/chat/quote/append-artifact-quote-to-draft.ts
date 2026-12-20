@@ -16,7 +16,7 @@ import {
   appendBlocksToNewConversationDraft,
 } from "./append-quote-to-draft";
 
-export interface ArtifactQuote {
+export interface ArtifactMentionRef {
   readonly epicId: string;
   readonly artifactId: string;
   readonly artifactKind: EpicArtifactKind;
@@ -24,6 +24,9 @@ export interface ArtifactQuote {
   readonly artifactTitle: string;
   /** Ticket/story status code, `null` for kinds that have none. */
   readonly artifactStatus: number | null;
+}
+
+export interface ArtifactQuote extends ArtifactMentionRef {
   /**
    * The excerpt, already shaped for the composer schema: paragraphs per line,
    * or one `codeBlock` for a selection wholly inside a code block.
@@ -56,16 +59,7 @@ export function buildArtifactQuoteBlocks(
       },
       content: [...quote.blocks],
     },
-    {
-      type: "paragraph",
-      content: [
-        {
-          type: "mention",
-          attrs: mentionAttrsFromAttachment(artifactMention(quote)),
-        },
-        { type: "text", text: " " },
-      ],
-    },
+    artifactMentionParagraph(quote),
   ];
 }
 
@@ -85,6 +79,21 @@ export function appendArtifactQuoteToDraft(
 }
 
 /**
+ * Appends an artifact's mention chip (without a quoted excerpt) to a chat's
+ * composer draft. Never replaces the draft and never sends.
+ */
+export function appendArtifactMentionToDraft(
+  address: ChatDraftAddress,
+  artifact: ArtifactMentionRef,
+): void {
+  const draft = readComposerDraftSnapshot(address);
+  const next = appendBlocks(draft.content, [
+    artifactMentionParagraph(artifact),
+  ]);
+  useComposerDraftStore.getState().replaceDraft(address, next, null);
+}
+
+/**
  * The same two blocks, appended to the new-conversation modal's per-epic draft
  * - the quote path for a chat that does not exist yet.
  */
@@ -97,31 +106,46 @@ export function appendArtifactQuoteToNewConversationDraft(
   );
 }
 
-function artifactMention(quote: ArtifactQuote): EntityMentionAttachment {
+function artifactMentionParagraph(artifact: ArtifactMentionRef): JsonContent {
+  return {
+    type: "paragraph",
+    content: [
+      {
+        type: "mention",
+        attrs: mentionAttrsFromAttachment(artifactMention(artifact)),
+      },
+      { type: "text", text: " " },
+    ],
+  };
+}
+
+function artifactMention(
+  artifact: ArtifactMentionRef,
+): EntityMentionAttachment {
   return {
     kind: "mention",
-    contextType: artifactMentionContextType(quote.artifactKind),
+    contextType: artifactMentionContextType(artifact.artifactKind),
     // Same token the picker builds, so a quoted reference and a typed one are
     // indistinguishable downstream.
     path: epicArtifactMentionToken(
-      quote.artifactKind,
-      quote.epicId,
-      quote.artifactId,
+      artifact.artifactKind,
+      artifact.epicId,
+      artifact.artifactId,
     ),
     pathKind: null,
     relPath: null,
     absolutePath: null,
     workspacePath: null,
-    label: quote.artifactTitle,
+    label: artifact.artifactTitle,
     description: "",
-    epicId: quote.epicId,
-    artifactId: quote.artifactId,
-    artifactType: quote.artifactKind,
+    epicId: artifact.epicId,
+    artifactId: artifact.artifactId,
+    artifactType: artifact.artifactKind,
     chatId: null,
     terminalAgentId: null,
     terminalId: null,
     botId: null,
     botTrunkChatId: null,
-    status: quote.artifactStatus,
+    status: artifact.artifactStatus,
   };
 }

@@ -12,6 +12,7 @@ import type {
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { RateLimitWindowKind } from "@/lib/rate-limits/rate-limit-window-catalog";
 import type { ResourceMetric } from "@/lib/layout/layout-values";
@@ -220,6 +221,16 @@ export const SAMPLE_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> = [
   },
 ];
 
+/** The sample chat's Codex goal, for the dock's Goal member. */
+export const SAMPLE_GOAL: CodexGoal = {
+  objective: "Make the token refresh survive a retry",
+  status: "active",
+  tokenBudget: null,
+  tokensUsed: 18_400,
+  timeUsedSeconds: 312,
+  updatedAt: 0,
+};
+
 /** The pinned Todo row, part-done so the panel's counts all have a value. */
 export const SAMPLE_TODO: PinnedTodoSnapshot = {
   id: "sample-todo",
@@ -356,7 +367,7 @@ function sampleSandbox(input: {
   readonly minutesInState: number;
   /** The sandbox's own idle period, which its row prints. */
   readonly idleMinutes: number;
-  /** Destroys itself when idle (`true`) or suspends and waits (`false`). */
+  /** An agent's own sandbox (`true`) or one a person keeps (`false`). */
   readonly burst: boolean;
 }): SandboxSummary {
   const lastTransitionAt = SAMPLE_EPOCH - input.minutesInState * MINUTE_MS;
@@ -513,6 +524,7 @@ function sampleLiveAgent(
     status,
     kind,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,
+    unread: false,
   };
 }
 
@@ -837,6 +849,18 @@ export const SAMPLE_DOCK = [
     awake: false,
     label: "Sample: one of three tasks done",
     detail: "1 of 3 done",
+    pulseToken: null,
+  },
+  {
+    section: "goal",
+    glyph: "goal",
+    working: false,
+    text: "Active",
+    caption: SAMPLE_GOAL.objective,
+    lineDeltas: null,
+    awake: false,
+    label: "Sample: an active goal",
+    detail: "Active · Make the token refresh survive a retry",
     pulseToken: null,
   },
   {

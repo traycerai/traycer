@@ -14,6 +14,13 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { TriggerProposalLive } from "./segments/trigger-proposal-live";
+import { ConnectorProposalLive } from "./segments/connector-proposal-live";
+import {
+  RequestShell,
+  type RenderProposalRequest,
+} from "./segments/request-shell";
+import { outcomeLook } from "./segments/request-look";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -47,7 +54,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -85,9 +91,9 @@ import {
 import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
+  COURIER_BOT_CORNER,
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -117,7 +123,7 @@ import {
 import {
   COURIER_TAP_RING,
   courierBubbleTabIndex,
-  useCourierBesideActions,
+  useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
@@ -595,12 +601,8 @@ export function AssistantMessageBody({
           const line = courierLineItem(item.segment, index < leadingLines, key);
           if (line !== undefined) return line;
           if (courierSkin) {
-            const questionCard = courierQuestionItem(
-              key,
-              item.id,
-              item.segment,
-            );
-            if (questionCard !== null) return questionCard;
+            const requestCard = courierRequestItem(key, item.id, item.segment);
+            if (requestCard !== null) return requestCard;
           }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -727,11 +729,90 @@ function courierTurnDetails(input: {
   );
 }
 
-function courierQuestionItem(
+function courierRequestItem(
   itemKey: string,
   blockId: string,
   segment: MessageSegment,
 ): ReactNode {
+  if (
+    segment.kind === "tool" &&
+    segment.request === undefined &&
+    segment.agentMessageSend === null
+  ) {
+    const renderRequest: RenderProposalRequest = ({
+      kind,
+      readOnly,
+      subject,
+      verdict,
+      body,
+      footer,
+    }) => {
+      const muted =
+        verdict === "Dismissed" ||
+        verdict === "Removed" ||
+        verdict === "Disconnected" ||
+        verdict === "Paused";
+      return (
+        <CourierRequestBubble
+          blockId={blockId}
+          quotedBlockId={segment.id}
+          text={subject}
+        >
+          <RequestShell
+            readOnly={readOnly}
+            label={
+              kind === "Trigger" ? "Proposed trigger" : "Proposed connector"
+            }
+            kind={kind}
+            askedAt={segment.startedAt}
+            aside={null}
+            footer={footer}
+            settled={
+              verdict === null
+                ? null
+                : {
+                    ...outcomeLook(muted ? "skipped" : "answered"),
+                    verdict,
+                    subject,
+                    mono: false,
+                    at: null,
+                    answerLink: null,
+                    notice: null,
+                    facts: null,
+                  }
+            }
+          >
+            {body}
+          </RequestShell>
+        </CourierRequestBubble>
+      );
+    };
+    if (segment.triggerProposal !== undefined) {
+      return (
+        <TriggerProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.triggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const connector = segment.connectorProposal;
+    if (connector !== undefined) {
+      return (
+        <ConnectorProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          dismissed={connector.dismissed}
+          environmentResolver={undefined}
+          connect={undefined}
+          dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+  }
   if (
     segment.kind === "tool" &&
     segment.request !== undefined &&
@@ -739,7 +820,7 @@ function courierQuestionItem(
     segment.request.input !== null
   ) {
     return (
-      <CourierQuestionBubble
+      <CourierRequestBubble
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -749,12 +830,12 @@ function courierQuestionItem(
           stamp={segment.request}
           askedAt={segment.startedAt}
         />
-      </CourierQuestionBubble>
+      </CourierRequestBubble>
     );
   }
   if (segment.kind === "interview") {
     return (
-      <CourierQuestionBubble
+      <CourierRequestBubble
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -766,19 +847,19 @@ function courierQuestionItem(
         })}
       >
         <CourierAnsweredQuestionCard segment={segment} />
-      </CourierQuestionBubble>
+      </CourierRequestBubble>
     );
   }
   return null;
 }
 
 /**
- * A question card (open or settled) in a bot's conversation: keeps the bot
- * bubble's action rail so the hover strip stands beside it (or floats on its
- * bottom edge on narrow panes, and docks on touch), and marks its own box so a
- * keyboard jump from a reply quote strip lands focus on it.
+ * A request card (open or settled) in a bot's conversation: the bot bubble's
+ * width and actions, which show on its top edge (and dock on touch), and its
+ * own box marked so a keyboard jump from a reply quote strip lands focus on
+ * it.
  */
-function CourierQuestionBubble(props: {
+function CourierRequestBubble(props: {
   readonly blockId: string;
   readonly quotedBlockId: string;
   readonly text: string;
@@ -786,7 +867,7 @@ function CourierQuestionBubble(props: {
 }): ReactNode {
   const scope = useCourierChatScope();
   const touch = useCourierTouchLine();
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   if (scope === null) {
@@ -804,16 +885,12 @@ function CourierQuestionBubble(props: {
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      <div
-        ref={setColumn}
-        className="relative w-full min-w-0"
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
-      >
+      <div ref={setColumn} className="relative w-full min-w-0">
         <ChatBlockNavigationAnchor
           blockId={props.blockId}
           className={cn(
             "w-full rounded-4xl",
-            besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
           )}
         >
           <div
@@ -851,13 +928,13 @@ function CourierQuestionBubble(props: {
  * where that cap then stands.
  */
 function courierBubbleAnchorClass(
-  besideActions: boolean,
+  pointerBubbles: boolean,
   hasNextSteps: boolean,
 ): string {
   if (hasNextSteps) return "w-full max-w-full rounded-4xl";
   return cn(
     "w-fit rounded-4xl",
-    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+    pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
   );
 }
 
@@ -871,19 +948,22 @@ function CourierBubbleWithNextSteps(props: {
   readonly blockId: string;
   readonly nextSteps: readonly string[];
   readonly nextStepActions: NextStepActionHandler | null;
-  readonly besideActions: boolean;
+  readonly pointerBubbles: boolean;
   readonly children: ReactNode;
 }) {
   if (props.nextSteps.length === 0) return props.children;
   return (
     <div
       className={cn(
-        "flex w-fit min-w-[min(100%,16rem)] flex-col",
-        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        "flex w-fit flex-col",
+        // Never narrower than a step can be read at, within the bubble's cap.
+        props.pointerBubbles
+          ? cn("min-w-[min(calc(100%_-_3rem),16rem)]", COURIER_BOT_BUBBLE_WIDTH)
+          : "min-w-[min(100%,16rem)] max-w-full",
       )}
     >
-      {/* Holds just the bubble, so the actions that float on its bottom
-          edge stand on the bubble and not under its steps. */}
+      {/* Holds just the bubble, so the actions on its top edge stand on
+          the bubble and not on its steps. */}
       <div className="relative">{props.children}</div>
       {/* Zero intrinsic width: a long step wraps at the bubble's width
           instead of widening the bubble's column. */}
@@ -892,6 +972,7 @@ function CourierBubbleWithNextSteps(props: {
           blockId={props.blockId}
           steps={props.nextSteps}
           actionHandler={props.nextStepActions}
+          rowCorner={COURIER_BOT_CORNER}
         />
       </div>
     </div>
@@ -931,7 +1012,7 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
@@ -974,28 +1055,22 @@ function CourierTextItem({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble and its beside-strip in the column's full width,
-            which the bubble's actions measure their room in. */}
-        <div
-          ref={setColumn}
-          className="relative"
-          style={
-            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
-          }
-        >
+        {/* Holds the bubble in the column's full width, which the bubble's
+            actions stay inside. */}
+        <div ref={setColumn} className="relative">
           <CourierBubbleWithNextSteps
             blockId={segment.id}
             nextSteps={nextSteps}
             nextStepActions={nextStepActions}
-            besideActions={besideActions}
+            pointerBubbles={pointerBubbles}
           >
             <ChatBlockNavigationAnchor
               blockId={id}
-              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
+              className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
             >
               <CourierBotBubble
                 focusable={actions !== null}
-                besideActions={false}
+                pointerBubbles={false}
                 fills={hasNextSteps}
                 ref={setBubble}
               >
@@ -1755,7 +1830,10 @@ function AssistantMetaTooltip({
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (
-            <AssistantMetaRow label="Cost" value={formatUsd(meta.costUsd)} />
+            <AssistantMetaRow
+              label={meta.costEstimated ? "Est. cost" : "Cost"}
+              value={formatAssistantCost(meta.costUsd, meta.costEstimated)}
+            />
           ) : null}
         </>
       )}
@@ -1773,6 +1851,11 @@ function AssistantMetaTooltip({
       />
     </div>
   );
+}
+
+function formatAssistantCost(costUsd: number, estimated: boolean): string {
+  const formatted = formatUsd(costUsd);
+  return estimated && !formatted.startsWith("<") ? `~${formatted}` : formatted;
 }
 
 function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
@@ -2221,6 +2304,9 @@ export function AssistantSegment({
                 blockId={segment.id}
                 steps={segment.nextSteps}
                 actionHandler={nextStepActions}
+                // The Detailed view draws the message as plain text, with no
+                // bubble whose corner the steps would match.
+                rowCorner={null}
               />
             )
           }

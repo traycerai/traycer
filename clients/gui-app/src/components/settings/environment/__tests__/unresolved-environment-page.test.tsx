@@ -44,7 +44,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each(SETTINGS_SECTIONS.filter((section) => section.group === "personal"))(
+// The Environments page is where a configuration gets picked, so it is the one
+// Environment page that is never held back (`PersonalPageFrame`).
+it.each(
+  SETTINGS_SECTIONS.filter(
+    (section) => section.group === "personal" && section.id !== "environments",
+  ),
+)(
   "holds $id without mounting its editors until a configuration is known",
   ({ id }) => {
     const queryClient = new QueryClient();
@@ -59,6 +65,18 @@ it.each(SETTINGS_SECTIONS.filter((section) => section.group === "personal"))(
     expect(screen.queryByText("Edit configuration")).toBeNull();
   },
 );
+
+it("mounts the Environments page itself while no configuration is known", () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <PersonalPageFrame section="environments">
+        <button>Choose an environment</button>
+      </PersonalPageFrame>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText("Choose an environment")).toBeTruthy();
+  expect(screen.queryByTestId("environment-source-loading")).toBeNull();
+});
 
 it("shows the failed host list and retries it without mounting a Personal page", () => {
   scope.failed = true;

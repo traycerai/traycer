@@ -1016,7 +1016,8 @@ export type ProviderSkillSourceBadge = z.infer<
   typeof providerSkillSourceBadgeSchema
 >;
 
-export const providerSkillSchema = lazySchema(() =>
+/** Skill rows through list@10.21 and in all mutation responses. */
+const providerSkillSchemaV1021Preimage = lazySchema(() =>
   z.object({
     name: z.string(),
     description: z.string().nullable(),
@@ -1032,6 +1033,16 @@ export const providerSkillSchema = lazySchema(() =>
      * Omitted means this is not a conflict row.
      */
     conflict: z.boolean().optional(),
+  }),
+);
+/** Opaque identity supplied by a host that can verify the listed folder. */
+export const providerSkillRemovalIdSchema = lazySchema(() =>
+  z.string().regex(/^[0-9a-f]{64}$/),
+);
+
+export const providerSkillSchema = lazySchema(() =>
+  providerSkillSchemaV1021Preimage.extend({
+    removalId: providerSkillRemovalIdSchema.optional(),
   }),
 );
 export type ProviderSkill = z.infer<typeof providerSkillSchema>;
@@ -1372,7 +1383,7 @@ const nativeListSuccessResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(providerSkillSchemaV1021Preimage),
     }),
     z.object({
       ok: z.literal(true),
@@ -1392,8 +1403,8 @@ export const nativeListResultSchema = lazySchema(() =>
 );
 export type NativeListResult = z.infer<typeof nativeListResultSchema>;
 
-const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
+  const success = z.discriminatedUnion("kind", [
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcp"),
@@ -1409,7 +1420,7 @@ const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(skill),
       /**
        * True when the selected account's runtime offers read-only skill listing
        * (e.g. Antigravity's legacy `agy_acp_server` runtime).
@@ -1426,16 +1437,19 @@ const nativeListSuccessResultSchemaV1016 = lazySchema(() =>
       kind: z.literal("pluginIcon"),
       icon: providerPluginIconSchema,
     }),
-  ]),
-);
+  ]);
+  return z.union([success, providerNativeErrorResultSchema]);
+}
 
 export const nativeListResultSchemaV1016 = lazySchema(() =>
-  z.union([
-    nativeListSuccessResultSchemaV1016,
-    providerNativeErrorResultSchema,
-  ]),
+  nativeListResultWithReadOnly(providerSkillSchemaV1021Preimage),
 );
 export type NativeListResultV1016 = z.infer<typeof nativeListResultSchemaV1016>;
+
+export const nativeListResultSchemaV1022 = lazySchema(() =>
+  nativeListResultWithReadOnly(providerSkillSchema),
+);
+export type NativeListResultV1022 = z.infer<typeof nativeListResultSchemaV1022>;
 
 /** MCP result published on list@10.1 and 10.2, before origin and coverage. */
 export const nativeListResultSchemaV101Preimage = lazySchema(() =>
@@ -1455,7 +1469,7 @@ export const nativeListResultSchemaV101Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1489,7 +1503,7 @@ export const nativeListResultSchemaBeforeMcpRemedies = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1738,7 +1752,7 @@ const nativeMutationSuccessResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       kind: z.literal("skills"),
-      skills: z.array(providerSkillSchema),
+      skills: z.array(providerSkillSchemaV1021Preimage),
     }),
     z.object({
       ok: z.literal(true),
@@ -1839,7 +1853,7 @@ export const nativeMutationResultSchemaV11Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -1868,7 +1882,7 @@ export const nativeMutationResultSchemaV10Preimage = lazySchema(() =>
       z.object({
         ok: z.literal(true),
         kind: z.literal("skills"),
-        skills: z.array(providerSkillSchema),
+        skills: z.array(providerSkillSchemaV1021Preimage),
       }),
       z.object({
         ok: z.literal(true),
@@ -2221,7 +2235,12 @@ const modelProviderEntryBaseSchema = lazySchema(() =>
  * `refineProviderNativeScope` above: a state nothing downstream can act on
  * should be unrepresentable, not just unasserted.
  */
-export const modelProviderEntrySchema = lazySchema(() =>
+export const modelProviderOriginSchema = lazySchema(() =>
+  z.enum(["traycer_cloud", "local_native"]),
+);
+export type ModelProviderOrigin = z.infer<typeof modelProviderOriginSchema>;
+
+export const modelProviderEntrySchemaV10 = lazySchema(() =>
   modelProviderEntryBaseSchema.superRefine((entry, ctx) => {
     if (entry.configDeclaredCustom && entry.custom === null) {
       ctx.addIssue({
@@ -2239,6 +2258,31 @@ export const modelProviderEntrySchema = lazySchema(() =>
       });
     }
   }),
+);
+export type ModelProviderEntryV10 = z.infer<typeof modelProviderEntrySchemaV10>;
+
+export const modelProviderEntrySchema = lazySchema(() =>
+  modelProviderEntryBaseSchema
+    .extend({
+      origin: modelProviderOriginSchema.optional(),
+    })
+    .superRefine((entry, ctx) => {
+      if (entry.configDeclaredCustom && entry.custom === null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message:
+            "configDeclaredCustom: true requires the declared custom values",
+        });
+      }
+      if (!entry.configDeclaredCustom && entry.custom !== null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message: "custom values require configDeclaredCustom: true",
+        });
+      }
+    }),
 );
 export type ModelProviderEntry = z.infer<typeof modelProviderEntrySchema>;
 
@@ -2351,6 +2395,23 @@ export const modelProviderListErrorResultSchema = lazySchema(() =>
 );
 export type ModelProviderListErrorResult = z.infer<
   typeof modelProviderListErrorResultSchema
+>;
+
+const modelProvidersListSuccessResultSchemaV10 = lazySchema(() =>
+  z.object({
+    ok: z.literal(true),
+    providers: z.array(modelProviderEntrySchemaV10),
+  }),
+);
+
+export const modelProvidersListResultSchemaV10 = lazySchema(() =>
+  z.union([
+    modelProvidersListSuccessResultSchemaV10,
+    modelProviderListErrorResultSchema,
+  ]),
+);
+export type ModelProvidersListResultV10 = z.infer<
+  typeof modelProvidersListResultSchemaV10
 >;
 
 const modelProvidersListSuccessResultSchema = lazySchema(() =>
