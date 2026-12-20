@@ -1,4 +1,5 @@
 export type AgentSpinnerVariant =
+  | "ring"
   | "typing"
   | "dots"
   | "dots2"

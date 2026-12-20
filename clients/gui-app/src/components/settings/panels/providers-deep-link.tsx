@@ -6,7 +6,7 @@ import {
 } from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -155,9 +155,5 @@ function ProvidersDeepLinkPlacing(props: {
     if (watching || entry.refusalCount > initialRefusalCount) endWait();
     else readAgain();
   }, [failed, watching, initialRefusalCount, entry.refusalCount]);
-  return (
-    <div className="flex-1" data-testid="providers-deep-link-pending">
-      <MutedAgentSpinner />
-    </div>
-  );
+  return <SettingsPageLoading testId="providers-deep-link-pending" />;
 }

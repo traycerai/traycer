@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -21,6 +21,15 @@ async function open(page: Page, query: string): Promise<void> {
   await page.waitForFunction(() => window.__settingsModalOnly?.ready === true);
 }
 
+// The fixture has no cloud session. Personal holds the first environment
+// read pending while the real Settings surface and sidebar stay mounted.
+async function pickPersonal(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
+    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+  })()`);
+}
+
 function frame(page: Page) {
   return page.locator('[data-slot="dialog-content"]');
 }
@@ -31,6 +40,30 @@ function titleBar(page: Page) {
 
 test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  test("the loading ring stays centered on the whole Settings dialog", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=host");
+    await pickPersonal(page);
+    const dialog = frame(page);
+    const status = dialog
+      .getByRole("status")
+      .filter({ hasText: "Loading hosts…" });
+    const ring = status.locator("svg");
+    await expect(ring).toBeVisible();
+    await expect(dialog.locator("[data-settings-sidebar]")).toBeVisible();
+    await expect
+      .poll(async () => centreOf(ring))
+      .toEqual(await centreOf(dialog));
+    const caption = await boxOf(status.getByText("Loading hosts…"));
+    const icon = await boxOf(ring);
+    expect(caption.y).toBeGreaterThan(icon.y + icon.height);
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await expect
+      .poll(async () => centreOf(ring))
+      .toEqual(await centreOf(dialog));
+  });
 
   for (const theme of ["dark", "light"] as const) {
     test(`Settings title bar has Close and an Open as tab button (${theme})`, async ({
@@ -161,6 +194,22 @@ test.describe("phone window", () => {
     hasTouch: true,
     isMobile: true,
     deviceScaleFactor: 1,
+  });
+
+  test("the loading ring centers in the phone section without a rail", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, "phone=1&path=/settings/mcp-servers");
+    await pickPersonal(page);
+    const surface = page.locator("[data-settings-touch-scope]");
+    const ring = surface
+      .getByRole("status")
+      .filter({ hasText: "Loading connectors…" })
+      .locator("svg");
+    await expect(ring).toBeVisible();
+    expect(await centreOf(ring)).toEqual(await centreOf(surface));
+    await expect(ring).toHaveCSS("transform", "none");
   });
 
   test("Settings is a full-screen list of sections", async ({ page }) => {

@@ -1955,7 +1955,7 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
-  it("reads Finding your hosts… while the account's lists are loading", () => {
+  it("shows a loading status instead of an empty host notice on the first read", () => {
     harness.hostIds = [];
     harness.activeHostId = null;
     harness.personalMembershipHostIds = [];
@@ -1963,9 +1963,10 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     harness.showPanel = true;
     renderPage(newQueryClient());
 
-    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
-      "Finding your hosts…",
-    );
+    expect(
+      screen.getByText("Loading hosts…").closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("host-scope-empty")).toBeNull();
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 

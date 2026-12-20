@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
@@ -156,12 +156,7 @@ function PersonalSkillsPendingOrFailed(props: {
           onRetry={props.personal.retry}
         />
       ) : (
-        <AgentSpinningDots
-          className={undefined}
-          testId="skills-page-loading"
-          variant={undefined}
-          tone="muted"
-        />
+        <SettingsPageLoading testId="skills-page-loading" />
       )}
     </SkillsPageShell>
   );

@@ -12,7 +12,7 @@ import {
   TeamReadFailed,
   TeamReadRetry,
 } from "@/components/settings/environment/team-read-failed";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { queryKeys } from "@/lib/query-keys";
@@ -75,12 +75,5 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </HostReadFailure>
     );
   }
-  return (
-    <AgentSpinningDots
-      className={undefined}
-      testId="environment-source-loading"
-      variant={undefined}
-      tone="muted"
-    />
-  );
+  return <SettingsPageLoading testId="environment-source-loading" />;
 }
