@@ -48,6 +48,7 @@ import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   Fragment,
+  useCallback,
   useId,
   useImperativeHandle,
   useState,
@@ -222,6 +223,12 @@ function ProfileDropdownView({
     id: string | null;
     anchor: HTMLElement;
   } | null>(null);
+  const onAnchorRemoved = useCallback(
+    (anchor: HTMLElement) => {
+      setPreview((current) => (current?.anchor === anchor ? null : current));
+    },
+    [setPreview],
+  );
   const changeOpen = (nextOpen: boolean): void => {
     setOpen(nextOpen);
     if (!nextOpen) setPreview(null);
@@ -239,6 +246,7 @@ function ProfileDropdownView({
     checkedProfile,
     picker: picker !== null,
     rowIdPrefix,
+    onAnchorRemoved,
     onPreview: (id, anchor) => {
       if (usagePresentation !== null && preview?.anchor !== anchor)
         setPreview({ id, anchor });
@@ -490,6 +498,7 @@ interface ProfileDropdownRowContext {
   readonly picker: boolean;
   readonly checkedProfile: ProviderProfile | null;
   readonly rowIdPrefix: string;
+  readonly onAnchorRemoved: (anchor: HTMLElement) => void;
   readonly onPreview: (profileId: string | null, anchor: HTMLElement) => void;
   readonly shortcutHintForIndex: ProfileDropdownProps["shortcutHintForIndex"];
   readonly usagePresentation: ProfileDropdownUsagePresentation | null;
@@ -601,12 +610,21 @@ function ProfileSelectionControl(props: {
   readonly context: ProfileDropdownRowContext;
 }): ReactNode {
   const { profile, state, context } = props;
+  const { onAnchorRemoved } = context;
+  const registerAnchor = useCallback(
+    (anchor: HTMLDivElement | null) => {
+      if (anchor === null) return;
+      return () => onAnchorRemoved(anchor);
+    },
+    [onAnchorRemoved],
+  );
   const visibleDisabledReason =
     props.grouped && !profile.enabled && !state.rowDisabled
       ? null
       : state.refusedPickReason;
   return (
     <DropdownMenuItem
+      ref={registerAnchor}
       id={props.selectionId}
       data-profile-choice=""
       disabled={state.rowDisabled}

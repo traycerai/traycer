@@ -137,11 +137,11 @@ function semanticEntry(
 }
 
 function renderDropdown(
-  profiles: ReadonlyArray<ProviderProfile>,
+  initialProfiles: ReadonlyArray<ProviderProfile>,
   usagePresentation: ProfileDropdownUsagePresentation | null,
   onSelectProfile: (profileId: string | null) => void,
 ) {
-  render(
+  const dropdown = (profiles: readonly ProviderProfile[]) => (
     <TooltipProvider>
       <ProfileDropdownWithOpenHandle
         openHandle={null}
@@ -168,12 +168,14 @@ function renderDropdown(
         terminalComputerName={null}
         offersSignIns={false}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
+  const { rerender } = render(dropdown(initialProfiles));
   fireEvent.pointerDown(
     screen.getByRole("button", { name: /^Codex profile:/ }),
     { button: 0, ctrlKey: false },
   );
+  return (next: readonly ProviderProfile[]) => rerender(dropdown(next));
 }
 
 describe("ProfileDropdown picker usage opt-in", () => {
@@ -347,6 +349,39 @@ describe("ProfileDropdown picker usage opt-in", () => {
       }),
     ).toBeDefined();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps usage on a mounted row and clears it when that row moves into a collapsed group", async () => {
+    const refresh = vi.fn(() => Promise.resolve());
+    const updateProfiles = renderDropdown(
+      PROFILES,
+      {
+        isHostReady: true,
+        entries: new Map([[null, semanticEntry(refresh, true)]]),
+      },
+      vi.fn(),
+    );
+    fireEvent.pointerMove(
+      await screen.findByRole("menuitem", {
+        name: /Local sign-in on this computer/,
+      }),
+    );
+    const card = await screen.findByRole("complementary");
+    updateProfiles([
+      {
+        ...AMBIENT,
+        rateLimitStatus: "hard_limit",
+        rateLimitLimitedScopes: [{ family: "Gemini", severity: "hard_limit" }],
+      },
+      WORK,
+    ]);
+    expect(screen.getByRole("complementary")).toBe(card);
+
+    updateProfiles([{ ...AMBIENT, rateLimitStatus: "hard_limit" }, WORK]);
+    expect(screen.getByRole("menuitem", { name: /At limit/ })).toBeDefined();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "r" });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("refreshes exactly the previewed profile by pointer or R without selecting", async () => {
