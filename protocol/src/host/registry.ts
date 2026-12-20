@@ -1474,10 +1474,7 @@ import {
   hostCommunicationGraphCloudFeedSubscribeV11,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
-import {
-  epicMoveNudgeV10,
-  epicMoveSourceFactsV10,
-} from "@traycer/protocol/host/epic/task-move";
+import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
 import {
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
@@ -9587,9 +9584,8 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The task move's facts, nudge and copy delete. Optional (non-floor): a computer without
-  // the nudge cannot take part; the overview names it, and its agents move
-  // from their last synced copy.
+  // The task move's facts. Optional (non-floor): the overview names a computer
+  // without it, and its agents move from their last synced copy.
   "epic.move.sourceFacts": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9599,16 +9595,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: epicMoveSourceFactsV10,
           upgradeFromPreviousVersion: null,
         },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "epic.move.nudge": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: epicMoveNudgeV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },

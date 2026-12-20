@@ -43,29 +43,27 @@ describe("the moving dialog's status words", () => {
         { chatId: "busy", state: "pending", sourceHostId: null },
         { chatId: "idle", state: "pending", sourceHostId: null },
         { chatId: "c", state: "copied", sourceHostId: null },
-        { chatId: "d", state: "adopted", sourceHostId: null },
       ],
     });
     expect(statuses(target)).toEqual([
       "Refactor retry loop: Finishing its turn +stop",
       "Write the incident summary: Waiting",
-      "Untitled agent: Moving",
-      "Untitled agent: Moved",
+      "Untitled agent: Ready",
     ]);
-    // Taken in by the target before the owner changes: arrived, and the
-    // move can still be cancelled.
+    // Saved in the cloud before the owner changes: counted, and the move can
+    // still be cancelled.
     const model = buildTaskMoveMovingModel(target, SURROUNDINGS);
     expect(model.moved).toBe(1);
     expect(model.canCancel).toBe(true);
   });
 
-  it("only finishes once the owner changed: arrived agents count, no Cancel", () => {
+  it("only finishes once the owner changed: saved agents count, no Cancel", () => {
     const model = buildTaskMoveMovingModel(
       baseMove({
         state: "committed",
         chats: [
           { chatId: "busy", state: "rekeyed", sourceHostId: null },
-          { chatId: "idle", state: "adopted", sourceHostId: null },
+          { chatId: "idle", state: "copied", sourceHostId: null },
         ],
       }),
       SURROUNDINGS,
@@ -155,8 +153,7 @@ describe("the status word of every agent state", () => {
   it.each([
     ["published", "Moving"],
     ["copying", "Moving"],
-    ["copied", "Moving"],
-    ["adopted", "Moved"],
+    ["copied", "Ready"],
     ["rekeyed", "Moved"],
     ["unknown", "Moving"],
   ] as const)(
@@ -240,7 +237,33 @@ describe("two agents in separate copies of one repository", () => {
       }),
       SURROUNDINGS,
     );
-    expect(done.after).toBe(". web · search moved without its code.");
+    expect(done.after).toBe(
+      ". web · search moved without its code. Setting up web · main on it.",
+    );
+    const placed = buildTaskMoveFinalModel(
+      baseMove({
+        state: "done",
+        endReason: "moved",
+        folders: [copy("/wt/web/main", "main", "placed")],
+      }),
+      SURROUNDINGS,
+    );
+    expect(placed.after).not.toContain("Setting up");
+    const arriving = buildTaskMoveFinalModel(
+      baseMove({
+        state: "done",
+        endReason: "moved",
+        chats: [
+          { chatId: "busy", state: "rekeyed", sourceHostId: null },
+          { chatId: "idle", state: "rekeyed", sourceHostId: null },
+        ],
+      }),
+      SURROUNDINGS,
+    );
+    expect(arriving.before).toContain("Its agents arrive on ");
+    expect(arriving.after).toBe(
+      " as soon as it is on, and open once they have.",
+    );
   });
 
   it("keep their name when the branch arrives, a copy named for its branch before it is packed", () => {
@@ -350,8 +373,6 @@ describe("a team's task moving to one of its members", () => {
         { ...request, state: "done", targetHostId: "host-box" },
         dana,
       ).before,
-    ).toBe(
-      "You own this task and pay for it from now on. 0 agents now run on ",
-    );
+    ).toBe("You own this task and pay for it from now on. Its computer is ");
   });
 });

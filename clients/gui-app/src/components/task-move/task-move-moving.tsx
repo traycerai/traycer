@@ -1,7 +1,6 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
-  useCallback,
   useEffect,
   useEffectEvent,
   useRef,
@@ -24,15 +23,12 @@ import {
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
-import { useMoveNudges } from "@/hooks/task-move/use-task-move-nudges";
-import { moveNudgeHosts } from "@/lib/task-move/task-move-nudge";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatTileOffTarget,
   swapMovedTaskTabs,
   useTaskMove,
   useTaskMoveFreeze,
-  useTaskMoveNudge,
   useTaskMoveSurroundings,
 } from "@/hooks/task-move/use-task-move-progress";
 import { useHostBinding } from "@/lib/host";
@@ -364,7 +360,7 @@ export function TaskMoveSurfaceLayer(props: {
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const { move, readAt } = useTaskMove(epicId);
+  const move = useTaskMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
@@ -372,15 +368,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     (state) => move !== null && state.hiddenMoveIds.has(move.moveId),
   );
   const surroundings = useTaskMoveSurroundings(epicId, move, started);
-  const nudgeHosts = useTaskMoveNudge();
-  const hostKey =
-    move === null
-      ? ""
-      : moveNudgeHosts(move, surroundings.agentHosts).all.join("\n");
-  const nudge = useCallback(
-    () => nudgeHosts(hostKey.length === 0 ? [] : hostKey.split("\n")),
-    [nudgeHosts, hostKey],
-  );
   const frozen = taskMoveFreezes(move);
   const movingModel =
     move !== null && frozen
@@ -388,13 +375,6 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
-  useMoveNudges({
-    move,
-    readAt,
-    agentHosts: surroundings.agentHosts,
-    hidden,
-    nudge: nudgeHosts,
-  });
   const final = useWatchedMoveEnd(epicId, move, hidden, surroundings.toName);
   useMovedTabSwap({
     epicId,
@@ -402,7 +382,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     titles: surroundings.agentTitles,
     agentHosts: surroundings.agentHosts,
   });
-  const moving = useMovingActions(epicId, move, surroundings, nudge);
+  const moving = useMovingActions(epicId, move, surroundings);
   const slow = useSlowMoveSteps(move);
   const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
   const showFinal = move?.state === "done" && final;
@@ -442,7 +422,7 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
           .map((chat) => chat.chatId)
           .join("\n");
   const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  // Every agent arrived and every folder is settled (ready or left behind), so
+  // Every agent is saved and every folder is settled (ready or left behind), so
   // only the owner change is left. A failed folder waits for the person and a
   // folder still being brought has its own row, so neither counts; the step is
   // new when the last of them settles, and the clock starts there. The owner
@@ -453,10 +433,13 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
     move.state !== "rolling_back" &&
     move.chats.length > 0 &&
     move.chats.every(
-      (chat) => chat.state === "adopted" || chat.state === "rekeyed",
+      (chat) => chat.state === "copied" || chat.state === "rekeyed",
     ) &&
     move.folders.every(
-      (folder) => folder.state === "ready" || folder.state === "skipped",
+      (folder) =>
+        folder.state === "ready" ||
+        folder.state === "placed" ||
+        folder.state === "skipped",
     )
       ? `finish\n${move.moveId}`
       : "";
@@ -500,7 +483,6 @@ function useMovingActions(
   epicId: string,
   move: TaskMove | null,
   surroundings: TaskMoveSurroundings,
-  nudge: () => void,
 ): { readonly actions: TaskMoveMovingActions; readonly cancelling: boolean } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
   const binding = useHostBinding();
@@ -526,7 +508,7 @@ function useMovingActions(
       if (client === null) return;
       client
         .request("agent.stop", { epicId, agentId: chatId, cascade: false })
-        .then(nudge, (error: unknown) => {
+        .catch((error: unknown) => {
           if (error instanceof HostRpcError) {
             toastFromHostError(error, "Couldn't stop the agent.");
           } else {
@@ -536,19 +518,16 @@ function useMovingActions(
     },
     onProblem: (problem, answer) => {
       if (moveId === null) return;
-      send.mutate(
-        {
-          op: "problem",
-          body: {
-            taskId: epicId,
-            moveId,
-            sourceHostId: problem.sourceHostId,
-            folderPath: problem.folderPath,
-            answer,
-          },
+      send.mutate({
+        op: "problem",
+        body: {
+          taskId: epicId,
+          moveId,
+          sourceHostId: problem.sourceHostId,
+          folderPath: problem.folderPath,
+          answer,
         },
-        { onSuccess: nudge },
-      );
+      });
     },
   };
   return { actions, cancelling: send.isPending };

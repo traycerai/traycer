@@ -6,11 +6,9 @@ import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-sche
 /**
  * # The task move's host methods
  *
- * What the move overview asks each computer that holds the task's chats, and
- * the nudge that makes a computer catch up with the moves it takes part in.
- * All are OPTIONAL (`degrade: unsupported`). A computer without the nudge
- * cannot take part: the overview names it, and its agents move from the copy
- * the cloud last received.
+ * What the move overview asks each computer that holds the task's chats. It
+ * is OPTIONAL (`degrade: unsupported`): the overview names a computer without
+ * it, and its agents move from the copy the cloud last received.
  *
  * Only what no other read answers rides here. A chat's tree link, kind,
  * visibility and owner come from the chat records; whether a target holds a
@@ -101,27 +99,9 @@ export type EpicMoveSourceFactsResponse = z.infer<
   typeof epicMoveSourceFactsResponseSchema
 >;
 
-/**
- * Asks the computer to settle what it owes the task's move now instead of at
- * its next timer. Idempotent; the answer says nothing about the move, which
- * the app reads from Traycer cloud.
- */
-export const epicMoveNudgeRequestSchema = lazySchema(() => z.object({}));
-export type EpicMoveNudgeRequest = z.infer<typeof epicMoveNudgeRequestSchema>;
-
-export const epicMoveNudgeResponseSchema = lazySchema(() => z.object({}));
-export type EpicMoveNudgeResponse = z.infer<typeof epicMoveNudgeResponseSchema>;
-
 export const epicMoveSourceFactsV10 = defineRpcContract({
   method: "epic.move.sourceFacts",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: epicMoveSourceFactsRequestSchema,
   responseSchema: epicMoveSourceFactsResponseSchema,
-});
-
-export const epicMoveNudgeV10 = defineRpcContract({
-  method: "epic.move.nudge",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: epicMoveNudgeRequestSchema,
-  responseSchema: epicMoveNudgeResponseSchema,
 });

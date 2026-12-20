@@ -93,23 +93,27 @@ export const taskMoveEndReasonSchema = lazySchema(() =>
 );
 export type TaskMoveEndReason = z.infer<typeof taskMoveEndReasonSchema>;
 
-/** Where one moving chat is: sent from its computer, copied, taken by the target, re-owned. */
+/** Where one moving chat is: sent from its computer, copied in the cloud, re-owned. */
 const TASK_MOVE_CHAT_STATES = [
   "pending",
   "published",
   "copying",
   "copied",
-  "adopted",
   "rekeyed",
 ] as const;
 
-/** Where one moving folder is. `skipped`: its agents move without its code. */
+/**
+ * Where one moving folder is. `ready`: staged and checked on the receiving
+ * computer, before the owner switch. `placed`: put in the repository, after
+ * it. `skipped`: its agents move without its code.
+ */
 const TASK_MOVE_FOLDER_STATES = [
   "pending",
   "packed",
   "ready",
   "failed",
   "skipped",
+  "placed",
 ] as const;
 
 /**

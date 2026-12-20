@@ -20,11 +20,9 @@ import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
-  readAt: 1,
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  nudge: vi.fn<(hostIds: ReadonlyArray<string>) => void>(),
   hostRequest: vi.fn(),
 }));
 
@@ -36,11 +34,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/task-move/use-task-move-progress")
   >()),
-  useTaskMove: () => ({
-    move: harness.move,
-    readAt: harness.readAt,
-  }),
-  useTaskMoveNudge: () => harness.nudge,
+  useTaskMove: () => harness.move,
   useTaskMoveSurroundings: () => harness.surroundings,
 }));
 
@@ -126,9 +120,7 @@ beforeEach(() => {
   startedHere();
   harness.surroundings = surroundingsOf({});
   harness.move = null;
-  harness.readAt = 1;
   harness.toast.mockClear();
-  harness.nudge.mockReset();
   harness.hostRequest.mockReset();
   harness.hostRequest.mockResolvedValue({});
   harness.taskMove.mockReset();
@@ -249,8 +241,7 @@ describe("TaskMoveLayer", () => {
     expect(harness.toast).toHaveBeenCalledWith(line);
   });
 
-  it("hides the dialog into a bar that names the progress, and Show brings it back and nudges", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+  it("hides the dialog into a bar that names the progress, and Show brings it back", async () => {
     const user = userEvent.setup();
     harness.move = moveIn("preparing", {});
     mount();
@@ -262,57 +253,8 @@ describe("TaskMoveLayer", () => {
     expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
       "Moving to Acme · 0 of 1 agents",
     );
-    harness.nudge.mockClear();
-
-    vi.setSystemTime(Date.now() + 5_000);
     await user.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
-    expect(harness.nudge).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
-  });
-
-  it("nudges the move's computers again every 5 seconds only while one owes a step, also in a window that did not start it, and every computer once when it is committed", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      useTaskMoveDialogStore.setState({ started: null });
-      harness.move = moveIn("preparing", {});
-      const rerender = mount();
-      expect(harness.nudge).toHaveBeenCalledTimes(1);
-      expect([...harness.nudge.mock.calls[0][0]].sort()).toEqual([
-        "host-box",
-        "host-laptop",
-      ]);
-
-      for (const waited of [2_000, 2_000]) {
-        harness.readAt += 1;
-        vi.setSystemTime(Date.now() + waited);
-        rerender();
-      }
-      expect(harness.nudge).toHaveBeenCalledTimes(1);
-
-      harness.readAt += 1;
-      vi.setSystemTime(Date.now() + 2_000);
-      rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(2);
-      expect(harness.nudge.mock.calls[1][0]).toEqual(["host-laptop"]);
-
-      harness.move = moveIn("committed", {});
-      harness.readAt += 1;
-      vi.setSystemTime(Date.now() + 6_000);
-      rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(3);
-      expect([...harness.nudge.mock.calls[2][0]].sort()).toEqual([
-        "host-box",
-        "host-laptop",
-      ]);
-
-      harness.readAt += 1;
-      vi.setSystemTime(Date.now() + 60_000);
-      rerender();
-      expect(harness.nudge).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("cancels with the move id and tells a refusal's sentence", async () => {
@@ -351,7 +293,7 @@ describe("TaskMoveLayer", () => {
     expect(screen.getByText("Finishing the move")).toBeTruthy();
   });
 
-  it("stops only an agent in a turn, on its own computer, then nudges", async () => {
+  it("stops only an agent in a turn, on its own computer", async () => {
     const user = userEvent.setup();
     harness.surroundings = surroundingsOf({
       busyChatIds: new Set(["chat-1"]),
@@ -366,7 +308,7 @@ describe("TaskMoveLayer", () => {
     const stops = screen.getAllByRole("button", { name: "Stop now" });
     expect(stops).toHaveLength(1);
     await user.click(stops[0]);
-    await waitFor(() => expect(harness.nudge).toHaveBeenCalled());
+    await waitFor(() => expect(harness.hostRequest).toHaveBeenCalled());
     expect(harness.hostRequest).toHaveBeenCalledWith("agent.stop", {
       epicId: "task-1",
       agentId: "chat-1",
@@ -395,7 +337,7 @@ describe("TaskMoveLayer", () => {
       });
       mount();
       await user.click(screen.getByRole("button", { name: button }));
-      await waitFor(() => expect(harness.nudge).toHaveBeenCalled());
+      await waitFor(() => expect(writesSent("problem")).toHaveLength(1));
       expect(writesSent("problem")[0]).toEqual({
         op: "problem",
         body: {
@@ -457,10 +399,10 @@ describe("a move step that is taking long", () => {
     );
   });
 
-  it("says finishing is taking long once every agent arrived and the move is not done after two minutes", async () => {
+  it("says finishing is taking long once every agent is saved and the move is not done after two minutes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
+      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
     });
     mount();
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
@@ -483,7 +425,7 @@ describe("a move step that is taking long", () => {
       branch: null,
     };
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
+      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
       folders: [{ ...folder, state: "packed" }],
     });
     const rerender = mount();
@@ -493,7 +435,7 @@ describe("a move step that is taking long", () => {
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
 
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
+      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
       folders: [{ ...folder, state: "failed" }],
     });
     rerender();
@@ -503,7 +445,7 @@ describe("a move step that is taking long", () => {
     expect(screen.queryByTestId("task-move-slow")).toBeNull();
 
     harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "adopted", sourceHostId: null }],
+      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
       folders: [{ ...folder, state: "skipped" }],
     });
     rerender();

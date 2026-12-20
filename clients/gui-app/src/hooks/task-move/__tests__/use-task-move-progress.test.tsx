@@ -13,7 +13,6 @@ const harness = vi.hoisted(() => ({
         readonly startsAllowed: boolean;
       }
     | undefined,
-  requested: [] as string[],
   tiers: new Map<string, string>(),
 }));
 
@@ -47,32 +46,17 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
     data: [{ hostId: "host-a" }, { hostId: "host-b" }, { hostId: "host-old" }],
   }),
 }));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  readHostMethodSupport: (hostId: string) =>
-    hostId === "host-old" ? false : undefined,
-}));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => null,
   useHostClient: () => null,
 }));
-vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: (_binding: null, hostId: string) => ({
-    request: (method: string) => {
-      harness.requested.push(`${hostId}:${method}`);
-      return Promise.resolve({});
-    },
-  }),
-}));
 
-const { useTaskMove, useTaskMoveNudge, useTaskMoveSurroundings } =
+const { useTaskMove, useTaskMoveSurroundings } =
   await import("../use-task-move-progress");
 
 beforeEach(() => {
   harness.role = null;
   harness.readTask.mockClear();
-  harness.requested.length = 0;
   harness.read = undefined;
   harness.tiers = new Map();
 });
@@ -90,23 +74,6 @@ describe("useTaskMove", () => {
     harness.role = role;
     renderHook(() => useTaskMove("task-1"));
     expect(harness.readTask).toHaveBeenCalledWith(asked);
-  });
-});
-
-describe("useTaskMoveNudge", () => {
-  it("asks each computer that is in the directory and has the method, once", () => {
-    const view = renderHook(() => useTaskMoveNudge());
-    view.result.current([
-      "host-a",
-      "host-b",
-      "host-a",
-      "host-old",
-      "host-unknown",
-    ]);
-    expect(harness.requested).toEqual([
-      "host-a:epic.move.nudge",
-      "host-b:epic.move.nudge",
-    ]);
   });
 });
 

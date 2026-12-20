@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
@@ -6,7 +6,6 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useMergedNotificationSelector } from "@/stores/notifications/merged-notifications";
 import {
@@ -19,8 +18,7 @@ import { releaseMovedChatSessions } from "@/lib/registries/chat-session-registry
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useHostBinding, useHostClient } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useHostClient } from "@/lib/host";
 import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
@@ -33,20 +31,15 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-const NUDGE_METHOD = "epic.move.nudge";
 const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
 
 /**
  * The task's newest move, read every 2 seconds while it freezes the task.
  * The task's own `get` answers it, so a reopened app finds a move under way.
  * An owner or editor reads it; a viewer only when a notice says the task's
- * team asks them to take it. `readAt` is when the move was last read: it
- * moves on with every poll, so a surface can act on the poll's cadence.
+ * team asks them to take it.
  */
-export function useTaskMove(taskId: string): {
-  readonly move: TaskMove | null;
-  readonly readAt: number;
-} {
+export function useTaskMove(taskId: string): TaskMove | null {
   const editable = isEditableRole(useEpicPermissionRole());
   const asked = useMergedNotificationSelector((rows) =>
     rows.some(
@@ -59,10 +52,7 @@ export function useTaskMove(taskId: string): {
     editable || asked ? taskId : null,
     "while-moving",
   );
-  return {
-    move: query.data?.kind === "move" ? query.data.move : null,
-    readAt: query.dataUpdatedAt,
-  };
+  return query.data?.kind === "move" ? query.data.move : null;
 }
 
 /**
@@ -72,31 +62,6 @@ export function useTaskMove(taskId: string): {
 export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
   return useTaskMoveDialogStore(
     (state) => state.frozenTasks.get(taskId) ?? null,
-  );
-}
-
-/**
- * Asks each given computer of the move this person can reach, that has the
- * method, to settle what it owes the move now rather than at its next timer.
- * Fire and forget: the move itself is read from Traycer cloud.
- */
-export function useTaskMoveNudge(): (hostIds: ReadonlyArray<string>) => void {
-  const binding = useHostBinding();
-  const directory = useHostDirectoryList().data ?? NO_ENTRIES;
-  return useCallback(
-    (hostIds: ReadonlyArray<string>) => {
-      const known = new Set(directory.map((entry) => entry.hostId));
-      for (const hostId of new Set(hostIds)) {
-        if (!known.has(hostId)) continue;
-        if (readHostMethodSupport(hostId, NUDGE_METHOD) === false) continue;
-        const client = resolveNamedHostClient(binding, hostId);
-        if (client === null) continue;
-        void client.request(NUDGE_METHOD, {}).catch(() => {
-          // An older or unreachable computer catches up on its own timer.
-        });
-      }
-    },
-    [binding, directory],
   );
 }
 
@@ -197,8 +162,8 @@ interface MovedChatPlace {
 
 /**
  * The chat's record (`records`: each chat's computer) names its computer, but
- * it still names the source for a while after the move ends (the target
- * announces the adopted chat only when its own pass learns `done`). A record
+ * it may still name the source for a while after the move ends (until the
+ * computers have told the cloud where the chat runs). A record
  * host equal to the chat's `sourceHostId` (the move's own answer) is
  * therefore not caught up: the chat is on the move's target, and only tabs
  * still on the source are swapped. A record host that differs from both is a

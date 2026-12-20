@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
-  epicMoveNudgeV10,
   epicMoveSourceFactsResponseSchema,
   epicMoveSourceFactsV10,
 } from "@traycer/protocol/host/epic/task-move";
@@ -45,19 +44,13 @@ function answer(move: object) {
 }
 
 describe("task move host methods", () => {
-  it.each([
-    ["epic.move.sourceFacts", epicMoveSourceFactsV10],
-    ["epic.move.nudge", epicMoveNudgeV10],
-  ] as const)(
-    "registers %s as optional 1.0, off the released floor",
-    (method, contract) => {
-      const entry = hostRpcRegistry[method];
-      expect(entry.degrade).toEqual({ kind: "unsupported" });
-      expect(entry[1].latestMinor).toBe(0);
-      expect(entry[1].versions[0].contract).toBe(contract);
-      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-    },
-  );
+  it("registers epic.move.sourceFacts as optional 1.0, off the released floor", () => {
+    const entry = hostRpcRegistry["epic.move.sourceFacts"];
+    expect(entry.degrade).toEqual({ kind: "unsupported" });
+    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].versions[0].contract).toBe(epicMoveSourceFactsV10);
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("epic.move.sourceFacts");
+  });
 
   it("carries a worktree folder with the workspace it belongs to, and one whose unpushed work could not be counted", () => {
     const facts = epicMoveSourceFactsResponseSchema.parse({

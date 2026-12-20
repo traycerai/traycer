@@ -121,7 +121,7 @@ export function useTaskMoveReads(
     reposOf(sources),
   );
   const local = useComputersNotInPersonal(
-    direction === "team-to-person" && targets.length === 0,
+    direction === "team-to-person" && targets.every((target) => target.off),
     directory,
   );
   const inputs: MoveInputs = {
