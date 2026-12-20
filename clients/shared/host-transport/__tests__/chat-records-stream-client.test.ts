@@ -645,3 +645,46 @@ describe("ChatRecordsStreamClient", () => {
     expect(h.session.close).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("first-message-without-time stream parsing", () => {
+  function emitEvidence(h: Harness, minor: number, fact: object): void {
+    h.session.negotiatedSchemaVersion = { major: 1, minor };
+    const record = { ...row({}), ...fact };
+    h.session.emitFrame({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: record.chatId,
+      revision: record.revision,
+      listRevision: listRevision({ revision: 12 }),
+      record,
+    });
+  }
+
+  it("delivers new 1.14 evidence and exact zero through the typed callback while 1.13 omits it", () => {
+    const h = harness();
+    emitEvidence(h, 13, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageAt: 0 });
+
+    expect(h.deltas).toEqual([
+      { kind: "upsert", epicId: "epic-1", record: row({}) },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...row({}), firstMessageWithoutTime: true },
+      },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...row({}), firstMessageAt: 0 },
+      },
+    ]);
+    expect(h.listRevisions).toEqual([
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+    ]);
+    h.client.close();
+  });
+});

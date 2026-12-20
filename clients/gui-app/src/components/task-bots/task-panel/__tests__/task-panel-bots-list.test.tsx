@@ -30,6 +30,11 @@ import type { TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  listChatRecordsResponseV113Schema,
+  listChatRecordsResponseV115Schema,
+} from "@traycer/protocol/host/epic/chat-records";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { drawnByTestId } from "./bot-marks-queries";
 import {
   archived,
@@ -329,6 +334,176 @@ describe("the Bots panel lists bots and threads only", () => {
       ).toHaveLength(stored.archivedShown ? 1 : 0);
     },
   );
+
+  const liveBot = bot("botA", 900);
+  const botRecord = {
+    ...listedChatRecord({
+      ownerUserId: OWNER,
+      originHostId: HOST,
+      docResident: false,
+      chatId: "botA",
+      title: liveBot.title,
+      parentChatId: null,
+    }),
+    updatedAt: liveBot.updatedAt,
+    chatKind: "bot" as const,
+  };
+  const pushed = {
+    ...listedChatRecord({
+      ownerUserId: OWNER,
+      originHostId: HOST,
+      docResident: false,
+      chatId: "th-anchor",
+      title: "Held thread",
+      parentChatId: "botA",
+    }),
+    chatKind: "thread" as const,
+    revision: 7,
+    updatedAt: 19,
+    ownerEpoch: 0,
+    publicId: null,
+  };
+  const {
+    docResident: _docResident,
+    evicted: _evicted,
+    ...streamThread
+  } = pushed;
+  const registryThread = {
+    ...pushed,
+    title: "Registry thread",
+    updatedAt: 20,
+    threadOf: "botA",
+    firstMessageAt: null,
+    anchorMessageId: "m",
+    anchorAt: 0,
+  };
+  const currentList = [botRecord, registryThread];
+  const positiveSparseThread = {
+    ...pushed,
+    firstMessageWithoutTime: true as const,
+  };
+  const positiveCompleteThread = {
+    ...pushed,
+    title: "Registry thread",
+    updatedAt: 20,
+    threadOf: "botA",
+    firstMessageWithoutTime: true as const,
+    anchorMessageId: "m",
+    anchorAt: 0,
+  };
+  const positiveSparseList = listChatRecordsResponseV115Schema.parse({
+    kind: "snapshot",
+    listStamp: null,
+    publicationRedirectRevision: null,
+    chats: [botRecord, positiveSparseThread],
+  });
+  const positiveCompleteList = listChatRecordsResponseV115Schema.parse({
+    kind: "snapshot",
+    listStamp: null,
+    publicationRedirectRevision: null,
+    chats: [botRecord, positiveCompleteThread],
+  });
+  const list113 = listChatRecordsResponseV113Schema.parse({
+    kind: "snapshot",
+    listStamp: null,
+    publicationRedirectRevision: null,
+    chats: [botRecord, pushed],
+  });
+
+  function mountTask() {
+    botsListState.starters = { "th-anchor": OWNER };
+    mountBotsList([liveBot]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    return handle;
+  }
+
+  it.each(["stream-first", "parsed-list-1.13-first"] as const)(
+    "lists the same anchored thread after a %s load",
+    (order) => {
+      const warm = mountTask().store;
+      act(() => {
+        if (order === "stream-first") {
+          warm.getState().applyChatRecords([botRecord], null);
+          warm.getState().applyChatRecordDelta({
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: streamThread,
+          });
+        } else {
+          if (list113.kind !== "snapshot")
+            throw new Error("Expected a snapshot");
+          warm.getState().applyChatRecords(list113.chats, null);
+        }
+        const fence = warm.getState().peekChatIngestSeq();
+        warm.getState().applyChatRecords(currentList, fence);
+      });
+
+      const row = warm.getState().chats.byId["th-anchor"];
+      expect(screen.queryAllByTestId("task-panel-thread-row")).toHaveLength(1);
+      expect(row).toMatchObject({
+        title: "Held thread",
+        updatedAt: 19,
+        anchorMessageId: "m",
+        anchorAt: 0,
+        threadOf: "botA",
+        userId: OWNER,
+        hostId: HOST,
+        docResident: false,
+      });
+      expect(row.firstMessageAt).toBeNull();
+    },
+  );
+
+  it("completes a sparse positive registry thread at the same revision", () => {
+    const warm = mountTask().store;
+    act(() => {
+      if (
+        positiveSparseList.kind !== "snapshot" ||
+        positiveCompleteList.kind !== "snapshot"
+      )
+        throw new Error("Expected snapshots");
+      warm.getState().applyChatRecords(positiveSparseList.chats, null);
+      const fence = warm.getState().peekChatIngestSeq();
+      warm.getState().applyChatRecords(positiveCompleteList.chats, fence);
+    });
+
+    const row = warm.getState().chats.byId["th-anchor"];
+    expect(screen.queryAllByTestId("task-panel-thread-row")).toHaveLength(1);
+    expect(row).toMatchObject({
+      title: "Held thread",
+      updatedAt: 19,
+      anchorMessageId: "m",
+      anchorAt: 0,
+      threadOf: "botA",
+      userId: OWNER,
+      hostId: HOST,
+      docResident: false,
+    });
+    expect(row.firstMessageAt).toBeUndefined();
+  });
+
+  it("lists the same registry row in a fresh record table", () => {
+    const fresh = mountTask().store;
+    act(() => {
+      fresh
+        .getState()
+        .applyChatRecords(currentList, fresh.getState().peekChatIngestSeq());
+    });
+
+    expect(screen.queryAllByTestId("task-panel-thread-row")).toHaveLength(1);
+    expect(fresh.getState().chats.byId["th-anchor"]).toMatchObject({
+      title: "Registry thread",
+      updatedAt: 20,
+      firstMessageAt: null,
+      anchorMessageId: "m",
+      anchorAt: 0,
+      threadOf: "botA",
+      userId: OWNER,
+      hostId: HOST,
+      docResident: false,
+    });
+  });
 
   it("lists a teammate's bot and none of its workers", () => {
     const TB = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
