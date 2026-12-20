@@ -26,6 +26,7 @@ import {
   typed,
 } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   Analytics,
   AnalyticsEvent,
@@ -182,6 +183,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   vi.spyOn(Analytics.getInstance(), "track").mockImplementation(() => true);
   inventoryMock.real = false;
   inventoryMock.rows = [];
@@ -196,6 +206,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   vi.restoreAllMocks();
 });
 

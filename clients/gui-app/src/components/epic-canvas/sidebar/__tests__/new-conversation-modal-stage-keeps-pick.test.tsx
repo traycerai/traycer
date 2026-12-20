@@ -604,6 +604,15 @@ beforeEach(() => {
   host.providersFetchStatus = "idle";
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-a", username: "user-a" },
+    profile: {
+      userId: "user-a",
+      userName: "user-a",
+      email: "user-a@example.com",
+    },
+  });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
   applyComposerHostDocument,
@@ -21,7 +22,24 @@ const DOC = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
 };
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+});
+
 afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},

@@ -38,7 +38,7 @@ export interface CanvasAnnotationNewChat {
     input: CanvasAnnotationCapture & {
       readonly record: CanvasAnnotationRecord;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 export function useCanvasAnnotationNewChat(
@@ -60,15 +60,15 @@ export function useCanvasAnnotationNewChat(
       input: CanvasAnnotationCapture & {
         readonly record: CanvasAnnotationRecord;
       },
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const userId = signedInUserId();
-      if (userId === null) return;
+      if (userId === null) return false;
       const lifetime = captureAccountWriteLifetime();
       const stillCurrent = () =>
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
       const crop = await captureCanvasAnnotationCrop(input);
-      if (!stillCurrent()) return;
+      if (!stillCurrent()) return false;
       const placed = await placeCanvasAnnotationCrop(
         input.record,
         crop,
@@ -80,8 +80,9 @@ export function useCanvasAnnotationNewChat(
           ]);
           return true;
         },
+        stillCurrent,
       );
-      if (!placed) return;
+      if (placed !== true) return false;
       openModal({
         epicId,
         tabId: viewTabId,
@@ -91,6 +92,7 @@ export function useCanvasAnnotationNewChat(
         // takes the epic's normal placement rather than a named machine.
         hostId: null,
       });
+      return true;
     },
     [epicId, viewTabId, openModal],
   );

@@ -1,11 +1,20 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+const USER_ID = "user-b64-persist";
+
+function stamped(taskId: string): string {
+  return stampDraftKey(USER_ID, chatDraftKey(epic1Chat(taskId)));
+}
 
 function pendingB64ImageDoc(): JsonContent {
   return {
@@ -31,8 +40,14 @@ function pendingB64ImageDoc(): JsonContent {
   };
 }
 
-function persistedDraftsFromLocalStorage(): Record<string, unknown> {
-  const raw = window.localStorage.getItem(STORAGE_KEY);
+function persistedDraftsFromLocalStorage(
+  taskId: string,
+): Record<string, unknown> {
+  const rowKey = recordMapStorageKey(
+    recordMapStorageKey(STORAGE_KEY, USER_ID),
+    JSON.stringify(["drafts", stamped(taskId)]),
+  );
+  const raw = window.localStorage.getItem(rowKey);
   expect(raw).not.toBeNull();
   if (raw === null) throw new Error("expected persisted drafts");
   const parsed: unknown = JSON.parse(raw);
@@ -75,8 +90,14 @@ function containsB64String(value: unknown): boolean {
   return false;
 }
 
+beforeEach(installDraftStorageLock);
+
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER_ID, username: USER_ID },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -84,6 +105,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -109,11 +131,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     if (partialized === undefined) return;
 
     // (a) The PERSISTED shape carries no b64content anywhere.
-    expect(
-      containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
-    ).toBe(false);
+    expect(containsB64String(partialized.drafts[stamped(taskId)])).toBe(false);
     const persistedContent = persistedRow(
-      partialized.drafts[chatDraftKey(epic1Chat(taskId))],
+      partialized.drafts[stamped(taskId)],
     )?.content;
     expect(persistedContent).toBeDefined();
     expect(JSON.stringify(persistedContent)).not.toContain("b64content");
@@ -121,11 +141,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     // (b) What actually landed in localStorage matches partialize's output
     // for the b64 absence property, proving the seam that fires the write
     // matches what we drove directly above.
-    const fromStorage = persistedDraftsFromLocalStorage();
-    expect(fromStorage[chatDraftKey(epic1Chat(taskId))]).toBeDefined();
-    expect(
-      containsB64String(fromStorage[chatDraftKey(epic1Chat(taskId))]),
-    ).toBe(false);
+    const fromStorage = persistedDraftsFromLocalStorage(taskId);
+    expect(fromStorage[stamped(taskId)]).toBeDefined();
+    expect(containsB64String(fromStorage[stamped(taskId)])).toBe(false);
 
     // (c) The LIVE in-memory store still holds the original pending b64
     // node — it is the ingest job's work token, and stripping it in memory
@@ -160,8 +178,7 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
 
     // Stripped: the caret cannot be trusted against the shorter document.
     expect(
-      persistedRow(partialized.drafts[chatDraftKey(epic1Chat(pendingId))])
-        ?.selection,
+      persistedRow(partialized.drafts[stamped(pendingId)])?.selection,
     ).toBeNull();
     // ...and the in-memory draft still has both the node and the caret, which
     // is what the live editor is actually pointing at.
@@ -186,8 +203,7 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     );
     const afterClean = options.partialize?.(useComposerDraftStore.getState());
     expect(
-      persistedRow(afterClean?.drafts[chatDraftKey(epic1Chat(cleanId))])
-        ?.selection,
+      persistedRow(afterClean?.drafts[stamped(cleanId)])?.selection,
     ).toEqual(caret);
   });
 
@@ -222,12 +238,9 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
     const partialized = options.partialize?.(useComposerDraftStore.getState());
     expect(partialized).toBeDefined();
     if (partialized === undefined) return;
-    expect(
-      persistedRow(partialized.drafts[chatDraftKey(epic1Chat(taskId))])
-        ?.content,
-    ).toEqual(content);
-    expect(
-      containsB64String(partialized.drafts[chatDraftKey(epic1Chat(taskId))]),
-    ).toBe(false);
+    expect(persistedRow(partialized.drafts[stamped(taskId)])?.content).toEqual(
+      content,
+    );
+    expect(containsB64String(partialized.drafts[stamped(taskId)])).toBe(false);
   });
 });

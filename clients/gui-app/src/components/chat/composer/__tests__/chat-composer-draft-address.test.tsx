@@ -1,3 +1,5 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 /**
  * Ordinary typing into the real `ChatComposer` saves one draft, under the
  * composer's own task and its chat: never under a missing or empty task. The
@@ -287,15 +289,24 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { ChatComposer } from "../chat-composer";
 
 const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
 const TASK = "task-typing";
 const CHAT = "chat-typing";
+const USER = "user-typing";
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER, username: USER },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -310,6 +321,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -376,9 +388,17 @@ describe("typing into a chat's composer", () => {
           .object({
             state: z.object({ drafts: z.record(z.string(), z.unknown()) }),
           })
-          .parse(JSON.parse(window.localStorage.getItem(BY_TASK_KEY) ?? "{}"))
-          .state.drafts,
+          .parse(
+            JSON.parse(
+              window.localStorage.getItem(
+                recordMapStorageKey(
+                  recordMapStorageKey(BY_TASK_KEY, USER),
+                  JSON.stringify(["drafts", stampDraftKey(USER, key)]),
+                ),
+              ) ?? "{}",
+            ),
+          ).state.drafts,
       ),
-    ).toEqual([key]);
+    ).toEqual([stampDraftKey(USER, key)]);
   });
 });

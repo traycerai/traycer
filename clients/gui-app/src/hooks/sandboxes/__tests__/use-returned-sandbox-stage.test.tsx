@@ -3,6 +3,7 @@
  * the draft: the composer stages it again after a reload, never over a pick
  * of its own, and a deleted draft takes it along.
  */
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
@@ -13,6 +14,8 @@ import {
   deleteNewChatDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   markReturnedSandboxRestored,
@@ -97,7 +100,10 @@ function giveBack(): void {
 /** A reload: the composer's stage is gone with the window, drafts are read back. */
 async function reload(): Promise<void> {
   cleanup();
-  const key = persistKey(STORE_KEYS.newConversationDraft);
+  const key = recordMapStorageKey(
+    recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), "user-a"),
+    JSON.stringify(["draftPatchesByEpicId", stampDraftKey("user-a", EPIC_ID)]),
+  );
   const saved = localStorage.getItem(key);
   useStagedSandboxStore.getState().clear(SURFACE);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
@@ -114,6 +120,8 @@ function returnedOnDraft(): StoredReturnedSandbox | undefined {
   return useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
     ?.returnedSandbox;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   localStorage.clear();

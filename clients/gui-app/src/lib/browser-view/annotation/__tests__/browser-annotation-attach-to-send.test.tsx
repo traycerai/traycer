@@ -20,6 +20,7 @@ import { attachBrowserAnnotation } from "@/lib/browser-view/annotation/browser-a
 
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 import { createStubBrowserAnnotationPayloadFor } from "./browser-annotation-fixtures";
@@ -162,6 +163,13 @@ beforeEach(async () => {
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
   imageStoreMocks.sessionImageBytes.mockReset();
   imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "acct-test", userName: "Test", email: "test@example.test" },
+      { userId: "acct-test", username: "test" },
+      [],
+    );
   useComposerDraftStore.setState({ drafts: {} });
 });
 
@@ -169,6 +177,7 @@ afterEach(async () => {
   cleanup();
   await drainImages();
   useComposerDraftStore.setState({ drafts: {} });
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("browser annotation attach to send", () => {
