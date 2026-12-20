@@ -1,3 +1,4 @@
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useState, type ReactNode } from "react";
@@ -703,7 +704,11 @@ function SandboxWithdrawalNotice(props: {
 function SandboxGuestConfigFailure(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const failure = sandboxGuestConfigFailure(props.summary);
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
+  const failure = sandboxGuestConfigFailure(summary);
   if (failure === null) return null;
   return (
     <p
@@ -1352,7 +1357,11 @@ function SandboxHeaderActionSet(props: {
     | ((primary: ReactNode, menuItems: ReactNode) => ReactNode)
     | null;
 }): ReactNode {
-  const { summary, sandbox } = props;
+  const { sandbox } = props;
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
   const canEdit = useCanEditConfiguration();
   const canEditNow = useCanEditConfigurationNow();
   const actions = sandboxCardActions(
