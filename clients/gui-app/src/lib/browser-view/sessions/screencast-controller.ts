@@ -5435,7 +5435,17 @@ export function createScreencastController(options: {
       if (!lost(pointer)) continue;
       pointerDowns.delete(button);
       if (pointer.kind === "live") {
-        sendInput({ ...pointer.frame, type: "up", buttons: 0, modifiers });
+        // With neither aim token the host releases a held button off-page.
+        // Reusing the original down's aim would turn this cleanup into a click.
+        sendInput({
+          ...pointer.frame,
+          ...(geometryBlocked
+            ? { castSequence: null, viewportEpoch: null }
+            : {}),
+          type: "up",
+          buttons: 0,
+          modifiers,
+        });
       }
     }
   };
@@ -7576,6 +7586,7 @@ export function createScreencastController(options: {
         wheelInput.cancel();
         // Do not replay a press from a picture we can no longer trust.
         // Retire unsent starts before cancelling contacts already on the wire.
+        const dropped = pendingInput;
         dropHeldInput(
           (entry) =>
             entry.kind === "touch" ||
@@ -7583,6 +7594,13 @@ export function createScreencastController(options: {
             entry.kind === "pointer" ||
             entry.kind === "wheel",
         );
+        // No host settlement can arrive for a tagged release we retired.
+        // The ID check preserves a different tap already on the wire.
+        for (const entry of dropped) {
+          if (entry.kind === "tap") endUnsentFocusTap(entry.up.focusTapId);
+          else if (entry.kind === "pointer" || entry.kind === "touch")
+            endUnsentFocusTap(entry.frame.focusTapId);
+        }
         abandonPointers();
         clearTouchGestures();
       }

@@ -224,6 +224,8 @@ export interface BrowserMediaEntry {
   ): void;
   /** First `requestVideoFrameCallback` tick - reports `"live"`. */
   reportFirstDecodedFrame(): void;
+  /** A held answer or signaling resume must not advertise withdrawn pixels. */
+  withdrawDecodedFrame(port: WebrtcSignalPort, source: MediaStream): void;
   /** Hold the current port's pending answer and live report until it resumes. */
   setSignalingHeld(port: WebrtcSignalPort, held: boolean): void;
   /** A sink-level failure the registry cannot observe (deadlines, decode). */
@@ -796,6 +798,18 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         round.decodedFrame = "decoded";
       }
       reportLive();
+    },
+
+    withdrawDecodedFrame: (port, source) => {
+      if (
+        negotiationPort !== port ||
+        snapshot.stream !== source ||
+        round === null ||
+        round.reportedLive ||
+        round.decodedFrame !== "decoded"
+      )
+        return;
+      round.decodedFrame = "awaiting";
     },
 
     setSignalingHeld: (port, held) => {

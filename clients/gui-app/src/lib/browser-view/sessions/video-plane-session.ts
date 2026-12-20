@@ -386,6 +386,7 @@ export function createVideoPlaneSession(options: {
     },
     noteIncompatibleFrame: (source) => {
       if (closed || entry.getSnapshot().stream !== source) return false;
+      entry.withdrawDecodedFrame(port, source);
       // Before first paint the startup deadline is already running. Later
       // mismatches get one recovery window, even on a busy stream.
       if (liveRound?.stream === source) {

@@ -1675,7 +1675,7 @@ describe("native touch on the input channel", () => {
   });
 
   it("sends owed mouse and key releases while blocking new presses", () => {
-    const { controller, sent, overlay, imeInput } = channelTouchTile(
+    const { controller, sent, overlay, imeInput, channels } = channelTouchTile(
       false,
       "video",
     );
@@ -1696,6 +1696,22 @@ describe("native touch on the input channel", () => {
       "rawKeyDown:ArrowDown",
       "keyUp:ArrowDown",
     ]);
+    const mouseLifts = sent.filter(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    expect(mouseLifts).toHaveLength(1);
+    const mouseLift = mouseLifts[0];
+    expect(mouseLift).toMatchObject({
+      castSequence: null,
+      viewportEpoch: null,
+    });
+    expect(mouseLift).not.toHaveProperty("focusTapId");
+    expect(
+      channels.sends.filter(
+        ({ frame }) => frame.kind === "pointer" && frame.type === "up",
+      ),
+    ).toEqual([{ label: "input-reliable", frame: mouseLift }]);
+    expect(mouseLift).toMatchObject({ normalizedX: 0.25, normalizedY: 0.5 });
 
     const beforeBlockedPress = sent.length;
     pointerDown(overlay);

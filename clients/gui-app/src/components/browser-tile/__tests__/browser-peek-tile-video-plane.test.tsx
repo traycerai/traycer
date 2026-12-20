@@ -690,6 +690,198 @@ describe("BrowserPeekTile video plane", () => {
     expect(video.style.width).toContain("177.77777777777777cqh");
   });
 
+  it("requires a decode from the current viewport epoch before restoring video input", async () => {
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1_280);
+    giveSurfaceABox(video);
+    decodeFrame(video);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    clickTile(button);
+    const epochNineInputCount = pointerFrames().length;
+    expect(pointerFrames().slice(-2)).toMatchObject([
+      { type: "down", viewportEpoch: 9 },
+      { type: "up", viewportEpoch: 9 },
+    ]);
+
+    emitLogicalViewport(10, 640, 360, 2);
+    expect(video.className).toContain("opacity-0");
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(epochNineInputCount);
+
+    emitLogicalViewport(11, 360, 640, 2);
+    expect(video.className).toContain("opacity-0");
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(epochNineInputCount);
+
+    // No video event arrived for either rotation; this decode is the first
+    // evidence compatible with the currently announced epoch.
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+    clickTile(button);
+    expect(pointerFrames().slice(epochNineInputCount)).toMatchObject([
+      { type: "down", viewportEpoch: 11 },
+      { type: "up", viewportEpoch: 11 },
+    ]);
+  });
+
+  it("falls back on the original deadline when another document has the same viewport", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+    emitLogicalViewport(10, 360, 640, 2);
+    expect(video.className).toContain("opacity-0");
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    emitLogicalViewport(11, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "frames-stopped",
+    });
+  });
+
+  it("admits one new landscape decode which arrived before its viewport", async () => {
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    markDecodedSize(video, 1280, 720);
+    decodeFrame(video);
+    expect(video.className).toContain("opacity-0");
+    emitLogicalViewport(10, 640, 360, 2);
+    expect(video.className).not.toContain("opacity-0");
+    expect(video.dataset.viewportWidth).toBe("640");
+    expect(loaderShown()).toBe(false);
+  });
+
+  it("rejects bad presentation geometry despite loadeddata, resize and the idle bound", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    stubCanvasPrototype("data:image/jpeg;base64,INVALID_VIDEO");
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected the JPEG fallback");
+    paintImage(jpeg);
+    const key = browserPeekFrameKey(peekNode);
+    const cachedJpeg = getLastBrowserPeekFrame(key)?.src;
+    if (cachedJpeg === undefined) throw new Error("expected the cached JPEG");
+
+    await offer(1, "video");
+    emitLogicalViewport(9, 800, 600, 1);
+    const video = attachTrack(0);
+    openInputChannels(0);
+    markDecodedSize(video, 800, 600);
+    const first = callbacks.find((frame) => frame.source === video.srcObject);
+    if (first === undefined)
+      throw new Error("expected the first video callback");
+    act(() => {
+      first.callback(40, {
+        ...TEST_VIDEO_FRAME_METADATA,
+        width: 428,
+        height: 550,
+      });
+    });
+
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    act(() => {
+      fireEvent.loadedData(video);
+      fireEvent(video, new Event("resize"));
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(
+      planeStates(liveStream()).some((frame) => frame.state === "live"),
+    ).toBe(false);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "no-first-frame",
+    });
+    expect(loaderShown()).toBe(true);
+    expect(jpeg.hidden).toBe(false);
+
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(cachedJpeg);
+    expect(getLastBrowserPeekFrame(key)?.src).not.toBe(
+      "data:image/jpeg;base64,INVALID_VIDEO",
+    );
+  });
+
+  it("uses the latest compatible callback when intrinsic size catches up, then stays live while idle", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 800, 600, 1);
+    const video = attachTrack(0);
+    markDecodedSize(video, 428, 550);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    const first = callbacks.find((frame) => frame.source === video.srcObject);
+    if (first === undefined)
+      throw new Error("expected the first video callback");
+    act(() => {
+      first.callback(40, {
+        ...TEST_VIDEO_FRAME_METADATA,
+        width: 428,
+        height: 550,
+      });
+    });
+    expect(loaderShown()).toBe(true);
+
+    const newer = callbacks.findLast(
+      (frame) => frame.source === video.srcObject,
+    );
+    if (newer === undefined || newer === first) {
+      throw new Error("expected a callback newer than the rejected frame");
+    }
+    act(() => {
+      newer.callback(80, TEST_VIDEO_FRAME_METADATA);
+    });
+    expect(
+      planeStates(liveStream()).some((frame) => frame.state === "live"),
+    ).toBe(false);
+
+    markDecodedSize(video, 800, 600);
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    act(() => {
+      fireEvent(video, new Event("resize"));
+    });
+
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(video.className).not.toContain("opacity-0");
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
   it("waits for the first epoch, then accepts one idle padded decode without another frame", async () => {
     renderTile();
     emitCaptureMode("video");
@@ -727,6 +919,14 @@ describe("BrowserPeekTile video plane", () => {
     );
     expect(video.className).toContain("opacity-0");
     expect(loaderShown()).toBe(true);
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    fireEvent.loadedData(video);
+    expect(video.className).toContain("opacity-0");
+    fireEvent(video, new Event("resize"));
+    expect(video.className).toContain("opacity-0");
     presentQueuedVideoFrame(callbacks, video, 60);
     expect(video.className).not.toContain("opacity-0");
     expect(loaderShown()).toBe(false);

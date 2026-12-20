@@ -18,6 +18,7 @@ export interface DecodedVideoGeometry {
   readonly frame: (metadata: VideoFrameCallbackMetadata | null) => void;
   readonly resize: () => void;
   readonly recheck: () => void;
+  readonly changeEpoch: () => void;
   readonly beforeInput: () => void;
   readonly canSnapshot: (video: HTMLVideoElement) => boolean;
 }
@@ -33,7 +34,10 @@ export function decodedVideoGeometry(options: {
   readonly onMismatch: () => void;
 }): DecodedVideoGeometry {
   const { video, media, plane } = options;
-  let decoded = false;
+  // Only an unpresented sample may cross the next epoch boundary. A
+  // previously shown frame cannot prove a later document, even at the same size.
+  let sample: "none" | "pending" | "accepted" = "none";
+  let awaitingEpoch = false;
   let rejected = false;
   let lastFrame: VideoFrameCallbackMetadata | null = null;
 
@@ -53,49 +57,68 @@ export function decodedVideoGeometry(options: {
     return fitsViewport(video.videoWidth, video.videoHeight, viewport);
   };
 
-  const reject = (): void => {
+  const reject = (blockInput: boolean): void => {
     rejected = true;
     if (!plane.noteIncompatibleFrame(media)) return;
     // A compositor can paint before JS sees the callback. Hide immediately
     // on detection, without waiting for the next React commit.
     video.style.opacity = "0";
-    options.onMismatch();
+    if (blockInput) options.onMismatch();
   };
 
-  const frame = (metadata: VideoFrameCallbackMetadata | null): void => {
-    if (video.srcObject !== media) return;
-    decoded = true;
-    lastFrame = metadata;
+  const recheck = (): void => {
+    if (sample === "none" || video.srcObject !== media) return;
     if (!compatible()) {
-      reject();
+      if (sample === "accepted") sample = "none";
+      reject(true);
       return;
     }
-    if (!plane.noteVideoFrame(media, metadata)) return;
+    if (sample !== "pending" || !plane.noteVideoFrame(media, lastFrame)) return;
+    sample = "accepted";
+    awaitingEpoch = false;
     if (rejected) video.style.removeProperty("opacity");
     rejected = false;
     options.onUsable();
   };
 
+  const frame = (metadata: VideoFrameCallbackMetadata | null): void => {
+    if (video.srcObject !== media) return;
+    // Once callbacks identify frames, loadeddata/resize can confirm the
+    // intrinsic size catching up, but cannot supersede a rejected callback.
+    if (metadata !== null || lastFrame === null) {
+      lastFrame = metadata;
+      sample = "pending";
+      awaitingEpoch = true;
+    }
+    recheck();
+  };
+
   return {
     frame,
     resize: () => {
-      if (video.srcObject !== media) return;
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) frame(null);
-      else if (decoded && !compatible()) reject();
+      else recheck();
+    },
+    changeEpoch: () => {
+      if (video.srcObject !== media || sample === "none") return;
+      if (sample === "pending" && awaitingEpoch) {
+        awaitingEpoch = false;
+        recheck();
+        return;
+      }
+      sample = "none";
+      // Legacy epochs carry no size. The subscription already holds new
+      // presses, so leave ordered releases stamped with their press epoch.
+      reject(options.viewport() !== null);
     },
     beforeInput: () => {
-      if (decoded && !rejected && video.srcObject === media && !compatible())
-        reject();
+      if (sample === "accepted") recheck();
     },
-    recheck: () => {
-      if (!decoded || video.srcObject !== media) return;
-      if (!compatible()) reject();
-      else if (rejected) frame(lastFrame);
-    },
+    recheck,
     canSnapshot: (element) =>
       element === video &&
       video.srcObject === media &&
-      decoded &&
+      sample === "accepted" &&
       !rejected &&
       compatible(),
   };

@@ -407,6 +407,74 @@ describe("video plane session", () => {
     ]);
   });
 
+  it.each([
+    "initial attachment",
+    "answered offer",
+    "same-id replacement",
+  ] as const)(
+    "waits for a fresh compatible frame after an incompatible held decode on %s",
+    async (attachment) => {
+      const plane = setup();
+      const negotiationId = 3;
+      let source = plane.stream;
+      let priorLiveReports = 0;
+
+      if (attachment === "same-id replacement") {
+        await goLive(plane, negotiationId);
+        priorLiveReports = 1;
+        plane.session.setSignalingHeld(true);
+        plane.session.handleServerFrame(
+          offerFrame(negotiationId, "restart-sdp"),
+        );
+        await settle();
+        source = fakeStream("replacement-track");
+        plane.peers[0]?.handlers.onStream(source);
+      } else if (attachment === "answered offer") {
+        plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
+        await plane.waitForAnswer(negotiationId);
+        plane.peers[0]?.handlers.onStream(source);
+        plane.session.setSignalingHeld(true);
+      } else {
+        plane.session.setSignalingHeld(true);
+        plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
+        await settle();
+        plane.peers[0]?.handlers.onStream(source);
+      }
+
+      expect(plane.session.noteVideoFrame(source, null)).toBe(true);
+      expect(plane.states).toHaveLength(priorLiveReports);
+      expect(plane.session.noteIncompatibleFrame(source)).toBe(true);
+      if (source !== plane.stream) {
+        expect(plane.session.noteIncompatibleFrame(plane.stream)).toBe(false);
+      }
+
+      const priorAnswers = plane.answers.length;
+      plane.session.setSignalingHeld(false);
+      await settle();
+      expect(plane.answers).toHaveLength(
+        attachment === "answered offer" ? priorAnswers : priorAnswers + 1,
+      );
+      expect(plane.states).toHaveLength(priorLiveReports);
+      expect(plane.views.at(-1)).toEqual({ media: source, active: false });
+
+      expect(plane.session.noteVideoFrame(source, null)).toBe(true);
+      plane.session.noteVideoFrame(source, null);
+      expect(plane.states).toHaveLength(priorLiveReports + 1);
+      expect(plane.states.at(-1)).toEqual({
+        negotiationId,
+        state: "live",
+        reason: null,
+        detail: null,
+      });
+      expect(plane.views.at(-1)).toEqual({ media: source, active: true });
+
+      vi.advanceTimersByTime(60_000);
+      await settle();
+      expect(plane.states).toHaveLength(priorLiveReports + 1);
+      expect(plane.views.at(-1)).toEqual({ media: source, active: true });
+    },
+  );
+
   it("delegates duplicate and stale rounds to the registry", async () => {
     // The session forwards every offer verbatim; the round rules live in the
     // registry. Mutation: adding a same-id or monotonic guard HERE - the

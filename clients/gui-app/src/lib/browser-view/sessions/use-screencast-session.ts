@@ -1055,7 +1055,8 @@ export function useScreencastSession(
       controller.noteViewportEpoch(frame.epoch);
       logicalViewportRef.current = frame.logicalViewport;
       patchStreamState({ logicalViewport: frame.logicalViewport });
-      geometryRef.current?.recheck();
+      if (previous !== frame.epoch) geometryRef.current?.changeEpoch();
+      else geometryRef.current?.recheck();
     };
 
     const onServerFrame = (
