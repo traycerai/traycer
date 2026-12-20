@@ -93,29 +93,66 @@ test.describe("desktop window", () => {
     ).toHaveAttribute("aria-selected", "true");
   });
 
-  for (const section of [
-    { id: "worktrees", heading: "Worktrees" },
-    { id: "appearance", heading: "Appearance" },
-  ]) {
-    test(`Settings modal shows the ${section.id} section`, async ({ page }) => {
-      await open(page, `kind=settings&section=${section.id}&theme=dark`);
-      await expect(
-        frame(page).getByRole("heading", {
-          name: section.heading,
-          exact: true,
-        }),
-      ).toBeVisible();
-      await page.screenshot({
-        path: test.info().outputPath(`settings-section-${section.id}.png`),
+  test("Settings modal opens a remembered Worktrees section as a Host tab", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=worktrees&theme=dark");
+    // The fixture lists Mac Studio without an environment.status answer.
+    // Supply its Local pick and let the remembered section choose the tab.
+    await page.evaluate(`(async () => {
+      const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "fixture-host-studio",
+        hostName: "Mac Studio",
       });
-      await expect(
-        page.getByTestId(`settings-sidebar-item-${section.id}`),
-      ).toHaveClass(ACTIVE_ITEM);
-      await expect(
-        page.getByTestId("settings-sidebar-item-general"),
-      ).not.toHaveClass(ACTIVE_ITEM);
+    })()`);
+
+    const modal = frame(page);
+    await expect(
+      modal.getByRole("heading", { name: "Host", exact: true, level: 1 }),
+    ).toBeVisible();
+    await expect(
+      modal.getByRole("tab", {
+        name: "Worktrees",
+        exact: true,
+        selected: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      modal
+        .getByRole("tabpanel", { name: "Worktrees", exact: true })
+        .getByRole("button", { name: "Refresh worktrees" }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("settings-section-worktrees.png"),
     });
-  }
+    await expect(modal.getByTestId("settings-sidebar-item-host")).toHaveClass(
+      ACTIVE_ITEM,
+    );
+    await expect(
+      modal.getByTestId("settings-sidebar-item-worktrees"),
+    ).toHaveCount(0);
+    await expect(
+      modal.getByTestId("settings-sidebar-item-general"),
+    ).not.toHaveClass(ACTIVE_ITEM);
+  });
+
+  test("Settings modal shows the appearance section", async ({ page }) => {
+    await open(page, "kind=settings&section=appearance&theme=dark");
+    await expect(
+      frame(page).getByRole("heading", { name: "Appearance", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("settings-section-appearance.png"),
+    });
+    await expect(
+      page.getByTestId("settings-sidebar-item-appearance"),
+    ).toHaveClass(ACTIVE_ITEM);
+    await expect(
+      page.getByTestId("settings-sidebar-item-general"),
+    ).not.toHaveClass(ACTIVE_ITEM);
+  });
 });
 
 test.describe("phone window", () => {

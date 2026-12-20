@@ -1,4 +1,5 @@
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import type { ModelOption } from "@/components/home/data/landing-options";
 
 import { useRef, useState, type ReactNode } from "react";
@@ -193,12 +194,14 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
     notice: testState.agentGateNotice,
   }),
 }));
-vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
-  useStagedSendSignInCheck: () => ({
+vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => {
+  // One object across renders, as the compiled hook returns on unchanged inputs.
+  const signInCheck = {
     check: () => testState.stagedNotice,
-    beforeSend: testState.beforeStagedSend,
-  }),
-}));
+    beforeSend: () => testState.beforeStagedSend(),
+  };
+  return { useStagedSendSignInCheck: () => signInCheck };
+});
 
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
@@ -270,6 +273,9 @@ const testState = vi.hoisted(() => ({
   bodySubmit: null as (() => void) | null,
   /** Whether the surface shows the composer as submitting, on its latest render. */
   bodySubmitting: false,
+  /** Whether the composer would let Send go, and the hint it shows when not. */
+  bodyCanSubmit: false,
+  bodyDisabledHint: null as string | null,
   installEditor: null as (() => void) | null,
   /** How many composer bodies mounted: one per editor instance. */
   bodyMounts: 0,
@@ -302,6 +308,8 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.bodySubmitting = props.isSubmitting;
+      testState.bodyCanSubmit = props.canSubmit;
+      testState.bodyDisabledHint = props.workspaceDisabledHint;
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -1069,6 +1077,8 @@ afterEach(() => {
   testState.onSubmitted.mockClear();
   testState.dismissSuggestion.mockClear();
   testState.bodySubmit = null;
+  testState.bodyCanSubmit = false;
+  testState.bodyDisabledHint = null;
   testState.staged = false;
   testState.intercepts = 0;
   testState.workspaceReady = true;
@@ -1206,6 +1216,24 @@ describe("new-conversation modal refusals at Send", () => {
 });
 
 describe("new-conversation modal's send on a staged sandbox", () => {
+  it("holds Send behind the staged Send check for a sandbox staged after the modal opened", () => {
+    testState.stagedNotice = {
+      kind: "mirror",
+      pending: true,
+      message: CHECKING_SANDBOX_MODELS,
+      action: null,
+    };
+    renderModal(null);
+    expect(testState.bodyDisabledHint).not.toBe(CHECKING_SANDBOX_MODELS);
+
+    act(() => {
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+
+    expect(testState.bodyDisabledHint).toBe(CHECKING_SANDBOX_MODELS);
+    expect(testState.bodyCanSubmit).toBe(false);
+  });
+
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();
     testState.beforeStagedSend.mockReturnValue(checked.promise);

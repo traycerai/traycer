@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,15 +17,24 @@ import type {
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -46,6 +56,7 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
@@ -270,7 +281,8 @@ interface LiveRender {
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
   moveHost(hostId: string): void;
   dismissPrimary(): void;
-  makeReadOnly(): void;
+  makeViewer(): void;
+  makeNonEditor(): void;
   replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
@@ -290,6 +302,10 @@ function renderLive(props: {
   /** Mounts the signed-in app's own Connect runtime, watcher included. */
   readonly mountRuntime?: boolean;
   readonly catalogueId?: string;
+  readonly canEdit?: boolean;
+  readonly viewer?: boolean;
+  readonly hasSession?: boolean;
+  readonly focusedSegment?: ToolSegment;
 }): LiveRender {
   if (runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -313,8 +329,13 @@ function renderLive(props: {
     primary: true,
     primaryBlockId: props.blockId ?? BLOCK_ID,
     primaryDismissed: false,
-    readOnly: false,
+    viewer: props.viewer ?? false,
+    canEdit: props.canEdit ?? true,
   };
+  const chatSession =
+    props.hasSession === false
+      ? null
+      : { epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID };
   const proposal = (
     blockId: string,
     catalogueId: string | undefined,
@@ -329,34 +350,65 @@ function renderLive(props: {
       dismiss={props.dismiss}
     />
   );
+  const primaryProposal = (): ReactNode =>
+    props.focusedSegment === undefined ? (
+      proposal(shown.primaryBlockId, props.catalogueId, shown.primaryDismissed)
+    ) : (
+      <CourierSkinContext value>
+        <TooltipProvider delayDuration={0}>
+          <ChatExpansionTestProviders tileInstanceId="connector-proposal-live-test">
+            <AssistantMessageBody
+              turnId={null}
+              segments={focusedAssistantSegments(props.focusedSegment)}
+              backgroundToolBlockIds={new Set<string>()}
+              runState={null}
+              messageId="assistant:focused-proposal"
+              elapsedStartedAt={0}
+              turnHasOnlyAutonomousResumeSegments={false}
+              autonomousResumeOwed={false}
+              foldedBackgroundEvents={undefined}
+              showCompletionFooter={false}
+              pausedDurationMs={0}
+              pausedSinceMs={null}
+              completedAt={null}
+              stopped={null}
+              meta={null}
+              manualRungAnchorId={null}
+              routingSettledNoticeId={null}
+              nextStepActions={null}
+              forkAction={null}
+              interviewDeliveryRetry={null}
+            />
+          </ChatExpansionTestProviders>
+        </TooltipProvider>
+      </CourierSkinContext>
+    );
   const tree = (): ReactNode => (
     <QueryClientProvider client={client}>
       <OwnEnvironmentAuthProvider binding={holder.binding}>
-        <ChatTileSessionContext
-          value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
+        <TriggerProposalProvider
+          bot={null}
+          hostId={HOST_ID}
+          canEdit={shown.canEdit}
         >
-          <ChatStatusReadOnlyContext value={shown.readOnly}>
-            <TranscriptHost hostId={hostHolder.hostId}>
-              {props.mountRuntime === true ? (
-                <UnifiedConnectorConnectMount />
-              ) : null}
-              {shown.primary
-                ? proposal(
-                    shown.primaryBlockId,
-                    props.catalogueId,
-                    shown.primaryDismissed,
-                  )
-                : null}
-              {props.peerBlockId === undefined
-                ? null
-                : proposal(
-                    props.peerBlockId,
-                    props.peerCatalogueId ?? props.catalogueId,
-                    false,
-                  )}
-            </TranscriptHost>
-          </ChatStatusReadOnlyContext>
-        </ChatTileSessionContext>
+          <ChatViewerContext value={shown.viewer}>
+            <ChatTileSessionContext value={chatSession}>
+              <TranscriptHost hostId={hostHolder.hostId}>
+                {props.mountRuntime === true ? (
+                  <UnifiedConnectorConnectMount />
+                ) : null}
+                {shown.primary ? primaryProposal() : null}
+                {props.peerBlockId === undefined
+                  ? null
+                  : proposal(
+                      props.peerBlockId,
+                      props.peerCatalogueId ?? props.catalogueId,
+                      false,
+                    )}
+              </TranscriptHost>
+            </ChatTileSessionContext>
+          </ChatViewerContext>
+        </TriggerProposalProvider>
       </OwnEnvironmentAuthProvider>
     </QueryClientProvider>
   );
@@ -375,8 +427,12 @@ function renderLive(props: {
       shown.primaryDismissed = true;
       rendered.rerender(tree());
     },
-    makeReadOnly(): void {
-      shown.readOnly = true;
+    makeViewer(): void {
+      shown.viewer = true;
+      rendered.rerender(tree());
+    },
+    makeNonEditor(): void {
+      shown.canEdit = false;
       rendered.rerender(tree());
     },
     replacePrimaryBlock(blockId: string): void {
@@ -389,6 +445,36 @@ function renderLive(props: {
     unmountPrimary(): void {
       shown.primary = false;
       rendered.rerender(tree());
+    },
+  };
+}
+
+function focusedAssistantSegments(
+  segment: ToolSegment,
+): ReadonlyArray<MessageSegment> {
+  const projected = projectCourierTranscript({
+    messages: [
+      { ...makeMessage(0, "user"), content: "Connect Slack." },
+      { ...makeMessage(1, "assistant"), segments: [segment] },
+    ],
+    judgingApprovalIds: new Set(),
+    exchangePeers: NO_EXCHANGE_PEERS,
+  }).find((row) => row.role === "assistant");
+  if (projected === undefined || projected.role !== "assistant") {
+    throw new Error("Expected the projected Focused assistant row.");
+  }
+  return projected.segments;
+}
+
+function focusedConnectorSegment(): ToolSegment {
+  return {
+    ...personSend("focused-connector-proposal", "", 1),
+    toolName: "proposal",
+    agentMessageSend: null,
+    connectorProposal: {
+      catalogueId: CATALOGUE_ID,
+      reason: "Use Slack for team updates.",
+      dismissed: false,
     },
   };
 }
@@ -517,6 +603,42 @@ function placementBinding(
   const built = buildEnvironmentClient({ hostId: WINDOW_HOST, handlers });
   recordNegotiatedHostMethods(WINDOW_HOST, methods);
   return { ...runtime.binding, hostClient: built.spine, hostId: WINDOW_HOST };
+}
+
+function renderFocusedConnectorLive(options: {
+  readonly canEdit: boolean;
+  readonly viewer: boolean;
+  readonly toolsStatus: "connected" | "disconnected";
+}): LiveRender {
+  serveListed(CATALOGUE_ID, options.toolsStatus);
+  serveDirectory(personalDirectory, (url, method) => {
+    if (url.pathname.endsWith("/hosts") && method === "GET") {
+      return jsonResponse(200, { hosts: [windowHost] });
+    }
+    if (url.pathname.endsWith("/members") && method === "GET") {
+      return jsonResponse(200, { viewer: { effectiveRole: "owner" } });
+    }
+    return undefined;
+  });
+  useAuthStore.setState({ shareableTeams: [] });
+  recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
+  return renderLive({
+    environmentResolver: undefined,
+    connect: undefined,
+    dismiss: undefined,
+    canEdit: options.canEdit,
+    viewer: options.viewer,
+    mountRuntime: true,
+    transcriptHostId: WINDOW_HOST,
+    focusedSegment: focusedConnectorSegment(),
+    binding: placementBinding(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
+      ["environment.status", "chat.connectorProposal"],
+    ),
+  });
 }
 
 function expectConnectArguments(
@@ -920,6 +1042,107 @@ describe("ConnectorProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
+  });
+
+  it("leaves the connector undecided without a chat session", () => {
+    const resolve = vi.fn<ProposalEnvironmentResolver["resolve"]>();
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      hasSession: false,
+    });
+
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(servicesCalls).toEqual([]);
+  });
+
+  it.each([
+    { name: "a viewer", canEdit: true, viewer: true },
+    { name: "a non-editor", canEdit: false, viewer: false },
+  ])("keeps an unknown proposal informational for $name", async (access) => {
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      canEdit: access.canEdit,
+      viewer: access.viewer,
+    });
+
+    await waitFor(() =>
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY),
+    );
+    await settleResolver(gate, { kind: "unavailable" });
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(servicesCalls).toEqual([]);
+  });
+
+  it("mounts the Focused connector request for an editor", async () => {
+    renderFocusedConnectorLive({
+      canEdit: true,
+      viewer: false,
+      toolsStatus: "disconnected",
+    });
+
+    const connector = await screen.findByTestId("connector-proposal");
+    const card = connector.closest<HTMLElement>("[data-request-card]");
+    if (card === null) {
+      throw new Error("Focused connector request was not mounted.");
+    }
+    const request = within(card);
+    expect(await request.findByText("Needs you")).toBeTruthy();
+    expect(
+      await request.findByRole("button", { name: "Connect" }),
+    ).toBeTruthy();
+    expect(request.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(servicesCalls).toContain(PERSONAL_ID);
+  });
+
+  it.each([
+    { name: "a viewer", canEdit: true, viewer: true },
+    { name: "a non-editor", canEdit: false, viewer: false },
+  ])("keeps a Focused connector informational for $name", async (access) => {
+    renderFocusedConnectorLive({
+      canEdit: access.canEdit,
+      viewer: access.viewer,
+      toolsStatus: "disconnected",
+    });
+
+    expect(await screen.findByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("collapses a connected Focused connector request without actions", async () => {
+    renderFocusedConnectorLive({
+      canEdit: true,
+      viewer: false,
+      toolsStatus: "connected",
+    });
+
+    const connector = await screen.findByText("Connected");
+    const card = connector.closest<HTMLElement>("[data-request-card]");
+    if (card === null) {
+      throw new Error("Focused connector request was not mounted.");
+    }
+    expect(card.hasAttribute("data-settled")).toBe(true);
+    expect(
+      within(card)
+        .getByRole("button", { name: /Connected/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 
   it("calls connect with the rendered connector row after click", async () => {
@@ -2607,7 +2830,7 @@ describe("ConnectorProposalLive", () => {
     expect(await held.release()).toBe(false);
   });
 
-  it("retires a held Connect when the chat becomes read-only", async () => {
+  it("retires a held Connect when the transcript becomes a viewer", async () => {
     const held = holdConnect(ENVIRONMENT_ID);
     serveListed(CATALOGUE_ID, "disconnected");
     const live = renderLive({
@@ -2618,7 +2841,22 @@ describe("ConnectorProposalLive", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     await held.entered();
-    live.makeReadOnly();
+    live.makeViewer();
+    expect(await held.release()).toBe(false);
+  });
+
+  it("retires a held Connect when edit permission is revoked", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.makeNonEditor();
     expect(await held.release()).toBe(false);
   });
 

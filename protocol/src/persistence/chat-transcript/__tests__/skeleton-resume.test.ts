@@ -282,6 +282,9 @@ describe("cross-connection digests fail safe", () => {
       contextWindow: { ...usage, contextWindow: undefined },
       contextBaselineTokens: { ...usage, contextBaselineTokens: undefined },
       costUsd: { ...usage, costUsd: undefined },
+      // `full.usage` has no flag, so this variant ADDS it: the flag is encoded
+      // only when present.
+      costEstimated: { ...usage, costEstimated: true },
     };
     expect(Object.keys(rowSkeletonEntrySchemaV153.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),

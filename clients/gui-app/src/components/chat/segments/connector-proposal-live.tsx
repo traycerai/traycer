@@ -7,7 +7,8 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useGithubConnect } from "@/hooks/environment/use-github-connect";
-import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCanEditProposals } from "./trigger-proposal-context";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -21,7 +22,6 @@ import type {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
   type ChatTileSessionValue,
@@ -55,6 +55,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
@@ -159,7 +160,12 @@ function useProposalEnvironmentRead(
   dismissed: boolean,
   catalogueId: string,
   resolver: ProposalEnvironmentResolver | undefined,
-): ProposalEnvironmentRead {
+) {
+  const placed = useTranscriptPlacement(
+    dismissed,
+    catalogueId,
+    resolver === undefined,
+  );
   const subject = environmentSubjectOf(session);
   const taskId = subject.taskId;
   const chatId = subject.chatId;
@@ -187,7 +193,13 @@ function useProposalEnvironmentRead(
       },
     }),
   );
-  return environmentReadOf(enabled, query);
+  const environment =
+    resolver === undefined ? placed : environmentReadOf(enabled, query);
+  return {
+    environment,
+    environmentId:
+      environment.kind === "environment" ? environment.environmentId : null,
+  };
 }
 
 function useTranscriptPlacement(
@@ -311,6 +323,7 @@ async function runConnectPress(
 }
 
 export function ConnectorProposalLive(props: {
+  readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly catalogueId: string;
   readonly dismissed: boolean;
@@ -321,7 +334,7 @@ export function ConnectorProposalLive(props: {
     | undefined;
 }) {
   const session = useChatTileSession();
-  const readOnly = use(ChatStatusReadOnlyContext);
+  const readOnly = !useCanEditProposals() || session === null;
   const binding = useHostBinding();
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
@@ -341,23 +354,14 @@ export function ConnectorProposalLive(props: {
   const connectingRef = useRef(false);
   const connect =
     props.connect !== undefined ? props.connect : registeredConnect;
-  const livePlacement = props.environmentResolver === undefined;
 
   const environmentSubject = environmentSubjectOf(session);
-  const placed = useTranscriptPlacement(
-    props.dismissed,
-    props.catalogueId,
-    livePlacement,
-  );
-  const injected = useProposalEnvironmentRead(
+  const { environment, environmentId } = useProposalEnvironmentRead(
     session,
     props.dismissed,
     props.catalogueId,
     props.environmentResolver,
   );
-  const environment = livePlacement ? placed : injected;
-  const environmentId =
-    environment.kind === "environment" ? environment.environmentId : null;
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
   const committedRef = useRef<CommittedProposal | null>(null);
@@ -497,7 +501,11 @@ export function ConnectorProposalLive(props: {
     connectPress.mutate(undefined);
   }
 
-  if (view.kind === "hidden") return null;
+  if (view.kind === "hidden") {
+    return dismissed
+      ? dismissedConnector(catalogueId, props.renderRequest)
+      : null;
+  }
   if (catalogueId === "github" && environmentId !== null) {
     return (
       <GithubProposal
@@ -507,6 +515,8 @@ export function ConnectorProposalLive(props: {
           connectorServices.viewKey,
           readOnly,
         ])}
+        readOnly={readOnly}
+        renderRequest={props.renderRequest}
         services={connectorServices}
         environmentId={environmentId}
         view={view}
@@ -518,6 +528,8 @@ export function ConnectorProposalLive(props: {
   }
   return (
     <ConnectorProposalCard
+      readOnly={readOnly}
+      renderRequest={props.renderRequest}
       name={view.name}
       connected={view.kind === "connected"}
       dismissed={false}
@@ -531,6 +543,8 @@ export function ConnectorProposalLive(props: {
 }
 
 function GithubProposal(props: {
+  readonly readOnly: boolean;
+  readonly renderRequest: RenderProposalRequest | undefined;
   readonly services: ConnectorServicesResult;
   readonly environmentId: string;
   readonly view: Exclude<ProposalCardView, { kind: "hidden" }>;
@@ -561,6 +575,8 @@ function GithubProposal(props: {
   const pending = github.busy || github.message !== null;
   return (
     <ConnectorProposalCard
+      readOnly={props.readOnly}
+      renderRequest={props.renderRequest}
       name={props.view.name}
       connected={props.view.kind === "connected" && !pending}
       dismissed={false}
@@ -578,4 +594,20 @@ function GithubProposal(props: {
       ) : null}
     </ConnectorProposalCard>
   );
+}
+
+function dismissedConnector(
+  catalogueId: string,
+  renderRequest: RenderProposalRequest | undefined,
+) {
+  const name = connectorCatalogueName(catalogueId);
+  if (name === null || renderRequest === undefined) return null;
+  return renderRequest({
+    kind: "Connector",
+    readOnly: true,
+    subject: name,
+    verdict: "Dismissed",
+    body: <span data-testid="connector-proposal">{name}</span>,
+    footer: null,
+  });
 }

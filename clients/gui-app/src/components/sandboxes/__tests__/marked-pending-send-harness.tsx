@@ -756,6 +756,9 @@ class FakeMain {
           input: dispatch.input,
           status: "sending",
           delivery: dispatch.delivery,
+          ...(dispatch.confirmedStart === undefined
+            ? {}
+            : { confirmedStart: dispatch.confirmedStart }),
         },
         retryHandledId: requestId,
         observationRequestedAt: at,
@@ -899,6 +902,10 @@ function presence(
   };
 }
 
+function claimDispatchKeys(dispatch: Record<string, unknown>): string[] {
+  return Object.keys(dispatch).filter((key) => key !== "confirmedStart");
+}
+
 /** main's wake failure: a plain sending dispatch now blocked on the wake. */
 function wakeFailed(
   raw: Record<string, unknown>,
@@ -908,7 +915,7 @@ function wakeFailed(
   if (
     !isRecord(dispatch) ||
     dispatch.status !== "sending" ||
-    Object.keys(dispatch).length !== 3
+    claimDispatchKeys(dispatch).length !== 3
   )
     return null;
   return {
@@ -994,12 +1001,14 @@ export const {
   SEEDED,
   SEND_ID,
   answerHost,
+  answerReadySettings,
   createChatCalls,
   deferred,
   mocks,
   mount,
   mountWithoutTask,
   seed,
+  settleAsyncWork,
   waitForCreateChats,
 } = fixture;
 const { NEW_TARGET, installImmediateExclusiveLocks, queueBehindForeignHolder } =

@@ -1504,6 +1504,7 @@ describe("useRenderedMessages", () => {
       // that IS the claim "the profile sign-in ran the turn".
       envCredentialVar: null,
       costUsd: null,
+      costEstimated: false,
     });
   });
 

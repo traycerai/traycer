@@ -233,6 +233,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   created,
   harness as stagedSandboxHarness,
+  LEGACY_READY_SETTINGS,
   listOf,
   PERSONAL_NEW,
   row,
@@ -511,11 +512,16 @@ describe("<MobileNewTerminalDialog />", () => {
     const { tabId, onOpenChange } = renderDialogForDismissal(onLaunched);
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -565,7 +571,7 @@ describe("<MobileNewTerminalDialog />", () => {
     );
 
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
 

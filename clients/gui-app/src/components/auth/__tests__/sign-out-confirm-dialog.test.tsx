@@ -8,7 +8,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HeaderIdentity } from "@/components/layout/header/header-actions";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host/runtime";
@@ -106,6 +114,24 @@ function deferred<T>() {
   return { promise, resolve: resolvePromise };
 }
 
+function heldSignOut() {
+  const result = deferred<boolean>();
+  // The store queues subsequent sessions behind this operation even if
+  // an assertion fails before the test releases it.
+  onTestFinished(() => result.resolve(false));
+  return result;
+}
+
+function expectSignOutLocked(action: HTMLElement): void {
+  expect(action.hasAttribute("disabled")).toBe(false);
+  expect(action.getAttribute("aria-disabled")).toBe("true");
+}
+
+function expectSignOutAvailable(action: HTMLElement): void {
+  expect(action.hasAttribute("disabled")).toBe(false);
+  expect(action.hasAttribute("aria-disabled")).toBe(false);
+}
+
 describe("the pending sign-out question", () => {
   beforeEach(() => {
     signedOut();
@@ -154,7 +180,7 @@ describe("the pending sign-out question", () => {
 
   it("keeps the failed sign-out visible, locks while retrying, and closes after success", async () => {
     signedInAs("test-session");
-    const retry = deferred<boolean>();
+    const retry = heldSignOut();
     const retryStarted = deferred<void>();
     authHarness.signOut
       .mockImplementationOnce(() => Promise.resolve(false))
@@ -174,17 +200,18 @@ describe("the pending sign-out question", () => {
         "You'll need to sign in again to use Traycer in this app.",
       ),
     ).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled"),
-    ).toBe(false);
+    const retryButton = screen.getByRole("button", { name: "Sign out" });
+    expectSignOutAvailable(retryButton);
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(screen.getByTestId("user-menu")).not.toBeNull();
 
-    const retryButton = screen.getByRole("button", { name: "Sign out" });
+    retryButton.focus();
     fireEvent.click(retryButton);
     await retryStarted.promise;
+    expectSignOutLocked(retryButton);
+    expect(document.activeElement).toBe(retryButton);
+    fireEvent.click(retryButton);
     expect(authHarness.signOut).toHaveBeenCalledTimes(2);
-    expect(retryButton.hasAttribute("disabled")).toBe(true);
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(useAuthStore.getState().status).toBe("signed-in");
@@ -201,7 +228,7 @@ describe("the pending sign-out question", () => {
 
   it("keeps pending and failed sign-out state across header-seat remounts", async () => {
     signedInAs("test-session");
-    const pendingSignOut = deferred<boolean>();
+    const pendingSignOut = heldSignOut();
     const signOutStarted = deferred<void>();
     const queryClient = new QueryClient();
     authHarness.signOut.mockImplementationOnce(() => {
@@ -218,7 +245,7 @@ describe("the pending sign-out question", () => {
     cleanup();
     mountSeatWithQueryClient(queryClient);
     const remountedAction = screen.getByRole("button", { name: "Sign out" });
-    expect.soft(remountedAction.hasAttribute("disabled")).toBe(true);
+    expectSignOutLocked(remountedAction);
 
     await act(async () => {
       pendingSignOut.resolve(false);
@@ -228,7 +255,7 @@ describe("the pending sign-out question", () => {
     expect
       .soft(screen.queryByRole("alert")?.textContent)
       .toBe("Couldn't sign out. Please try again.");
-    expect.soft(remountedAction.hasAttribute("disabled")).toBe(false);
+    expectSignOutAvailable(remountedAction);
     expect(useAuthStore.getState().status).toBe("signed-in");
 
     cleanup();
@@ -236,9 +263,7 @@ describe("the pending sign-out question", () => {
     expect
       .soft(screen.queryByRole("alert")?.textContent)
       .toBe("Couldn't sign out. Please try again.");
-    expect(
-      screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled"),
-    ).toBe(false);
+    expectSignOutAvailable(screen.getByRole("button", { name: "Sign out" }));
   });
 
   it("retries the prepared sign-out for family A after the same user returns in family B", async () => {
@@ -284,8 +309,8 @@ describe("the pending sign-out question", () => {
   it("queues a new sign-out behind old cleanup without leaking its failure", async () => {
     signedInAs(crypto.randomUUID());
     const queryClient = new QueryClient();
-    const oldCleanup = deferred<boolean>();
-    const newCleanup = deferred<boolean>();
+    const oldCleanup = heldSignOut();
+    const newCleanup = heldSignOut();
     const oldSignOutStarted = deferred<void>();
     const newSignOutStarted = deferred<void>();
     authHarness.signOut
@@ -316,9 +341,10 @@ describe("the pending sign-out question", () => {
 
     expect(authHarness.signOut).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled"),
-    ).toBe(true);
+    const queuedAction = screen.getByRole("button", { name: "Sign out" });
+    expectSignOutLocked(queuedAction);
+    fireEvent.click(queuedAction);
+    expect(authHarness.prepareSignOut).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       oldCleanup.resolve(false);
@@ -330,9 +356,7 @@ describe("the pending sign-out question", () => {
 
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled"),
-    ).toBe(true);
+    expectSignOutLocked(screen.getByRole("button", { name: "Sign out" }));
 
     await act(async () => {
       newCleanup.resolve(true);

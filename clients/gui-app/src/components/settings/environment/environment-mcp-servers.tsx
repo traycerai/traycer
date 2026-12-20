@@ -5,8 +5,10 @@ import {
   type GithubConnection,
 } from "@/hooks/environment/use-github-connect";
 import { GithubConnectorRow, GITHUB_UNAVAILABLE } from "./github-connector-row";
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import {
+  type ConnectorUsageRead,
+  useConnectorUsageQuery,
+} from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -375,13 +377,6 @@ function liveConnectorAttempt(
   return allowed && pending?.origin?.onOriginSignIn() === true ? pending : null;
 }
 
-function servicesReadMissing(
-  environmentId: string | null,
-  data: unknown,
-): boolean {
-  return environmentId !== null && data === undefined;
-}
-
 interface SavedConnectRefusal {
   readonly line: string;
   readonly origin: EnvironmentCloud;
@@ -674,7 +669,7 @@ function ListedConnectorButtons(props: {
 }
 
 function ListedConnectorRow(props: {
-  readonly usage: ConnectorUsageResponse | undefined;
+  readonly usage: ConnectorUsageRead;
   readonly server: ConfigurationConnectorServer;
   readonly combined: RenderedConnectorRows;
   readonly model: ListedConnectorModel;
@@ -1246,7 +1241,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1254,6 +1249,7 @@ function EnvironmentMcpServers({
     () => undefined,
   );
   const { managed, githubRow } = githubSettingsRow(github, query, providers, {
+    usage,
     canEdit,
     onIssue: setIssue,
   });
@@ -1422,8 +1418,8 @@ function EnvironmentMcpServers({
       gate
     );
   }
-  const servicesNotice = connectorServicesNotice(environmentId, services, name);
-  const combinedUnavailable = servicesReadMissing(environmentId, services.data);
+  const { combinedUnavailable, loadingServices, servicesNotice } =
+    connectorServicesReadState(environmentId, services, name);
   const combined: RenderedConnectorRows = {
     rows: connectorServiceRows(services),
     read: renderedRead,
@@ -1849,6 +1845,7 @@ function EnvironmentMcpServers({
           providers={providers}
         />
         <ConnectorCatalogueList
+          loading={loadingServices}
           search={search}
           onSearch={setSearch}
           rows={[
@@ -2069,19 +2066,31 @@ function connectorServiceRows(
   return services.data?.connectors ?? [];
 }
 
-function connectorServicesNotice(
+function connectorServicesReadState(
   environmentId: string | null,
   services: ConnectorServicesResult,
   name: string,
-): ReactNode {
-  if (environmentId === null || services.data !== undefined) return null;
-  if (!services.isError) return <MutedAgentSpinner />;
-  return (
+) {
+  if (environmentId === null || services.data !== undefined) {
+    return {
+      combinedUnavailable: false,
+      loadingServices: false,
+      servicesNotice: null,
+    };
+  }
+  const servicesNotice = services.isError ? (
     <TeamReadFailed
       message={mcpReadFailed(name)}
       onRetry={() => void services.refetch()}
     />
+  ) : (
+    <MutedAgentSpinner />
   );
+  return {
+    combinedUnavailable: true,
+    loadingServices: services.isFetching,
+    servicesNotice,
+  };
 }
 
 function serviceActionLabel(
@@ -3567,6 +3576,7 @@ function githubSettingsRow(
   query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
   providers: readonly ProviderId[],
   props: {
+    readonly usage: ConnectorUsageRead;
     readonly canEdit: boolean;
     readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   },
@@ -3579,6 +3589,7 @@ function githubSettingsRow(
       canEdit={props.canEdit}
       focused={false}
     >
+      <ConnectorUsage service={github.row} usage={props.usage} />
       {managed.map((server) => (
         <GithubTools
           key={server.serverId}

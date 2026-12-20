@@ -1,5 +1,6 @@
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
-import { createContext } from "react";
+import { ChatViewerContext } from "../chat-status-capabilities";
+import { createContext, useContext } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { BotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -31,3 +32,12 @@ export interface TriggerProposalSession {
 
 export const TriggerProposalContext =
   createContext<TriggerProposalSession | null>(null);
+
+/** Connectors can be proposed in a worker chat, without a bot key. */
+export const ProposalEditContext = createContext(false);
+
+export function useCanEditProposals(): boolean {
+  const editable = useContext(ProposalEditContext);
+  const viewer = useContext(ChatViewerContext);
+  return editable && !viewer;
+}
