@@ -1494,6 +1494,7 @@ function useRequestedAgentOnHost(
  */
 interface PendingSandboxRowFacts {
   readonly row: SandboxSummary | null;
+  readonly issuingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
@@ -1605,6 +1606,22 @@ function usePendingSandboxRowFacts(
   };
 }
 
+// A create advances the observation boundary before its frame can leave.
+// Keep watching its admitted start without using that row to settle it.
+function issuingCreateRow(
+  send: PendingSandboxSend | null,
+  row: SandboxSummary | null,
+): SandboxSummary | null {
+  return row !== null &&
+    setup.needsSetup(row) &&
+    send?.dispatch?.status === "sending" &&
+    send.request.kind !== "message" &&
+    !Object.hasOwn(send, "landingSource") &&
+    pendingDispatchInFlight(send.id)
+    ? row
+    : null;
+}
+
 /** A row's identity and decoded provenance must both admit its visible projection. */
 function pendingSandboxRowProjection(
   send: PendingSandboxSend | null,
@@ -1627,6 +1644,7 @@ function pendingSandboxRowProjection(
     matching && (row === null || TERMINAL_SANDBOX_STATES.has(row.state));
   return {
     row: matching ? row : null,
+    issuingRow: identityMatches ? issuingCreateRow(send, row) : null,
     observation,
     known: matching,
     ready: verdict?.kind === "awake",
@@ -2614,7 +2632,7 @@ function PendingDispatchDriver(props: {
 }): ReactNode {
   const { send, dispatch } = props;
   const client = useHostClientForHostId(dispatch.input.hostId);
-  const policy = usePendingDispatchLifecycle(send, dispatch, client === null);
+  const policy = usePendingDispatchLifecycle(send, dispatch, client);
   if (Object.hasOwn(send, "landingSource"))
     return send.request.kind === "chat" ? (
       <MarkedPendingDispatchDriver
@@ -2662,9 +2680,16 @@ function PendingCreateDispatchDriver(props: {
         if (!disposed && granted && settingsReadyNow()) {
           return runPendingDispatch(send, dispatch, {
             environment: policy.environment,
-            create: () =>
-              createSandboxChat(send, dispatch.input, createChatAsync, () =>
-                settingsReadyNow(),
+            create: (current) =>
+              createSandboxChat(
+                send,
+                dispatch.input,
+                createChatAsync,
+                (executing) =>
+                  executing === client &&
+                  sendsAsQueueOwner(executing, send.userId) &&
+                  current() &&
+                  settingsReadyNow(),
               ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
@@ -2685,6 +2710,7 @@ function PendingCreateDispatchDriver(props: {
       ownership.release();
     };
   }, [
+    client,
     createChatAsync,
     dispatch,
     navigateNestedFocus,
@@ -3411,7 +3437,7 @@ interface PendingDispatchPolicy {
 function usePendingDispatchLifecycle(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  clientMissing: boolean,
+  client: HostClient<HostRpcRegistry> | null,
 ): PendingDispatchPolicy {
   const row = usePendingSandboxRowFacts(
     dispatch.delivery.sandboxId,
@@ -3423,20 +3449,34 @@ function usePendingDispatchLifecycle(
   const queryClient = useQueryClient();
   const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
-  const settings = useSandboxSettingsStatus(row.row);
-  // Re-checked at the issue boundary so a receipt turning negative after
-  // observe/ownership still stops the outgoing frame before React re-renders.
-  const liveSettingsReady = useRef<(() => boolean) | null>(null);
+  const settingsRow = row.row ?? row.issuingRow;
+  const settings = useSandboxSettingsStatus(settingsRow);
+  // A queued frame belongs to the episode which admitted it. A new ready
+  // answer on a different registration or start cannot authorize that frame.
+  const liveSettingsReady = useRef<
+    | ((
+        episode: string,
+        captured: HostClient<HostRpcRegistry> | null,
+      ) => boolean)
+    | null
+  >(null);
   useLayoutEffect(() => {
-    liveSettingsReady.current = () =>
-      liveClaimSettingsReady(send.id, settings, dispatch, row.row);
+    liveSettingsReady.current = (episode, captured) =>
+      client !== null &&
+      captured === client &&
+      settingsRow !== null &&
+      (row.row !== null || pendingDispatchInFlight(send.id)) &&
+      setup.needsSetup(settingsRow) &&
+      setup.admitted(settingsRow) &&
+      settings.episode === episode &&
+      liveClaimSettingsReady(send.id, settings, dispatch, settingsRow);
     return () => {
       liveSettingsReady.current = null;
     };
-  }, [dispatch, row.row, send.id, settings]);
+  }, [client, dispatch, row.row, send.id, settings, settingsRow]);
   const settingsReadyNow = useCallback(
-    () => liveSettingsReady.current?.() === true,
-    [],
+    () => liveSettingsReady.current?.(settings.episode, client) === true,
+    [settings.episode, client],
   );
   useEffect(() => {
     let disposed = false;
@@ -3451,7 +3491,7 @@ function usePendingDispatchLifecycle(
   }, [send.id]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: !clientMissing,
+    clientReady: client !== null,
     settingsReady: claimSettingsReady(send.id, settings, dispatch, row.row),
     agentReady: true,
     modelReady: true,

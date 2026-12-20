@@ -366,6 +366,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. A session the app closed itself, with no fatal, is dropped at the next reconcile and rebuilt at once. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
   },
+  "gui-app/src/lib/host/return-watch.ts::offline": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Host ids from dead offline leases in one selection snapshot. The return watch rebuilds this set on each reconciliation and consumes it synchronously to hold setup. No host or mint response is retained in it.",
+  },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
     reason:

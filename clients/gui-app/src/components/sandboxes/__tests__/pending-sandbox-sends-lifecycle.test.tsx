@@ -3763,6 +3763,77 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     ).toMatchObject({ status: "uncertain" });
   });
 
+  it.each(["current", "withdrawn settings", "lost answer"] as const)(
+    "checks the first queued frame after its own observation boundary (%s)",
+    async (outcome) => {
+      const input = claimInput("chat");
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id: SEND_ID,
+          observationRequestedAt: 2_000,
+          dispatch: {
+            input,
+            status: "sending",
+            delivery: {
+              chatId: input.chatId,
+              hostId: SANDBOX_HOST,
+              sandboxId: SANDBOX_ID,
+              readySeconds: 24,
+            },
+          },
+        }),
+      );
+      // Newer than the claim, older than the boundary written by dispatch.
+      answerSandboxRows([rowIn("awake")], 3_000);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const issue = deferred<void>();
+      const queued = vi.fn(() => issue.promise);
+      mocks.beforeCreateIssue = queued;
+      onTestFinished(() => issue.resolve());
+      mount();
+      await waitFor(() => {
+        expect(queued).toHaveBeenCalledTimes(1);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+            ?.blocker,
+        ).toBe("host");
+      });
+      expect(createChatCalls()).toEqual([]);
+      if (outcome === "withdrawn settings") mocks.settingsReady = false;
+      if (outcome === "lost answer")
+        mocks.createChatError = new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Disconnected after issue",
+          requestId: "issued",
+          method: "epic.createChat",
+          fatalDetails: null,
+        });
+      await act(async () => {
+        issue.resolve();
+        await issue.promise;
+      });
+      if (outcome === "current")
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+          ).toMatchObject({
+            chatId: input.chatId,
+            hostId: SANDBOX_HOST,
+          });
+        });
+      else
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+              ?.status,
+          ).toBe("uncertain");
+        });
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        outcome === "withdrawn settings" ? [] : [input],
+      );
+    },
+  );
+
   it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {
     const input = await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("awake")], FRESH);

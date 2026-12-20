@@ -161,6 +161,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
+import * as hostClients from "@/hooks/host/use-host-client-for-host-id";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -206,6 +207,8 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
+import { v5 as uuidv5 } from "uuid";
+import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   makeOpenableNodeRef,
@@ -620,6 +623,43 @@ function createNamedDefaultToolbar(hostId: string, profileId: string) {
     profileId,
   });
   return toolbar;
+}
+
+function expectPlacedTerminal(
+  sendId: string,
+  provenance: "user" | "automatic",
+): void {
+  const name = `pending-sandbox-send:${sendId}`;
+  const terminalId = `term-${uuidv5(`${name}:terminal`, uuidv5.URL)}`;
+  expect(mocks.openTile.mock.calls).toMatchObject([
+    [
+      {
+        node: {
+          type: "terminal",
+          authority: "host",
+          hostId: SANDBOX_HOST,
+          id: terminalId,
+          instanceId: uuidv5(`${name}:terminal-tile`, uuidv5.URL),
+          legacyFallback: { cwd: "/home/sandbox" },
+        },
+        target: { tabId: "tab-1" },
+        gesture: "explicit",
+        source: "direct_ui",
+      },
+      provenance,
+    ],
+  ]);
+  expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+    {
+      status: "accepted",
+      request: {
+        hostId: SANDBOX_HOST,
+        terminalId,
+        epicId: "epic-1",
+        cwd: "/home/sandbox",
+      },
+    },
+  ]);
 }
 
 describe("a send waiting for the requested agent on its sandbox", () => {
@@ -1380,12 +1420,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       within(line).getByRole("button", { name: "Open terminal instead" }),
     );
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("user");
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "user");
   });
 
   it("shows the setup line above the pending message, and the line opens to its steps", () => {
@@ -1431,10 +1466,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "automatic");
     expect(createChatCalls()).toEqual([]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(SURFACE)).toBeNull();
@@ -4722,12 +4754,17 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const real = await vi.importActual<typeof epicChatMutations>(
       "@/hooks/epic/use-epic-chat-mutations",
     );
+    const resolveClient = hostClients.useHostClientForHostId;
+    const byHost = vi
+      .spyOn(hostClients, "useHostClientForHostId")
+      .mockImplementation((hostId) =>
+        hostId === SANDBOX_HOST ? targetClient : resolveClient(hostId),
+      );
     const useCreate = vi
       .spyOn(epicChatMutations, "useEpicCreateChatForPendingSandbox")
-      .mockImplementation((_client, owner) =>
-        real.useEpicCreateChatForPendingSandbox(targetClient, owner),
-      );
+      .mockImplementation(real.useEpicCreateChatForPendingSandbox);
     onTestFinished(() => {
+      byHost.mockRestore();
       useCreate.mockRestore();
     });
     recordNegotiatedHostManifest(SANDBOX_HOST, {
@@ -5363,10 +5400,7 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
+    expectPlacedTerminal(sendId, "automatic");
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(surfaceKey)).toBeNull();
   });
@@ -5408,7 +5442,6 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("automatic");
+    expectPlacedTerminal(sendId, "automatic");
   });
 });
