@@ -1,3 +1,7 @@
+import {
+  sandboxSetupListFailed,
+  useSetupSummary,
+} from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -133,7 +137,12 @@ function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
       </>
     );
   }
-  return <SandboxDetailsSections summary={summary} />;
+  return (
+    <SandboxDetailsSections
+      summary={summary}
+      listFailed={sandboxSetupListFailed(list)}
+    />
+  );
 }
 
 /**
@@ -181,9 +190,10 @@ function operationFailureMessage(
 }
 
 function SandboxDetailsSections(props: {
+  readonly listFailed: boolean;
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const { summary } = props;
+  const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
   const operation = useSandboxOperation(summary.id);
   const listCost =
     useSandboxCosts().data?.sandboxes.find(
@@ -236,7 +246,7 @@ function SandboxDetailsSections(props: {
           ))}
         </dl>
       </section>
-      <SandboxSettingsDeliverySection summary={summary} />
+      {setup ? <SandboxSettingsDeliverySection summary={setup} /> : null}
       <section
         aria-label="History"
         className="flex flex-col gap-2 border-t border-border/60 px-4 py-4"

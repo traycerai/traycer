@@ -72,9 +72,9 @@ export function useSandboxRowUnreachable(
     (listData?.sandboxes.some(
       (row) =>
         row.id === summary.id &&
+        row.hostId === summary.hostId &&
         row.state === "awake" &&
-        !row.frozen &&
-        row.guestConfigured !== false,
+        !row.frozen,
     ) ??
       false)
   );
