@@ -1290,6 +1290,15 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
   beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();

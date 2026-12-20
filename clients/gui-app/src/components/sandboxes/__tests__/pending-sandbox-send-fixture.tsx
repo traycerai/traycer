@@ -7,6 +7,7 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
@@ -1615,9 +1616,12 @@ export function installImmediateExclusiveLocks(): () => void {
     value: {
       request: (
         _name: string,
-        _options: LockOptions,
+        options: LockOptions | (() => void),
         callback: () => Promise<void>,
-      ) => Promise.resolve().then(callback),
+      ) =>
+        Promise.resolve().then(
+          typeof options === "function" ? options : callback,
+        ),
     },
   });
   return () => {
@@ -1905,10 +1909,11 @@ export const navigateNowhere: UseNavigateResult<string> = () =>
 /** Rehydrates the task's new-agent drafts the way a new window does. */
 export async function reloadTaskDrafts(): Promise<void> {
   const key = persistKey(STORE_KEYS.newConversationDraft);
-  const saved = localStorage.getItem(key);
+  await withAccountStorageLock(() => undefined);
+  const saved = snapshotRecordMapStorage(key);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
-  if (saved === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, saved);
+  await withAccountStorageLock(() => undefined);
+  restoreRecordMapStorage(key, saved);
   await useNewConversationModalStore.persist.rehydrate();
 }
 

@@ -1,3 +1,5 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
@@ -24,8 +26,11 @@ import {
   type DraftState,
 } from "../composer-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 
@@ -108,6 +113,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function persistedComposerRowKey(taskId: string): string {
+  return recordMapStorageKey(
+    recordMapStorageKey(STORAGE_KEY, "user-browser-annotations"),
+    JSON.stringify([
+      "drafts",
+      stampDraftKey(
+        "user-browser-annotations",
+        chatDraftKey(epic1Chat(taskId)),
+      ),
+    ]),
+  );
+}
+
 function persistedAnnotationOf(
   stored: string | null,
   taskId: string,
@@ -122,7 +140,10 @@ function persistedAnnotationOf(
   if (!isRecord(parsed.state.drafts)) {
     throw new Error("persist payload has no drafts");
   }
-  const draft = parsed.state.drafts[chatDraftKey(epic1Chat(taskId))];
+  const draft =
+    parsed.state.drafts[
+      stampDraftKey("user-browser-annotations", chatDraftKey(epic1Chat(taskId)))
+    ];
   if (!isRecord(draft) || !Array.isArray(draft.browserAnnotations)) {
     throw new Error(`persist draft ${taskId} has no browserAnnotations`);
   }
@@ -139,6 +160,8 @@ function persistedAnnotationOf(
   return { annotationId: first.annotationId, imageHash: first.imageHash };
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(async () => {
   URL.createObjectURL = createObjectURL;
   URL.revokeObjectURL = revokeObjectURL;
@@ -147,12 +170,20 @@ beforeEach(async () => {
   vi.clearAllMocks();
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-browser-annotations",
+      username: "user-browser-annotations",
+    },
+  });
   useComposerDraftStore.setState({ drafts: {} });
   markLandingDraftsReady();
 });
 
 afterEach(async () => {
   await drainImages();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({ drafts: {} });
 });
@@ -359,6 +390,7 @@ describe("composer draft store browserAnnotations", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft = draftOf("chat-persist");
     expect(draft.browserAnnotations).toEqual([persistedRecord]);
@@ -375,7 +407,9 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-roundtrip",
       comment: "persisted add",
     });
-    const stored = window.localStorage.getItem(STORAGE_KEY);
+    await withAccountStorageLock(() => undefined);
+    const storageKey = persistedComposerRowKey("chat-roundtrip");
+    const stored = window.localStorage.getItem(storageKey);
     expect(stored).not.toBeNull();
     const persisted = persistedAnnotationOf(stored, "chat-roundtrip");
     expect(persisted).toEqual({
@@ -385,8 +419,10 @@ describe("composer draft store browserAnnotations", () => {
 
     // setState persists; write the captured payload back so rehydrate sees it.
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(STORAGE_KEY, stored ?? "");
+    await withAccountStorageLock(() => undefined);
+    window.localStorage.setItem(storageKey, stored ?? "");
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const restored = draftOf("chat-roundtrip").browserAnnotations;
     expect(restored).toHaveLength(1);
@@ -413,6 +449,7 @@ describe("composer draft store browserAnnotations", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft = draftOf("chat-legacy");
     expect(draft.browserAnnotations).toEqual([]);

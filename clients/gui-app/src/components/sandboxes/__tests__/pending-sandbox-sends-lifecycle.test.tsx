@@ -5167,7 +5167,10 @@ describe("a task with no chat whose message came back to its own composer on a s
     },
   );
 
-  it("says it again after the draft is rehydrated as a reload would", async () => {
+  it("says it again after the draft is rehydrated as a reload would", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(installImmediateExclusiveLocks());
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");

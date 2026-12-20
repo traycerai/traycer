@@ -11,6 +11,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-1";
 const CHAT_X = "chat-x";
@@ -90,6 +91,11 @@ function type(editor: ComposerPromptEditorHandle, text: string): void {
 }
 
 beforeEach(() => {
+  // Task drafts are kept per account: the person typing is signed in.
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -104,6 +110,7 @@ afterEach(() => {
     pendingSubmittedDraftDeletes: {},
   });
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.getState().setSignedOut();
 });
 
 describe("a draft saved for chat X in task A, and the composer of chat X in task B", () => {

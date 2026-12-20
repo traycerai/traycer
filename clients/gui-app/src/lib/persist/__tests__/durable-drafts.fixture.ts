@@ -136,6 +136,19 @@ async function openDraftWindow(
   return openDraftWindowWithImages(main, windowId, null);
 }
 
+async function signInDefaultDraftAccount(): Promise<void> {
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: ACCOUNT_A, username: ACCOUNT_A },
+    profile: {
+      userId: ACCOUNT_A,
+      userName: ACCOUNT_A,
+      email: "a@example.test",
+    },
+  });
+}
+
 /** {@link openDraftWindow}, its draft images in `images` where not `null`. */
 async function openDraftWindowWithImages(
   main: DesktopStateTestMain,
@@ -143,13 +156,21 @@ async function openDraftWindowWithImages(
   images: RealDraftImagesMain | null,
 ): Promise<DraftWindow> {
   await launchDesktopDraftWindow(main, windowId, images);
-  return {
+  await signInDefaultDraftAccount();
+  const draftWindow: DraftWindow = {
     composer: await import("@/stores/composer/composer-draft-store"),
     budget: await import("@/lib/composer/landing-image-budget"),
     interviews: await import("@/stores/composer/interview-draft-store"),
     newConversations:
       await import("@/stores/epics/new-conversation-modal-store"),
   };
+  await main.flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  await main.flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  return draftWindow;
 }
 
 /**
@@ -171,6 +192,7 @@ async function openDraftWindowLateAttach(
     windowId,
     prepare,
   );
+  await signInDefaultDraftAccount();
   const draftWindow: DraftWindow = {
     composer: await import("@/stores/composer/composer-draft-store"),
     budget: await import("@/lib/composer/landing-image-budget"),
@@ -181,7 +203,10 @@ async function openDraftWindowLateAttach(
   return {
     window: draftWindow,
     bridge: late.bridge,
-    attach: () => late.attach(COMPOSER_KEY),
+    attach: async () => {
+      await late.attach(COMPOSER_KEY);
+      await main.flush();
+    },
   };
 }
 

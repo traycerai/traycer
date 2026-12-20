@@ -1052,6 +1052,15 @@ beforeEach(() => {
   testState.beforeStagedSend.mockImplementation(() =>
     Promise.resolve(testState.stagedNotice),
   );
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "modal-user",
+      userName: "Modal User",
+      email: "modal-user@example.com",
+    },
+    { userId: "modal-user", username: "Modal User" },
+    [],
+  );
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
   testState.placement.current = usablePlacement();
@@ -1514,9 +1523,11 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
       target: TEAM_SANDBOX,
     });
-    expect(draftSurvived()).toBe(true);
+    expect(draftSurvived()).toBe(false);
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    await signInAs(fixture, "modal-user", "modal-token-a");
+    expect(draftSurvived()).toBe(true);
   });
 
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {

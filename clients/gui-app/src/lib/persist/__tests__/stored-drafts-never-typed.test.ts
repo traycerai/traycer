@@ -9,6 +9,7 @@ import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
@@ -48,6 +49,10 @@ function typedDocument(text: string): JsonContent {
 
 function key(chatId: string): string {
   return chatDraftKey({ epicId: address.epicId, chatId });
+}
+
+function stampedKey(chatId: string): string {
+  return stampDraftKey(identity.userId, key(chatId));
 }
 
 /**
@@ -200,7 +205,7 @@ it("saves no row for a caret placed in a chat with no row, and saves the typed t
 
   const row = renderer.composer.readComposerDraftSnapshot(address);
   expect(JSON.stringify(row.content)).toContain("typed");
-  expect(await savedKeys(main)).toEqual([key(identity.chatId)]);
+  expect(await savedKeys(main)).toEqual([stampedKey(identity.chatId)]);
   const text = await readFile(join(main.directory, COMPOSER_FILE), "utf8");
   expect(text).toContain("typed");
 });
@@ -246,7 +251,7 @@ it("drops rows an earlier build saved for a caret alone from what two windows ho
   });
   await main.flush();
 
-  expect(await savedKeys(main)).toEqual(typedKeys);
+  expect(await savedKeys(main)).toEqual(typed.map(stampedKey).sort());
   const after = second.composer.useComposerDraftStore.getState().drafts;
   expect(Object.keys(after).sort()).toEqual(typedKeys);
   for (const chatId of ["t2", "t3"])
@@ -335,7 +340,9 @@ it("keeps a row that differs from a never-typed row in one condition, and drops 
   const negatives = NEGATIVES.map(({ name }) => key(name)).sort();
 
   expect(windowKeys(renderer)).toEqual(negatives);
-  expect(await savedKeys(main)).toEqual(negatives);
+  expect(await savedKeys(main)).toEqual(
+    NEGATIVES.map(({ name }) => stampedKey(name)).sort(),
+  );
 });
 
 it("keeps a never-typed row on disk while the ledger cannot say its id is live", async () => {

@@ -4424,11 +4424,15 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         );
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
-    const saved = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+    const ownerKey = recordMapStorageKey(
+      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+      JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+    );
+    const saved = localStorage.getItem(ownerKey);
     if (saved === null) throw new Error("No durable new-chat draft");
     await act(async () => {
       useNewConversationModalStore.getState().resetForTests();
-      localStorage.setItem(NEW_CONVERSATION_DRAFTS_KEY, saved);
+      localStorage.setItem(ownerKey, saved);
       await useNewConversationModalStore.persist.rehydrate();
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
