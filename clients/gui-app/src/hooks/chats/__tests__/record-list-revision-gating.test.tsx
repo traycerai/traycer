@@ -3933,7 +3933,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: { epoch: "E", revision: 5, touchRevision: 1 },
-      chats: [chatRow({ chatId: "chat-early", docResident: false })],
+      chats: [
+        chatRow({
+          chatId: "chat-early",
+          revision: streamRow.revision,
+          docResident: false,
+        }),
+      ],
     });
     const sibling = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: wrapperFor(fixture.queryClient, arriving, fixture.client),
