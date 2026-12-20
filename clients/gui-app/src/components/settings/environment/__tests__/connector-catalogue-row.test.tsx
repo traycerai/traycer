@@ -146,6 +146,7 @@ function CatalogueFixture(): ReactNode {
       connected: false,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Linear"
           catalogueId="linear"
           service={undefined}
@@ -160,6 +161,7 @@ function CatalogueFixture(): ReactNode {
       connected: true,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Sentry"
           catalogueId="sentry"
           service={sentry}
@@ -174,6 +176,7 @@ function CatalogueFixture(): ReactNode {
       connected: true,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Slack"
           catalogueId="slack"
           service={slack}
@@ -188,6 +191,7 @@ function CatalogueFixture(): ReactNode {
       connected: true,
       content: (
         <ConnectorCatalogueRow
+          environmentId={null}
           name="Discord"
           catalogueId="discord"
           service={discord}

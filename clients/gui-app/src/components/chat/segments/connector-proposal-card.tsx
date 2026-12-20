@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -9,6 +10,9 @@ const COPY = {
 
 export function ConnectorProposalCard(props: {
   readonly name: string;
+  readonly returnControls: ReactNode;
+  readonly waiting: boolean;
+  readonly workspace: string | null | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
@@ -33,40 +37,47 @@ export function ConnectorProposalCard(props: {
         <span className="min-w-0 flex-1 truncate font-medium">
           {props.name}
         </span>
-        {props.connected ? (
-          <span className="text-muted-foreground">{COPY.connected}</span>
-        ) : (
-          <>
-            {props.showConnect ? (
+        {!props.waiting &&
+          (props.connected ? (
+            <span className="text-muted-foreground">
+              {COPY.connected}
+              {props.workspace ? ` · ${props.workspace}` : null}
+            </span>
+          ) : (
+            <>
+              {props.showConnect ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={props.connectDisabled}
+                  onClick={() => {
+                    if (props.connectDisabled) return;
+                    props.onConnect();
+                  }}
+                >
+                  {COPY.connect}
+                </Button>
+              ) : null}
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                disabled={props.connectDisabled}
+                variant="muted"
+                size="icon-sm"
+                aria-label={COPY.dismiss}
+                disabled={props.dismissDisabled}
                 onClick={() => {
-                  if (props.connectDisabled) return;
-                  props.onConnect();
+                  if (props.dismissDisabled) return;
+                  props.onDismiss();
                 }}
               >
-                {COPY.connect}
+                <X aria-hidden="true" />
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label={COPY.dismiss}
-              disabled={props.dismissDisabled}
-              onClick={() => {
-                if (props.dismissDisabled) return;
-                props.onDismiss();
-              }}
-            >
-              <X aria-hidden="true" />
-            </Button>
-          </>
-        )}
+            </>
+          ))}
       </div>
+      {props.returnControls ? (
+        <div className="min-w-0 px-3 pb-2.5">{props.returnControls}</div>
+      ) : null}
     </div>
   );
 }

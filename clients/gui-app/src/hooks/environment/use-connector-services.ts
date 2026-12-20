@@ -571,7 +571,7 @@ function renderedServicesAnswer(input: {
  */
 export function useRenderedConnectorServicesRead(
   answer: ConnectorServicesAnswerScope | null,
-): ConnectorServicesFencedRead | null {
+): ConnectorServicesRenderedContinuation | null {
   const source = useEnvironmentCloud();
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;

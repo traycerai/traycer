@@ -1,3 +1,5 @@
+import { useConnectorReturn } from "./use-connector-return";
+import { ConnectorReturnControls } from "./connector-return-controls";
 import { useState, type ReactNode } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronDown, ChevronUp } from "lucide-react";
@@ -74,6 +76,7 @@ interface UsageProps {
 
 export function ConnectorCatalogueRow(
   props: UsageProps & {
+    readonly environmentId: string | null;
     readonly name: string;
     readonly catalogueId: string;
     readonly connected: boolean;
@@ -81,6 +84,13 @@ export function ConnectorCatalogueRow(
     readonly actions: ReactNode;
   },
 ): ReactNode {
+  const attempt = useConnectorReturn(
+    props.environmentId,
+    props.catalogueId,
+    null,
+  );
+  const connection =
+    attempt?.state.kind === "failed" && props.connected ? null : attempt;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
@@ -94,20 +104,26 @@ export function ConnectorCatalogueRow(
           ) : null}
         </span>
       </span>
-      {props.connected ? (
-        <span role="status" className="sr-only">
-          Connected
-        </span>
+      {props.connected && !connection ? (
+        <span role="status">Connected</span>
       ) : null}
-      <ConnectorUsage service={props.service} usage={props.usage} />
-      {props.actions}
+      {connection ? (
+        <ConnectorReturnControls view={connection} />
+      ) : (
+        <ConnectorUsage service={props.service} usage={props.usage} />
+      )}
+      {!connection || connection.state.kind === "failed" ? props.actions : null}
     </div>
   );
 }
 
 export function ConnectorUsage({ service, usage }: UsageProps): ReactNode {
   if (service?.events?.status !== "connected") return null;
-  const account = service.events.installs[0]?.vendorAccountLabel;
+  const account = service.events.installs.find(
+    (install) =>
+      install.id === service.actionSnapshot.install?.installKey &&
+      install.status === "connected",
+  )?.vendorAccountLabel;
   const bots = connectorUsageBots(service, usage);
   return (
     <>

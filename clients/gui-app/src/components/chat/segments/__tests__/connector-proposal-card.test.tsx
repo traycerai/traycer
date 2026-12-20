@@ -16,6 +16,9 @@ function renderCard(props: {
   return render(
     <ConnectorProposalCard
       name="Slack"
+      returnControls={null}
+      waiting={false}
+      workspace={null}
       connected={props.connected}
       dismissed={props.dismissed}
       showConnect={props.showConnect}
