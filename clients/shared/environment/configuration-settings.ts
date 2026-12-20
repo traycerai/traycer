@@ -283,26 +283,35 @@ async function sendItemWrite(
   hostId: string | null,
 ): Promise<EnvironmentAnswer> {
   const { environmentId, kind, ...body } = request;
-  // Tool switches and renames can write an item without editing its server.
+  // People control tool and provider switches on the existing managed item.
+  // Only the GitHub connection can move the item or change its server.
   if (kind === "mcp_server") {
     const servers = await readMcpServers(cloud, environmentId);
     const from = method === "PUT" ? request.from?.key : undefined;
-    const value =
+    const serverId =
       method === "PUT"
-        ? authnMcpServerItemValueSchema.safeParse(request.value)
-        : null;
-    if (
-      servers.some(
-        (server) =>
-          server.managedGithub !== undefined &&
-          (server.name === request.key ||
-            server.name === from ||
-            server.managedGithub.nativeKey === request.key ||
-            server.managedGithub.nativeKey === from ||
-            server.id === value?.data?.mcpServerId),
+        ? authnMcpServerItemValueSchema.safeParse(request.value).data
+            ?.mcpServerId
+        : undefined;
+    for (const server of servers) {
+      if (server.managedGithub === undefined) continue;
+      const { nativeKey } = server.managedGithub;
+      if (
+        method === "PUT" &&
+        request.from === null &&
+        request.key === nativeKey &&
+        serverId === server.id
       )
-    ) {
-      throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+        continue;
+      if (
+        request.key === nativeKey ||
+        from === nativeKey ||
+        request.key === server.name ||
+        from === server.name ||
+        serverId === server.id
+      ) {
+        throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
+      }
     }
   }
   const path = `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
@@ -713,13 +722,6 @@ export async function putConfigurationMcpServer(
   const written = mcpServerCreateOutcome(answer);
   if (written.outcome !== "saved") return { ...written, serverId: null };
   const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
-  if (saved.managedGithub !== undefined) {
-    return {
-      outcome: "refused",
-      reason: "mcp_server_not_found",
-      serverId: null,
-    };
-  }
   // The row reaches hosts only through its item: a row whose item cannot be written
   // is removed, and authn revokes its credentials with it.
   const rollBack = async (): Promise<void> => {

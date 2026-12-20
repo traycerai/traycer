@@ -189,6 +189,56 @@ describe("listConfigurationMcpServers GitHub ownership", () => {
       },
       {
         run: (cloud) =>
+          deleteConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+            os: null,
+            revision: 1,
+          }),
+      },
+      {
+        run: (cloud) =>
+          putConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: MANAGED_GITHUB_SERVER.name,
+            os: null,
+            value: { ...itemValue, mcpServerId: SERVER_ID },
+            revision: null,
+            from: null,
+          }),
+      },
+      {
+        run: (cloud) =>
+          putConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+            os: null,
+            value: itemValue,
+            revision: 3,
+            from: null,
+          }),
+      },
+      {
+        run: (cloud) =>
+          putConfigurationItem(cloud, {
+            environmentId: ENVIRONMENT_ID,
+            kind: "mcp_server",
+            key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+            os: null,
+            value: { ...itemValue, mcpServerId: SERVER_ID },
+            revision: 3,
+            from: {
+              key: "generic-source",
+              os: null,
+              revision: 2,
+            },
+          }),
+      },
+      {
+        run: (cloud) =>
           putConfigurationItem(cloud, {
             environmentId: ENVIRONMENT_ID,
             kind: "mcp_server",
@@ -219,6 +269,60 @@ describe("listConfigurationMcpServers GitHub ownership", () => {
         "github-connect",
       );
     }
+  });
+
+  it("saves a managed per-tool switch and provider offFor at the native item key", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    const toolSwitchValue = {
+      mcpServerId: MANAGED_GITHUB_SERVER.id,
+      toolToggles: { claude: { search: false }, codex: { inspect: true } },
+      offFor: ["codex"],
+    };
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: async (request) => {
+        requests.push(request);
+        if (new URL(request.url).pathname === SERVERS_PATH) {
+          return {
+            status: 200,
+            text: JSON.stringify({ servers: [MANAGED_GITHUB_SERVER] }),
+          };
+        }
+        return {
+          status: 200,
+          text: JSON.stringify({ item: null, replayed: false, revision: 8 }),
+        };
+      },
+    };
+
+    await expect(
+      putConfigurationItem(cloud, {
+        environmentId: ENVIRONMENT_ID,
+        kind: "mcp_server",
+        key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+        os: null,
+        value: toolSwitchValue,
+        revision: 7,
+        from: null,
+      }),
+    ).resolves.toEqual({ outcome: "saved", revision: 8, refusedAt: null });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.method).toBe("GET");
+    expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
+      "github-connect",
+    );
+    expect(requests[1]?.method).toBe("PUT");
+    expect(requests[1]?.url).toBe(
+      `${cloud.authnBaseUrl}${ITEMS_PATH}/mcp_server`,
+    );
+    expect(requests[1]?.body).toEqual({
+      key: MANAGED_GITHUB_SERVER.managedGithub.nativeKey,
+      os: null,
+      value: toolSwitchValue,
+      revision: 7,
+      upload: null,
+    });
   });
 });
 
