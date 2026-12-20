@@ -245,6 +245,7 @@ function TappableBubble(): ReactNode {
               scope={SCOPE}
               author="You"
               anchor={{ messageId: "m-1", at: null, text: "hello" }}
+              rowId="m-1"
               quoted={{ kind: "message", messageId: "m-1" }}
               details={null}
               more={[copyEntry(false)]}
