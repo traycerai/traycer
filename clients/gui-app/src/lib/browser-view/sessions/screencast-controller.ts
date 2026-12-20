@@ -2225,10 +2225,35 @@ export function createScreencastController(options: {
     // A choice the page cannot take now neither reads nor writes the clipboard.
     if (activeArmEpoch === null || inputAccess !== "all") return;
     if (action === "paste") {
+      // The host pastes into the current editable. A clipboard prompt can
+      // outlive the press. Compare tokens when available so a fresh sample
+      // of the same field, or a menu without a field sample, still works.
+      const gesture = touchGesture;
+      const armEpoch = activeArmEpoch;
+      const revision = touchDocument;
+      const documentToken = textField?.documentToken;
+      const targetToken = textField?.targetToken;
+      const stillTargeted = (): boolean =>
+        touchGesture === gesture &&
+        activeArmEpoch === armEpoch &&
+        touchDocument === revision &&
+        (revision === null ||
+          textFocusDocument === null ||
+          textFocusDocument <= revision) &&
+        textField?.documentToken === documentToken &&
+        textField?.targetToken === targetToken &&
+        !typingNamesNoField();
       readClipboardText().then(
         (text) => {
           // Native Paste offers nothing to paste from an empty clipboard.
           if (text === "") return;
+          if (
+            !stillTargeted() ||
+            inputAccess !== "all" ||
+            activeDialog !== null ||
+            !readTouchGestures()
+          )
+            return;
           if (text.length > BROWSER_CLIPBOARD_TEXT_MAX_LENGTH) {
             toast.error("Text is too long to insert at once.");
             return;
@@ -7506,6 +7531,10 @@ export function createScreencastController(options: {
         mirrorReadyToSend = false;
         lastSentEditSeq = 0;
       }
+      // Both document revisions belong to one subscription, even when
+      // the keyboard and its field survive a reconnect.
+      textFocusDocument = null;
+      touchDocument = null;
       streamOpen = true;
       if (!inputEnabled) return null;
       const resumeArm = makeResumeArm(focused);
@@ -7637,10 +7666,8 @@ export function createScreencastController(options: {
       }
       if (!preserveFieldOnLoss) {
         textFocusSupported = null;
-        textFocusDocument = null;
         textFocusEditable = null;
       }
-      touchDocument = null;
       preserveFieldOnLoss = false;
       publishFieldInput();
     },
