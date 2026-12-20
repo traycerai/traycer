@@ -514,13 +514,6 @@ function makeSaveHarness(overrides: {
       if (request.url.includes("/hosts?include=binding")) {
         return hostListAnswer(state);
       }
-      // An item-only write first confirms the server it names is not managed.
-      if (
-        request.method === "GET" &&
-        /\/mcp-servers(?:\?|$)/u.test(request.url)
-      ) {
-        return { status: 200, text: JSON.stringify({ servers: [] }) };
-      }
       if (
         request.url.includes("/items/") &&
         (request.method === "PUT" || request.method === "DELETE")

@@ -183,6 +183,8 @@ function checkStartAnswer(
     const code = errorBodyCode(answer.body);
     if (answer.status === 409 && code === "revision_conflict")
       throw new ConnectorRevisionConflictError(CONNECT_FAILED);
+    if (answer.status === 409 && code === "github_connect_required")
+      throw new EnvironmentCloudError("refused", SETTINGS_REFUSED_MESSAGE);
     const refusal = settingsRefusal(answer);
     if (code === "connector_app_update_required" && answer.status !== 409)
       throw refusal;
