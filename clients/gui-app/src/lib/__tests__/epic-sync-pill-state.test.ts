@@ -384,6 +384,12 @@ describe("deriveEpicSyncPillState", () => {
     expect(deriveEpicSyncPillState(HEALTHY_INPUTS)).toBe("synced");
   });
 
+  it("a blocked outbound sync drops synced to the neutral connected", () => {
+    expect(
+      deriveEpicSyncPillState({ ...HEALTHY_INPUTS, outboundSyncBlocked: true }),
+    ).toBe("connected");
+  });
+
   it("distinguishes host-durable cloud-pending work from renderer-only work", () => {
     const result = deriveEpicSyncPillState({
       ...HEALTHY_INPUTS,
