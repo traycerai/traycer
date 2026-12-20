@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { A2aScreeningPolicyRead } from "@/hooks/environment/team/use-a2a-screening-policy-query";
+import { useA2aReviewQueueStore } from "@/stores/a2a-review/a2a-review-queue-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import type { A2aReviewScreeningStatusResponse } from "@traycer/protocol/host/a2a-review/schemas";
@@ -84,6 +85,7 @@ afterEach(() => {
   statusHost.client = null;
   cleanup();
   vi.unstubAllEnvs();
+  useA2aReviewQueueStore.getState().close();
   resetTeamPageHarness();
   resetNegotiatedManifests();
   screeningStatus.answer = () => ({ status: "ok", autoAvailable: true });
@@ -1988,9 +1990,19 @@ describe("TeamMessageReview", () => {
       await expectNothingShown(personalPoolSource());
     });
 
-    it("does not show it in a build that is not a development build", async () => {
+    it("opens the team's queue in a release build without loading the policy editor", async () => {
       vi.stubEnv("DEV", false);
-      await expectNothingShown(teamSource("admin"));
+      const { authn } = mountReview(teamSource("admin"), SAVED);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Open review queue" }),
+      );
+
+      expect(useA2aReviewQueueStore.getState().target).toEqual({
+        hostId: null,
+        environmentId: ENV_A,
+      });
+      expect(authn.gets).toBe(0);
     });
   });
 });
