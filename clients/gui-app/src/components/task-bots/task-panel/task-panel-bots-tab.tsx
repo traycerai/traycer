@@ -18,9 +18,14 @@ import { useMutation, type Mutation } from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
-import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
+import {
+  FailedIcon,
+  WorkingDots,
+} from "@/components/layout/tabs/side-strip/task-list-row";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
+import { DONE_TONE } from "@/components/notifications/notification-indicator-tones";
+import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -1573,10 +1578,95 @@ function TaskThreadRow(props: {
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         {props.unread ? <UnreadWord /> : null}
-        {thread.working ? <WorkingDots /> : null}
-        {thread.needsYou ? <PanelNeedsYouDot /> : null}
+        {powers === "full" ? (
+          <ThreadRowStateMarks thread={thread} unread={props.unread} />
+        ) : null}
       </button>
     </ManagedThreadRow>
+  );
+}
+
+/**
+ * A thread row's own marks (including its worker subtree): working dots or
+ * background-waiting clock, needs-you dot, failed icon, or an unread-done
+ * check when nothing else holds.
+ */
+function ThreadRowStateMarks(props: {
+  readonly thread: TaskThreadSummary;
+  readonly unread: boolean;
+}): ReactNode {
+  const { thread } = props;
+  const done =
+    props.unread &&
+    !thread.failed &&
+    thread.needsYou === null &&
+    thread.activity === "idle";
+  return (
+    <>
+      {thread.activity === "working" ? (
+        <TooltipWrapper
+          label="Working"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span data-testid="thread-working-glyph" className="flex shrink-0">
+            <WorkingDots />
+            <span className="sr-only">Working</span>
+          </span>
+        </TooltipWrapper>
+      ) : null}
+      {thread.activity === "waiting" ? (
+        <TooltipWrapper
+          label="Waiting"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span data-testid="thread-waiting-glyph" className="flex shrink-0">
+            <StatusGlyph
+              status="background"
+              className="size-3.5"
+              testId={undefined}
+              label="Waiting"
+            />
+          </span>
+        </TooltipWrapper>
+      ) : null}
+      {thread.needsYou === null ? null : (
+        <PanelNeedsYouDot reason={thread.needsYou} />
+      )}
+      {thread.failed ? (
+        <TooltipWrapper
+          label="Failed"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span data-testid="thread-failed-glyph" className="flex shrink-0">
+            <FailedIcon />
+            <span className="sr-only">Failed</span>
+          </span>
+        </TooltipWrapper>
+      ) : null}
+      {done ? (
+        <TooltipWrapper
+          label={DONE_TONE.title}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span data-testid="thread-done-glyph" className="flex shrink-0">
+            <StatusGlyph
+              status={DONE_TONE}
+              className="size-3.5"
+              testId={undefined}
+              label={DONE_TONE.title}
+            />
+          </span>
+        </TooltipWrapper>
+      ) : null}
+    </>
   );
 }
 

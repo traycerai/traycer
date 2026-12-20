@@ -550,6 +550,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
                 hostId: HOST,
                 ownerUserId: TEAM_RECORD_OWNER,
               }}
+              thread={null}
               worker={null}
               fallback={null}
               botStateTile={null}
