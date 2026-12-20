@@ -163,7 +163,6 @@ function resolveAndOpenArtifactRelativeHref(
     openResolvedArtifact(deps, lifecycle, {
       artifact: folderArtifactResult,
       target: { artifactEpicId: epicId, resolveHostId, clickToken },
-      onUnavailable: () => lifecycle.onAsyncFailure(),
     });
   });
 }
