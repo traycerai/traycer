@@ -620,12 +620,7 @@ describe("sandbox row operations", () => {
     );
     const confirmation = await screen.findByRole("dialog");
     expect(confirmation.textContent).toContain(
-      "This sandbox is still running and charges continue.",
-    );
-    expect(confirmation.textContent).toMatch(/agents/i);
-    expect(confirmation.textContent).toMatch(/terminals/i);
-    expect(confirmation.textContent).toMatch(
-      /(?:lose|lost).*work|work.*(?:lose|lost)/i,
+      "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
     );
     expect(
       within(confirmation).getByRole("button", { name: "Cancel" }),

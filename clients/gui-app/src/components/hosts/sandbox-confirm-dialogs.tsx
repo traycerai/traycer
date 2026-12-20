@@ -358,7 +358,7 @@ function ConfirmBusySuspend({
         onOpenChange={setOpen}
         verb="force-suspend"
         title={`Suspend ${sandbox.displayName} anyway?`}
-        outcome="This sandbox is still running and charges continue. Suspending pauses active agents and terminals. Unsaved work may be lost."
+        outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
         caption={
           storage === null
             ? "Storage charges continue while suspended."
