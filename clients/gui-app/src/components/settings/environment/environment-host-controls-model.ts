@@ -7,6 +7,7 @@ import {
   type HostOverrideSummaryEntryRead,
   type HostOverrideSummaryHostRead,
 } from "@traycer-clients/shared/environment/host-overrides";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { providerIdFromHarnessOrProviderName } from "@traycer-clients/shared/providers/provider-harness-ids";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -80,16 +81,6 @@ export interface OverrideScopeMatch {
    */
   readonly envOs: EnvironmentOs | null;
 }
-
-/**
- * Optional exact multi-clause override match rules supplied by OS-scoped pages
- * (`EnvironmentProviderSource` Env tab and `ServiceShellSettingsPanel`) so
- * inherited rows match visible `(kind, exactKey, effectiveEnvOs)` rows while
- * host-only additions (`host_variable`, `host_env_override`) stay distinct.
- */
-export const EnvironmentScopedMatchContext = createContext<
-  readonly OverrideScopeMatch[] | null
->(null);
 
 /**
  * Loaded tool-backed connector map (`serverId -> displayName`) supplied by
@@ -166,6 +157,58 @@ export function diffingHostIdsForKeySuffix(
     }
   }
   return ids;
+}
+
+/** An environment row set per OS: the row's OS, and the OSes with their own row for the same setting. */
+export interface OsRow {
+  /** Null is the all-OS row, as authn answers a kind with no per-OS rows. */
+  readonly os: EnvironmentOs | null;
+  readonly specificOses: ReadonlySet<HostOs>;
+}
+
+/** The OSes that have their own row for one setting, beside its `any` row. */
+export function specificOsesOf(
+  items: readonly {
+    readonly kind: string;
+    readonly key: string;
+    readonly os: EnvironmentOs | null;
+  }[],
+  kind: string,
+  key: string,
+): ReadonlySet<HostOs> {
+  const oses = new Set<HostOs>();
+  for (const item of items) {
+    if (item.kind === kind && item.key === key && !isAllOs(item.os)) {
+      oses.add(item.os);
+    }
+  }
+  return oses;
+}
+
+/**
+ * The hosts an environment row reaches. On a host's OS, a row for that OS
+ * wins over the `any` row; a host whose OS is unknown is counted under `any`.
+ */
+export function hostsReachedByRow<
+  T extends Pick<EnvironmentOverrideHost, "os">,
+>(hosts: readonly T[], row: OsRow | null): readonly T[] {
+  if (row === null) return hosts;
+  const rowOs = row.os;
+  if (!isAllOs(rowOs)) return hosts.filter((host) => host.os === rowOs);
+  return hosts.filter(
+    (host) => host.os === null || !row.specificOses.has(host.os),
+  );
+}
+
+/** Formats how many of an environment's hosts use its shared value: `"Used by all 4 hosts"`, `"Used by both hosts"`, `"Used by 3 of 4 hosts"`. */
+export function formatUsedByLabel(total: number, differing: number): string {
+  const using = Math.max(total - differing, 0);
+  if (differing === 0) {
+    if (total === 1) return "Used by 1 host";
+    if (total === 2) return "Used by both hosts";
+    return `Used by all ${total} hosts`;
+  }
+  return `Used by ${using} of ${total} hosts`;
 }
 
 /** Formats `"Differs on Linux VM"` or `"Differs on 11 hosts"` (short ID on duplicate names). */
@@ -559,6 +602,29 @@ function buildOverrideHostEntries(args: {
  * (zero host dials, zero sandbox wakes).
  */
 export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[] {
+  return useEnvironmentOverrideHostList().hosts;
+}
+
+/** The environment's hosts, and how far its host list has answered. */
+export interface EnvironmentOverrideHostList {
+  readonly hosts: readonly EnvironmentOverrideHost[];
+  readonly state: "loading" | "ready" | "failed";
+  /**
+   * Every host is known, this computer included: an exact count ("Used by
+   * all 4 hosts") waits for this, while confirmed hosts stay usable before it.
+   */
+  readonly complete: boolean;
+  /** A listed host whose own status is still unread: it joins `hosts` once read. */
+  readonly pendingHostId: string | null;
+}
+
+/**
+ * Set by a page that shows "Used by" labels from one read of its host list,
+ * so each label does not subscribe to the membership itself.
+ */
+export const EnvironmentHostsCompleteContext = createContext(false);
+
+export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
   const source = useConfigurationSource();
   const environmentId = useConfigurationEnvironmentId();
   const isPool = source.kind === "pool" && environmentId !== null;
@@ -584,7 +650,9 @@ export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
     [sandboxList],
   );
-  return useMemo(() => {
+  const complete =
+    membership.state === "ready" && !membership.thisComputerUnread;
+  const hosts = useMemo(() => {
     if (!isPool) return [];
     return buildOverrideHostEntries({
       isTeamEnvironment,
@@ -603,4 +671,10 @@ export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[
     listedSandboxes,
     membership.hosts,
   ]);
+  return {
+    hosts,
+    state: membership.state,
+    complete,
+    pendingHostId: membership.unreadListedHostId,
+  };
 }

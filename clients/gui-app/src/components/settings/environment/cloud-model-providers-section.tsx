@@ -86,11 +86,16 @@ import { redactLogText } from "@/lib/logger";
 import { modelProviderAuthErrorMessage } from "@/lib/providers/model-provider-error-copy";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
-import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { useCanEditConfigurationNow } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
-import { DiffersOnLink } from "./environment-host-controls";
+import { useConfigurationName } from "./team-pick-label";
+import { UsedByHostsLabel } from "./environment-host-controls";
+import {
+  HostValueSource,
+  UseDefaultButton,
+  type HostValueSourceKind,
+} from "./host-value-source";
 import {
   diffingHostIdsFor,
   type EnvironmentOverrideHost,
@@ -135,7 +140,6 @@ export type CloudModelProvidersMode =
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
       readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
-      readonly returnTo: HostPageReturn;
     }
   | {
       readonly kind: "host";
@@ -208,6 +212,8 @@ function ConnectedRowTrailingAction(props: {
   readonly pending: boolean;
   readonly nativeRemovingId: string | null;
   readonly hasHostOverride: boolean;
+  readonly shown: boolean;
+  readonly environmentShown: boolean;
   readonly removableNative: HostNativeModelProvider | null;
   readonly onDisconnect: () => void;
   readonly onResetHostOverride: () => void;
@@ -241,15 +247,19 @@ function ConnectedRowTrailingAction(props: {
   return (
     <>
       {hasHostOverride ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
+        <UseDefaultButton
+          hostName={mode.hostDisplayName}
+          environmentName={mode.environmentName}
+          settingName={`Show ${entryName} in Traycer`}
+          current={{ text: props.shown ? "On" : "Off", mono: false }}
+          fallback={{
+            text: props.environmentShown ? "On" : "Off",
+            mono: false,
+          }}
+          confirmLabel={`Turn ${props.environmentShown ? "on" : "off"} for ${mode.hostDisplayName}`}
           disabled={pending}
-          onClick={props.onResetHostOverride}
-        >
-          Use {mode.environmentName}&apos;s value
-        </Button>
+          onConfirm={props.onResetHostOverride}
+        />
       ) : null}
       {removableNative !== null ? (
         <Button
@@ -335,6 +345,8 @@ function resolveConnectedRowView(args: {
   return {
     key,
     shown,
+    environmentShown: !envRead.hidden,
+    hostOnly: confirmedNativeOnly !== null,
     sourceLabel,
     hasHostOverride,
     removableNative,
@@ -343,10 +355,17 @@ function resolveConnectedRowView(args: {
   };
 }
 
+function rowSourceKind(
+  hostOnly: boolean,
+  hasHostOverride: boolean,
+): HostValueSourceKind {
+  if (hostOnly) return "host-only";
+  return hasHostOverride ? "overridden" : "inherited";
+}
+
 function ConnectedModelProviderRow(props: {
   readonly entry: KnownModelProvider;
   readonly providerId: ProviderId;
-  readonly providerName: string;
   readonly harnessId: string;
   readonly items: readonly ConfigurationItem[];
   readonly sharedKeysReady: boolean;
@@ -368,7 +387,6 @@ function ConnectedModelProviderRow(props: {
   const {
     entry,
     providerId,
-    providerName,
     overrideRow,
     mode,
     canEdit,
@@ -379,6 +397,8 @@ function ConnectedModelProviderRow(props: {
   const {
     key,
     shown,
+    environmentShown,
+    hostOnly,
     sourceLabel,
     hasHostOverride,
     removableNative,
@@ -437,6 +457,8 @@ function ConnectedModelProviderRow(props: {
             pending={pending}
             nativeRemovingId={nativeRemovingId}
             hasHostOverride={hasHostOverride}
+            shown={shown}
+            environmentShown={environmentShown}
             removableNative={removableNative}
             onDisconnect={() => props.onDisconnect(entry.id)}
             onResetHostOverride={() => {
@@ -448,25 +470,22 @@ function ConnectedModelProviderRow(props: {
           />
         </div>
       </div>
-      {mode.kind === "environment" && diffingIds.length > 0 ? (
+      {mode.kind === "environment" ? (
         <div>
-          <DiffersOnLink
+          <UsedByHostsLabel
             hosts={mode.hosts}
-            diffingHostIds={diffingIds}
-            tab="providers"
-            providerId={providerId}
-            segment="model-providers"
-            focusKey={entry.id}
-            returnTo={mode.returnTo}
-            hostFilterLabel={`${providerName} · ${entry.name}`}
+            diffingHostIds={mode.summary === undefined ? null : diffingIds}
+            row={null}
             className={undefined}
           />
         </div>
       ) : null}
-      {mode.kind === "host" && showHostAccent ? (
-        <span data-host-override-only-tag="">
-          {providerName} on {mode.hostDisplayName} only
-        </span>
+      {mode.kind === "host" ? (
+        <HostValueSource
+          kind={rowSourceKind(hostOnly, hasHostOverride)}
+          environmentName={mode.environmentName}
+          className={undefined}
+        />
       ) : null}
       {rowErrorMessage !== null ? (
         <p role="alert" className="text-ui-xs text-destructive">
@@ -488,11 +507,12 @@ function AvailableConnectInlineForm(props: {
   readonly onCancel: () => void;
 }): ReactNode {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const environmentName = useConfigurationName();
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Input
         ref={inputRef}
         type="password"
@@ -513,11 +533,12 @@ function AvailableConnectInlineForm(props: {
         type="button"
         size="sm"
         variant="secondary"
+        className="max-w-full min-w-0 shrink"
         disabled={props.saveDisabled}
         onClick={props.onSave}
       >
         {props.keyPending ? <MutedAgentSpinner /> : null}
-        Save
+        <span className="truncate">Save for {environmentName}</span>
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={props.onCancel}>
         Cancel
@@ -1255,18 +1276,33 @@ export function CloudModelProvidersSection(props: {
       key,
       value: { hidden: !shown },
     };
+    const environmentValue = readModelProviderHidden(
+      items,
+      providerId,
+      modelProviderId,
+    );
     if (mode.kind === "environment") {
-      const { item } = readModelProviderHidden(
-        items,
-        providerId,
-        modelProviderId,
-      );
       reportWrite(
         putEnv.mutateAsync({
           ...change,
-          revision: item?.revision ?? null,
+          revision: environmentValue.item?.revision ?? null,
         }),
         ENVIRONMENT_ITEM_WRITE_FAILED,
+      );
+      return;
+    }
+    const override = hostOverrideByKey.get(key) ?? null;
+    // Back at the environment's value, the host follows the environment again.
+    if (override !== null && environmentValue.hidden === !shown) {
+      reportWrite(
+        deleteHost.mutateAsync({
+          environmentId,
+          hostId: mode.hostId,
+          kind: "model_provider_config",
+          key,
+          revision: override.revision,
+        }),
+        OVERRIDE_WRITE_FAILED,
       );
       return;
     }
@@ -1274,7 +1310,7 @@ export function CloudModelProvidersSection(props: {
       putHost.mutateAsync({
         ...change,
         hostId: mode.hostId,
-        revision: hostOverrideByKey.get(key)?.revision ?? null,
+        revision: override?.revision ?? null,
       }),
       OVERRIDE_WRITE_FAILED,
     );
@@ -1335,7 +1371,6 @@ export function CloudModelProvidersSection(props: {
                 key={entry.id}
                 entry={entry}
                 providerId={providerId}
-                providerName={providerName}
                 harnessId={harnessId}
                 items={items}
                 sharedKeysReady={sharedKeysReady}

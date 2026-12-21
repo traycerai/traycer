@@ -10,11 +10,18 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -107,10 +114,45 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
+const cursor = providerState("cursor", ["global"]);
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
-  providers: [],
+  providers:
+    VARIANT.active.section === "providers"
+      ? [
+          {
+            ...cursor,
+            apiKey: { supported: true, configured: true, source: "stored" },
+            nativeCapabilities: {
+              ...cursor.nativeCapabilities,
+              supportedTabs: [
+                "usage",
+                "general",
+                "env",
+                "mcp",
+                "plugins",
+                "skills",
+              ],
+            },
+          },
+        ]
+      : [],
   native: null,
 });
+
+// The fixture has no live handshake. Supply the computer's catalog so the
+// Providers panel can read the same answer before the host reports ready.
+if (VARIANT.active.section === "providers") {
+  recordNegotiatedHostManifest(
+    FIXTURE_LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
+      native: null,
+    }),
+    FIXTURE_PROVIDERS,
+  );
+}
 
 let requestCounter = 0;
 

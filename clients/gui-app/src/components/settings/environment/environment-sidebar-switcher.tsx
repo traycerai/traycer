@@ -1,7 +1,29 @@
-import { useMemo, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { ArrowLeft, ChevronRight, Cloud, Laptop, Users } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronRight,
+  ChevronsUpDown,
+  Cloud,
+  Laptop,
+  Users,
+} from "lucide-react";
+import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { MovedPickCarry } from "@/components/settings/environment/environment-pick-upkeep";
 import {
   configurationRoleOf,
@@ -14,7 +36,10 @@ import {
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import {
+  buildShortHostIds,
   formatHostsCountWord,
+  resolveTargetSectionForEnvironmentSwitch,
+  type ResolvedEnvironmentPick,
   resolveThisMacEnvironment,
   teamHostCount,
 } from "@/components/settings/environments/environments-page-model";
@@ -63,17 +88,33 @@ function switcherTileToneClass(tileKind: SwitcherTileKind): string {
   return "bg-primary/12 text-primary";
 }
 
-/**
- * The `ENVIRONMENT` group header with the `← <thisMacEnv> · This Mac` quick
- * return button whenever the active pick differs from this machine's own
- * environment, followed by the Environment switcher row opening `Environments`.
- */
-export function EnvironmentSidebarGroupTop(props: {
+interface SidebarGroupProps {
   readonly label: string;
   readonly globalScope: HostScope;
   readonly mode: SettingsSidebarMode;
   readonly variant: SettingsSidebarVariant;
-}): ReactNode {
+}
+
+export function EnvironmentSidebarGroupTop(
+  props: SidebarGroupProps,
+): ReactNode {
+  return props.mode.kind === "modal" ? (
+    <EnvironmentGroup {...props} section={props.mode.activeSection} />
+  ) : (
+    <RouteEnvironmentGroup {...props} />
+  );
+}
+
+function RouteEnvironmentGroup(props: SidebarGroupProps): ReactNode {
+  const section = useRouterState({
+    select: (state) => resolveSectionFromPathname(state.location.pathname),
+  });
+  return <EnvironmentGroup {...props} section={section} />;
+}
+
+function EnvironmentGroup(
+  props: SidebarGroupProps & { readonly section: SettingsSectionId | null },
+): ReactNode {
   const envList = useEnvironmentListQuery(true);
   const environments = envList.data?.environments ?? [];
   // Keep all placement sources mounted, even when only one team is shown.
@@ -136,40 +177,98 @@ export function EnvironmentSidebarGroupTop(props: {
     localRows: status.picker.localRows,
   });
 
+  const mobile = props.variant === "mobile-list";
+  const card = (
+    <>
+      <span
+        className={cn(
+          "flex size-6 shrink-0 items-center justify-center rounded-md",
+          switcherTileToneClass(display.tileKind),
+        )}
+        aria-hidden
+      >
+        <SwitcherTileIcon tileKind={display.tileKind} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col text-left">
+        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+          {display.titleNode}
+        </span>
+        {display.subtitle === null ? null : (
+          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            {display.subtitle}
+          </span>
+        )}
+      </span>
+      {mobile ? (
+        <ChevronRight
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
+      ) : (
+        <ChevronsUpDown
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
+      )}
+    </>
+  );
+  const directory = (
+    <EnvironmentDirectoryAction
+      mode={props.mode}
+      section={props.section}
+      mobile={mobile}
+      unresolved={pick.kind === "unresolved"}
+      onPrepareOpen={openFromSidebar}
+    >
+      {mobile ? card : "Manage"}
+    </EnvironmentDirectoryAction>
+  );
   return (
     <>
-      <div className="mb-1 flex min-w-0 items-center justify-between gap-2 px-3">
-        <h2 className="shrink-0 font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
+      <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
+        <h2 className="font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
           {props.label}
         </h2>
-        {returnTarget === null ? null : (
-          <button
-            type="button"
-            data-testid="environment-return-this-mac"
-            onClick={() => {
-              setPick(returnTarget.pick);
-              clearAfterSwitch();
-            }}
-            className="inline-flex min-w-0 items-center gap-1 rounded text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <ArrowLeft className="size-3 shrink-0" aria-hidden />
-            <StartTruncatedText className="min-w-0 truncate">
-              {`${returnTarget.envLabel} · This Mac`}
-            </StartTruncatedText>
-          </button>
-        )}
+        {mobile ? null : directory}
       </div>
-      <div className="mb-1 px-1">
-        <EnvironmentSwitcherButton
-          mode={props.mode}
-          variant={props.variant}
+      {mobile ? (
+        directory
+      ) : (
+        <SwitchMenu
           pick={pick}
-          tileKind={display.tileKind}
-          titleNode={display.titleNode}
-          subtitle={display.subtitle}
-          onPrepareOpen={openFromSidebar}
-        />
-      </div>
+          environments={environments}
+          localRows={status.picker.localRows}
+          onPick={(target) => {
+            setPick(target);
+            clearAfterSwitch();
+            const next = resolveTargetSectionForEnvironmentSwitch(
+              target,
+              props.section,
+            );
+            if (next === props.section) return;
+            if (props.mode.kind === "modal") props.mode.onSelect(next);
+            else navigateToSettingsSection(next);
+          }}
+        >
+          {card}
+        </SwitchMenu>
+      )}
+      {returnTarget === null ? null : (
+        <button
+          type="button"
+          data-testid="environment-return-this-mac"
+          onClick={() => {
+            setPick(returnTarget.pick);
+            clearAfterSwitch();
+          }}
+          className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <ArrowLeft className="size-3 shrink-0" aria-hidden />
+          <StartTruncatedText className="min-w-0 truncate">
+            {`${returnTarget.envLabel} · This Mac`}
+          </StartTruncatedText>
+        </button>
+      )}
       {status.moved === null ? null : (
         <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
       )}
@@ -259,109 +358,56 @@ function useSwitcherDisplay(input: {
   };
 }
 
-function EnvironmentSwitcherButton(props: {
+const CARD_CLASS =
+  "mb-1 flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-foreground/5 px-2 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+
+function EnvironmentDirectoryAction(props: {
   readonly mode: SettingsSidebarMode;
-  readonly variant: SettingsSidebarVariant;
-  readonly pick: EnvironmentPick;
-  readonly tileKind: SwitcherTileKind;
-  readonly titleNode: ReactNode;
-  readonly subtitle: string | null;
-  readonly onPrepareOpen: (fromSection: SettingsSectionId | null) => void;
-}): ReactNode {
-  const { mode, variant, pick, tileKind, titleNode, subtitle, onPrepareOpen } =
-    props;
-  const tileClass = cn(
-    "flex size-7 shrink-0 items-center justify-center rounded-md",
-    switcherTileToneClass(tileKind),
-  );
-  const body = (
-    <>
-      <span className={tileClass} aria-hidden>
-        <SwitcherTileIcon tileKind={tileKind} />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col text-left">
-        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-          {titleNode}
-        </span>
-        {subtitle === null ? null : (
-          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
-            {subtitle}
-          </span>
-        )}
-      </span>
-      <ChevronRight
-        className="size-4 shrink-0 text-muted-foreground/70"
-        aria-hidden
-      />
-    </>
-  );
-
-  const baseClass =
-    "flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
-
-  if (mode.kind === "modal") {
-    const active = mode.activeSection === "environments";
-    return (
-      <button
-        type="button"
-        data-testid="environment-picker-trigger"
-        aria-label={pick.kind === "unresolved" ? "Choose settings" : undefined}
-        aria-current={active ? "page" : undefined}
-        onClick={() => {
-          onPrepareOpen(mode.activeSection);
-          Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
-            source: "direct_ui",
-            section: "environments",
-          });
-          mode.onSelect("environments");
-        }}
-        className={cn(
-          baseClass,
-          active
-            ? "border-primary/40 bg-accent text-accent-foreground"
-            : "border-border/60 bg-foreground/5 hover:bg-accent/60",
-        )}
-      >
-        {body}
-      </button>
-    );
-  }
-
-  return (
-    <EnvironmentSwitcherRouteLink
-      variant={variant}
-      pick={pick}
-      baseClass={baseClass}
-      onPrepareOpen={onPrepareOpen}
-    >
-      {body}
-    </EnvironmentSwitcherRouteLink>
-  );
-}
-
-function EnvironmentSwitcherRouteLink(props: {
-  readonly variant: SettingsSidebarVariant;
-  readonly pick: EnvironmentPick;
-  readonly baseClass: string;
+  readonly section: SettingsSectionId | null;
+  readonly mobile: boolean;
+  readonly unresolved: boolean;
   readonly onPrepareOpen: (fromSection: SettingsSectionId | null) => void;
   readonly children: ReactNode;
 }): ReactNode {
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  });
-  const active =
-    pathname === "/settings/environments" ||
-    pathname.startsWith("/settings/environments/");
-  const currentSection = resolveSectionFromPathname(pathname);
+  const { mode, mobile, section } = props;
+  const mobileLabel = props.unresolved ? "Choose settings" : undefined;
+  const common = {
+    "data-testid": mobile ? "environment-picker-trigger" : undefined,
+    "aria-label": mobile ? mobileLabel : "Manage environments",
+    "aria-current": section === "environments" ? ("page" as const) : undefined,
+    className: mobile
+      ? cn(
+          CARD_CLASS,
+          "aria-[current=page]:border-primary/40 aria-[current=page]:bg-accent",
+        )
+      : "rounded py-1 text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:text-primary",
+  };
+  function prepare(): void {
+    props.onPrepareOpen(section);
+    Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
+      source: "direct_ui",
+      section: "environments",
+    });
+  }
+  if (mode.kind === "modal") {
+    return (
+      <button
+        {...common}
+        type="button"
+        onClick={() => {
+          prepare();
+          mode.onSelect("environments");
+        }}
+      >
+        {props.children}
+      </button>
+    );
+  }
   return (
     <Link
+      {...common}
       to="/settings/environments"
-      replace={props.variant !== "mobile-list"}
-      data-testid="environment-picker-trigger"
-      aria-label={
-        props.pick.kind === "unresolved" ? "Choose settings" : undefined
-      }
-      aria-current={active ? "page" : undefined}
+      replace={!mobile}
       onClick={(event) => {
         if (
           event.button === 0 &&
@@ -370,23 +416,148 @@ function EnvironmentSwitcherRouteLink(props: {
           !event.ctrlKey &&
           !event.shiftKey &&
           !event.altKey
-        ) {
-          props.onPrepareOpen(currentSection);
-        }
-        Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
-          source: "direct_ui",
-          section: "environments",
-        });
+        )
+          prepare();
       }}
-      className={cn(
-        props.baseClass,
-        active
-          ? "border-primary/40 bg-accent text-accent-foreground"
-          : "border-border/60 bg-foreground/5 hover:bg-accent/60",
-      )}
     >
       {props.children}
     </Link>
+  );
+}
+
+interface SwitchProps {
+  readonly pick: EnvironmentPick;
+  readonly environments: readonly EnvironmentDescriptorV11[];
+  readonly localRows: readonly LocalPickerRow[];
+  readonly onPick: (target: ResolvedEnvironmentPick) => void;
+  readonly children: ReactNode;
+}
+
+function SwitchMenu(props: SwitchProps): ReactNode {
+  const labelId = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={
+            props.pick.kind === "unresolved"
+              ? "Choose settings"
+              : "Switch environment"
+          }
+          aria-describedby={labelId}
+          data-testid="environment-picker-trigger"
+          className={CARD_CLASS}
+        >
+          <span className="contents" id={labelId}>
+            {props.children}
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        layout="panel"
+        align="start"
+        className="w-80"
+        aria-label="Switch environment"
+      >
+        <EnvironmentChoices
+          pick={props.pick}
+          environments={props.environments}
+          localRows={props.localRows}
+          onPick={(target) => {
+            setOpen(false);
+            props.onPick(target);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
+  const teams = props.environments.filter(
+    (env) => env.ownerKind === "organization",
+  );
+  const ids = buildShortHostIds(props.localRows);
+  const selected = environmentPickValue(props.pick);
+  const item = (
+    target: ResolvedEnvironmentPick,
+    name: string,
+    subtitle: string | null,
+    disabled: boolean,
+  ): ReactNode => {
+    const id = environmentPickValue(target);
+    return (
+      <CommandItem
+        key={id}
+        value={id}
+        keywords={[name, target.kind]}
+        data-checked={selected === id}
+        disabled={disabled}
+        onSelect={() => props.onPick(target)}
+      >
+        <SwitcherTileIcon tileKind={target.kind} />
+        <span className="flex min-w-0 flex-col">
+          <span className="wrap-anywhere">{name}</span>
+          {subtitle === null ? null : (
+            <span className="text-ui-xs text-muted-foreground">{subtitle}</span>
+          )}
+        </span>
+      </CommandItem>
+    );
+  };
+  return (
+    <Command
+      variant="embedded"
+      selection="flat"
+      label="Switch environment"
+      filter={(_value, search, keywords) =>
+        keywords?.some((text) =>
+          text.toLowerCase().includes(search.trim().toLowerCase()),
+        ) === true
+          ? 1
+          : 0
+      }
+    >
+      <CommandInput placeholder="Find an environment" />
+      <CommandList>
+        <CommandEmpty>No matching environments</CommandEmpty>
+        <CommandGroup>
+          {item({ kind: "personal" }, "Personal", null, false)}
+        </CommandGroup>
+        {teams.length === 0 ? null : (
+          <CommandGroup heading="Teams">
+            {teams.map((team) =>
+              item(
+                { kind: "team", environmentId: team.environmentId },
+                team.label,
+                mayChangeConfiguration(configurationRoleOf(team))
+                  ? null
+                  : "View only",
+                false,
+              ),
+            )}
+          </CommandGroup>
+        )}
+        {props.localRows.length === 0 ? null : (
+          <CommandGroup heading="Local">
+            {props.localRows.map((row) => {
+              const info = ids.get(row.hostId);
+              const label = info?.isDuplicateName
+                ? `${row.name} · ${info.shortId}`
+                : row.name;
+              return item(
+                { kind: "local", hostId: row.hostId, hostName: row.name },
+                label,
+                row.subtitle,
+                row.needsUpdate,
+              );
+            })}
+          </CommandGroup>
+        )}
+      </CommandList>
+    </Command>
   );
 }
 

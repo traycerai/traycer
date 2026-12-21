@@ -105,7 +105,6 @@ function computer(input: {
     canUpdate: false,
     isQueuedForUpdate: false,
     versionFacts: null,
-    overrideEntries: [],
     hasDifferences: false,
   };
 }

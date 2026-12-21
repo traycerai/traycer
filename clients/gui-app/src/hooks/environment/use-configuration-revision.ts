@@ -6,6 +6,7 @@ import {
   REVISION_MOVED_READS,
   invalidateConfigurationReads,
 } from "./environment-host-list-key";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
 /**
  * One authoritative apply position for the configuration, including one with
@@ -34,5 +35,9 @@ export function useConfigurationRevision(environmentId: string | null): void {
     seen.current = current;
     // The first position closes a read that raced this mount's first item read.
     invalidateConfigurationReads(queries, environmentId, REVISION_MOVED_READS);
+    // Each override's `effectiveEnvOs` follows the environment's rows.
+    void queries.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.summaries(environmentId),
+    });
   }, [environmentId, position, queries, viewerId]);
 }

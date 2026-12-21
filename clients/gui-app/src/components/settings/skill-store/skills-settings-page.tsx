@@ -239,7 +239,6 @@ function PickedSkillsPageShell(props: {
               returnTo={{
                 section: "skills",
                 label: "Skills",
-                providerId: null,
               }}
               scope={{
                 kinds: ["skill_provider_toggle", "host_skill"],
@@ -249,9 +248,6 @@ function PickedSkillsPageShell(props: {
                 envOs: null,
               }}
               hostFilterLabel="Skills"
-              providerOff={false}
-              providerDisplayName={null}
-              selectedOs="any"
             />
           ) : null}
           <AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />

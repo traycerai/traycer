@@ -24,9 +24,8 @@ function shouldShowHostListRetry(scope: TeamViewingHost): boolean {
 }
 
 /**
- * Every team live-fact card selects the same viewing host, and names it the
- * same way: `as reported by <host> · Use another host`, the verb only while
- * another selectable host exists to switch to.
+ * Live facts name the reporting computer. A page that also has a host
+ * editor can distinguish this choice from the settings destination.
  *
  * A host is viewed whenever one can be selected, so no viewed host means
  * there is nothing to pick: the card's own line is the whole remedy then, and
@@ -37,9 +36,11 @@ export function TeamViewingHostPicker(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly configurationName: string;
+  readonly changeLabel?: string;
 }): ReactNode {
   const scope = useTeamViewingHost();
   const viewing = scope.viewingHost;
+  const label = props.changeLabel ?? "Use another host";
   const showRetry = shouldShowHostListRetry(scope);
   if (viewing === null && !showRetry) return null;
   return (
@@ -51,23 +52,20 @@ export function TeamViewingHostPicker(props: {
             {hostNameFromLabel(viewing.hostLabel, viewing.hostId)}
           </span>
           {canSwitchViewingHost(scope) ? (
-            <>
-              <span aria-hidden>·</span>
-              <HostChoiceSelect
-                open={props.open}
-                onOpenChange={props.onOpenChange}
-                label="Use another host"
-                ariaLabel="Use another host"
-                className="max-w-full"
-              >
-                <TeamViewingChoices
-                  scope={scope}
-                  ownerLabel={props.configurationName}
-                  viewingId={viewing.hostId}
-                  onDismiss={() => props.onOpenChange(false)}
-                />
-              </HostChoiceSelect>
-            </>
+            <HostChoiceSelect
+              open={props.open}
+              onOpenChange={props.onOpenChange}
+              label={label}
+              ariaLabel={label}
+              className="max-w-full"
+            >
+              <TeamViewingChoices
+                scope={scope}
+                ownerLabel={props.configurationName}
+                viewingId={viewing.hostId}
+                onDismiss={() => props.onOpenChange(false)}
+              />
+            </HostChoiceSelect>
           ) : null}
         </>
       )}

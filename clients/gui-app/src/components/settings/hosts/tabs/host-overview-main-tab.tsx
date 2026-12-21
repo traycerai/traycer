@@ -1,13 +1,13 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
-  ChevronRight,
   Cloud,
   Laptop,
   Network,
-  Pencil,
+  ArrowUpRight,
+  Blocks,
+  Terminal,
   Users,
 } from "lucide-react";
 import {
@@ -23,10 +23,6 @@ import type { HostScopeSandbox } from "@/components/settings/host-scope/host-sco
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import type { UpdateHostVersionPolicyMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
 import {
-  formatOverrideSummaryBreadcrumb,
-  sortHostOverrideSummaryEntries,
-} from "@/components/settings/hosts/hosts-page-model";
-import {
   LocalUpgradeCard,
   useLocalUpgradeCardShown,
 } from "@/components/settings/move/one-plan/local-upgrade-card";
@@ -40,10 +36,7 @@ import {
 } from "@/components/settings/panels/host-overview-os-service-section";
 import { HostOverviewComputerInventory } from "@/components/settings/panels/host-overview-secrets-tab";
 import { HostOverviewNotice } from "@/components/settings/panels/host-overview-status-card";
-import {
-  HostOverviewTabSections,
-  HostOverrideCountBadge,
-} from "@/components/settings/panels/host-overview-tabs";
+import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { HostOverviewAnswerCard } from "@/components/settings/panels/host-overview-updates";
 import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 import {
@@ -59,8 +52,8 @@ import { LocalPackageManagerUpgradeHint } from "@/components/settings/panels/hos
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
-import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 /**
@@ -73,14 +66,8 @@ export type HostVersionFallback =
   | { readonly kind: "unreachable"; readonly hostName: string }
   | null;
 
-interface NameRow {
-  readonly shortId: string | null;
-  readonly count: number;
-  readonly onRename: (() => void) | null;
-}
-
 export interface HostOverviewMainTabProps {
-  readonly nameRow: NameRow | null;
+  readonly duplicateNameCount: number;
   readonly scope: HostScope;
   readonly hostId: string;
   readonly hostName: string;
@@ -94,7 +81,6 @@ export interface HostOverviewMainTabProps {
   readonly environmentName: string;
   readonly isTeamEnvironment: boolean;
   readonly isLocalSettingsHost: boolean;
-  readonly overrideEntries: readonly HostOverrideSummaryEntry[];
   readonly retryInventory: (() => void) | null;
   readonly answerCard: ComponentProps<typeof HostOverviewAnswerCard> | null;
   readonly updateRow: ReactNode;
@@ -128,7 +114,7 @@ export function HostOverviewMainTab(
       ) : null}
 
       <HostOverviewCoreCard
-        nameRow={props.nameRow}
+        duplicateNameCount={props.duplicateNameCount}
         scope={props.scope}
         hostId={props.hostId}
         hostName={props.hostName}
@@ -144,6 +130,13 @@ export function HostOverviewMainTab(
         retryInventory={props.retryInventory}
       />
 
+      {props.environmentId !== null && !props.isLocalSettingsHost ? (
+        <HostConfigurationLinks
+          hostId={props.hostId}
+          hostName={props.hostName}
+        />
+      ) : null}
+
       <HostOverviewUpdatesGroup
         answerCard={props.answerCard}
         updateRow={props.updateRow}
@@ -151,12 +144,6 @@ export function HostOverviewMainTab(
         versions={props.versions}
         inFlight={props.inFlight}
         versionFallback={props.versionFallback}
-      />
-
-      <HostOverviewDiffersSection
-        isLocalSettingsHost={props.isLocalSettingsHost}
-        environmentName={props.environmentName}
-        overrideEntries={props.overrideEntries}
       />
 
       <HostOverviewInventoryGroup
@@ -182,8 +169,68 @@ export function HostOverviewMainTab(
   );
 }
 
+function HostConfigurationLinks(props: {
+  readonly hostId: string;
+  readonly hostName: string;
+}): ReactNode {
+  const open = (tab: "providers" | "variables"): void => {
+    const page = useHostsPageStore.getState();
+    const api = getSystemTabModalApi();
+    // Filtered comparisons keep their Save and next queue on Hosts.
+    if (page.hostFilter !== null || page.differs || api === null) {
+      page.selectTab(tab);
+      return;
+    }
+    api.openSettings({
+      section: tab === "providers" ? "providers" : "shell",
+      tab: "host-overrides",
+      hostId: props.hostId,
+      draft: null,
+      resetToGeneral: false,
+    });
+  };
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <h3 className="wrap-anywhere text-ui-sm font-medium">
+        Settings for {props.hostName}
+      </h3>
+      <div className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
+        {(["providers", "variables"] as const).map((tab) => {
+          const Icon = tab === "providers" ? Blocks : Terminal;
+          return (
+            <button
+              key={tab}
+              type="button"
+              data-testid={`host-settings-link-${tab}`}
+              onClick={() => open(tab)}
+              className="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            >
+              <Icon
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {tab === "providers" ? "Providers" : "Variables & shells"}
+                <span className="block text-ui-xs text-muted-foreground">
+                  {tab === "providers"
+                    ? "CLI paths and overrides"
+                    : "Variables and shell overrides"}
+                </span>
+              </span>
+              <span className="flex max-w-1/2 min-w-0 items-center gap-1 text-ui-xs font-medium text-primary">
+                <span className="truncate">Manage for {props.hostName}</span>
+                <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function HostOverviewCoreCard(props: {
-  readonly nameRow: NameRow | null;
+  readonly duplicateNameCount: number;
   readonly scope: HostScope;
   readonly hostId: string;
   readonly hostName: string;
@@ -210,7 +257,7 @@ function HostOverviewCoreCard(props: {
       className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card/40 px-4 py-1"
       data-testid="host-overview-core-card"
     >
-      <div className="py-2">
+      <div className="py-2 empty:hidden">
         {props.sandbox === null ? (
           <HostEnvironmentSection
             scope={props.scope}
@@ -247,38 +294,9 @@ function HostOverviewCoreCard(props: {
         )}
       </div>
 
-      {props.nameRow === null ? null : (
-        <div
-          data-testid="host-overview-name-row"
-          className="flex min-w-0 items-center gap-3 py-3 text-ui-sm"
-        >
-          <Pencil
-            className="size-4 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="font-medium text-foreground">Name</span>
-            <span className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
-              <span className="truncate">{props.hostName}</span>
-              <span className="shrink-0 font-mono">
-                {props.nameRow.shortId}
-              </span>
-            </span>
-            {props.nameRow.count > 1 ? (
-              <span className="text-ui-xs text-muted-foreground">{`${props.nameRow.count} hosts share this name`}</span>
-            ) : null}
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={props.nameRow.onRename === null}
-            onClick={props.nameRow.onRename ?? undefined}
-          >
-            Rename…
-          </Button>
-        </div>
-      )}
+      {props.duplicateNameCount > 1 ? (
+        <p className="py-2 text-ui-xs text-muted-foreground">{`${props.duplicateNameCount} hosts share this name`}</p>
+      ) : null}
 
       <div
         className="flex min-w-0 items-center gap-3 py-3 text-ui-sm"
@@ -342,82 +360,6 @@ function HostOverviewUpdatesGroup(props: {
         </p>
       ) : null}
     </div>
-  );
-}
-
-function HostOverviewDiffersSection(props: {
-  readonly isLocalSettingsHost: boolean;
-  readonly environmentName: string;
-  readonly overrideEntries: readonly HostOverrideSummaryEntry[];
-}): ReactNode {
-  const selectTab = useHostsPageStore((s) => s.selectTab);
-  const selectProvider = useHostsPageStore((s) => s.selectProvider);
-  if (props.isLocalSettingsHost) return null;
-  const sortedDiffs = sortHostOverrideSummaryEntries(props.overrideEntries);
-  if (sortedDiffs.length === 0) return null;
-
-  const handleNavigateToDiff = (entry: HostOverrideSummaryEntry): void => {
-    if (
-      entry.tab === "providers" &&
-      entry.harnessId !== null &&
-      entry.segment !== null
-    ) {
-      const providerId =
-        providerIdOfHarness(entry.harnessId) ?? entry.harnessId;
-      const focusKey =
-        entry.kind === "cli_path" || entry.kind === "provider_options"
-          ? entry.kind
-          : entry.key;
-      selectProvider(providerId, entry.segment);
-      useHostsPageStore.setState({ tab: "providers", focusKey });
-      return;
-    }
-    selectTab(entry.tab);
-    useHostsPageStore.setState({
-      focusKey: entry.kind === "shell" ? "control:shell" : entry.key,
-    });
-  };
-
-  return (
-    <section
-      aria-label={`Differs from ${props.environmentName}`}
-      data-testid="host-overview-differs-section"
-      className="flex flex-col gap-2"
-    >
-      <div className="flex items-center gap-2 px-0.5">
-        <h3 className="text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {`Differs from ${props.environmentName}`}
-        </h3>
-        <HostOverrideCountBadge
-          count={sortedDiffs.length}
-          testId="host-overview-differs-count"
-        />
-      </div>
-      <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-card/40">
-        {sortedDiffs.map((entry) => (
-          <button
-            key={`${entry.kind}:${entry.key}:${entry.harnessId ?? ""}`}
-            type="button"
-            data-testid={`host-overview-diff-row-${entry.kind}-${entry.key}`}
-            onClick={() => handleNavigateToDiff(entry)}
-            className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left text-ui-sm transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <div className="flex min-w-0 flex-1 flex-col">
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {entry.label}
-              </span>
-              <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
-                {formatOverrideSummaryBreadcrumb(entry)}
-              </span>
-            </div>
-            <ChevronRight
-              className="size-4 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-          </button>
-        ))}
-      </div>
-    </section>
   );
 }
 
