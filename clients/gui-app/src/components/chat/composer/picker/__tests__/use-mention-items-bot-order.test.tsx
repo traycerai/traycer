@@ -1,4 +1,5 @@
 import { StrictMode, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -191,10 +192,13 @@ describe("mounted Bots page order", () => {
       currentEpicId: EPIC_ID,
       currentChatId: null,
     };
+    const queryClient = new QueryClient();
     const mounted = renderHook(() => useMentionItems(params), {
       wrapper: ({ children }) => (
         <StrictMode>
-          <Wrapper>{children}</Wrapper>
+          <QueryClientProvider client={queryClient}>
+            <Wrapper>{children}</Wrapper>
+          </QueryClientProvider>
         </StrictMode>
       ),
     });
