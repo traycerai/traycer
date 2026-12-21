@@ -90,6 +90,79 @@ describe("durable chat composer drafts", () => {
     ).toEqual(deepDoc("deep new agent"));
   });
 
+  it.each([false, true])(
+    "commits each phase card beside its window's winning draft on relaunch (collision %s)",
+    async (collision) => {
+      const old = chatDraftKey({
+        ...ADDRESS,
+        chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+      });
+      const target = chatDraftKey({
+        ...ADDRESS,
+        chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+      });
+      const drafts = {
+        [old]: {
+          content: doc("old draft"),
+          selection: null,
+          draftId: "old-draft",
+        },
+        ...(collision && {
+          [target]: {
+            content: doc("winner"),
+            selection: null,
+            draftId: "winner",
+          },
+        }),
+      };
+      window.localStorage.setItem(
+        COMPOSER_KEY,
+        JSON.stringify({
+          version: 1,
+          state: { drafts, pendingSubmittedDraftDeletes: {} },
+        }),
+      );
+      for (const name of ["w1", "w2"]) {
+        window.localStorage.setItem(
+          "traycer-gui-app:composer-canvas-annotations-by-task:" + name,
+          JSON.stringify({
+            [old]: [canvasAnnotation("phase-" + name, null)],
+            ...(collision &&
+              name === "w1" && {
+                [target]: [canvasAnnotation("winner-card", null)],
+              }),
+          }),
+        );
+      }
+      const main = await launchMain();
+      const first = await openDraftWindow(main, "w1");
+      const verify = (view: typeof first, name: string) => {
+        const rows = view.composer.useComposerDraftStore.getState().drafts;
+        const winnerCards = name === "w1" ? ["winner-card"] : [];
+        expect(rows[old]).toBeUndefined();
+        expect(rows[target]?.content).toEqual(
+          doc(collision ? "winner" : "old draft"),
+        );
+        expect(
+          rows[target]?.browserAnnotations.map((card) => card.annotationId),
+        ).toEqual(collision ? winnerCards : ["phase-" + name]);
+      };
+      verify(first, "w1");
+      const next = await relaunchAfterChromiumLoss(main, "w1");
+      verify(next.window, "w1");
+      verify(await openDraftWindow(next.main, "w2"), "w2");
+      await next.main.flush();
+      const disk = await readFile(
+        join(next.main.directory, "composer-drafts-by-task.json"),
+        "utf8",
+      );
+      expect(disk).toContain(target);
+      expect(disk).not.toContain(old);
+      expect(disk).toContain(collision ? "winner-card" : "phase-w1");
+      if (collision) expect(disk).not.toContain("phase-w");
+    },
+  );
+
   it("imports the Local Storage drafts once, and never again", async () => {
     window.localStorage.setItem(
       COMPOSER_KEY,

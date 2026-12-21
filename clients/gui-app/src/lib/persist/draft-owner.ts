@@ -612,6 +612,33 @@ export function phoneDraftStorage(
     return rows;
   }
 
+  function restorePhoneChatKeys(
+    rows: Map<string, string>,
+    owner: string,
+    storage: PhoneDraftJournal,
+  ) {
+    if (recordKey !== COMPOSER_DRAFTS_KEY) return rows;
+    const moves = [];
+    for (const [id, raw] of rows) {
+      for (const key of Object.keys(
+        phoneEntries(parsePhoneRecord(raw), "drafts", owner),
+      )) {
+        if (id !== phoneDraftRowKey(recordKey, owner, "drafts", key)) continue;
+        const move = movedDraftKey(key, false);
+        if (move) moves.push({ key, target: move.target, id });
+      }
+    }
+    if (!moves.length) return rows;
+    if (mayMigratePhoneDrafts(recordKey)) {
+      for (const { key, target } of moves) storage.moveChatDraft(key, target);
+    }
+    // A nested claim may have run inline. Project only the durable
+    // destination, leaving a refused source untouched for a later read.
+    const saved = readRows(owner);
+    for (const { id } of moves) saved.delete(id);
+    return saved;
+  }
+
   function changedEntries(current: Map<string, SavedEntry>) {
     const changes = [];
     for (const [id, entry] of current) {
@@ -691,7 +718,7 @@ export function phoneDraftStorage(
         (queued && claimingPhoneDrafts)
       )
         rows = readRows(owner);
-      let moved = false;
+      rows = restorePhoneChatKeys(rows, owner, storage);
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
       );
@@ -702,22 +729,11 @@ export function phoneDraftStorage(
             phoneEntries(row, field, owner),
           )) {
             if (id !== phoneDraftRowKey(recordKey, owner, field, key)) continue;
-            const move = field === "drafts" ? movedDraftKey(key, false) : null;
-            if (!move) {
-              map.set(key, value);
-              continue;
-            }
-            // Without the account grant the next locked read will retry.
-            if (!mayMigratePhoneDrafts(recordKey)) continue;
-            const saved = storage.moveChatDraft(key, move.target);
-            if (saved !== null) {
-              moved = true;
-              map.set(move.target, saved);
-            }
+            map.set(key, value);
           }
         }
       }
-      lastRead = moved ? readRows(owner) : rows;
+      lastRead = rows;
       const state = Object.fromEntries(
         [...maps].map(([field, rows]) => [field, Object.fromEntries(rows)]),
       );

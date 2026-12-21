@@ -275,6 +275,20 @@ function foldComposerDrafts(local: Storage): FoldedRecord {
     };
   }
   const drafts = serializedEntries(state.drafts);
+  // Move plain window addresses while we can still tell which draft won.
+  // A card from a discarded draft must never attach to its replacement.
+  for (const cards of Object.values(canvasByWindow)) {
+    for (const [key, value] of Object.entries(cards)) {
+      const move = movedDraftKey(key, false);
+      if (!move) continue;
+      if (
+        !Object.hasOwn(drafts, move.target) &&
+        !Object.hasOwn(cards, move.target)
+      )
+        cards[move.target] = value;
+      delete cards[key];
+    }
+  }
   moveChatEntries(drafts, false);
   const fences = fenceEntries(state.pendingSubmittedDraftDeletes);
   return {

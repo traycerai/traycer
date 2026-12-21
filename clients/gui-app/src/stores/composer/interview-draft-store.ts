@@ -374,26 +374,35 @@ function persistedBlockIdsForChat(
 
 // Desktop imports its entries in one durable batch. On a phone the copy
 // and the removal must happen in the same owner grant, before projection.
-function movePhoneAnswers(owner: string, entries: Map<string, string>) {
+function savedAnswers(owner: string) {
+  const entries = storedDraftEntries(owner);
+  if (draftsOnDesktop) return entries;
   const prefix = interviewDraftKeyPrefix();
-  for (const [key, raw] of entries) {
-    const move = movedDraftKey(desktopEntryOf(key), true);
-    if (!move) continue;
-    const target = prefix + move.target;
-    entries.delete(key);
-    if (!mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) continue;
-    try {
-      const storage = window.localStorage;
-      if (!entries.has(target))
-        storage.setItem(prefix + stampDraftKey(owner, move.target), raw);
-      storage.removeItem(prefix + stampDraftKey(owner, desktopEntryOf(key)));
-      if (!entries.has(target)) entries.set(target, raw);
-    } catch (error) {
-      appLogger.warn("[interview-draft] address move failed", {
-        error: describeLogError(error),
-      });
+  const moves = entries.flatMap(([key, raw]) => {
+    const source = desktopEntryOf(key);
+    const move = movedDraftKey(source, true);
+    return move ? [{ source, target: move.target, raw }] : [];
+  });
+  if (!moves.length) return entries;
+  if (mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) {
+    const storage = window.localStorage;
+    for (const { source, target, raw } of moves) {
+      try {
+        const to = prefix + stampDraftKey(owner, target);
+        if (storage.getItem(to) === null) storage.setItem(to, raw);
+        storage.removeItem(prefix + stampDraftKey(owner, source));
+      } catch (error) {
+        appLogger.warn("[interview-draft] address move failed", {
+          error: describeLogError(error),
+        });
+      }
     }
   }
+  // Without Web Locks a nested, granted rehydrate can finish inline even
+  // when this caller did not get the grant. Read what it actually stored.
+  return storedDraftEntries(owner).filter(
+    ([key]) => !movedDraftKey(desktopEntryOf(key), true),
+  );
 }
 
 function readAllStoredDraftsUnguarded(
@@ -416,9 +425,7 @@ function readAllStoredDraftsUnguarded(
   // Build in Maps (arbitrary string keys, no prototype chain), then materialize
   // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
   const byAddress = new Map<string, Map<string, StoredInterviewDraft>>();
-  const entries = new Map(storedDraftEntries(owner));
-  if (!draftsOnDesktop) movePhoneAnswers(owner, entries);
-  for (const [key, raw] of entries) {
+  for (const [key, raw] of savedAnswers(owner)) {
     const segments = key.slice(prefix.length).split(":");
     if (segments.length !== 3) continue;
     const [epicSegment, chatSegment, blockSegment] = segments;

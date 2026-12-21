@@ -377,6 +377,56 @@ describe("useChatComposerDraft bridge", () => {
     }
   });
 
+  it("restores an interrupted phone journal write at the stored phase address only", async () => {
+    const locks = installFakeWebLocks();
+    try {
+      const storage = window.localStorage;
+      const stamp = (id: string) =>
+        stampDraftKey("user-1", chatDraftKey(epic1Chat(id)));
+      const source = stamp(PHASE_CHAT_ID),
+        target = stamp(CLOUD_PHASE_CHAT_ID);
+      const row = (key: string) =>
+        phoneDraftRowKey(DRAFT_STORAGE_KEY, "user-1", "drafts", key);
+      const active = phoneDraftRowKey(
+        DRAFT_STORAGE_KEY,
+        "user-1",
+        "pending",
+        "active",
+      );
+      const value = JSON.stringify({
+        state: {
+          drafts: { [source]: savedDraft("after crash", "journal-draft", 1) },
+        },
+      });
+      storage.setItem(
+        active,
+        JSON.stringify({
+          lifetime: "initial",
+          changes: [
+            {
+              field: "drafts",
+              key: source,
+              value,
+              before: null,
+              authored: true,
+              fresh: "fresh",
+            },
+          ],
+        }),
+      );
+      await useComposerDraftStore.persist.rehydrate();
+      await withAccountStorageLock(() => undefined);
+      expect(storage.getItem(active)).toBeNull();
+      expect(storage.getItem(row(source))).toBeNull();
+      expect(storage.getItem(row(target))).toContain("after crash");
+      expect(
+        readComposerDraftSnapshot(epic1Chat(CLOUD_PHASE_CHAT_ID)).content,
+      ).toEqual(doc("after crash"));
+    } finally {
+      locks.restore();
+    }
+  });
+
   it("retires the old phone key and mirrors only the restored chat after a second edit", async () => {
     const locks = installFakeWebLocks();
     const old = epic1Chat(PHASE_CHAT_ID);

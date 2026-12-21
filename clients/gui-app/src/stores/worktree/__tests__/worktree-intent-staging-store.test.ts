@@ -578,6 +578,23 @@ describe("worktree-intent-staging-store", () => {
         },
       }),
     );
+    const storage = window.localStorage;
+    const write = storage.setItem.bind(storage);
+    const refusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === worktreeIntentStagingKey(null)) throw new Error("quota");
+        write(key, value);
+      });
+    try {
+      await useWorktreeIntentStagingStore.persist.rehydrate();
+      expect(readStagedWorktreeIntent(current)).toBeNull();
+      expect(storage.getItem(worktreeIntentStagingKey(null))).toContain(
+        worktreeStagingKeyString(from),
+      );
+    } finally {
+      refusal.mockRestore();
+    }
     await useWorktreeIntentStagingStore.persist.rehydrate();
     expect(readStagedWorktreeIntent(current)?.entries[0]?.workspacePath).toBe(
       "/phase",

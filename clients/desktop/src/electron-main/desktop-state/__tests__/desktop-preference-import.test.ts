@@ -1154,6 +1154,108 @@ describe("desktop preference import", () => {
     });
   });
 
+  it.each(["held", "refused"])(
+    "publishes an imported phase pick only after its %s account write commits",
+    async (mode) => {
+      const fs = new MemoryFs();
+      const clock = new FakeClock();
+      const service = createService(fs, clock);
+      await service.load();
+      const task = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
+      const old =
+        "owner:host:" + task + ":chat:" + task + "-phase-conversation";
+      const target =
+        "owner:host:" + task + ":chat:c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      const pick = {
+        entries: [
+          {
+            kind: "local",
+            workspacePath: "/repo",
+            repoIdentifier: null,
+            isPrimary: true,
+          },
+        ],
+      };
+      const bucket = JSON.stringify({
+        version: 2,
+        state: {
+          intentByKey: { [old]: pick },
+          consumeIdBySlot: { [old]: "guard" },
+        },
+      });
+      const request = {
+        requestId: "phase",
+        accountId: "alice",
+        importReport: {
+          kind: "complete" as const,
+          values: { [STAGING_KEY]: bucket },
+        },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      };
+      const notices: unknown[] = [];
+      service.onChange((change) => {
+        if (change.kind === "record" && change.id.key === STAGING_KEY)
+          notices.push(change.record.value);
+      });
+      const held = mode === "held" ? fs.holdNextWrite() : null;
+      const write = fs.writeFile.bind(fs);
+      let refusing = mode === "refused";
+      const spy = vi
+        .spyOn(fs, "writeFile")
+        .mockImplementation(async (path, body) => {
+          if (refusing && path.includes("worktree-intent-staging"))
+            throw enospc(path);
+          return write(path, body);
+        });
+      const deadline = clock.whenScheduledCount(
+        OPEN_IMPORT_WAIT_MS,
+        held ? 1 : 2,
+      );
+      const opening = service.loadAccount(request);
+      try {
+        await deadline;
+        if (held) await held.started;
+        clock.advance(OPEN_IMPORT_WAIT_MS);
+        const before = await opening;
+        expect(before?.records[STAGING_KEY]?.value).toBeNull();
+        expect(notices).toEqual([]);
+        expect(
+          (await fs.readdir(DIRECTORY)).some(
+            (file) =>
+              file.startsWith("worktree-intent-staging.") &&
+              file.endsWith(".json"),
+          ),
+        ).toBe(false);
+      } finally {
+        refusing = false;
+        held?.release();
+        spy.mockRestore();
+      }
+      await service.flush();
+      const file = (await fs.readdir(DIRECTORY)).find(
+        (file) =>
+          file.startsWith("worktree-intent-staging.") && file.endsWith(".json"),
+      );
+      if (!file) throw new Error("Missing committed staging record");
+      const saved = await envelopeBody(fs, join(DIRECTORY, file));
+      expect(recordState(saved)).toEqual({
+        intentByKey: { [target]: pick },
+        consumeIdBySlot: { [target]: "guard" },
+      });
+      expect(notices).toEqual([saved]);
+      const reopened = createService(fs, new FakeClock());
+      await reopened.load();
+      const loaded = await reopened.loadAccount({
+        ...request,
+        requestId: "reopen",
+        importReport: { kind: "complete", values: {} },
+      });
+      expect(loaded?.records[STAGING_KEY]?.value).toEqual(saved);
+    },
+  );
+
   it("serves the same records from files when local storage is cleared", async () => {
     seedInstall();
     const fs = new MemoryFs();

@@ -427,6 +427,62 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(draftKeysInLocalStorage()).toEqual([]);
   });
 
+  it("keeps both phase draft sources until desktop IPC accepts the imported keys", async () => {
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const target = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const chat = chatDraftKey({ ...ADDRESS, chatId: old });
+    const source =
+      "traycer-gui-app:interview-drafts-by-task:" + chat + ":block-1";
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        state: {
+          drafts: { [chat]: { content: doc("phase"), draftId: "draft" } },
+        },
+        version: 1,
+      }),
+    );
+    window.localStorage.setItem(
+      source,
+      JSON.stringify({ pageIndex: 0, answers: [], draftId: "answer" }),
+    );
+    const { importLegacyLocalStorage } =
+      await import("@/lib/persist/desktop-draft-import");
+    let saved = "";
+    let refuse = true;
+    vi.useFakeTimers();
+    try {
+      await importLegacyLocalStorage(
+        {
+          importLegacy: (request) => {
+            if (
+              request.family === "drafts" &&
+              request.scan.kind === "complete"
+            ) {
+              if (refuse) return Promise.reject(new Error("IPC unavailable"));
+              saved = JSON.stringify(request.scan.batch);
+              return Promise.resolve({ kind: "done", revision: 1 });
+            }
+            return Promise.resolve({ kind: "kept", revision: 0 });
+          },
+        },
+        window.localStorage,
+      );
+      expect(saved).toBe("");
+      expect(window.localStorage.getItem(COMPOSER_KEY)).toContain(old);
+      expect(window.localStorage.getItem(source)).toContain("answer");
+      refuse = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(saved).toContain(target);
+      expect(saved).toContain(target + ":block-1");
+      expect(saved).not.toContain(old);
+      expect(window.localStorage.getItem(COMPOSER_KEY)).toBeNull();
+      expect(window.localStorage.getItem(source)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("imports a released phase draft once at the address the desktop edits", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const current = {

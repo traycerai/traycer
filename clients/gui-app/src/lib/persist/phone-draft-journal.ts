@@ -378,9 +378,9 @@ export class PhoneDraftJournal {
     else local.removeItem(id);
   }
   // The caller has selected this owner's rows under the account lock,
-  // after replay. Never return a row until its destination holds it.
-  moveChatDraft(source: string, target: string): PreferenceFieldRecord | null {
-    if (!this.current()) return null;
+  // after replay. The caller reads the stored result before projection.
+  moveChatDraft(source: string, target: string): void {
+    if (!this.current()) return;
     const { local } = this.options;
     const key = this.key(DRAFTS, target);
     try {
@@ -388,11 +388,11 @@ export class PhoneDraftJournal {
       if (existing !== null || local.getItem(key) === "null") {
         // A later clear at the destination also wins over a stale source.
         this.erase(DRAFTS, source);
-        return entry(existing, DRAFTS, target);
+        return;
       }
       const raw = this.raw(DRAFTS, source);
       const row = entry(raw, DRAFTS, source);
-      if (!row) return null;
+      if (!row) return;
       const next = { ...row, draftId: checkedId(raw, source) };
       local.setItem(key, encode(DRAFTS, target, next));
       try {
@@ -400,12 +400,9 @@ export class PhoneDraftJournal {
       } catch {
         // The old row can need a tombstone when it came from a shared record.
         local.removeItem(key);
-        return null;
       }
-      return next;
     } catch {
       // Storage may be full. Keep the old bytes for another locked read.
-      return null;
     }
   }
   private retired(id: string): boolean {

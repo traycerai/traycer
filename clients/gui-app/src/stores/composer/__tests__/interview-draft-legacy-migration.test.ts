@@ -109,6 +109,28 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     },
   );
 
+  it("cannot publish a stamped answer while the phone storage grant is refused", () => {
+    const locks = installFakeWebLocks();
+    const allow = locks.refuseRequests();
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const from = stampedInterviewKey(TASK_A, old, BLOCK);
+    const to = stampedInterviewKey(TASK_A, chatId, BLOCK);
+    const raw = row({ draftId: "held" });
+    window.localStorage.setItem(from, raw);
+    try {
+      rehydrateInterviewDraftsFromStorage();
+      expect(
+        readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, BLOCK),
+      ).toBeNull();
+      expect(window.localStorage.getItem(to)).toBeNull();
+      expect(window.localStorage.getItem(from)).toBe(raw);
+    } finally {
+      allow();
+      locks.restore();
+    }
+  });
+
   it("only shows an answer at a stored address and retries a refused copy", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
