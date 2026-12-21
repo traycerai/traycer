@@ -545,7 +545,7 @@ export function useChatMessageActions(
     messageInput,
     revertOnEditOpen,
   } = input;
-  // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
+  // The chat an inline edit is re-sent to; its @-menu leaves the chat out.
   const chatId = node.id;
   // The transcript as a click reads it, so the fork callbacks keep their
   // identity while a turn streams.
