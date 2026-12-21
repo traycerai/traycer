@@ -101,6 +101,9 @@ function guideVersion(
 }
 
 type GuideEdit = {
+  // Only local edits and discards advance this. A read can replace the draft
+  // to record a revision without changing which edit a write belongs to.
+  readonly editNumber: number;
   readonly draft: GuideDraft | null;
   readonly issue: ConfigurationWriteIssue;
   readonly resetCount: number;
@@ -112,7 +115,12 @@ type GuideEdits = {
   readonly update: (key: string, change: ChangeEdit) => void;
 };
 
-const emptyEdit: GuideEdit = { draft: null, issue: null, resetCount: 0 };
+const emptyEdit: GuideEdit = {
+  editNumber: 0,
+  draft: null,
+  issue: null,
+  resetCount: 0,
+};
 
 function reconcileGuide(edit: GuideEdit, current: GuideVersion): GuideEdit {
   const { draft } = edit;
@@ -200,8 +208,17 @@ function GuideOnHost({
   const key = query.entryHash;
   const edit = edits.get(key);
   const change = (update: ChangeEdit): void => edits.update(key, update);
+  const changeIfCurrent = (update: ChangeEdit): void =>
+    change((previous) =>
+      previous.editNumber === edit.editNumber ? update(previous) : previous,
+    );
   const setDraft = (draft: GuideDraft | null): void =>
-    change((previous) => ({ ...previous, draft }));
+    change((previous) => ({
+      ...previous,
+      editNumber: previous.editNumber + 1,
+      draft,
+      issue: null,
+    }));
   if (data?.outcome === "not_served") return needsHost;
   const failure = read.failed ? (
     <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
@@ -241,7 +258,9 @@ function GuideOnHost({
         }
         entryHash={key}
         onDraft={setDraft}
-        onIssue={(issue) => change((previous) => ({ ...previous, issue }))}
+        onIssue={(issue) =>
+          changeIfCurrent((previous) => ({ ...previous, issue }))
+        }
         onSubmitted={(text, confirmed) =>
           change((previous) => {
             if (
@@ -256,11 +275,11 @@ function GuideOnHost({
           })
         }
         onReset={() =>
-          change((previous) =>
-            previous.draft === edit.draft
-              ? { ...emptyEdit, resetCount: previous.resetCount + 1 }
-              : previous,
-          )
+          changeIfCurrent((previous) => ({
+            ...emptyEdit,
+            editNumber: previous.editNumber + 1,
+            resetCount: previous.resetCount + 1,
+          }))
         }
       />
     );
@@ -338,12 +357,13 @@ function TeamGuideEditor(props: {
   const { target, version, draft, showWinner } = props;
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
-  const { set, reset } = useConfigurationGuideMutations(
-    target,
-    props.entryHash,
-    props.onSubmitted,
-    props.onReset,
-  );
+  const { set, reset } = useConfigurationGuideMutations(target, {
+    entryHash: props.entryHash,
+    onSubmitted: props.onSubmitted,
+    onSaveAnswer: (result) =>
+      props.onIssue(typedWriteIssue(result, "Couldn't save the guide.")),
+    onReset: props.onReset,
+  });
   const canReset = useHostSupportsMethod(
     target.client.getActiveHostId(),
     "environment.configuration.guide.reset",
@@ -365,18 +385,11 @@ function TeamGuideEditor(props: {
   const [confirm, setConfirm] = useState(false);
   const showResetConfirmation = confirm && canReset;
   const save = (): void => {
-    set.mutate(
-      {
-        environmentId: target.environmentId,
-        text: value,
-        revision: base.revision,
-      },
-      {
-        onSuccess: (result) => {
-          props.onIssue(typedWriteIssue(result, "Couldn't save the guide."));
-        },
-      },
-    );
+    set.mutate({
+      environmentId: target.environmentId,
+      text: value,
+      revision: base.revision,
+    });
   };
   return (
     <>
@@ -397,10 +410,7 @@ function TeamGuideEditor(props: {
             size="sm"
             variant="ghost"
             disabled={busy}
-            onClick={() => {
-              props.onDraft(null);
-              props.onIssue(null);
-            }}
+            onClick={() => props.onDraft(null)}
           >
             Use saved guide
           </Button>

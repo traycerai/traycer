@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import type { EnvironmentConfigurationGuideSetResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   useCanEditConfigurationNow,
@@ -37,15 +38,24 @@ export function useConfigurationGuideQuery(target: GuideTarget) {
 }
 
 type GuideSubmission = {
+  readonly onAnswer: (result: EnvironmentConfigurationGuideSetResponse) => void;
   readonly text: string;
   outcome: "unknown" | "confirmed" | "refused";
 };
 
 export function useConfigurationGuideMutations(
   target: GuideTarget,
-  entryHash: string,
-  onSubmitted: (text: string, confirmed: boolean) => void,
-  onReset: () => void,
+  {
+    entryHash,
+    onSubmitted,
+    onSaveAnswer,
+    onReset,
+  }: {
+    readonly entryHash: string;
+    readonly onSubmitted: (text: string, confirmed: boolean) => void;
+    readonly onSaveAnswer: GuideSubmission["onAnswer"];
+    readonly onReset: () => void;
+  },
 ) {
   const queries = useQueryClient();
   const mayEdit = useCanEditConfigurationNow();
@@ -88,12 +98,16 @@ export function useConfigurationGuideMutations(
     errorMessage: () => (mounted() ? "Couldn't save the guide." : null),
     invalidateMethods: [],
     admitDispatch: admit("environment.configuration.guide.set"),
+    // Switching computers detaches the observer. The mutation still owns
+    // the answer for the edit that sent this request.
     captureContext: ({ text }): GuideSubmission => ({
       text,
       outcome: "unknown",
+      onAnswer: onSaveAnswer,
     }),
     onSuccess: (result, _variables, _host, submission) => {
       submission.outcome = result.outcome === "set" ? "confirmed" : "refused";
+      submission.onAnswer(result);
     },
     onSettled: (_host, submission) => {
       void refreshSave(submission);
