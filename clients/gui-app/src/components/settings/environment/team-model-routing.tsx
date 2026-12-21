@@ -20,7 +20,6 @@ import type {
 } from "@traycer/protocol/host/environment-schemas";
 import {
   findTierConflicts,
-  FALLBACK_RUNG_KINDS,
   type FallbackPolicy,
   type FallbackRungKind,
 } from "@traycer/protocol/host/fallback-policy";
@@ -45,6 +44,8 @@ import {
   clearPolicyOverrides,
 } from "@/components/settings/panels/fallback/fallback-overrides-model";
 import {
+  fallbackDisplayOrder,
+  fallbackDisplayOrderEnabling,
   moveFallbackRung,
   fallbackLadderFrom,
 } from "@/components/settings/panels/fallback/fallback-policy-draft";
@@ -622,10 +623,9 @@ function TeamRoutingEditor(props: {
   useLayoutEffect(() => {
     draftRef.current = { policy, groups };
   }, [policy, groups]);
-  const [order, setOrder] = useState<readonly FallbackRungKind[]>(() => [
-    ...policy.ladder,
-    ...FALLBACK_RUNG_KINDS.filter((rung) => !policy.ladder.includes(rung)),
-  ]);
+  const [order, setOrder] = useState<readonly FallbackRungKind[]>(() =>
+    fallbackDisplayOrder(policy.ladder),
+  );
   const {
     binding: physicalBinding,
     hostId,
@@ -663,7 +663,7 @@ function TeamRoutingEditor(props: {
       const defaults = props.snapshot.policy;
       setPolicy(defaults);
       setGroups(toKeyedGroups(defaults.tierGroups));
-      setOrder([...defaults.ladder]);
+      setOrder(fallbackDisplayOrder(defaults.ladder));
       return;
     }
     const environmentId = source.environmentId;
@@ -782,13 +782,18 @@ function TeamRoutingEditor(props: {
             const enabled = new Set(policy.ladder);
             if (next) enabled.add(rung);
             else enabled.delete(rung);
+            const nextOrder = next
+              ? fallbackDisplayOrderEnabling(order, rung)
+              : order;
+            if (nextOrder !== order) setOrder(nextOrder);
             setPolicy({
               ...policy,
-              ladder: [...fallbackLadderFrom(order, enabled)],
+              ladder: [...fallbackLadderFrom(nextOrder, enabled)],
             });
           }}
           onMove={(from, to) => {
             const next = moveFallbackRung(order, from, to);
+            if (next === order) return;
             setOrder(next);
             setPolicy({
               ...policy,
