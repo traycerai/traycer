@@ -996,6 +996,7 @@ export class RunnerIpcBridge {
   private flushRemotePartitions: (() => Promise<void>) | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
   private endLandingPickCopy: (() => Promise<void>) | null = null;
+  private warmBearerKeysFn: (() => void) | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
@@ -1129,7 +1130,8 @@ export class RunnerIpcBridge {
 
   install(): void {
     registerSandboxArtifactIpc(this);
-    registerAuthIpc(this);
+    const authIpc = registerAuthIpc(this);
+    this.warmBearerKeysFn = authIpc.warmBearerKeys;
     registerDeviceFlowIpc(this);
     registerTrayIpc(this);
     registerLifecycleIpc(this);
@@ -1192,6 +1194,10 @@ export class RunnerIpcBridge {
           })
         : null,
     );
+  }
+
+  warmBearerKeys(): void {
+    this.warmBearerKeysFn?.();
   }
 
   /**
@@ -1691,6 +1697,7 @@ export class RunnerIpcBridge {
 
   dispose(): void {
     this.beginMarkedDraftMove = null;
+    this.warmBearerKeysFn = null;
     this.sandboxArtifacts.dispose();
     if (this.options.tray !== null) {
       this.options.tray.setEpicSelectedHandler(null);

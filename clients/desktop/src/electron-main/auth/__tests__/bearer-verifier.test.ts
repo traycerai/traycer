@@ -269,6 +269,78 @@ describe("desktop bearer verifier", () => {
     // Public key material does not stop being valid because the network did.
     expect(await harness.verifier.verify(token, USER_ID)).toBeNull();
   });
+
+  it("populates the key cache via warm() so the first verify needs no fetch", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const token = key.sign(userBearerClaims(USER_ID, nowMs + 60_000));
+    const pendingFetch = Promise.withResolvers<Response>();
+    const fetchImpl = vi.fn<FetchLike>(() => pendingFetch.promise);
+    const verifier = createDesktopBearerVerifier({
+      authnBaseUrl: AUTHN_BASE_URL,
+      fetchImpl,
+      now: () => nowMs,
+    });
+
+    verifier.warm();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    pendingFetch.resolve(jwksResponse([key.publicJwk]));
+    await pendingFetch.promise;
+    await Promise.resolve();
+
+    expect(await verifier.verify(token, USER_ID)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets verify() join an in-flight warm() fetch without starting a second request", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const token = key.sign(userBearerClaims(USER_ID, nowMs + 60_000));
+    const pendingFetch = Promise.withResolvers<Response>();
+    const fetchImpl = vi.fn<FetchLike>(() => pendingFetch.promise);
+    const verifier = createDesktopBearerVerifier({
+      authnBaseUrl: AUTHN_BASE_URL,
+      fetchImpl,
+      now: () => nowMs,
+    });
+
+    verifier.warm();
+    const verdict = verifier.verify(token, USER_ID);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    pendingFetch.resolve(jwksResponse([key.publicJwk]));
+    expect(await verdict).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not arm the refetch cooldown when a speculative warm() fails", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const token = key.sign(userBearerClaims(USER_ID, nowMs + 60_000));
+    const failedWarm = Promise.withResolvers<Response>();
+    let calls = 0;
+    const fetchImpl = vi.fn<FetchLike>(() => {
+      calls += 1;
+      if (calls === 1) {
+        return failedWarm.promise;
+      }
+      return Promise.resolve(jwksResponse([key.publicJwk]));
+    });
+    const verifier = createDesktopBearerVerifier({
+      authnBaseUrl: AUTHN_BASE_URL,
+      fetchImpl,
+      now: () => nowMs,
+    });
+
+    verifier.warm();
+    failedWarm.reject(new TypeError("boot network not up yet"));
+    await vi.waitFor(() => {
+      expect(log.warn).toHaveBeenCalledTimes(1);
+    });
+
+    // At the exact same timestamp (0 ms elapsed), a real verify() still
+    // fetches and succeeds rather than being blocked for 60 s.
+    expect(await verifier.verify(token, USER_ID)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 });
 
 type ExpectedRefreshFailure =

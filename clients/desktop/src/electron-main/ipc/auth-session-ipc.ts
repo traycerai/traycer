@@ -41,10 +41,14 @@ interface AuthSessionIpcBridge {
   fanOut(channel: string, payload: unknown): void;
 }
 
+export interface RegisteredAuthSessionIpc {
+  readonly warmBearerKeys: () => void;
+}
+
 export function registerAuthSessionIpc(
   bridge: AuthSessionIpcBridge,
   onCommittedChange: () => void,
-): void {
+): RegisteredAuthSessionIpc {
   bridge.handleInvoke(RunnerHostInvoke.authSessionGet, () =>
     bridge.authSession.getProjection(),
   );
@@ -158,4 +162,6 @@ export function registerAuthSessionIpc(
     RunnerHostEvent.authSessionChange,
     bridge.authSession.getProjection(),
   );
+
+  return { warmBearerKeys: bearerVerifier.warm };
 }

@@ -318,6 +318,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private localIdentitySeq = 0;
   private adoptedLocalIdentitySeq = 0;
   private readonly listeners = new Set<(snapshot: HostFleetSnapshot) => void>();
+  private readonly readFailedListeners = new Set<
+    (identityGeneration: number) => void
+  >();
   /**
    * The newest adopted read, PER SCOPE: its `refreshSeq` and its read TIME.
    *
@@ -364,10 +367,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private readonly identitySubscription: SelectionSubscription;
   private readonly onHostChange: () => void;
   private readonly onCredentialChange: () => void;
+  private lastAuthVerified: boolean;
   private disposed = false;
 
   constructor(options: DesktopHostFleetSourceOptions) {
     this.options = options;
+    this.lastAuthVerified = options.authSession.get().verified;
     this.currentSnapshot = {
       revision: this.revisionCounter,
       identityGeneration: options.identity.current().generation,
@@ -387,6 +392,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.rows.team = [];
       this.completeRegistry = null;
       this.localHostId = null;
+      this.lastAuthVerified = this.options.authSession.get().verified;
       this.publish();
       void this.refresh();
     });
@@ -394,12 +400,22 @@ export class DesktopHostFleetSource implements HostFleetSource {
       void this.refreshLocalIdentity();
     };
     this.onCredentialChange = () => {
+      const snapshot = this.options.authSession.get();
       if (
         this.completeRegistry !== null &&
-        this.completeRegistry.session !== this.options.authSession.get()
+        this.completeRegistry.session !== snapshot
       ) {
         this.completeRegistry = null;
         this.publish();
+      }
+      // Provisional cold launch and offline recovery establish the user
+      // identity as `unverified` first, where the identity-change refresh
+      // declines the registry read. Re-read as soon as verification lands
+      // rather than waiting for the 60s poll.
+      const becameVerified = !this.lastAuthVerified && snapshot.verified;
+      this.lastAuthVerified = snapshot.verified;
+      if (becameVerified) {
+        void this.refresh();
       }
     };
     options.authSession.on("change", this.onCredentialChange);
@@ -417,6 +433,17 @@ export class DesktopHostFleetSource implements HostFleetSource {
     return {
       dispose: () => {
         this.listeners.delete(listener);
+      },
+    };
+  }
+
+  onReadFailed(
+    listener: (identityGeneration: number) => void,
+  ): SelectionSubscription {
+    this.readFailedListeners.add(listener);
+    return {
+      dispose: () => {
+        this.readFailedListeners.delete(listener);
       },
     };
   }
@@ -636,6 +663,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // membership rows can wait for the next successful fetch, local
       // usability cannot.
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
+      if (isAuthorized()) {
+        this.notifyReadFailed(generation, seq);
+      }
       throw error;
     }
     if (result.kind !== "ok") {
@@ -645,6 +675,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // Same rule as the thrown arm above: a refused registry read keeps the
       // known rows AND still adopts this machine's own identity.
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
+      if (isAuthorized()) {
+        this.notifyReadFailed(generation, seq);
+      }
       return { kind: "unavailable" };
     }
     await this.publishAndAdopt(
@@ -884,6 +917,18 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.options.authSession.off("change", this.onCredentialChange);
     this.options.host.off("change", this.onHostChange);
     this.listeners.clear();
+    this.readFailedListeners.clear();
+  }
+
+  private notifyReadFailed(generation: number, seq: number): void {
+    if (this.disposed) return;
+    if (generation !== this.options.identity.current().generation) return;
+    if (seq < this.watermarks.personal.seq || seq < this.watermarks.team.seq) {
+      return;
+    }
+    for (const listener of Array.from(this.readFailedListeners)) {
+      listener(generation);
+    }
   }
 
   /**

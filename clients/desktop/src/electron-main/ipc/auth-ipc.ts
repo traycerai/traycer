@@ -131,7 +131,10 @@ import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
-import { registerAuthSessionIpc } from "./auth-session-ipc";
+import {
+  registerAuthSessionIpc,
+  type RegisteredAuthSessionIpc,
+} from "./auth-session-ipc";
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
 
@@ -1257,7 +1260,9 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 }
 
-export function registerAuthIpc(bridge: RunnerIpcBridge): void {
+export function registerAuthIpc(
+  bridge: RunnerIpcBridge,
+): RegisteredAuthSessionIpc {
   registerLocalAuthSessionRestore(bridge);
   let retainedStepUpCredential: RetainedStepUpCredential | null = null;
   /**
@@ -1554,7 +1559,7 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  registerAuthSessionIpc(bridge, () => {
+  return registerAuthSessionIpc(bridge, () => {
     retainedStepUpCredential = null;
   });
 }
