@@ -233,17 +233,23 @@ describe("TeamGuide", () => {
     ).toBeNull();
   });
 
-  it("quotes the opaque revision on set, and a conflict rereads the current text beside the conflict line", async () => {
+  it("restores a peer conflict against the displayed revision", async () => {
     let state = { text: "Prefer sonnet", revision: "rev-opaque-1" };
+    let saves = 0;
     const harness = mountTeamPage(poolSource("editor"), {
       ...guideHandlers(state, {}),
       "environment.configuration.guide.get": () => ({
         outcome: "ok" as const,
         ...state,
       }),
-      "environment.configuration.guide.set": () => {
-        state = { text: "Prefer opus", revision: "rev-opaque-2" };
-        return { outcome: "conflict" };
+      "environment.configuration.guide.set": (params) => {
+        saves += 1;
+        if (saves === 1) {
+          state = { text: "Prefer opus", revision: "rev-opaque-2" };
+          return { outcome: "conflict" };
+        }
+        state = { text: params.text, revision: "rev-opaque-3" };
+        return { outcome: "set" };
       },
     });
     render(<TeamGuide />, { wrapper: harness.Wrapper });
@@ -259,12 +265,28 @@ describe("TeamGuide", () => {
     expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
       { environmentId: "env-a", text: "Mine", revision: "rev-opaque-1" },
     ]);
-    expect(
-      await screen.findByText("Changed by another member a moment ago"),
-    ).toBeTruthy();
+    await screen.findByText("The guide changed since you started editing");
+    expect(screen.getByText("Showing the current guide")).toBeTruthy();
     await waitFor(() => {
       const view = EditorView.findFromDOM(editorOf());
       expect(view?.state.doc.toString()).toBe("Prefer opus");
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore my draft" }),
+    );
+    expect(EditorView.findFromDOM(editorOf())?.state.doc.toString()).toBe(
+      "Mine",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+        { environmentId: "env-a", text: "Mine", revision: "rev-opaque-1" },
+        { environmentId: "env-a", text: "Mine", revision: "rev-opaque-2" },
+      ]),
+    );
+    await waitFor(() => {
+      const view = EditorView.findFromDOM(editorOf());
+      expect(view?.state.doc.toString()).toBe("Mine");
     });
   });
 

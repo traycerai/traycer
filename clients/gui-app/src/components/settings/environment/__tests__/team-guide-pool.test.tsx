@@ -27,6 +27,8 @@ import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mo
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { GUIDE_WRITE_TIMEOUT_MS } from "@/hooks/environment/team/use-guide-query";
+import { READ_BOUND_MS } from "@/hooks/environment/team/use-bounded-read";
 import { TeamGuide } from "@/components/settings/environment/team-guide";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -254,6 +256,148 @@ function handlers(options: {
 }
 
 describe("TeamGuide on a pool build", () => {
+  it("cancels a stalled initial Guide read at the read bound so Retry makes a new request", async () => {
+    hostHasGuideV11(reachableHost.hostId, guideWrites);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<{ readonly outcome: "not_served" }>();
+    let first = true;
+    const harness = mountTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers({
+        hosts: [reachableHost],
+        get: () => {
+          if (!first)
+            return { outcome: "ok", text: "Available now", revision: "rev-A" };
+          first = false;
+          started.resolve();
+          return held.promise;
+        },
+      }),
+    );
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+    try {
+      render(<TeamGuide />, { wrapper: harness.Wrapper });
+      await started.promise;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_BOUND_MS);
+      });
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(
+        harness.queryClient.getQueryState(
+          guideQueryKey(reachableHost.hostId, "env-a"),
+        )?.fetchStatus,
+      ).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByTestId("team-guide-input");
+    expect(guideEditor().state.doc.toString()).toBe("Available now");
+    expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual([
+      reachableHost.hostId,
+      reachableHost.hostId,
+    ]);
+    held.resolve({ outcome: "not_served" });
+  });
+
+  it.each(["Save", "Reset"] as const)(
+    "bounds a stalled %s and its read independently, drops the old revision and recovers on Retry",
+    async (action) => {
+      hostHasGuideV11(reachableHost.hostId, guideWrites);
+      const sent = Promise.withResolvers<void>();
+      const write = Promise.withResolvers<never>();
+      const read = Promise.withResolvers<never>();
+      let reads = 0;
+      const dispatch = () => {
+        sent.resolve();
+        return write.promise;
+      };
+      const harness = mountTeamPageOnPoolBuild(
+        poolSource("editor"),
+        handlers({
+          hosts: [reachableHost],
+          get: () => {
+            reads += 1;
+            if (reads === 2) return read.promise;
+            return { outcome: "ok", text: "Default", revision: "rev-A" };
+          },
+          set: dispatch,
+          reset: dispatch,
+        }),
+      );
+      render(<TeamGuide />, { wrapper: harness.Wrapper });
+      await screen.findByTestId("team-guide-input");
+      replaceText("Unsaved");
+      if (action === "Reset")
+        await userEvent.click(screen.getByTestId("team-guide-revert"));
+      const button =
+        action === "Save"
+          ? screen.getByRole("button", { name: "Save" })
+          : within(await screen.findByRole("dialog")).getByRole("button", {
+              name: "Reset to default",
+            });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await act(async () => {
+          button.click();
+          await sent.promise;
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(GUIDE_WRITE_TIMEOUT_MS - 1);
+        });
+        expect(reads).toBe(1);
+        expect(guideEditor().state.readOnly).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(reads).toBe(2);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(READ_BOUND_MS - 1);
+        });
+        expect(guideEditor().state.readOnly).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(
+          harness.queryClient.getQueryData(
+            guideQueryKey(reachableHost.hostId, "env-a"),
+          ),
+        ).toBeUndefined();
+        expect(screen.queryByTestId("team-guide-input")).toBeNull();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expect(
+          screen.getByText(
+            action === "Save"
+              ? "Couldn't save the guide."
+              : "Couldn't reset the guide.",
+          ),
+        ).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+        write.reject(
+          guideRpcFailure(
+            "late-write",
+            action === "Save"
+              ? "environment.configuration.guide.set"
+              : "environment.configuration.guide.reset",
+          ),
+        );
+        read.reject(
+          guideRpcFailure("late-read", "environment.configuration.guide.get"),
+        );
+      }
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByTestId("team-guide-input");
+      expect(guideEditor().state.doc.toString()).toBe("Unsaved");
+      expect(guideEditor().state.readOnly).toBe(false);
+      expect(reads).toBe(3);
+      expect(toast.error).not.toHaveBeenCalled();
+    },
+  );
+
   it("saves the current guide on its serving host and reads it on a second computer", async () => {
     hostHasGuideV11(POOL_HOST_ID, guideWrites);
     hostHasGuideV11(reachableHost.hostId, guideWrites);
@@ -334,7 +478,7 @@ describe("TeamGuide on a pool build", () => {
     await screen.findByTestId("team-guide-input");
     expect(guideEditor().state.doc.toString()).toBe("Local draft");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Showing the saved guide.");
+    await screen.findByText("Showing the current guide");
     expect(guideEditor().state.doc.toString()).toBe("Updated while away");
     expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
       { environmentId: "env-a", text: "Local draft", revision: "rev-A" },
@@ -405,8 +549,8 @@ describe("TeamGuide on a pool build", () => {
     });
     expect(guideEditor().state.doc.toString()).toBe("Draft written on A");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Changed by another member a moment ago");
-    await screen.findByText("Showing the saved guide.");
+    await screen.findByText("The guide changed since you started editing");
+    await screen.findByText("Showing the current guide");
     expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
       { environmentId: "env-a", text: "Draft written on B", revision: "rev-B" },
       { environmentId: "env-a", text: "Draft written on A", revision: "rev-A" },
@@ -510,7 +654,7 @@ describe("TeamGuide on a pool build", () => {
     );
   });
 
-  it("keeps a dirty draft through a peer read, then shows the winner and restores the draft after conflict", async () => {
+  it("keeps a dirty draft through a peer read and lets the user use the winner after conflict", async () => {
     hostHasGuideV11(POOL_HOST_ID, guideWrites);
     hostHasGuideV11(reachableHost.hostId, guideWrites);
     const peer = {
@@ -553,22 +697,16 @@ describe("TeamGuide on a pool build", () => {
     expect(guideEditor().state.doc.toString()).toBe("My change");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(
-      await screen.findByText("Changed by another member a moment ago"),
+      await screen.findByText("The guide changed since you started editing"),
     ).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByText("Showing the saved guide.")).toBeTruthy();
+      expect(screen.getByText("Showing the current guide")).toBeTruthy();
       expect(guideEditor().state.doc.toString()).toBe("Changed elsewhere");
     });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Restore my draft" }),
-    );
-    expect(guideEditor().state.doc.toString()).toBe("My change");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     const accept = await screen.findByRole("button", {
-      name: "Use saved guide",
+      name: "Use current guide",
     });
     expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
-      { environmentId: "env-a", text: "My change", revision: "rev-1" },
       { environmentId: "env-a", text: "My change", revision: "rev-1" },
     ]);
     await userEvent.click(accept);
@@ -601,7 +739,7 @@ describe("TeamGuide on a pool build", () => {
     await screen.findByTestId("team-guide-input");
     replaceText("Mine");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Changed by another member a moment ago");
+    await screen.findByText("The guide changed since you started editing");
     await waitFor(() =>
       expect(guideEditor().state.doc.toString()).toBe("Prefer opus"),
     );
@@ -630,240 +768,21 @@ describe("TeamGuide on a pool build", () => {
     ).toBe(true);
   });
 
-  it("advances a saved draft after its held readback without losing later typing", async () => {
-    hostHasGuideV11(POOL_HOST_ID, guideWrites);
-    hostHasGuideV11(reachableHost.hostId, guideWrites);
-    let current = { text: "Original", revision: "rev-A" };
-    let holdReadback = false;
-    const readbackStarted = Promise.withResolvers<void>();
-    const readback = Promise.withResolvers<{
-      readonly outcome: "ok";
-      readonly text: string;
-      readonly revision: string;
-    }>();
-    let saveCount = 0;
-    const harness = mountTeamPageOnPoolBuild(
-      poolSource("editor"),
-      handlers({
-        hosts: [reachableHost],
-        get: () => {
-          if (holdReadback) {
-            holdReadback = false;
-            readbackStarted.resolve();
-            return readback.promise;
-          }
-          return { outcome: "ok", ...current };
-        },
-        set: (params) => {
-          saveCount += 1;
-          const revision = saveCount === 1 ? "rev-B" : "rev-C";
-          current = { text: params.text, revision };
-          holdReadback = saveCount === 1;
-          return { outcome: "set" };
-        },
-      }),
-    );
-    render(<TeamGuide />, { wrapper: harness.Wrapper });
-    await screen.findByTestId("team-guide-input");
-    replaceText("B");
-    const firstSaveSettled = mutationSettlement(harness, null);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await readbackStarted.promise;
-    expect(await firstSaveSettled).toBe("success");
-    replaceText("C");
-    expect(guideEditor().state.doc.toString()).toBe("C");
-    await act(async () => {
-      readback.resolve({ outcome: "ok", text: "B", revision: "rev-B" });
-      await readback.promise;
-    });
-    expect(guideEditor().state.doc.toString()).toBe("C");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
-        { environmentId: "env-a", text: "B", revision: "rev-A" },
-        { environmentId: "env-a", text: "C", revision: "rev-B" },
-      ]),
-    );
-  });
-
-  it.each([false, true] as const)(
-    "clears the confirmed draft when a failed Save read finishes during Reset (role loss %s)",
-    async (loseRole) => {
+  it.each(["saved B", "uncommitted", "peer Reset to A"] as const)(
+    "sends one Save on a double press and stays read-only through the forced read for %s",
+    async (outcome) => {
       hostHasGuideV11(reachableHost.hostId, guideWrites);
-      const failedSaveReadStarted = Promise.withResolvers<void>();
-      const failedSaveRead = Promise.withResolvers<{
-        readonly outcome: "ok";
-        readonly text: string;
-        readonly revision: string;
-      }>();
-      const resetReply = Promise.withResolvers<{ readonly outcome: "reset" }>();
-      let holdFailedSaveRead = false;
-      const harness = mountTeamPageOnPoolBuild(
-        poolSource("editor"),
-        handlers({
-          hosts: [reachableHost],
-          get: () => {
-            if (holdFailedSaveRead) {
-              holdFailedSaveRead = false;
-              failedSaveReadStarted.resolve();
-              return failedSaveRead.promise;
-            }
-            return { outcome: "ok", text: "A", revision: "rev-A" };
-          },
-          set: () => {
-            holdFailedSaveRead = true;
-            throw guideRpcFailure(
-              "guide-save-did-not-commit",
-              "environment.configuration.guide.set",
-            );
-          },
-          reset: () => resetReply.promise,
-        }),
-      );
-      let source: ConfigurationSource = poolSource("editor");
-      const Wrapper = (props: { readonly children: ReactNode }) => (
-        <harness.Wrapper>
-          <ConfigurationSourceContext.Provider value={source}>
-            {props.children}
-          </ConfigurationSourceContext.Provider>
-        </harness.Wrapper>
-      );
-      const view = render(<TeamGuide />, { wrapper: Wrapper });
-      await screen.findByTestId("team-guide-input");
-      replaceText("B");
-      const failedSave = mutationSettlement(harness, null);
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-      await failedSaveReadStarted.promise;
-      expect(await failedSave).toBe("error");
-      replaceText("C");
-      await confirmReset();
-      await waitFor(() =>
-        expect(
-          harness.paramsOf("environment.configuration.guide.reset"),
-        ).toEqual([{ environmentId: "env-a" }]),
-      );
-      if (loseRole) {
-        if (source.kind !== "pool")
-          throw new Error("guide source must be a pool environment");
-        source = { ...source, effectiveRole: "viewer" };
-        view.rerender(<TeamGuide />);
-        await screen.findByTestId("team-guide-read-only");
-      }
-
-      const failedSaveReadSettled = nextAutomaticGuideRead(
-        harness,
-        reachableHost.hostId,
-        "env-a",
-      );
-      await act(async () => {
-        failedSaveRead.resolve({ outcome: "ok", text: "A", revision: "rev-A" });
-        await failedSaveReadSettled;
-      });
-      const resetSettled = mutationSettlement(harness, null);
-      const resetReadSettled = nextAutomaticGuideRead(
-        harness,
-        reachableHost.hostId,
-        "env-a",
-      );
-      await act(async () => {
-        resetReply.resolve({ outcome: "reset" });
-        expect(await resetSettled).toBe("success");
-        await resetReadSettled;
-      });
-      if (loseRole) {
-        if (source.kind !== "pool")
-          throw new Error("guide source must be a pool environment");
-        source = { ...source, effectiveRole: "editor" };
-        view.rerender(<TeamGuide />);
-      }
-      await screen.findByTestId("team-guide-input");
-      expect(guideEditor().state.doc.toString()).toBe("A");
-      expect(
-        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-      ).toBe(true);
-    },
-  );
-
-  it("keeps typing on A after returning from B while A's Reset is pending", async () => {
-    hostHasGuideV11(reachableHost.hostId, guideWrites);
-    hostHasGuideV11(secondHost.hostId, guideWrites);
-    const hosts = [reachableHost, secondHost];
-    let current = { text: "A guide", revision: "rev-A" };
-    const resetReply = Promise.withResolvers<{ readonly outcome: "reset" }>();
-    const harness = mountTeamPageOnPoolBuild(
-      poolSource("editor"),
-      handlers({
-        hosts,
-        get: () => ({ outcome: "ok", ...current }),
-        reset: () => resetReply.promise,
-      }),
-    );
-    render(<TeamGuide />, { wrapper: harness.Wrapper });
-    await screen.findByTestId("team-guide-input");
-    replaceText("Draft before Reset");
-    await confirmReset();
-    await waitFor(() =>
-      expect(harness.paramsOf("environment.configuration.guide.reset")).toEqual(
-        [{ environmentId: "env-a" }],
-      ),
-    );
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    current = { text: "B guide", revision: "rev-B" };
-    hosts.splice(
-      0,
-      hosts.length,
-      { ...reachableHost, reachable: false },
-      secondHost,
-    );
-    await refetchHostInventory(harness);
-    await screen.findByTestId("team-guide-input");
-    await waitFor(() =>
-      expect(guideEditor().state.doc.toString()).toBe("B guide"),
-    );
-
-    current = { text: "A guide", revision: "rev-A" };
-    hosts.splice(0, hosts.length, reachableHost);
-    await refetchHostInventory(harness);
-    await waitFor(() =>
-      expect(guideEditor().state.doc.toString()).toBe("Draft before Reset"),
-    );
-    replaceText("Newer typing after return");
-
-    const resetSettled = mutationSettlement(harness, null);
-    const resetRead = nextAutomaticGuideRead(
-      harness,
-      reachableHost.hostId,
-      "env-a",
-    );
-    await act(async () => {
-      resetReply.resolve({ outcome: "reset" });
-      expect(await resetSettled).toBe("success");
-      await resetRead;
-    });
-    expect(guideEditor().state.doc.toString()).toBe(
-      "Newer typing after return",
-    );
-    expect(
-      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-    ).toBe(false);
-    expect(harness.paramsOf("environment.configuration.guide.reset")).toEqual([
-      { environmentId: "env-a" },
-    ]);
-  });
-
-  it.each(["uncommitted save", "peer Reset after accepted B"] as const)(
-    "reconciles newer typing against A after a held read for %s",
-    async (scenario) => {
-      hostHasGuideV11(reachableHost.hostId, guideWrites);
+      let current = { text: "Original", revision: "rev-A" };
+      const setStarted = Promise.withResolvers<void>();
+      const setAnswer = Promise.withResolvers<{ readonly outcome: "set" }>();
       const readbackStarted = Promise.withResolvers<void>();
       const readback = Promise.withResolvers<{
         readonly outcome: "ok";
         readonly text: string;
         readonly revision: string;
       }>();
-      let current = { text: "A", revision: "rev-A" };
       let holdReadback = false;
-      let saveCount = 0;
+      let setCalls = 0;
       const harness = mountTeamPageOnPoolBuild(
         poolSource("editor"),
         handlers({
@@ -877,74 +796,358 @@ describe("TeamGuide on a pool build", () => {
             return { outcome: "ok", ...current };
           },
           set: (params) => {
-            saveCount += 1;
-            if (saveCount === 1) {
-              holdReadback = true;
-              if (scenario === "uncommitted save") {
-                throw guideRpcFailure(
-                  "save-did-not-commit",
-                  "environment.configuration.guide.set",
-                );
-              }
-              current = { text: params.text, revision: "rev-B" };
+            setCalls += 1;
+            if (setCalls > 1) {
+              current = { text: params.text, revision: "rev-C" };
               return { outcome: "set" };
             }
-            current = { text: params.text, revision: "rev-C" };
-            return { outcome: "set" };
+            setStarted.resolve();
+            return setAnswer.promise;
           },
         }),
       );
       render(<TeamGuide />, { wrapper: harness.Wrapper });
       await screen.findByTestId("team-guide-input");
-      replaceText("B");
-      const firstSaveSettled = mutationSettlement(harness, null);
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-      await readbackStarted.promise;
-      expect(await firstSaveSettled).toBe(
-        scenario === "uncommitted save" ? "error" : "success",
+      replaceText("Saved once");
+      const settled = mutationSettlement(harness, null);
+      const save = screen.getByRole("button", { name: "Save" });
+      act(() => {
+        save.click();
+        save.click();
+      });
+      await setStarted.promise;
+      expect(setCalls).toBe(1);
+      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+        { environmentId: "env-a", text: "Saved once", revision: "rev-A" },
+      ]);
+
+      const shell = document.querySelector<HTMLElement>(
+        "[data-agent-selection-guide-editor-shell]",
       );
-      if (scenario === "uncommitted save")
-        expect(toast.error).toHaveBeenCalled();
-      else current = { text: "A", revision: "rev-A" };
-      replaceText("C");
-      expect(guideEditor().state.doc.toString()).toBe("C");
+      expect(shell?.getAttribute("aria-disabled")).toBe("true");
       expect(
         screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
       ).toBe(true);
-      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
-        { environmentId: "env-a", text: "B", revision: "rev-A" },
-      ]);
+      expect(
+        screen.getByTestId("team-guide-revert").hasAttribute("disabled"),
+      ).toBe(true);
+
+      const readSettled = nextAutomaticGuideRead(
+        harness,
+        reachableHost.hostId,
+        "env-a",
+      );
+      holdReadback = true;
+      if (outcome === "saved B")
+        current = { text: "Saved once", revision: "rev-B" };
       await act(async () => {
-        readback.resolve({ outcome: "ok", ...current });
-        await readback.promise;
+        if (outcome === "uncommitted")
+          setAnswer.reject(
+            guideRpcFailure(
+              "uncommitted",
+              "environment.configuration.guide.set",
+            ),
+          );
+        else setAnswer.resolve({ outcome: "set" });
+        expect(await settled).toBe(
+          outcome === "uncommitted" ? "error" : "success",
+        );
+        await readbackStarted.promise;
       });
-      expect(guideEditor().state.doc.toString()).toBe("C");
+      expect(shell?.getAttribute("aria-disabled")).toBe("true");
       expect(
         screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-      ).toBe(false);
+      ).toBe(true);
+      expect(
+        screen.getByTestId("team-guide-revert").hasAttribute("disabled"),
+      ).toBe(true);
+      expect(guideEditor().state.readOnly).toBe(true);
+      await act(async () => {
+        readback.resolve({
+          outcome: "ok",
+          text: current.text,
+          revision: current.revision,
+        });
+        await readSettled;
+      });
+      await waitFor(() => expect(guideEditor().state.readOnly).toBe(false));
+      expect(guideEditor().state.doc.toString()).toBe("Saved once");
+      expect(
+        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+      ).toBe(outcome === "saved B");
+      expect(setCalls).toBe(1);
+      expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual(
+        [reachableHost.hostId, reachableHost.hostId],
+      );
+      replaceText("Next edit");
       await userEvent.click(screen.getByRole("button", { name: "Save" }));
       await waitFor(() =>
         expect(harness.paramsOf("environment.configuration.guide.set")).toEqual(
           [
-            { environmentId: "env-a", text: "B", revision: "rev-A" },
-            { environmentId: "env-a", text: "C", revision: "rev-A" },
+            { environmentId: "env-a", text: "Saved once", revision: "rev-A" },
+            {
+              environmentId: "env-a",
+              text: "Next edit",
+              revision: outcome === "saved B" ? "rev-B" : "rev-A",
+            },
           ],
         ),
       );
-      await waitFor(() => {
-        expect(guideEditor().state.doc.toString()).toBe("C");
-        expect(
-          harness.queryClient.getQueryData(
-            guideQueryKey(reachableHost.hostId, "env-a"),
-          ),
-        ).toEqual({
-          outcome: "ok",
-          text: "C",
-          revision: "rev-C",
-        });
-      });
     },
   );
+
+  it("reads the sending environment after a switch while keeping the other team's guide untouched", async () => {
+    hostHasGuideV11(reachableHost.hostId, guideWrites);
+    let source: ConfigurationSource = poolSource("editor");
+    let currentA = { text: "A guide", revision: "rev-A" };
+    const setStarted = Promise.withResolvers<void>();
+    const setAnswer = Promise.withResolvers<{ readonly outcome: "set" }>();
+    const readbackStarted = Promise.withResolvers<void>();
+    const readback = Promise.withResolvers<{
+      readonly outcome: "ok";
+      readonly text: string;
+      readonly revision: string;
+    }>();
+    const getEnvironments: string[] = [];
+    let holdReadback = false;
+    const harness = mountTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers({
+        hosts: [reachableHost],
+        get: (params) => {
+          getEnvironments.push(params.environmentId);
+          if (holdReadback && params.environmentId === "env-a") {
+            holdReadback = false;
+            readbackStarted.resolve();
+            return readback.promise;
+          }
+          return params.environmentId === "env-a"
+            ? { outcome: "ok", ...currentA }
+            : {
+                outcome: "ok",
+                text: "Other team's guide",
+                revision: "other-rev",
+              };
+        },
+        set: () => {
+          setStarted.resolve();
+          return setAnswer.promise;
+        },
+      }),
+    );
+    const Wrapper = (props: { readonly children: ReactNode }) => (
+      <harness.Wrapper>
+        <ConfigurationSourceContext.Provider value={source}>
+          {props.children}
+        </ConfigurationSourceContext.Provider>
+      </harness.Wrapper>
+    );
+    retainFirstGuide(harness);
+    const otherKey = guideQueryKey(reachableHost.hostId, "env-other");
+    harness.queryClient.setQueryDefaults(otherKey, { gcTime: Infinity });
+    harness.queryClient.setQueryData(otherKey, {
+      outcome: "ok",
+      text: "Unrelated team guide",
+      revision: "unrelated-rev",
+    });
+    const otherUpdates =
+      harness.queryClient.getQueryState(otherKey)?.dataUpdateCount;
+    const view = render(<TeamGuide />, { wrapper: Wrapper });
+    await screen.findByTestId("team-guide-input");
+    replaceText("Saved on A");
+    const settled = mutationSettlement(harness, null);
+    const forcedRead = nextAutomaticGuideRead(
+      harness,
+      reachableHost.hostId,
+      "env-a",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await setStarted.promise;
+    if (source.kind !== "pool")
+      throw new Error("guide source must be a pool environment");
+    source = { ...source, environmentId: "env-b", roomId: "room-b" };
+    view.rerender(<TeamGuide />);
+    await waitFor(() =>
+      expect(guideEditor().state.doc.toString()).toBe("Other team's guide"),
+    );
+    expect(
+      document
+        .querySelector("[data-agent-selection-guide-editor-shell]")
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    currentA = { text: "Saved on A", revision: "rev-A2" };
+    holdReadback = true;
+    await act(async () => {
+      setAnswer.resolve({ outcome: "set" });
+      expect(await settled).toBe("success");
+      await readbackStarted.promise;
+    });
+    await act(async () => {
+      readback.resolve({ outcome: "ok", ...currentA });
+      await forcedRead;
+    });
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryData(
+          guideQueryKey(reachableHost.hostId, "env-a"),
+        ),
+      ).toEqual({
+        outcome: "ok",
+        text: "Saved on A",
+        revision: "rev-A2",
+      }),
+    );
+    expect(guideEditor().state.doc.toString()).toBe("Other team's guide");
+    expect(
+      harness.queryClient.getQueryData(
+        guideQueryKey(reachableHost.hostId, "env-b"),
+      ),
+    ).toEqual({
+      outcome: "ok",
+      text: "Other team's guide",
+      revision: "other-rev",
+    });
+    expect(harness.queryClient.getQueryState(otherKey)?.dataUpdateCount).toBe(
+      otherUpdates,
+    );
+    expect(getEnvironments).toEqual(["env-a", "env-b", "env-a"]);
+    expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+      { environmentId: "env-a", text: "Saved on A", revision: "rev-A" },
+    ]);
+  });
+
+  it("drops the stale guide after a failed reread, then Retry shows the latest revision", async () => {
+    hostHasGuideV11(reachableHost.hostId, guideWrites);
+    let read = 0;
+    let save = 0;
+    const harness = mountTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers({
+        hosts: [reachableHost],
+        get: () => {
+          read += 1;
+          if (read === 1)
+            return { outcome: "ok", text: "A guide", revision: "rev-A" };
+          if (read === 2) {
+            throw guideRpcFailure(
+              "forced-guide-read-failed",
+              "environment.configuration.guide.get",
+            );
+          }
+          return save === 1
+            ? { outcome: "ok", text: "B guide", revision: "rev-B" }
+            : { outcome: "ok", text: "Draft D", revision: "rev-D" };
+        },
+        set: () => {
+          save += 1;
+          return save === 1 ? { outcome: "conflict" } : { outcome: "set" };
+        },
+      }),
+    );
+    render(<TeamGuide />, { wrapper: harness.Wrapper });
+    await screen.findByTestId("team-guide-input");
+    replaceText("Draft D");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't read Acme's selection guide."),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("team-guide-input")).toBeNull();
+    expect(
+      harness.queryClient.getQueryData(
+        guideQueryKey(reachableHost.hostId, "env-a"),
+      ),
+    ).toBeUndefined();
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Showing the current guide");
+    await waitFor(() =>
+      expect(guideEditor().state.doc.toString()).toBe("B guide"),
+    );
+    expect(
+      screen.getByText("The guide changed since you started editing"),
+    ).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore my draft" }),
+    );
+    expect(guideEditor().state.doc.toString()).toBe("Draft D");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+        { environmentId: "env-a", text: "Draft D", revision: "rev-A" },
+        { environmentId: "env-a", text: "Draft D", revision: "rev-B" },
+      ]),
+    );
+    expect(save).toBe(2);
+  });
+
+  it("restores D on the displayed hash when a deleted guide regenerates from A to B without a peer save", async () => {
+    hostHasGuideV11(reachableHost.hostId, guideWrites);
+    let current = { text: "Generated default A", revision: "hash-A" };
+    const stored: string[] = [];
+    const harness = mountTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlers({
+        hosts: [reachableHost],
+        get: () => ({ outcome: "ok", ...current }),
+        set: (params) => {
+          if (params.revision !== current.revision)
+            return { outcome: "conflict" };
+          stored.push(params.text);
+          current = { text: params.text, revision: "hash-D" };
+          return { outcome: "set" };
+        },
+      }),
+    );
+    render(<TeamGuide />, { wrapper: harness.Wrapper });
+    await screen.findByTestId("team-guide-input");
+    replaceText("Distinct draft D");
+    // A deletion leaves the read generated locally until an explicit save.
+    current = { text: "Generated default B", revision: "hash-B" };
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("The guide changed since you started editing");
+    await waitFor(() =>
+      expect(guideEditor().state.doc.toString()).toBe("Generated default B"),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore my draft" }),
+    );
+    expect(guideEditor().state.doc.toString()).toBe("Distinct draft D");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+        {
+          environmentId: "env-a",
+          text: "Distinct draft D",
+          revision: "hash-A",
+        },
+        {
+          environmentId: "env-a",
+          text: "Distinct draft D",
+          revision: "hash-B",
+        },
+      ]),
+    );
+    expect(guideEditor().state.doc.toString()).toBe("Distinct draft D");
+    await waitFor(() => expect(guideEditor().state.readOnly).toBe(false));
+    expect(stored).toEqual(["Distinct draft D"]);
+    expect(
+      harness.queryClient.getQueryData(
+        guideQueryKey(reachableHost.hostId, "env-a"),
+      ),
+    ).toEqual({
+      outcome: "ok",
+      text: "Distinct draft D",
+      revision: "hash-D",
+    });
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
 
   it("clears a draft after a confirmed reset even when the generated revision is unchanged", async () => {
     hostHasGuideV11(reachableHost.hostId, guideWrites);
@@ -1136,28 +1339,27 @@ describe("TeamGuide on a pool build", () => {
   );
 
   it.each(["typed conflict", "RPC error"] as const)(
-    "does not surface a late %s after switching to an equal-revision team guide",
+    "rereads the original team after a late %s, keeping its feedback off the selected team",
     async (answer) => {
-      negotiateMethodsOn(POOL_HOST_ID, {});
-      hostHasGuideV11(reachableHost.hostId, [
-        "environment.configuration.guide.set",
-      ]);
-      const saveAnswer = Promise.withResolvers<{
-        readonly outcome: "conflict";
-      }>();
+      hostHasGuideV11(reachableHost.hostId, guideWrites);
+      const reply = Promise.withResolvers<{ readonly outcome: "conflict" }>();
+      const initial = {
+        outcome: "ok",
+        text: "Same guide",
+        revision: "same-revision",
+      } as const;
+      let changed = false;
       const harness = mountTeamPageOnPoolBuild(
         poolSource("editor"),
         handlers({
           hosts: [reachableHost],
-          get: () => ({
-            outcome: "ok",
-            text: "Same guide",
-            revision: "same-revision",
-          }),
-          set: () => saveAnswer.promise,
+          get: ({ environmentId }) =>
+            changed && environmentId === "env-a"
+              ? { outcome: "ok", text: "Team A winner", revision: "rev-A2" }
+              : initial,
+          set: () => reply.promise,
         }),
       );
-      retainFirstGuide(harness);
       let source: ConfigurationSource = poolSource("editor");
       const Wrapper = (props: { readonly children: ReactNode }) => (
         <harness.Wrapper>
@@ -1176,160 +1378,110 @@ describe("TeamGuide on a pool build", () => {
             {
               environmentId: "env-a",
               text: "Draft from env-a",
-              revision: "same-revision",
+              revision: initial.revision,
             },
           ],
         ),
       );
-      if (source.kind !== "pool")
-        throw new Error("guide source must be a pool environment");
+      if (source.kind !== "pool") throw new Error("Expected a team");
       source = { ...source, environmentId: "env-b", roomId: "room-b" };
       view.rerender(<TeamGuide />);
-      await screen.findByTestId("team-guide-input");
-      expect(guideEditor().state.doc.toString()).toBe("Same guide");
-      replaceText("Draft in env-b");
-      const settled = mutationSettlement(harness, null);
-      await act(async () => {
-        if (answer === "typed conflict")
-          saveAnswer.resolve({ outcome: "conflict" });
-        else {
-          saveAnswer.reject(
-            guideRpcFailure(
-              "late-save-env-a",
-              "environment.configuration.guide.set",
-            ),
-          );
-        }
-        expect(await settled).toBe(
-          answer === "typed conflict" ? "success" : "error",
+      await waitFor(() =>
+        expect(guideEditor().state.doc.toString()).toBe(initial.text),
+      );
+      expect(guideEditor().state.readOnly).toBe(true);
+      changed = answer === "typed conflict";
+      if (changed) reply.resolve({ outcome: "conflict" });
+      else
+        reply.reject(
+          guideRpcFailure(
+            "late-save-env-a",
+            "environment.configuration.guide.set",
+          ),
         );
-      });
-      expect(
-        screen.queryByText("Changed by another member a moment ago"),
-      ).toBeNull();
-      expect(guideEditor().state.doc.toString()).toBe("Draft in env-b");
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(
-        harness.queryClient.getQueryState(
-          guideQueryKey(reachableHost.hostId, "env-a"),
-        )?.isInvalidated,
-      ).toBe(true);
-      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
-        {
-          environmentId: "env-a",
-          text: "Draft from env-a",
-          revision: "same-revision",
-        },
+      await waitFor(() => expect(guideEditor().state.readOnly).toBe(false));
+      expect(harness.paramsOf("environment.configuration.guide.get")).toEqual([
+        { environmentId: "env-a" },
+        { environmentId: "env-b" },
+        { environmentId: "env-a" },
       ]);
+      expect(
+        screen.queryByText("The guide changed since you started editing"),
+      ).toBeNull();
+      expect(screen.queryByText("Couldn't save the guide.")).toBeNull();
+      expect(toast.error).not.toHaveBeenCalled();
+      replaceText("Draft in env-b");
+      source = poolSource("editor");
+      view.rerender(<TeamGuide />);
+      if (changed) {
+        await screen.findByText("Showing the current guide");
+        expect(guideEditor().state.doc.toString()).toBe("Team A winner");
+      } else {
+        await screen.findByText("Couldn't save the guide.");
+        await screen.findByTestId("team-guide-input");
+        expect(guideEditor().state.doc.toString()).toBe("Draft from env-a");
+      }
     },
   );
 
-  it("suppresses a late save error after switching computers with the same guide revision", async () => {
-    negotiateMethodsOn(POOL_HOST_ID, {});
-    hostHasGuideV11(reachableHost.hostId, [
-      "environment.configuration.guide.set",
-    ]);
-    hostHasGuideV11(secondHost.hostId, ["environment.configuration.guide.set"]);
-    const saveAnswer = Promise.withResolvers<never>();
-    const harness = mountTeamPageOnPoolBuild(
-      poolSource("editor"),
-      handlers({
-        hosts: [reachableHost, secondHost],
-        get: () => ({
-          outcome: "ok",
-          text: "Same guide",
-          revision: "same-revision",
-        }),
-        set: () => saveAnswer.promise,
-      }),
-    );
-    retainFirstGuide(harness);
-    render(<TeamGuide />, { wrapper: harness.Wrapper });
-    await screen.findByTestId("team-guide-input");
-    replaceText("Draft from host-a");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
-        {
-          environmentId: "env-a",
-          text: "Draft from host-a",
-          revision: "same-revision",
-        },
-      ]),
-    );
-    await userEvent.click(
-      screen.getByRole("combobox", { name: "Use another host" }),
-    );
-    await userEvent.click(
-      within(await screen.findByRole("dialog")).getByText("Studio"),
-    );
-    await screen.findByTestId("team-guide-input");
-    expect(guideEditor().state.doc.toString()).toBe("Same guide");
-    replaceText("Draft in Studio");
-    const failed = mutationSettlement(harness, null);
-    await act(async () => {
-      saveAnswer.reject(
-        guideRpcFailure(
-          "late-save-host-a",
-          "environment.configuration.guide.set",
-        ),
-      );
-      expect(await failed).toBe("error");
-    });
-    expect(toast.error).not.toHaveBeenCalled();
-    expect(guideEditor().state.doc.toString()).toBe("Draft in Studio");
-    expect(
-      harness.queryClient.getQueryState(
-        guideQueryKey(reachableHost.hostId, "env-a"),
-      )?.isInvalidated,
-    ).toBe(true);
-    expect(hostIdsOf(harness, "environment.configuration.guide.set")).toEqual([
-      reachableHost.hostId,
-    ]);
-  });
-
-  it.each([
-    "while on B",
-    "after returning to A",
-    "after editing A again",
-  ] as const)(
-    "keeps a delayed conflict with the edit that sent it when it arrives %s",
+  it.each(["on B", "back on A", "during readback", "error on B"] as const)(
+    "holds both computers and routes the write outcome to A for %s",
     async (timing) => {
       hostHasGuideV11(POOL_HOST_ID, guideWrites);
       hostHasGuideV11(reachableHost.hostId, guideWrites);
       hostHasGuideV11(secondHost.hostId, guideWrites);
-      const initial = { text: "A guide", revision: "rev-A" };
-      const other = { text: "B guide", revision: "rev-B" };
-      const winner = { text: "Winner A", revision: "rev-A2" };
-      let current = initial;
+      const initial = {
+        outcome: "ok",
+        text: "Same guide",
+        revision: "rev-1",
+      } as const;
+      const winner = {
+        outcome: "ok",
+        text: "Winner A",
+        revision: "rev-2",
+      } as const;
       const reply = Promise.withResolvers<{ readonly outcome: "conflict" }>();
-      const harness = mountTeamPageOnPoolBuild(
+      const readStarted = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<typeof winner | typeof initial>();
+      let changed = false;
+      const harness: TeamPageHarness = mountTeamPageOnPoolBuild(
         poolSource("editor"),
         handlers({
           hosts: [reachableHost, secondHost],
-          get: () => ({ outcome: "ok", ...current }),
+          get: () => {
+            if (
+              !changed ||
+              hostIdsOf(harness, "environment.configuration.guide.get").at(
+                -1,
+              ) === secondHost.hostId
+            )
+              return initial;
+            readStarted.resolve();
+            return read.promise;
+          },
           set: () => reply.promise,
         }),
       );
-      retainFirstGuide(harness);
-      const pick = async (label: string): Promise<void> => {
+      const pick = async (label: string, expectedText: string) => {
         await userEvent.click(
           screen.getByRole("combobox", { name: "Use another host" }),
         );
         await userEvent.click(
           within(await screen.findByRole("dialog")).getByText(label),
         );
+        await waitFor(() =>
+          expect(guideEditor().state.doc.toString()).toBe(expectedText),
+        );
       };
-      const deliverConflict = async (activeHost: string): Promise<void> => {
-        const settled = mutationSettlement(harness, null);
-        const read = nextAutomaticGuideRead(harness, activeHost, "env-a");
-        await act(async () => {
-          reply.resolve({ outcome: "conflict" });
-          expect(await settled).toBe("success");
-          await read;
-        });
+      const expectLocked = () => {
+        expect(guideEditor().state.readOnly).toBe(true);
+        expect(
+          screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+        ).toBe(true);
+        expect(
+          screen.getByTestId("team-guide-revert").hasAttribute("disabled"),
+        ).toBe(true);
       };
-
       render(<TeamGuide />, { wrapper: harness.Wrapper });
       await screen.findByTestId("team-guide-input");
       replaceText("Draft sent from A");
@@ -1340,68 +1492,74 @@ describe("TeamGuide on a pool build", () => {
             {
               environmentId: "env-a",
               text: "Draft sent from A",
-              revision: "rev-A",
+              revision: initial.revision,
             },
           ],
         ),
       );
-
-      current = other;
-      await pick("Studio");
-      await waitFor(() =>
-        expect(guideEditor().state.doc.toString()).toBe(other.text),
+      if (timing !== "during readback") {
+        await pick("Studio", initial.text);
+        expectLocked();
+        if (timing === "on B" || timing === "error on B") {
+          await waitFor(() =>
+            expect(
+              harness.queryClient.getQueryState(
+                guideQueryKey(reachableHost.hostId, "env-a"),
+              ),
+            ).toBeUndefined(),
+          );
+        } else {
+          await pick("Mac mini", "Draft sent from A");
+          expectLocked();
+        }
+      }
+      const before = hostIdsOf(harness, "environment.configuration.guide.get");
+      changed = true;
+      await act(async () => {
+        if (timing === "error on B")
+          reply.reject(
+            guideRpcFailure("lost-on-A", "environment.configuration.guide.set"),
+          );
+        else reply.resolve({ outcome: "conflict" });
+        await readStarted.promise;
+      });
+      expect(hostIdsOf(harness, "environment.configuration.guide.get")).toEqual(
+        [...before, reachableHost.hostId],
       );
-      replaceText("B's draft");
-      if (timing === "while on B") {
-        await deliverConflict(secondHost.hostId);
-        expect(guideEditor().state.doc.toString()).toBe("B's draft");
-        expect(
-          screen.queryByText("Changed by another member a moment ago"),
-        ).toBeNull();
+      expectLocked();
+      if (timing === "during readback") {
+        await pick("Studio", initial.text);
+        expectLocked();
       }
-
-      current = timing === "while on B" ? winner : initial;
-      await pick("Mac mini");
-      if (timing !== "while on B") {
-        await waitFor(() =>
-          expect(guideEditor().state.doc.toString()).toBe("Draft sent from A"),
+      read.resolve(timing === "error on B" ? initial : winner);
+      if (timing !== "back on A") {
+        await waitFor(() => expect(guideEditor().state.readOnly).toBe(false));
+        expect(
+          screen.queryByText("The guide changed since you started editing"),
+        ).toBeNull();
+        expect(guideEditor().state.doc.toString()).toBe(initial.text);
+        replaceText("B's draft");
+        expect(screen.queryByText("Couldn't save the guide.")).toBeNull();
+        expect(toast.error).not.toHaveBeenCalled();
+        await pick(
+          "Mac mini",
+          timing === "error on B" ? "Draft sent from A" : winner.text,
         );
-        if (timing === "after editing A again") replaceText("Newer edit on A");
-        current = winner;
-        await deliverConflict(reachableHost.hostId);
       }
-      if (timing === "after editing A again") {
-        expect(guideEditor().state.doc.toString()).toBe("Newer edit on A");
-        expect(
-          screen.queryByText("Changed by another member a moment ago"),
-        ).toBeNull();
-        expect(
-          screen.queryByRole("button", { name: "Restore my draft" }),
-        ).toBeNull();
-        expect(
-          screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-        ).toBe(false);
+      if (timing === "error on B") {
+        await screen.findByText("Couldn't save the guide.");
       } else {
-        await screen.findByText("Changed by another member a moment ago");
-        await screen.findByText("Showing the saved guide.");
-        expect(guideEditor().state.doc.toString()).toBe(winner.text);
-        expect(
-          screen.getByRole("button", { name: "Use saved guide" }),
-        ).toBeTruthy();
+        await screen.findByText("The guide changed since you started editing");
+        await screen.findByText("Showing the current guide");
+        await waitFor(() =>
+          expect(guideEditor().state.doc.toString()).toBe(winner.text),
+        );
         await userEvent.click(
           screen.getByRole("button", { name: "Restore my draft" }),
         );
-        expect(guideEditor().state.doc.toString()).toBe("Draft sent from A");
       }
-
-      current = other;
-      await pick("Studio");
-      await waitFor(() =>
-        expect(guideEditor().state.doc.toString()).toBe("B's draft"),
-      );
-      expect(
-        screen.queryByText("Changed by another member a moment ago"),
-      ).toBeNull();
+      expect(guideEditor().state.doc.toString()).toBe("Draft sent from A");
+      if (timing !== "back on A") await pick("Studio", "B's draft");
       expect(hostIdsOf(harness, "environment.configuration.guide.set")).toEqual(
         [reachableHost.hostId],
       );
@@ -1439,7 +1597,8 @@ describe("TeamGuide on a pool build", () => {
     await screen.findByTestId("team-guide-input");
     replaceText("Committed before reply loss");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await screen.findByText("Couldn't save the guide.");
+    expect(toast.error).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(guideEditor().state.doc.toString()).toBe(
         "Committed before reply loss",

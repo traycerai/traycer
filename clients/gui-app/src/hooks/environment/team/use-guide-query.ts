@@ -1,21 +1,33 @@
-import { useQueryClient } from "@tanstack/react-query";
-import type { EnvironmentConfigurationGuideSetResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import { useEffect } from "react";
+import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  EnvironmentConfigurationGuideGetResponseV11,
+  EnvironmentConfigurationGuideResetResponse,
+  EnvironmentConfigurationGuideSetResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import {
-  useCanEditConfigurationNow,
-  useLiveFlag,
-} from "@/components/settings/environment/configuration-source";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
+  configurationReadMatches,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { READ_BOUND_MS } from "./use-bounded-read";
 import type { TeamViewingHost } from "./use-team-viewing-host";
+
+const GET = "environment.configuration.guide.get";
+const SET = "environment.configuration.guide.set";
+const RESET = "environment.configuration.guide.reset";
+export const GUIDE_WRITE_TIMEOUT_MS = 30_000;
 
 export interface GuideTarget {
   readonly client: NonNullable<TeamViewingHost["client"]>;
@@ -27,104 +39,171 @@ export function useConfigurationGuideQuery(target: GuideTarget) {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  return useHostQuery({
+  const cache = useQueryClient().getQueryCache();
+  const query = useHostQuery({
     cacheKeyIdentity: [target.viewerId],
     client: target.client,
-    method: "environment.configuration.guide.get",
+    method: GET,
     params: { environmentId: target.environmentId },
-    preflight: cloudVerdictPreflight("environment.configuration.guide.get"),
+    preflight: cloudVerdictPreflight(GET),
     options: { poll: true, enabled: target.viewerId.length > 0 && authorized },
   });
+  const { entryHash, isFetching } = query;
+  useEffect(() => {
+    const entry = cache.get(entryHash);
+    if (!isFetching || entry === undefined) return;
+    // Retry must not rejoin a hung initial request. Never cancel a newer read.
+    const pending = entry.promise;
+    const timer = setTimeout(() => {
+      if (entry.promise === pending && entry.state.fetchStatus === "fetching")
+        void entry.cancel({ revert: true });
+    }, READ_BOUND_MS);
+    return () => clearTimeout(timer);
+  }, [cache, entryHash, isFetching]);
+  return query;
 }
 
-type GuideSubmission = {
-  readonly onAnswer: (result: EnvironmentConfigurationGuideSetResponse) => void;
+type SaveRequest = {
   readonly text: string;
-  outcome: "unknown" | "confirmed" | "refused";
+  readonly revision: string;
+  readonly signal: AbortSignal;
 };
 
-export function useConfigurationGuideMutations(
-  target: GuideTarget,
-  {
-    entryHash,
-    onSubmitted,
-    onSaveAnswer,
-    onReset,
-  }: {
-    readonly entryHash: string;
-    readonly onSubmitted: (text: string, confirmed: boolean) => void;
-    readonly onSaveAnswer: GuideSubmission["onAnswer"];
-    readonly onReset: () => void;
-  },
-) {
-  const queries = useQueryClient();
+export function useConfigurationGuideMutations({
+  client,
+  environmentId,
+}: GuideTarget) {
   const mayEdit = useCanEditConfigurationNow();
-  const mounted = useLiveFlag(true);
-  const admit =
-    (
-      method:
-        | "environment.configuration.guide.set"
-        | "environment.configuration.guide.reset",
-    ) =>
-    () =>
-      Promise.resolve({
-        // FIFO can hold a second write past a seat change or a new handshake.
-        signal: guardHostDispatch(
-          AbortSignal.any([]),
-          () =>
-            mayEdit() &&
-            authorizesCloudCapability(useAuthStore.getState().status) &&
-            readHostMethodSupport(target.client.getActiveHostId(), method) ===
-              true,
-        ),
-        release: () => {},
-      });
-  const reread = (): void =>
-    invalidateConfigurationReads(queries, target.environmentId, [
-      "environment.configuration.guide.get",
-    ]);
-  const refreshSave = async (submission: GuideSubmission): Promise<void> => {
-    if (submission.outcome !== "refused") {
-      // Finish cancelling any pre-write poll before the next successful GET
-      // can settle this submission, including when the Set reply was lost.
-      await queries.getQueryCache().get(entryHash)?.cancel({ revert: true });
-      onSubmitted(submission.text, submission.outcome === "confirmed");
-    }
-    reread();
-  };
-  const set = useHostScopedMutationForClient(target.client, {
-    method: "environment.configuration.guide.set",
-    mutationKey: environmentMutationKeys.configurationGuideSet(),
-    errorMessage: () => (mounted() ? "Couldn't save the guide." : null),
-    invalidateMethods: [],
-    admitDispatch: admit("environment.configuration.guide.set"),
-    // Switching computers detaches the observer. The mutation still owns
-    // the answer for the edit that sent this request.
-    captureContext: ({ text }): GuideSubmission => ({
+  const guard = (signal: AbortSignal, method: typeof SET | typeof RESET) =>
+    guardHostDispatch(
+      signal,
+      () =>
+        mayEdit() &&
+        authorizesCloudCapability(useAuthStore.getState().status) &&
+        readHostMethodSupport(client.getActiveHostId(), method) === true,
+    );
+  const set = useHostMutation({
+    client,
+    method: SET,
+    options: {
+      mutationKey: environmentMutationKeys.configurationGuideSet(),
+      retry: false,
+      networkMode: "always",
+    },
+    mapVariables: ({ text, revision }: SaveRequest) => ({
+      environmentId,
       text,
-      outcome: "unknown",
-      onAnswer: onSaveAnswer,
+      revision,
     }),
-    onSuccess: (result, _variables, _host, submission) => {
-      submission.outcome = result.outcome === "set" ? "confirmed" : "refused";
-      submission.onAnswer(result);
-    },
-    onSettled: (_host, submission) => {
-      void refreshSave(submission);
-    },
+    signalFor: ({ signal }) => signal,
+    dispatchSignalFor: ({ signal }) => guard(signal, SET),
   });
-  const reset = useHostScopedMutationForClient(target.client, {
-    method: "environment.configuration.guide.reset",
-    mutationKey: environmentMutationKeys.configurationGuideReset(),
-    errorMessage: () => (mounted() ? "Couldn't reset the guide." : null),
-    invalidateMethods: [],
-    admitDispatch: admit("environment.configuration.guide.reset"),
-    // Losing permission unmounts the editor even after a Reset was sent.
-    captureContext: () => onReset,
-    onSuccess: (result, _variables, _host, clearDraft) => {
-      if (result.outcome === "reset") clearDraft();
+  const reset = useHostMutation({
+    client,
+    method: RESET,
+    options: {
+      mutationKey: environmentMutationKeys.configurationGuideReset(),
+      retry: false,
+      networkMode: "always",
     },
-    onSettled: reread,
+    mapVariables: (_signal: AbortSignal) => ({ environmentId }),
+    signalFor: (signal) => signal,
+    dispatchSignalFor: (signal) => guard(signal, RESET),
   });
   return { set, reset };
+}
+
+export type GuideWrite = (
+  signal: AbortSignal,
+) => Promise<
+  | EnvironmentConfigurationGuideSetResponse
+  | EnvironmentConfigurationGuideResetResponse
+>;
+
+// Bound the entire leg, including a queued write. Abort both the wait and any
+// dispatch that has not yet left the host client's queue.
+async function withGuideDeadline<T>(
+  ms: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const expiry = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    expiry.reject(controller.signal.reason);
+  }, ms);
+  try {
+    return await Promise.race([run(controller.signal), expiry.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function useGuideWriteAndRead() {
+  const queries = useQueryClient();
+  const press = useWritePress();
+  return async (
+    entryHash: string,
+    environmentId: string,
+    write: GuideWrite,
+  ) => {
+    const origin = press();
+    const cache = queries.getQueryCache();
+    // Capture the rendered key and its pinned useHostQuery requester before
+    // the editor can disappear and its inactive cache entry can be collected.
+    const entry =
+      cache.get<EnvironmentConfigurationGuideGetResponseV11>(entryHash);
+    const request = entry?.options.queryFn;
+    const answer = await withGuideDeadline(GUIDE_WRITE_TIMEOUT_MS, write).catch(
+      () => null,
+    );
+    invalidateConfigurationReads(queries, environmentId, []);
+    void queries.invalidateQueries({
+      predicate: (query) =>
+        configurationReadMatches(query.queryKey, environmentId, [GET]),
+      refetchType: "none",
+    });
+    await cache.get(entryHash)?.cancel({ revert: true });
+    const before = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+    try {
+      if (
+        entry === undefined ||
+        typeof request !== "function" ||
+        writePressEnded(origin)
+      )
+        throw new Error("Guide read unavailable");
+      const guide = await withGuideDeadline(READ_BOUND_MS, (signal) =>
+        queries.fetchQuery(
+          queryOptions({
+            queryKey: entry.queryKey,
+            meta: entry.meta,
+            staleTime: 0,
+            retry: false,
+            networkMode: "always",
+            // The page owns this signal through a computer switch.
+            queryFn: ({ client, queryKey, meta }) =>
+              request({ client, queryKey, meta, signal }),
+          }),
+        ),
+      );
+      if (
+        (cache.get(entryHash)?.state.dataUpdateCount ?? 0) <= before ||
+        writePressEnded(origin)
+      )
+        throw new Error("Guide read did not refresh");
+      return { answer, guide };
+    } catch (error) {
+      const stale = cache.get(entryHash);
+      // A second page can already be reading this key. Do not cancel its
+      // request or discard an answer that has since advanced the entry.
+      if (stale !== undefined && stale.state.dataUpdateCount <= before)
+        stale.setState({
+          data: undefined,
+          error: toHostRpcError(error, GET),
+          status: "error",
+          fetchStatus: "idle",
+        });
+      return { answer, guide: undefined };
+    }
+  };
 }
