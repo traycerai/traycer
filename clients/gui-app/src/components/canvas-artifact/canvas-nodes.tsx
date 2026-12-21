@@ -442,7 +442,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          actions.setNoteText(data.path, text);
+          if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

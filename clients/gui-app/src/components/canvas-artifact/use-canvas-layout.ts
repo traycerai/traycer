@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 
-import { useEpicArtifactFragment } from "@/lib/epic-selectors";
 import {
   CanvasLayoutStore,
   type CanvasLayoutState,
@@ -12,12 +11,6 @@ import {
   type CanvasStreamClient,
 } from "./records-canvas-layout-store";
 
-export function useCanvasLayout(artifactId: string): CanvasLayoutStore | null {
-  // The fragment accessor leases the body and returns its projection, including
-  // all four layout roots. It never reads the root epic document.
-  const fragment = useEpicArtifactFragment(artifactId, undefined);
-  return useCanvasLayoutDocument(fragment?.doc ?? null, artifactId);
-}
 export function useCanvasLayoutDocument(
   doc: Y.Doc | null,
   artifactId: string,
@@ -32,7 +25,7 @@ export function useRecordsCanvasLayout(
   epicId: string,
   artifactId: string,
 ): RecordsCanvasLayoutStore | null {
-  const [readyEntry, setReadyEntry] = useState<{
+  const [entry, setEntry] = useState<{
     readonly client: CanvasStreamClient;
     readonly epicId: string;
     readonly artifactId: string;
@@ -46,34 +39,36 @@ export function useRecordsCanvasLayout(
       epicId,
       artifactId,
     );
-    const unsubscribe = next.subscribe(() => {
-      if (next.isReady()) {
-        setReadyEntry({
+    const publish = () => {
+      if (next.isReady() || next.hasOpenFailed()) {
+        setEntry({
           client: wsStreamClient,
           epicId,
           artifactId,
           store: next,
         });
       }
-    });
+    };
+    const unsubscribe = next.subscribe(publish);
+    publish();
     return () => {
       unsubscribe();
       next.dispose();
-      setReadyEntry((current) => (current?.store === next ? null : current));
+      setEntry((current) => (current?.store === next ? null : current));
     };
   }, [wsStreamClient, epicId, artifactId]);
 
   if (
-    readyEntry === null ||
+    entry === null ||
     wsStreamClient === null ||
-    !readyEntry.store.isActive() ||
-    readyEntry.client !== wsStreamClient ||
-    readyEntry.epicId !== epicId ||
-    readyEntry.artifactId !== artifactId
+    !entry.store.isActive() ||
+    entry.client !== wsStreamClient ||
+    entry.epicId !== epicId ||
+    entry.artifactId !== artifactId
   ) {
     return null;
   }
-  return readyEntry.store;
+  return entry.store;
 }
 export function useCanvasLayoutState(
   store: CanvasLayoutStorePort,

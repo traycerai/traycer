@@ -733,6 +733,25 @@ function CanvasEditorSurface({
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  // Finish the focused inline edit before the read-only render removes it.
+  // Removing a textarea by itself does not reliably fire blur.
+  useLayoutEffect(() => {
+    if (!store.discardPendingText) return;
+    if (viewOnly) store.discardPendingText();
+    return store.subscribe(() => {
+      if (!store.getSnapshot().readOnly) return;
+      const surface = surfaceRef.current;
+      const input = surface?.ownerDocument.activeElement;
+      if (
+        input instanceof HTMLElement &&
+        surface?.contains(input) &&
+        input.matches(
+          "[data-canvas-note-text], [data-canvas-board-handle] input",
+        )
+      )
+        input.blur();
+    });
+  }, [store, viewOnly]);
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
@@ -1415,8 +1434,12 @@ function CanvasEditorSurface({
       stopPlay,
       playingBoard,
       navigation,
-      renameBoard: (path, title) => store.renameBoard(path, title),
+      renameBoard: (path, title) => {
+        if (!viewOnly && activeStore.current === store)
+          store.renameBoard(path, title);
+      },
       setNoteText: (id, text) => {
+        if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
       updateNote: (id, patch) => {
@@ -1489,6 +1512,7 @@ function CanvasEditorSurface({
       onAddError,
       store,
       snapshot,
+      viewOnly,
       editingNote,
       commenting,
       openFullscreen,

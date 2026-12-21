@@ -90,6 +90,7 @@ export interface LogicalStreamInit {
   readonly requiredSchemaVersion: SchemaVersion | null;
   readonly qos: QosClassValue;
   readonly port: LogicalStreamPort;
+  readonly hostAttachment?: IStreamSession["hostAttachment"];
 }
 
 export class LogicalStream implements IStreamSession, OutboundDebtStream {
@@ -118,6 +119,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   private handshakeMethodSupport: ((method: string) => boolean) | null = null;
   private poolStreamHandshake: ReadonlyMap<string, SchemaVersion> | null = null;
   private readonly port: LogicalStreamPort;
+  readonly hostAttachment: IStreamSession["hostAttachment"];
 
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusHandler: StatusChangeHandler | null = null;
@@ -144,6 +146,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.requiredSchemaVersion = init.requiredSchemaVersion;
     this.qos = init.qos;
     this.port = init.port;
+    this.hostAttachment = init.hostAttachment;
   }
 
   /** Reads the latest params at the wire subscribe boundary. */

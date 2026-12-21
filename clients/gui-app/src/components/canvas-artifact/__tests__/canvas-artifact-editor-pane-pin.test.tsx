@@ -71,15 +71,23 @@ const projections = {
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
   useArtifactById: () => (projections.available ? artifact : null),
-  useEpicArtifactBodyLease: () => undefined,
-  useEpicArtifactBodyAwareness: () => null,
+}));
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string) =>
+    projections.layout === null
+      ? null
+      : {
+          hostId,
+          wsStreamClient: { subscribe: vi.fn() },
+          retain: () => () => undefined,
+        },
 }));
 vi.mock("../use-canvas-layout", async (original) => ({
   ...(await original<typeof import("../use-canvas-layout")>()),
-  useCanvasLayout: () => projections.layout,
-}));
-vi.mock("@/hooks/host/use-host-records-hub", () => ({
-  useHostRecordsHubQuery: () => ({ data: { recordsHub: false } }),
+  useRecordsCanvasLayout: () =>
+    projections.layout === null
+      ? null
+      : Object.assign(projections.layout, { hasOpenFailed: () => false }),
 }));
 vi.mock("@/providers/use-runner-host", async (original) => ({
   ...(await original<typeof import("@/providers/use-runner-host")>()),
@@ -189,6 +197,8 @@ afterEach(() => {
   useAnchoredDraftStore.setState({ byEpicId: {} });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  projections.available = true;
+  projections.layout = null;
 });
 
 function pane(): HTMLElement {

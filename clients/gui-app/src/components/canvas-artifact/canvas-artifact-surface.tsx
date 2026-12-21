@@ -1,18 +1,21 @@
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
-import { useCallback, useContext, useEffect, useMemo } from "react";
-import type { Awareness } from "y-protocols/awareness";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { Button } from "@/components/ui/button";
-import { useHostRecordsHubQuery } from "@/hooks/host/use-host-records-hub";
+import { readDoorReason } from "@traycer/protocol/framework/door-reason";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
+import {
+  allowsHostUpdateGuidance,
+  describeVersionSkew,
+} from "@/lib/host/version-skew-copy";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
-import { useEpicArtifactBodyAwareness } from "@/lib/epic-selectors";
 import { createArtifactByteCache } from "@/lib/sandbox/artifact-serving/artifact-byte-cache";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type {
@@ -31,7 +34,6 @@ import {
 import { canvasDevice, liveBoardSlotBudget } from "./canvas-model";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
-  useCanvasLayout,
   useCanvasLayoutDocument,
   useRecordsCanvasLayout,
 } from "./use-canvas-layout";
@@ -107,10 +109,8 @@ function LiveCanvasEditorBody({
   viewOnly,
   onAddError,
   store,
-  awareness,
 }: CanvasArtifactSurfaceProps & {
   readonly store: CanvasLayoutStorePort | null;
-  readonly awareness: Awareness | null;
 }) {
   const artifacts = useEpicStore((state) => state.artifacts);
   const client = useTabHostClient();
@@ -154,7 +154,7 @@ function LiveCanvasEditorBody({
         onAddError?.({ artifact, boardPath: path, ...error })
       }
       store={store}
-      awareness={awareness}
+      awareness={null}
       user={user}
       sourceForBoard={sourceForBoard}
       boardFiles={boardFiles}
@@ -164,55 +164,90 @@ function LiveCanvasEditorBody({
     />
   );
 }
-function YjsCanvasSurface(props: CanvasArtifactSurfaceProps) {
-  const store = useCanvasLayout(props.artifactId);
-  const awareness = useEpicArtifactBodyAwareness(props.artifactId, undefined);
+function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
+  const hostId = useTabHostId();
+  const [attempt, setAttempt] = useState(0);
   return (
-    <LiveCanvasEditorBody {...props} store={store} awareness={awareness} />
+    <RecordsCanvasSurface
+      key={JSON.stringify([hostId, props.epicId, props.artifactId, attempt])}
+      hostId={hostId}
+      onRetry={() => setAttempt((current) => current + 1)}
+      {...props}
+    />
   );
 }
+function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
+  if (reason?.kind === "fatalError") {
+    const { code, upgradeGuidance } = reason.details;
+    if (code === "INCOMPATIBLE") {
+      const skew = describeVersionSkew({
+        hostAppVersion: null,
+        clientAppVersion: null,
+        guidance: upgradeGuidance,
+      });
+      if (
+        skew.direction === "host-outdated" &&
+        !allowsHostUpdateGuidance(hostId)
+      )
+        return {
+          message: "This canvas isn’t available in the cloud yet.",
+          retry: false,
+        };
+      return { message: skew.title, retry: false };
+    }
+    if (code === "FORBIDDEN" || code === "UNAUTHORIZED") {
+      const door = readDoorReason(reason.details.doorReason);
+      if (
+        reason.signInVerdict ||
+        door === "token_expired" ||
+        door === "session_revoked"
+      )
+        return { message: "Sign in again to open this canvas.", retry: false };
+      if (code === "FORBIDDEN" || door === "membership_removed")
+        return {
+          message: "You don’t have access to this canvas.",
+          retry: false,
+        };
+      return {
+        message:
+          "Couldn’t verify access to this canvas. Check your sign-in and try again.",
+        retry: true,
+      };
+    }
+  }
+  return { message: "Couldn’t open this canvas.", retry: true };
+}
+
 function RecordsCanvasSurface({
   hostId,
+  onRetry,
   ...props
-}: CanvasArtifactSurfaceProps & { readonly hostId: string }) {
+}: CanvasArtifactSurfaceProps & {
+  readonly hostId: string;
+  readonly onRetry: () => void;
+}) {
   const streamBinding = useSurfaceHostStreamBinding(hostId);
   const store = useRecordsCanvasLayout(
     streamBinding?.wsStreamClient ?? null,
     props.epicId,
     props.artifactId,
   );
-  return <LiveCanvasEditorBody {...props} store={store} awareness={null} />;
-}
-function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
-  const hostId = useTabHostId();
-  const status = useHostRecordsHubQuery(hostId);
-  const recordsHub = status.data?.recordsHub ?? null;
-  if (recordsHub === null) {
-    if (!status.isError) return null;
+  if (store?.hasOpenFailed()) {
+    const failure = canvasOpenError(store.openFailureReason(), hostId);
     return (
       <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 px-4 text-center">
-        <p className="text-sm text-muted-foreground">
-          Couldn’t reach the host to open this canvas.
+        <p role="alert" className="text-sm text-muted-foreground">
+          {failure.message}
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void status.refetch()}
-        >
-          Retry
-        </Button>
+        {failure.retry ? (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        ) : null}
       </div>
     );
   }
-  return recordsHub ? (
-    <RecordsCanvasSurface
-      key={`records:${props.artifactId}:${hostId}`}
-      hostId={hostId}
-      {...props}
-    />
-  ) : (
-    <YjsCanvasSurface key={`yjs:${props.artifactId}`} {...props} />
-  );
+  return <LiveCanvasEditorBody {...props} store={store} />;
 }
 function FixtureCanvasSurface({
   artifactId,
