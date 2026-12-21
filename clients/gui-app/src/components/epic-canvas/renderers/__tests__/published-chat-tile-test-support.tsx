@@ -221,6 +221,7 @@ interface DeadTileBannerContainerProps {
   readonly showsPublishedCopy: boolean;
   readonly testId: string;
   readonly sourceOwnerUserId?: string;
+  readonly extraActions?: ReactNode;
 }
 
 export const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
@@ -765,6 +766,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           onAction={() => undefined}
           continueTargetLabel={null}
           actionPending={false}
+          extraActions={props.extraActions}
           className={undefined}
           testId={props.testId}
         />

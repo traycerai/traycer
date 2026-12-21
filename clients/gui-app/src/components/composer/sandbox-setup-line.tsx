@@ -69,6 +69,8 @@ import {
   takingLongerDetail,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   preparingDraft,
@@ -278,12 +280,16 @@ export function SandboxSetupLine(props: {
   if (stage.phase === "staged" || stage.startedAt === null) {
     const readinessLine = props.facts.readinessLine ?? null;
     return stage.target.kind !== "new" || readinessLine === null ? null : (
-      <p
-        className="m-0 text-ui-xs text-muted-foreground"
-        data-testid="sandbox-staged-readiness"
-      >
-        {readinessLine}
-      </p>
+      <div className="flex w-full min-w-0 items-center gap-3">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <p
+          className="m-0 min-w-0 text-center text-ui-xs text-muted-foreground wrap-anywhere"
+          data-testid="sandbox-staged-readiness"
+        >
+          {readinessLine}
+        </p>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      </div>
     );
   }
   // A sandbox that rested on its own is said by its state footer, never by
@@ -293,17 +299,21 @@ export function SandboxSetupLine(props: {
     return props.withdrawalAllowed === false ? (
       <div
         role="status"
-        className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-ui-xs"
+        className="flex w-full min-w-0 items-center gap-3 text-ui-xs text-muted-foreground"
         data-testid="sandbox-rested-held-line"
       >
-        {props.facts.terminalOnly ? null : (
-          <span className="text-foreground/85">{MESSAGE_STILL_PENDING}</span>
-        )}
-        <LineButton
-          label={RETRY}
-          testId="sandbox-rested-held-retry"
-          onClick={actions.onRetry}
-        />
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          {props.facts.terminalOnly ? null : (
+            <span className="text-foreground/85">{MESSAGE_STILL_PENDING}</span>
+          )}
+          <LineButton
+            label={RETRY}
+            testId="sandbox-rested-held-retry"
+            onClick={actions.onRetry}
+          />
+        </div>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       </div>
     ) : null;
   }
@@ -335,30 +345,43 @@ function SandboxCapacityWaitLine(props: {
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
   return (
-    <div
-      className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
-      data-testid="sandbox-setup-line"
-    >
-      <span>{props.name}</span>
-      {props.terminalOnly && waitCancels ? (
-        <SandboxStartCapacityWait
-          summary={props.summary}
-          onCancelled={props.onWaitCancelled}
-        />
-      ) : (
+    <SandboxSetupLineFrame
+      expanded
+      onToggle={null}
+      trailing={null}
+      head={
         <>
-          <SandboxCapacityWait summary={props.summary} />
-          <LineButton
-            label={capacityWaitCancelLabel(
-              props.terminalOnly,
-              props.withdrawalAllowed,
-            )}
-            testId="sandbox-setup-cancel"
-            onClick={props.onCancel}
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
           />
+          <span className="text-foreground/85">{props.name}</span>
         </>
-      )}
-    </div>
+      }
+    >
+      {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
+      <div className="mx-auto flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+        {props.terminalOnly && waitCancels ? (
+          <SandboxStartCapacityWait
+            summary={props.summary}
+            onCancelled={props.onWaitCancelled}
+          />
+        ) : (
+          <>
+            <SandboxCapacityWait summary={props.summary} />
+            <LineButton
+              label={capacityWaitCancelLabel(
+                props.terminalOnly,
+                props.withdrawalAllowed,
+              )}
+              testId="sandbox-setup-cancel"
+              onClick={props.onCancel}
+            />
+          </>
+        )}
+      </div>
+    </SandboxSetupLineFrame>
   );
 }
 
@@ -379,20 +402,35 @@ function capacityWaitCancelLabel(
 function HeldSetupLine(props: Parameters<typeof SandboxSetupLine>[0]) {
   const { stage, actions } = props;
   return (
-    <div data-testid="sandbox-setup-line" className="flex flex-wrap gap-2">
-      {props.name}
-      {props.facts.setupHeld === "recovered" &&
-      props.withdrawalAllowed === undefined &&
-      !preparingDraft(stage) ? (
-        <FailedRetryButton gone={false} resuming actions={actions} />
-      ) : null}
-      <SettingsFailureButtons
-        stage={stage}
-        terminalOnly={props.facts.terminalOnly}
-        actions={actions}
-        held
-      />
-    </div>
+    <SandboxSetupLineFrame
+      expanded
+      onToggle={null}
+      trailing={null}
+      head={
+        <>
+          <AlertCircle
+            aria-hidden
+            className="size-3.5 shrink-0 text-destructive"
+          />
+          <span className="text-foreground/85">{props.name}</span>
+        </>
+      }
+    >
+      {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
+      <div className="mx-auto flex w-full min-w-0 flex-wrap gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground">
+        {props.facts.setupHeld === "recovered" &&
+        props.withdrawalAllowed === undefined &&
+        !preparingDraft(stage) ? (
+          <FailedRetryButton gone={false} resuming actions={actions} />
+        ) : null}
+        <SettingsFailureButtons
+          stage={stage}
+          terminalOnly={props.facts.terminalOnly}
+          actions={actions}
+          held
+        />
+      </div>
+    </SandboxSetupLineFrame>
   );
 }
 
@@ -530,21 +568,37 @@ function SandboxRefusalLine(props: {
   return (
     <div
       role="alert"
-      className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-ui-xs"
+      className="flex w-full min-w-0 flex-col gap-1"
       data-testid="sandbox-refusal-line"
       data-refusal={failure.kind}
     >
-      <span className="text-foreground/85">{sentence}</span>
-      {remedies}
-      <SandboxFailureExitActions
-        stage={props.stage}
-        terminalOnly={props.facts.terminalOnly}
-        cancelLabel={
-          props.facts.terminalOnly ? null : withdrawLabel(props.stage)
-        }
-        actions={actions}
-        prefix="sandbox-refusal"
-      />
+      <div className="flex min-w-0 items-center gap-3">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div className="flex items-center gap-2 text-ui-xs text-muted-foreground">
+          <AlertCircle
+            aria-hidden
+            className="size-3.5 shrink-0 text-destructive"
+          />
+          <span className="text-foreground/85">{props.name}</span>
+        </div>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      </div>
+      {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
+      <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+        <p className="m-0 text-foreground/85">{sentence}</p>
+        <div className="flex flex-wrap gap-2">
+          {remedies}
+          <SandboxFailureExitActions
+            stage={props.stage}
+            terminalOnly={props.facts.terminalOnly}
+            cancelLabel={
+              props.facts.terminalOnly ? null : withdrawLabel(props.stage)
+            }
+            actions={actions}
+            prefix="sandbox-refusal"
+          />
+        </div>
+      </div>
     </div>
   );
 }
@@ -1303,13 +1357,19 @@ export function SandboxReadyLine(props: {
   readonly idleMinutes: number | null;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  const readingWidth = useReadingWidthStyle();
   const ChevronIcon = expanded ? ChevronDown : ChevronRight;
   return (
     <div
-      className="flex w-full flex-col gap-1 px-3 py-2"
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex flex-col gap-1 py-2",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
       data-testid="sandbox-ready-line"
     >
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
         <button
           type="button"
@@ -1330,12 +1390,13 @@ export function SandboxReadyLine(props: {
         <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       </div>
       {expanded && props.idleMinutes !== null ? (
-        <p
-          className="m-0 text-center text-ui-xs text-muted-foreground"
+        // muted-fill-ok: the line renders on the chat canvas, not a raised surface
+        <div
+          className="mx-auto w-full rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-ui-xs text-muted-foreground"
           data-testid="sandbox-ready-line-detail"
         >
-          {idleRuleLine(props.idleMinutes)}
-        </p>
+          <p className="m-0">{idleRuleLine(props.idleMinutes)}</p>
+        </div>
       ) : null}
     </div>
   );

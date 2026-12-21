@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { Button } from "@/components/ui/button";
 import { useRestedTaskMessageLine } from "@/hooks/sandboxes/use-rested-task-message-line";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
@@ -9,6 +12,7 @@ export function RestedTaskMessageLine(props: {
   readonly tabId: string;
 }): ReactNode {
   const { epicId, tabId } = props;
+  const readingWidth = useReadingWidthStyle();
   const line = useRestedTaskMessageLine(epicId);
   // A person's Stop or Cancel has its own line for the same message.
   const toldByGesture = useStoppedSandboxSendReceiptStore((state) =>
@@ -22,11 +26,17 @@ export function RestedTaskMessageLine(props: {
   if (line === null || toldByGesture) return null;
   return (
     <div
-      className="flex w-full flex-col gap-2 px-4 py-3 text-ui-xs"
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex items-center gap-3 py-3 text-ui-xs text-muted-foreground",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
       data-testid="rested-task-message-line"
     >
-      <span>{line}</span>
-      <div className="flex flex-wrap gap-2">
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 wrap-anywhere">
+        <span className="text-foreground/85">{line}</span>
         <Button
           type="button"
           variant="link"
@@ -45,6 +55,7 @@ export function RestedTaskMessageLine(props: {
           Add bot
         </Button>
       </div>
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
     </div>
   );
 }

@@ -2,6 +2,9 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { SandboxSetupTaskCard } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import {
   shownSandboxSetupAnswer,
@@ -36,6 +39,7 @@ export function SandboxSetupTaskTranscript(
   },
 ) {
   const { hostId, epicId, chatId, children, worktreeBinding, canAct } = props;
+  const readingWidth = useReadingWidthStyle();
   const target = useChatSandboxTarget(hostId, props.visible);
   const subscription = useSandboxSetupSubscription(
     hostId,
@@ -61,10 +65,16 @@ export function SandboxSetupTaskTranscript(
   );
   const renderCards = useCallback(
     (failedRepositories: ReadonlySet<string>) => {
-      if (answer === null)
-        return failed ? <SandboxSetupError operation="load" /> : null;
+      if (answer === null) return null;
       return (
-        <div className="mx-auto flex w-full max-w-prose flex-col gap-3 px-3 py-2">
+        <div
+          className={cn(
+            CHAT_TRANSCRIPT_COLUMN_CLASS,
+            "flex flex-col gap-3 py-2",
+            readingWidth.className,
+          )}
+          style={{ maxWidth: readingWidth.maxWidth }}
+        >
           {failed ? <SandboxSetupError operation="load" /> : null}
           {cards.map((card) => (
             <TaskSetupCard
@@ -85,11 +95,20 @@ export function SandboxSetupTaskTranscript(
         </div>
       );
     },
-    [answer, canAct, cards, epicId, failed, hostId],
+    [
+      answer,
+      canAct,
+      cards,
+      epicId,
+      failed,
+      hostId,
+      readingWidth.className,
+      readingWidth.maxWidth,
+    ],
   );
   const transcript = useMemo(() => {
     const toolSwitches = answer === null ? [] : (task?.toolSwitches ?? []);
-    const showCards = cards.length > 0 && data.kind !== "idle";
+    const showCards = cards.length > 0 && answer !== null;
     return showCards || toolSwitches.length > 0
       ? {
           cards: showCards ? renderCards : null,
@@ -97,7 +116,7 @@ export function SandboxSetupTaskTranscript(
           toolSwitches,
         }
       : null;
-  }, [answer, cards.length, data.kind, renderCards, task, worktreeBinding]);
+  }, [answer, cards.length, renderCards, task, worktreeBinding]);
   return (
     <SandboxSetupTranscriptContext value={transcript}>
       {children}
