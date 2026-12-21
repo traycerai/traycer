@@ -20,6 +20,16 @@ import {
   type MarkdownRevisionEnvelope,
   type MarkdownRevisionManifest,
 } from "@traycer/protocol/persistence/epic/markdown-revision";
+import {
+  addMarkdownStringUnits,
+  MarkdownDocumentTooLargeError,
+  MAX_MARKDOWN_STRING_UNITS,
+} from "@traycer/protocol/persistence/epic/markdown-revision-limits";
+import {
+  readMarkdownRevisionProjection,
+  writeMarkdownRevisionProjection,
+  type MarkdownProjection,
+} from "@traycer/protocol/persistence/epic/markdown-revision-stream";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -71,6 +81,47 @@ function withManifest(
   patch: Partial<MarkdownRevisionManifest>,
 ): MarkdownRevisionEnvelope {
   return { ...baseEnvelope(), manifest: { ...baseManifest(), ...patch } };
+}
+
+interface StreamedRevision {
+  bytes: Uint8Array;
+  documentJson: Uint8Array;
+}
+
+function joinedBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  let length = 0;
+  for (const chunk of chunks) length += chunk.byteLength;
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return joined;
+}
+
+function streamRevision(
+  envelope: MarkdownRevisionEnvelope,
+  project: MarkdownProjection,
+): StreamedRevision {
+  const bytes: Uint8Array[] = [];
+  const markdown: Uint8Array[] = [];
+  const documentJson: Uint8Array[] = [];
+  writeMarkdownRevisionProjection({
+    manifest: envelope.manifest,
+    scalars: envelope.scalars,
+    project,
+    write: (chunk) => bytes.push(chunk.slice()),
+    stageMarkdown: (chunk) => markdown.push(chunk.slice()),
+    readMarkdown: () => markdown,
+    documentBytes: (chunk) => documentJson.push(chunk.slice()),
+  });
+  return { bytes: joinedBytes(bytes), documentJson: joinedBytes(documentJson) };
+}
+
+function* byteWindows(bytes: Uint8Array, width: number): Iterable<Uint8Array> {
+  for (let offset = 0; offset < bytes.byteLength; offset += width)
+    yield bytes.slice(offset, offset + width);
 }
 
 async function hashOf(envelope: MarkdownRevisionEnvelope): Promise<string> {
@@ -979,5 +1030,280 @@ describe("decodeMarkdownRevision refusals", () => {
       () => decodeMarkdownRevision(encoder.encode(JSON.stringify(forged))),
       /a merge revision is never transient/u,
     );
+  });
+});
+
+describe("streamed Markdown revision projection", () => {
+  it("matches the ordinary encoder for ASCII and captures canonical document JSON bytes", async () => {
+    const envelope = {
+      ...baseEnvelope(),
+      document: paragraphDocument("plain"),
+      markdown: "plain\\n",
+    };
+    const streamed = streamRevision(envelope, (sink) => {
+      sink.paragraph(["plain"]);
+      sink.markdown("plain\\n");
+    });
+    const ordinary = rawRevisionBytes(envelope);
+    expect(streamed.bytes).toEqual(ordinary);
+    expect(await markdownRevisionHash(streamed.bytes)).toBe(
+      await markdownRevisionHash(ordinary),
+    );
+    expect(decoder.decode(streamed.documentJson)).toBe(
+      decoder.decode(rawRevisionBytes(envelope.document)),
+    );
+  });
+
+  it("preserves metadata and marks across callback surrogate and input UTF-8 windows", () => {
+    const textParts = ["A\ud83d", "\udca1B"];
+    const text = textParts.join("");
+    const mark = { type: "threadAnchor", attrs: { threadId: "thread-1" } };
+    const envelope: MarkdownRevisionEnvelope = {
+      ...baseEnvelope(),
+      document: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text, marks: [mark] }],
+          },
+        ],
+      },
+      markdown: "A💡B\\n",
+      manifest: {
+        ...baseManifest(),
+        author: { kind: "agent", chatId: "chat-7" },
+        editorSessionId: null,
+        merge: { base: HASH_B, superseded: [HASH_C] },
+      },
+    };
+    const streamed = streamRevision(envelope, (sink) => {
+      sink.textBlock(
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "", marks: [mark] }],
+        },
+        textParts,
+      );
+      sink.markdown(textParts[0]);
+      sink.markdown(textParts[1] + "\\n");
+    });
+    const ordinary = rawRevisionBytes(envelope);
+    const blocks: unknown[] = [];
+    let markdown = "";
+    let documentJson = "";
+    const metadata = readMarkdownRevisionProjection(
+      byteWindows(streamed.bytes, 1),
+      {
+        block: (node) => blocks.push(node),
+        markdown: (part) => {
+          markdown += part;
+        },
+        documentJson: (part) => {
+          documentJson += part;
+        },
+      },
+    );
+
+    expect(streamed.bytes).toEqual(ordinary);
+    expect(decoder.decode(streamed.documentJson)).toBe(
+      decoder.decode(rawRevisionBytes(envelope.document)),
+    );
+    expect(documentJson).toBe(decoder.decode(streamed.documentJson));
+    expect(metadata).toEqual({
+      manifest: envelope.manifest,
+      scalars: envelope.scalars,
+    });
+    expect({ type: "doc", content: blocks }).toEqual(envelope.document);
+    expect(markdown).toBe(envelope.markdown);
+  });
+
+  it("streams non-ASCII Markdown and document text byte-for-byte", () => {
+    const text =
+      "x".repeat(16383) + "𝄞 héllo 日本語 ✓ " + '\n"\\'.repeat(16384);
+    const envelope = {
+      ...baseEnvelope(),
+      document: paragraphDocument(text),
+      markdown: text + "\\n",
+    };
+    const streamed = streamRevision(envelope, (sink) => {
+      sink.paragraph([text]);
+      sink.markdown(envelope.markdown);
+    });
+    expect(decoder.decode(streamed.bytes)).toBe(
+      decoder.decode(rawRevisionBytes(envelope)),
+    );
+    expect(decoder.decode(streamed.documentJson)).toBe(
+      decoder.decode(rawRevisionBytes(envelope.document)),
+    );
+  });
+
+  it("rejects noncanonical, malformed and truncated streamed input", () => {
+    const canonical = encodeMarkdownRevision(baseEnvelope());
+    const canonicalText = decoder.decode(canonical);
+    const base = baseEnvelope();
+    const candidates = [
+      encoder.encode(JSON.stringify(base, null, 2)),
+      encoder.encode(
+        JSON.stringify({
+          format: base.format,
+          kind: base.kind,
+          document: base.document,
+          markdown: base.markdown,
+          scalars: base.scalars,
+          manifest: base.manifest,
+        }),
+      ),
+      encoder.encode(canonicalText + " "),
+      encoder.encode(
+        canonicalText.replace('"markdown":"hello\\n"', '"markdown":"hello\\q"'),
+      ),
+      new Uint8Array([0x7b, 0xff, 0x7d]),
+    ];
+    for (const bytes of candidates) {
+      expect(() =>
+        readMarkdownRevisionProjection(byteWindows(bytes, 3), {
+          block: () => {},
+          markdown: () => {},
+          documentJson: () => {},
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      readMarkdownRevisionProjection(byteWindows(canonical.slice(0, -1), 2), {
+        block: () => {},
+        markdown: () => {},
+        documentJson: () => {},
+      }),
+    ).toThrow();
+  });
+
+  it("rejects streamed fields that the schema would strip", () => {
+    const envelope = {
+      ...baseEnvelope(),
+      document: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "hello" }],
+            futureField: true,
+          },
+        ],
+      },
+    };
+    expect(() =>
+      readMarkdownRevisionProjection(
+        byteWindows(rawRevisionBytes(envelope), 5),
+        {
+          block: () => {},
+          markdown: () => {},
+          documentJson: () => {},
+        },
+      ),
+    ).toThrow(/does not keep every field/u);
+  });
+
+  it("keeps visitor output provisional when a later field fails validation", () => {
+    const envelope = {
+      ...baseEnvelope(),
+      scalars: {
+        kind: "ticket",
+        title: "Ticket",
+        assignee: "alice",
+        status: 9,
+      },
+    };
+    const blocks: unknown[] = [];
+    let markdown = "";
+    let returned = false;
+    expect(() => {
+      readMarkdownRevisionProjection(
+        byteWindows(rawRevisionBytes(envelope), 7),
+        {
+          block: (node) => blocks.push(node),
+          markdown: (part) => {
+            markdown += part;
+          },
+          documentJson: () => {},
+        },
+      );
+      returned = true;
+    }).toThrow();
+    expect(blocks).toHaveLength(1);
+    expect(markdown).toBe(envelope.markdown);
+    expect(returned).toBe(false);
+  });
+
+  it("counts each rendered or rich-text field independently at its exact string-unit limit", () => {
+    const exactFit = addMarkdownStringUnits(MAX_MARKDOWN_STRING_UNITS - 3, 3);
+
+    expect(exactFit).toBe(MAX_MARKDOWN_STRING_UNITS);
+    expect(() => addMarkdownStringUnits(exactFit, 1)).toThrow(
+      MarkdownDocumentTooLargeError,
+    );
+
+    const renderedUnits = addMarkdownStringUnits(0, MAX_MARKDOWN_STRING_UNITS);
+    const textUnits = addMarkdownStringUnits(0, MAX_MARKDOWN_STRING_UNITS);
+    expect({ renderedUnits, textUnits }).toEqual({
+      renderedUnits: MAX_MARKDOWN_STRING_UNITS,
+      textUnits: MAX_MARKDOWN_STRING_UNITS,
+    });
+  });
+
+  it("visits image metadata without materializing blocks and captures exact document JSON", () => {
+    const image = {
+      type: "image",
+      attrs: {
+        alt: "diagram",
+        src: "images/diagram.png",
+        text: "![diagram](images/diagram.png)",
+      },
+    };
+    const envelope = {
+      ...baseEnvelope(),
+      document: { type: "doc", content: [image] },
+      markdown: "![diagram](images/diagram.png)",
+    };
+    const bytes = rawRevisionBytes(envelope);
+    const images: unknown[] = [];
+    let documentJson = "";
+    let markdown = "";
+    const metadata = readMarkdownRevisionProjection(byteWindows(bytes, 2), {
+      image: (node) => images.push(node),
+      documentJson: (part) => {
+        documentJson += part;
+      },
+      markdown: (part) => {
+        markdown += part;
+      },
+    });
+
+    expect(images).toEqual([image]);
+    expect(documentJson).toBe(
+      decoder.decode(rawRevisionBytes(envelope.document)),
+    );
+    expect(markdown).toBe(envelope.markdown);
+    expect(metadata).toEqual({
+      manifest: envelope.manifest,
+      scalars: envelope.scalars,
+    });
+
+    const malformedText = decoder
+      .decode(bytes)
+      .replace(
+        '"markdown":"![diagram](images/diagram.png)"',
+        '"markdown":"dia\u0001gram"',
+      );
+    expect(() =>
+      readMarkdownRevisionProjection(
+        byteWindows(encoder.encode(malformedText), 4),
+        {
+          image: () => {},
+          documentJson: () => {},
+          markdown: () => {},
+        },
+      ),
+    ).toThrow();
   });
 });
